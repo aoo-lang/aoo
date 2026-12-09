@@ -74,8 +74,10 @@ type HasDifferentTraitSignatures {
 void differentSignatures() {
     HasDifferentTraitSignatures different_signatures {};
 
-    u8 selected_no_arg_trait = different_signatures.select(); // 3
-    u8 selected_with_arg_trait = different_signatures.select(4); // 4
+    different_signatures.select(); // Error: Method `select` is ambiguous between `SelectNoArg` and `SelectWithArg`. Traits are found by the method name alone.
+    different_signatures.select(4); // Error: Method `select` is ambiguous between `SelectNoArg` and `SelectWithArg`. Traits are found by the method name alone.
+    u8 selected_no_arg_trait = (SelectNoArg in different_signatures).select(); // 3
+    u8 selected_with_arg_trait = (SelectWithArg in different_signatures).select(4); // 4
 }
 
 type TypeMethodBlocksTraitFallback {

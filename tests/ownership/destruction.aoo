@@ -84,3 +84,15 @@ void consumePayload(~Slot slot) {
         Empty {}
     };
 }
+
+Logger named(u8[] name) => Logger {name = String:new(name)};
+void both(Logger first, Logger second) {}
+
+void parametersLast(~Logger p, ~Logger q) {
+    Logger local {name = String:new("local")};
+} // Prints "local closed", then the owned parameters in reverse: "q closed", then "p closed".
+
+void temporaries() {
+    both(named("x"), named("y")); // Prints "y closed", then "x closed": temporaries are destroyed in reverse order of creation.
+    Logger[2] row = Logger[2] [named("0"), named("1")];
+} // Prints "1 closed", then "0 closed": array elements are destroyed from the last to the first.

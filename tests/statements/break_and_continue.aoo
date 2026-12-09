@@ -37,3 +37,11 @@ u8 parse(u8 c) {
     }
     return digit;
 }
+
+void nestedLabels() {
+    'a: for 0..3 {
+        'a: for 0..3 {} // Error: The label `'a` is already declared by an enclosing loop.
+    }
+    'b: for 0..3 {}
+    'b: for 0..3 {} // OK: The two loops don't nest.
+}

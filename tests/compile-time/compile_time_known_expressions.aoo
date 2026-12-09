@@ -43,3 +43,10 @@ void bindings(usize n) {
 void failures() {
     u8 overflow = 200 + 100; // Error: The checked addition overflows at compile time.
 }
+
+void indexes(u8[] slice) {
+    u8[3] primes = u8[3] [2, 3, 5];
+    type Third = u8[primes[2]]; // OK: `primes` and `2` are compile-time known, so `primes[2]` is `5`.
+    type FromSlice = u8[slice[0]]; // Error: Indexing a slice is never compile-time known.
+    type Outside = u8[primes[3]]; // Error: The index `3` is out of range at compile time.
+}

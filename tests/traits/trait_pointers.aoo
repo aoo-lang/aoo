@@ -46,6 +46,24 @@ void traitPointers() {
     Shape* restored = raw as Square* as Shape*; // OK: `raw` is asserted to point to a `Square`, whose dispatch table is then used.
 }
 
+type Frame {
+    public Square inner;
+
+    trait Shape {
+        f64 area(self) => self.inner.area();
+        void scale(self!, f64 factor) => self.inner.scale(factor);
+    }
+}
+
+void comparisons() {
+    Frame frame {inner = Square {side = 1.0}};
+    Shape* outer = &frame as Shape*;
+    Shape* inner = &frame.inner as Shape*;
+    bool same = outer == &frame as Shape*; // OK: `true`.
+    bool nested = outer == inner; // OK: `false`. The addresses are the same, but the dispatch tables differ.
+    bool addresses = outer as void* == inner as void*; // OK: `true`.
+}
+
 trait Factory {
     type(self) make();
 }

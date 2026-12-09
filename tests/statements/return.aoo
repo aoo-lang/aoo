@@ -56,3 +56,33 @@ Pair<u8(u8), u8(u8)> g() {
         } as u8(u8) // Error: A pointer to the local variable `i` is stored in a capture of a returned function value.
     };
 }
+
+void log() {}
+
+void h(bool skip) {
+    if skip {
+        return log(); // OK: A `void` expression can be returned from a function returning `void`.
+    }
+    log();
+} // OK: Reaching the end of a function returning `void` returns from it.
+
+u8 k(bool big) {
+    if big {
+        return 2;
+    }
+} // Error: The end of `k` can be reached, but it must return a `u8`.
+
+^ stop() {
+    for {}
+}
+
+u8 l(bool big) {
+    if big {
+        return 2;
+    }
+    stop();
+} // OK: The last statement has type `^`, so the end is never reached.
+
+u8 m() {
+    return log(); // Error: `log()` is a `void` expression, but `m` returns `u8`.
+}

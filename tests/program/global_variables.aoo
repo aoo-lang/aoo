@@ -33,3 +33,17 @@ void handle() {
     Config moved = defaults; // Error: Moving `defaults` would void it, but global variables can't be voided. Use `dup defaults`.
     ~requests; // Error: Global variables cannot be voided.
 }
+
+type Node {
+    public u64 value;
+    public Node*? next;
+}
+
+Node last {value = 2, next = void}; // OK
+Node first {value = 1, next = &last}; // OK: `&last` is an address constant.
+Node* head = &first; // OK
+u64* firstValue = &first.value; // OK: The address of a field of a global variable.
+Node*[2] nodes = Node*[2] [&first, &last]; // OK
+bool same = &first == &last; // Error: Comparing address constants is never compile-time known.
+usize where = &first as usize; // Error: An address constant can't be converted with `as`.
+u8* past = &magic[0] + 1; // Error: An address constant can't be used in pointer arithmetic.

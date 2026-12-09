@@ -27,3 +27,12 @@ void boxes() {
     Box z = x; // Error: `x` cannot be used because it's voided. Use `dup x` to duplicate it instead of moving it.
     Box w = dup y;
 }
+
+u8! calls = 0;
+usize next() { calls += 1; return calls; }
+u8 make() { calls *= 10; return calls; }
+
+void evaluationOrder() {
+    u8[4]! x = u8[4] [0, 0, 0, 0];
+    x[next()] = make(); // `next()` runs first and returns `1`, then `make()` returns `10`, so `x[1]` is `10`.
+}

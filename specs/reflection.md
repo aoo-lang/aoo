@@ -50,10 +50,13 @@ The `type` items are:
 | `is_function` | `bool` | every type | Whether the type is a function type, such as `u64(u64)` ([Function types](types.md#function-types)). |
 | `is_iterator` | `bool` | every type | Whether the type is an iterator type, such as `u32*~>void` ([Iterator types](types.md#iterator-types)). |
 | `is_trait_pointer` | `bool` | every type | Whether the type is a trait pointer, nullable or not ([Trait pointers](traits.md#trait-pointers)). |
-| `ElementType` | a type | arrays, slices, pointers | The element type of an array or a slice, or the pointee type of a pointer, with its type attributes, so `u8![]:type:ElementType` is `u8!`. |
+| `is_range` | `bool` | every type | Whether the type is a range type, such as `u8..u8` or `usize..=usize` ([Range types](types.md#range-types)). |
+| `is_inclusive` | `bool` | range types | Whether the range includes its end, as `T..=T` does. |
+| `ElementType` | a type | arrays, slices, pointers, range types | The element type of an array or a slice, the pointee type of a pointer, or the type of the bounds of a range type, with its type attributes, so `u8![]:type:ElementType` is `u8!`, and for `type Digits = u8..=u8;`, `Digits:type:ElementType` is `u8`. |
 | `len` | `usize` | arrays | The number of elements ([Arrays](types.md#arrays)). The length of a slice isn't part of its type, so a slice has no `len` item; call `len()` on the slice instead ([Slices](types.md#slices)). |
 | `fields` | a pack of field handles | compound types | Every field of the type, including private ones ([Visibility](types.md#visibility)), in declaration order ([Fields](types.md#fields)). |
-| `ReturnType` | a type | closure, function and iterator types | The return type, with its type attributes. For an iterator type `Y~>R` it's `R`, the type the iterator finishes with, not the result of resuming it, which is `std:iterator:Step<Y, R>` ([Iterator values](types.md#iterator-values)). |
+| `ReturnType` | a type | closure, function and iterator types | The return type, with its type attributes. For an iterator type `Y~>R` it's `R`, the type the iterator finishes with, not the result of resuming it, which is `std:iterator:Step<Y, R>`, or `Y` if `R` is `^` ([Iterator values](types.md#iterator-values)). It doesn't exist if the return type is `^`, because `^` isn't a type that a comptime argument can be ([NoReturn type](types.md#noreturn-type)); `is_noreturn` tells this case apart. |
+| `is_noreturn` | `bool` | closure, function and iterator types | Whether the return type is `^`, as for `[]^()` and `u32*~>^`. |
 | `params` | a pack of parameter handles | closure and function types | The parameters of the signature in order ([Parameter lists of callable types](types.md#parameter-lists-of-callable-types)). It's empty for an empty parameter list. |
 | `captures` | a pack of parameter handles | closure types | The captures in the order of the capture list ([Closure types](types.md#closure-types)). It's empty for a closure type without captures, such as `[]u64(u64)`. |
 | `YieldType` | a type | iterator types | The yield type, with its type attributes ([Iterator types](types.md#iterator-types)). |
@@ -109,7 +112,7 @@ The items of each kind of handle are listed below as the fields of a built-in ty
 }
 
 #variant {               // A variant V of an enum E, written E:V or taken from E:enum:variants.
-    E:enum:TagType tag;  // The discriminant value of V ([Discriminants](types.md#discriminants)).
+    E:enum:TagType tag;  // The discriminant value of V ([Discriminants](types.md#discriminants)). It doesn't exist for an enum without a tag ([Enums without a tag](types.md#enums-without-a-tag)).
     type PayloadType;    // The payload type of V, or void if it has no payload ([Payloads](types.md#payloads)).
     u8[N] name;          // The name of V, like "Circle".
 }
@@ -204,6 +207,22 @@ void printType<type T>() { // Grouping parentheses that some nested types need a
         printType<T:type:ElementType>();
         print("*");
     }
+    else if T:type:is_array {
+        printType<T:type:ElementType>();
+        print("[");
+        print(T:type:len);
+        print("]");
+    }
+    else if T:type:is_slice {
+        printType<T:type:ElementType>();
+        print("[]");
+    }
+    else if T:type:is_range {
+        printType<T:type:ElementType>();
+        print("..");
+        if (T:type:is_inclusive) print("=");
+        printType<T:type:ElementType>();
+    }
     else if T:type:is_trait_pointer {
         if (T:type:ElementTrait:trait:is_named) print(T:type:ElementTrait:trait:name);
         if (T:type:is_element_mutable) print("!");
@@ -218,7 +237,8 @@ void printType<type T>() { // Grouping parentheses that some nested types need a
             }
             print("]");
         }
-        printType<T:type:ReturnType>();
+        if T:type:is_noreturn { print("^"); }
+        else { printType<T:type:ReturnType>(); }
         print("(");
         for auto p in T:type:params {
             if (p:index > 0) print(", ");
@@ -230,7 +250,8 @@ void printType<type T>() { // Grouping parentheses that some nested types need a
     else if T:type:is_iterator {
         printType<T:type:YieldType>();
         print("~>");
-        printType<T:type:ReturnType>();
+        if T:type:is_noreturn { print("^"); }
+        else { printType<T:type:ReturnType>(); }
     }
     else if T:type:is_named {
         if T:type:module != "" {

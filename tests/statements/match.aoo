@@ -141,6 +141,17 @@ void payloads(Token! token, Token other) {
         Skip() {} // Error: `Skip` has no payload.
         else {}
     };
+    match token! {
+        Number(value) {
+            u8!* p = &value!; // OK: The address of the payload inside `token`.
+            u8* q = &value; // OK
+        }
+        else {}
+    };
+    match token {
+        Number(value) { u8!* p = &value!; } // Error: `value` is an immutable view.
+        else {}
+    };
 }
 
 type Size { public f32 width, height; }
@@ -324,5 +335,35 @@ void alternatives(u8 value, Shape shape) {
         Shape:Circle(r) => print(r); // OK: A variant can be written with the path of its enum.
         Square(a) => print(a);
         Rect | Empty {}
+    };
+}
+
+void redundantArms(u8 value, Grade grade) {
+    match value {
+        0..10 { print("low"); }
+        5..=20 { print("middle"); } // OK: Overlaps the previous arm, which wins for `5` to `9`.
+        3..8 { print("never"); } // Error: The previous arms already match every value of this arm.
+        else {}
+    };
+    match value {
+        0..=255 {}
+        else {} // Error: The previous arms are already exhaustive.
+    };
+    match value {
+        300 {} // Error: `300` is out of the range of `u8`, the type of `value`.
+        else {}
+    };
+    match grade {
+        A | B {}
+        B | C {} // Error: `B` is already matched by a previous arm.
+        else {}
+    };
+}
+
+void genericArms<u8 Low>(u8 value) {
+    match value {
+        0..Low {}
+        0..10 {} // OK: The previous arm depends on a comptime parameter, so the overlap isn't checked.
+        else {}
     };
 }

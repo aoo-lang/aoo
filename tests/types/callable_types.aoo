@@ -179,3 +179,24 @@ void nullableClosures([]i32(~i32)? callback, []i32(~i32) plain) {
     [u8]i32(~i32)? captured = void; // Error: A closure type with captures can't be nullable.
     i32(~i32)? shared = void; // Error: A function type can't be nullable.
 }
+
+u64 triple(u64 v) => v * 3;
+
+void comparisons([]u64(u64)? maybe, u64(u64) shared) {
+    []u64(u64) a = double;
+    []u64(u64) b = double;
+    []u64(u64) c = triple;
+    bool same = a == b; // OK: `true`. Both come from `double`.
+    bool different = a == c; // OK: `false`. `double` and `triple` are different declarations.
+    bool none = maybe == void; // OK
+    bool copies = shared == dup shared; // OK: `true`. A `dup` is a copy of the same function value.
+    u64(u64) fromA = a as u64(u64);
+    bool converted = fromA == b as u64(u64); // OK: `true`. Both were converted from equal closure values without captures.
+    [u64]u64(u64) captured = [u64 base = 1] u64 (u64 v) => v + base;
+    auto copy = dup captured;
+    bool byValue = captured == copy; // Error: Closure values with captures can't be compared.
+    u64(u64) first = dup captured as u64(u64);
+    u64(u64) second = captured as u64(u64);
+    bool separate = first == second; // OK: `false`. Each conversion allocated its own block.
+    bool mixed = a == shared; // Error: `[]u64(u64)` and `u64(u64)` are different types. Write `a as u64(u64)`.
+}

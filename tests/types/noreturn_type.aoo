@@ -21,3 +21,34 @@ u8 valueOrAbort(bool should_abort) => if (should_abort) abort() else 42;
 ^ impossible = abort(); // Error: NoReturn can only be used as a direct function return type.
 
 u8 xorValues(u8 lhs, u8 rhs) => lhs ^ rhs;
+
+void closures() {
+    [u8]^(u8) captured = [u8 code = 1] ^(u8 extra) => abort(); // OK: A closure type can return `^`.
+}
+
+u32*~>^ naturals() {
+    u32! n = 0;
+    for {
+        yield &n;
+        n += 1;
+    }
+}
+
+u32*~>^ stops() {
+    u32 n = 0;
+    yield &n;
+} // Error: An iterator that returns `^` can't reach the end of its body.
+
+void useNaturals() {
+    u32*~>^ numbers = naturals();
+    u32* first = numbers(); // OK: Resuming an iterator that never finishes gives the yield type directly.
+    for auto n in numbers {
+        if (n > 10) break; // OK: Only `break` leaves the loop.
+    }
+}
+
+type Holder<type T> {
+    T value;
+}
+
+void holders(Holder<^>* h) {} // Error: `^` can't be a comptime argument.

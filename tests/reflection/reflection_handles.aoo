@@ -20,6 +20,10 @@ auto circleName = Shape:Circle:name; // "Circle"
 u8 wrongTag = Shape:Circle:enum:tag; // Error: There is no namespace after a reflection handle. Write `Shape:Circle:tag`.
 u8 constantTag = Shape:Empty:tag; // 0
 
+enum Bits as void { whole(u32), halves(u16[2]) }
+type WholeType = Bits:whole:PayloadType; // u32
+auto wholeTag = Bits:whole:tag; // Error: An enum without a tag has no `tag` item.
+
 type Account {
     public u64 id;
     u64 secret;

@@ -190,8 +190,26 @@ else:
     Err(E),
 }
 
-Outcome<void, u8> succeed() => Ok; // OK: `T` is `void`, so `Ok` has no payload.
-Outcome<void, u8> wrongPayload() => Ok(); // Error: `Ok` has no payload in `Outcome<void, u8>`.
+void finish() {}
+Outcome<void, u8> succeed() => Ok; // OK: `T` is `void`, so the payload of `Ok` holds nothing.
+Outcome<void, u8> succeedWith() => Ok(finish()); // OK: The payload is a `void` expression.
+Outcome<void, u8> wrongPayload() => Ok(); // Error: `Ok(...)` needs a `void` expression as its payload.
+Outcome<void, u8> wrongValue() => Ok(1u8); // Error: The payload of `Ok` in `Outcome<void, u8>` is `void`, not `u8`.
+
+type Slot<type T> {
+public:
+    T value;
+    u32 id;
+}
+
+T read<type T>(Slot<T> slot) => slot.value; // OK: For `Slot<void>`, `read` returns the `void` expression `slot.value`.
+
+void slots() {
+    Slot<void> empty = {id = 1}; // OK: A `void` field can be left out.
+    Slot<void> filled = {value = finish(), id = 2}; // OK
+    read(empty); // OK
+    void direct = finish(); // Error: A variable can't be declared with the type `void`.
+}
 
 enum Wide as usize {
     First,
@@ -242,6 +260,11 @@ void bits(Shape shape) {
     match b { whole(w) {} halves(h) {} }; // Error: An enum without a tag can't be matched.
     u32 w = b else 0; // Error: An enum without a tag can't be unwrapped with `else`.
     auto tag = Bits:enum:tag_of(b); // Error: An enum without a tag has no `tag_of`.
+    bool same = b == copy; // Error: `==` reads the tag, and an enum without a tag has none.
     ~b.whole; // Error: A payload can't be voided on its own.
     f64 radius = shape.Circle; // Error: `.` reaches a payload only in an enum without a tag. Use `match`.
 }
+
+enum Never {} // Error: An enum must declare at least one variant.
+
+type Unit {} // OK: A type without fields has exactly one value.

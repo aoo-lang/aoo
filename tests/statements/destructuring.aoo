@@ -44,3 +44,30 @@ void guarded(~Guard guard) {
     auto {id} = guard; // OK: `id` has implicit `dup`, so no field is voided.
     auto {label} = guard; // Error: `Guard` has a destructor, so its fields can't be voided outside of it.
 }
+
+void skipped(~Pair pair) {
+    auto [name, void] = pair; // OK: `count` is skipped, so it stays in `pair`.
+    u64 kept = pair.count; // OK
+    auto [void, void] = makePair(); // Error: Every position is skipped, so nothing is unpacked.
+    auto {void} = makePair(); // Error: `void` can't be written in named destructuring. Leave the field out.
+    auto [void, total] = makePair(); // OK: `name` is destroyed with the prvalue at the end of the statement.
+}
+
+void arrays(~String[3] names, f32[3] position, u8[] bytes) {
+    auto [x, y, z] = position; // OK: The elements are duplicated.
+    auto [first, void, last] = names; // OK: `names[0]` and `names[2]` are moved out.
+    String middle = names[1]; // OK: `names[1]` was skipped.
+    auto [a, b] = position; // Error: `f32[3]` has 3 elements, but there are 2 names.
+    auto [head, void] = bytes; // Error: A slice can't be destructured, because its length isn't part of its type.
+}
+
+type Secret {
+    public u64 id;
+    u64 key;
+}
+
+void outside(Secret secret) {
+    auto {id} = secret; // OK: `id` is public.
+    auto {key} = secret; // Error: `key` is private.
+    auto [shown, void] = secret; // Error: `Secret` has a private field, so it can't be destructured by position outside of its body.
+}

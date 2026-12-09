@@ -135,3 +135,13 @@ void multipleFields() {
     Extent missing {width = 1.0, height = 2.0}; // Error: The required field `second` has no value.
     u8 s = extent.secret; // Error: `secret` is `private`, like every field of its declaration.
 }
+
+u8! counter = 0;
+u8 nextId() => 1;
+
+type Defaults<type T> {
+    public u8 limit = 255; // OK
+    public usize size = T:type:size; // OK: Compile-time known for each instantiation.
+    public u8 id = nextId(); // Error: A default value must be compile-time known. A function call is never compile-time known.
+    public u8 current = counter; // Error: A default value must be compile-time known. A use of a mutable binding never is.
+}

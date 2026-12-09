@@ -4,7 +4,7 @@ This chapter defines how functions and lambdas are declared, how arguments are p
 
 ## Function declarations
 
-Named functions can be declared with the syntax `<ReturnType> functionName[<<ComptimeParams>>](<RuntimeParams>)`, in which `<ComptimeParams>` is an optional list of compile-time parameters of `<Trait> <ParamName>` separated by `,` ([Comptime parameters](compile-time.md#comptime-parameters)), and `<RuntimeParams>` is a list of runtime parameters of `<Type> <ParamName>` separated by `,`. The declaration must be followed by a function body.
+Named functions can be declared with the syntax `<ReturnType> functionName[<<ComptimeParams>>](<RuntimeParams>)`, in which `<ComptimeParams>` is an optional list of compile-time parameters of `<Trait> <ParamName>` separated by `,` ([Comptime parameters](compile-time.md#comptime-parameters)), and `<RuntimeParams>` is a list of runtime parameters of `<Type> <ParamName>` separated by `,`. The declaration must be followed by a function body. The return type must be written: `auto` can't be the return type, so the signature of a function is known without reading its body.
 
 Every compile time and runtime parameter must have a unique name in all of the parameters.
 
@@ -136,9 +136,11 @@ void count() {
 }
 ```
 
-`self` is the only parameter whose address can be taken. A `self` or `self!` receiver is always passed by reference ([View parameters](#view-parameters)), so `&self` is the address of the object the method was called on. In a method with a `self` receiver, `&self` gives a `T*`; in a method with a `self!` receiver, `&self!` gives a `T!*` ([Mutability](ownership.md#mutability)). The same applies to its fields, as in `&self.field` and `&self.field!`. Taking the address of any other parameter is a compile error telling the user to take a pointer parameter instead.
+`self` is the only parameter whose address can be taken. A `self` or `self!` receiver is always passed by reference ([View parameters](#view-parameters)), so `&self` is the address of the object the method was called on. In a method with a `self` receiver, `&self` gives a `T*`; in a method with a `self!` receiver, `&self!` gives a `T!*` ([Mutability](ownership.md#mutability)). The same applies to its fields, as in `&self.field` and `&self.field!`. Taking the address of any other parameter is a compile error telling the user to take a pointer parameter instead, because a view parameter may be passed by value ([View parameters](#view-parameters)).
 
 The object that a `self` or `self!` receiver refers to belongs to the caller, so returning `&self` or a pointer into it, or storing such a pointer into a place that outlives the call, isn't restricted by [Pointer safety](ownership.md#pointer-safety). Whether the pointer stays valid after the call isn't checked, for example when the pointer outlives the object, or when the receiver is a temporary, as in `makeNode().address()`, whose object is destroyed at the end of the statement. Taking `&self` doesn't make the caller's place address-exposed.
+
+A loop variable ([Loops](statements.md#loops)) and a binding of a `match` that isn't consuming ([Payload bindings](statements.md#payload-bindings)) are views like `self`, and they're always bound by reference: a loop variable to the item whose address the iterator produced, and a binding to the payload inside the matched value. So their address can be taken in the same way: `&item` is the pointer that the iterator produced, and `&value` is the address of the payload. `&item!` and `&value!` need a mutable view. Like `&self`, such a pointer isn't restricted by [Pointer safety](ownership.md#pointer-safety), and taking it doesn't make the viewed place address-exposed. Whether it stays valid isn't checked: the item of an iterator that computes its items lives in the iterator's frame, so a pointer to the loop variable of `for auto i in 0..n` points to storage that holds the next item after the iteration and is destroyed with the iterator ([Iteration](statements.md#iteration)). The bindings of a consuming `match` own their payloads, so taking their address follows the rules for a local variable.
 
 In a method with a `~self` receiver and in a destructor block ([Destruction](ownership.md#destruction)), `self` is owned by the function, so `&self` follows the rules for a local variable in [Pointer safety](ownership.md#pointer-safety).
 
@@ -162,7 +164,7 @@ A function or a lambda whose return type is an iterator type `Y~>R` ([Iterator t
 
 An iterator never runs in a compile-time known expression, because a call is never compile-time known ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)).
 
-`return expr;` finishes the iterator with the value of `expr`, which must be of type `R`. If `R` is `void`, the iterator finishes with `return;` or by reaching the end of its body.
+`return expr;` finishes the iterator with the value of `expr`, which must be of type `R`. If `R` is `void`, the iterator finishes with `return;` or by reaching the end of its body. If `R` is `^`, the iterator never finishes: like the body of a function returning `^`, the body can't reach its end or execute a `return`, so it ends in an infinite loop or a call that diverges ([NoReturn type](types.md#noreturn-type)). A loop over such an iterator ends only with `break` or `return` ([Loops](statements.md#loops)).
 
 Calling a generator function evaluates the arguments and binds the parameters as for any other call, and returns a new iterator without running the body. Each time the iterator is resumed ([Iterator values](types.md#iterator-values)), the body runs from where it stopped until the next `yield`, which produces a value, or until it finishes. When it finishes, its parameters and local variables are destroyed as at the end of any function body ([Destruction](ownership.md#destruction)).
 

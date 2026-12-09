@@ -3,10 +3,8 @@ void ranges(usize n, u8 m) {
     usize first = all.start; // OK: `0`.
     usize last = all.end; // OK: `n`.
     u8..=u8 digits = 0..=9; // OK
-    u8.. tail = m..; // OK
-    ..u8 head = ..m; // OK
-    ..=u8 small = ..=9; // OK
-    u8 start = head.start; // Error: `..u8` has only the field `end`.
+    u8.. tail = m..; // Error: A range that leaves out a bound has no range type.
+    ..=u8 small = ..=9; // Error: A range that leaves out a bound has no range type.
     u8..u16 mixed = 0..9; // Error: Both bounds of a range type must have the same type.
     f64..f64 floats = 0.0..1.0; // Error: The bounds of a range must be primitive integers.
     u8..u8 wrongKind = 0..=9; // Error: `0..=9` is a `u8..=u8`.

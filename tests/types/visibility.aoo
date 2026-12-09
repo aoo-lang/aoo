@@ -17,3 +17,26 @@ private:
     public void d(); // Should be public
     u8 value2; // Should be private
 }
+
+type Counter {
+    u64 count;
+
+    public Counter fromRaw(u64 raw) => Counter {count = raw}; // OK: Inside the type body.
+}
+
+Counter makeCounter(u64 raw) => Counter {count = raw}; // Error: `count` is private, and a free function of the same module is outside of the type body. Declare a static member function instead.
+
+trait Describe {
+    u8[] describe(self) => self.prefix(); // OK: Inside the trait body.
+    private u8[] prefix(self) => "item";
+}
+
+type Item {
+    trait Describe {}
+}
+
+void describeItem(Item item, Describe* d) {
+    item.describe(); // OK
+    item.prefix(); // Error: `prefix` is private to `Describe` and its implementations.
+    d->prefix(); // Error: `prefix` is private to `Describe` and its implementations.
+}

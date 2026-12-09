@@ -254,9 +254,7 @@ A comparison, `&&` or `||` in a comptime argument or in the default value of a c
 ```
 Type            = PostfixType
                 | PostfixType "~>" PostfixType
-                | PostfixType ( ".." | "..=" ) PostfixType
-                | PostfixType ".."
-                | ( ".." | "..=" ) PostfixType ;
+                | PostfixType ( ".." | "..=" ) PostfixType ;
 PostfixType     = TypeAtom TypeConstruct* ;
 TypeConstruct   = · PTR_STAR
                 | · "?"

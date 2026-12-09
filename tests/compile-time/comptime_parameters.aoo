@@ -121,3 +121,24 @@ void typeDeduction() {
     auto j = Either:Left(1u8); // Error: `L` is `u8`, but nothing gives `R` a type.
     Either<u8, u16> k = Either:Left(1); // OK: Both come from the expected type.
 }
+
+type Scaled<f64 Factor> {}
+type Device<u32!* Register> {}
+type Tagged<u8[auto] Name> {}
+type Sliced<u8[] Bytes> {} // Error: A slice can't be the type of a comptime value parameter.
+type Shared<u64(u64) F> {} // Error: A function type can't be the type of a comptime value parameter.
+u64 sortedBy<[]bool(u64, u64) Less>(u64 a, u64 b) => if (Less(a, b)) a else b;
+
+u32! uart0 = 0;
+u32! uart1 = 0;
+bool smaller(u64 a, u64 b) => a < b;
+
+void comptimeValues() {
+    bool zeros = Scaled<0.0> == Scaled<-0.0>; // OK: `false`. The arguments have different bits.
+    bool same = Device<&uart0!> == Device<&uart0!>; // OK: `true`. The same global variable.
+    bool other = Device<&uart0!> == Device<&uart1!>; // OK: `false`.
+    bool names = Tagged<"a"> == Tagged<"a">; // OK: `true`. The elements are the same.
+    sortedBy<smaller>(1, 2); // OK: A closure value without captures.
+    u32! local = 0;
+    Device<&local!> wrong {}; // Error: `&local!` isn't an address constant.
+}

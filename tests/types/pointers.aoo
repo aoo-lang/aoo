@@ -72,6 +72,7 @@ void slicing(u8* p, u8!* q) {
     u8[] readable = q[..2]; // OK: `u8![]` converts to `u8[]` implicitly.
     u8![] notWritable = p[..2]; // Error: Slicing a `u8*` gives a `u8[]`, whose elements are immutable.
     u8[] rest = p[2..]; // Error: A pointer doesn't know where its elements end.
+    u8[] all = p[..]; // Error: A pointer doesn't know where its elements end.
 }
 
 void unsupported(void* raw, Draw* drawable, u8*? maybe) {

@@ -191,3 +191,25 @@ void inExpressions(Bag<u32>! bag, Bag<u32> left, Bag<u32> right, u32*~>void numb
 void inDeclarations(Bag<u32> left) {
     auto a in left; // Error: A variable declaration needs `=` before its initial value. Write `auto a = in left;`.
 }
+
+void loopAddresses(u32[4]! values) {
+    u32!*?! last = void;
+    for auto! v in values! {
+        last = &v!; // OK: The pointer that `op in!` of the array produced.
+    }
+    for auto v in values {
+        u32!* w = &v!; // Error: `v` is an immutable view.
+    }
+    u32*? counter = void;
+    for auto i in 0u32..4 {
+        counter = &i; // OK: Not checked, although the storage of `i` is destroyed with the iterator.
+    }
+}
+
+u32~>void values() {
+    yield 1;
+}
+
+void valueIterators() {
+    for auto n in values() {} // Error: `u32~>void` doesn't yield pointers, so it can't be iterated by a loop. Resume it by hand.
+}

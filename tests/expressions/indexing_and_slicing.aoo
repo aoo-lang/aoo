@@ -60,6 +60,11 @@ void builtInBounds(usize i) {
     u8 any = a[i]; // OK: Checked when evaluated. Panics if `i` isn't smaller than `4`.
     u8[] s = a[..];
     u8 first = s[0]; // OK: Checked when evaluated, because the length of a slice isn't part of its type.
+    u8[] tail = a[1..]; // OK: Ends at the length `4` of `u8[4]`.
+    u8[] head = a[..=1]; // OK: Starts at `0`.
+    u8[] rest = s[2..]; // OK: Ends at `s.len()`.
+    usize..usize window = 1..3;
+    u8[] part = a[window]; // OK: A range value has both bounds.
 }
 
 type NoLength {

@@ -56,6 +56,8 @@ void floats() {
     f64 j = .5; // Error: `.5` isn't a floating-point literal. Write `0.5`.
     f64 k = 0b1.1p1; // Error: Binary floating-point literals don't exist.
     f32 l = 1e39f32; // Error: `1e39` is beyond the range of `f32`.
+    f32 m = 1e-50f32; // Error: `1e-50` isn't zero but becomes zero as an `f32`.
+    f64 n = 5e-324; // OK: A subnormal `f64`.
 }
 
 void suffixes() {
@@ -69,4 +71,27 @@ void suffixes() {
     u8 h = 256u8; // Error: `256` is out of the range of `u8`.
     f32 i = 1; // OK: The integer literal gets the type `f32`.
     u8 j = 1.5; // Error: A floating-point literal can't get an integer type.
+}
+
+void smallestTypes(u8* p, u8[4] a) {
+    u8* next = p + 1; // OK: `1` takes `u8`, the smallest type that holds it, which converts to `usize`.
+    u8* back = p + (0 - 1); // OK: `0 - 1` is `-1`, which takes `i8` and converts to `isize`.
+    u8* far = p + 300; // OK: `300` takes `u16`.
+    u8[] around = p[-1..1]; // OK: Both bounds take `i8`, which holds `-1` and `1`.
+    u8 first = a[0]; // OK: The index of an array has the expected type `usize`.
+    u8 wrong = a[0 - 1]; // Error: `-1` is out of the range of `usize`, the expected type of the index.
+    auto sum = 1 + 2; // Error: `3` has no type. `auto` doesn't take its type from a literal.
+}
+
+void exactEvaluation() {
+    f32 half = 7 / 2; // OK: `3.5`.
+    u8 truncated = 7 / 2; // Error: `3.5` isn't an integer, so it can't get the type `u8`.
+    u8 whole = 8 / 2; // OK: `4`.
+    f64 sum = 0.1 + 0.2; // OK: The `f64` nearest to `0.3`.
+    f64 mixed = 1 + 0.5; // OK: `1.5`.
+    u8 doubled = 0.5 * 2; // Error: `0.5 * 2` is a floating-point literal, because it contains `0.5`.
+    u8 rest = 7 / 2 % 2; // Error: `%` needs operands whose values are integers.
+    u8 flipped = !0; // Error: The complement depends on the width. Write `!0u8`.
+    u8 all = !0u8; // OK: `255`.
+    f64 infinite = 1 / 0; // Error: Division by zero.
 }

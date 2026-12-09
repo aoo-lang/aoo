@@ -38,3 +38,5 @@ void callables() {
     print(e(d as i32(i32, i32), 20)); // Prints "220"
     print(e(d, 20)); // Error: `[]i32(i32, i32)` isn't `i32(i32, i32)`. Convert it with `as`.
 }
+
+auto inferred() => 1u8; // Error: The return type must be written, not `auto`.

@@ -121,3 +121,17 @@ bool drawMutable = Draw!*:type:is_element_mutable; // true
 bool drawImmutable = Draw*:type:is_element_mutable; // false
 bool drawNullable = Draw!*?:type:is_nullable; // true: `?` belongs to the pointer itself.
 bool byteElementMutable = u8!*:type:is_element_mutable; // Error: `u8!*` isn't a trait pointer, so it has no `is_element_mutable`. Use `ElementType:type:is_mutable`.
+
+type Digits = u8..=u8;
+bool digitsIsRange = Digits:type:is_range; // true
+bool digitsInclusive = Digits:type:is_inclusive; // true
+type Bound = Digits:type:ElementType; // u8
+usize digitsFields = Digits:type:fields:len; // Error: `u8..=u8` isn't a compound type, so it has no `fields`.
+bool byteInclusive = u8:type:is_inclusive; // Error: `u8` isn't a range type, so it has no `is_inclusive`.
+
+type Abort = []^();
+type Endless = u32*~>^;
+bool abortNoReturn = Abort:type:is_noreturn; // true
+bool endlessNoReturn = Endless:type:is_noreturn; // true
+type EndlessItem = Endless:type:YieldType; // u32*
+type Never = Abort:type:ReturnType; // Error: The return type is `^`, so there's no `ReturnType`. Check `is_noreturn` first.

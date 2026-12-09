@@ -4,7 +4,7 @@ This chapter defines the source text of a program and how it's divided into toke
 
 ## Source text
 
-A source file is encoded in UTF-8. Its line breaks are written either as `\n` or as `\r\n`. A `\r` that isn't directly followed by `\n` isn't a line break. A raw string records the line breaks of the file as they are written ([Raw strings](#raw-strings)).
+A source file is encoded in UTF-8. A byte sequence that isn't valid UTF-8 is a compile error that names its byte offset in the file. A byte order mark at the start of the file is skipped, and one anywhere else is a compile error. Its line breaks are written either as `\n` or as `\r\n`. A `\r` that isn't directly followed by `\n` isn't a line break. A raw string records the line breaks of the file as they are written ([Raw strings](#raw-strings)).
 
 ## Trivia
 
@@ -116,7 +116,7 @@ A literal is a floating-point literal if it has a fractional part, an exponent o
 
 Binary and octal floating-point literals don't exist. The exponent markers are lowercase, so `1E5` and `0x1P4` are compile errors. A `.` in a numeric literal needs a digit on each side, so `1.` and `.5` aren't floating-point literals, and `1..5` is a range of the integer literals `1` and `5` ([Ranges](expressions.md#ranges)).
 
-A floating-point literal is converted to the nearest value of its type, with ties to the value whose last bit of the significand is even. A literal whose value is beyond the range of its type, so that it would become an infinity, is a compile error.
+A floating-point literal is converted to the nearest value of its type, with ties to the value whose last bit of the significand is even. A literal whose value is beyond the range of its type, so that it would become an infinity, is a compile error. So is a literal whose value isn't zero but becomes zero, because it's nearer to zero than every nonzero value of its type, as in `1e-400` as an `f64`. A value that becomes a subnormal value of the type isn't an error.
 
 ### Type suffixes
 
@@ -147,9 +147,13 @@ An integer or floating-point literal without a type suffix has no type of its ow
 
 An expression made only of such literals and built-in operators, such as `1 << 40` or `-128`, is evaluated exactly at compile time, and its result is again a literal without a type, so `u64 big = 1 << 40;` and `i8 low = -128;` are valid. A comparison of such literals is a `bool`, so `if 1 < 2` is valid. The value must be in the range of the type it gets, so `u8 x = 300;` is a compile error.
 
+Evaluating exactly means evaluating with rational numbers, without rounding and without a range: the value of a decimal floating-point literal is the exact decimal number it's written as, so `0.1` is exactly one tenth, and `/` gives the exact quotient, so `7 / 2` is `3.5`. Only the result is converted to the type it gets, rounded once if that type is a floating-point type ([Floating-point literals](#floating-point-literals)). This differs from evaluating the same operations in that type step by step: `f64 x = 0.1 + 0.2;` gives the `f64` nearest to `0.3`, which isn't the result of adding the `f64` values of `0.1` and `0.2` at runtime. The result is an integer literal if every literal in the expression is an integer literal, and a floating-point literal otherwise, so `1 + 0.5` is a floating-point literal, and so is `0.5 * 2`. An integer literal whose value isn't an integer can only get a floating-point type, so `f32 half = 7 / 2;` gives `3.5`, while `u8 half = 7 / 2;` is a compile error, because `3.5` isn't an integer. `%`, `<<`, `>>`, `&`, `^` and `|` need operands whose values are integers, so `7 / 2 % 2` and `0.5 << 1` are compile errors. The bitwise complement `!` depends on the width of the type, so applying it to such an expression is a compile error that asks for a type suffix, as in `!0u8`. Division by zero is a compile error, so such an expression never produces an infinity or NaN.
+
 An integer literal without a type suffix can get a floating-point type in the same way, so `f32 x = 1;` is valid. A floating-point literal can't get an integer type, so `u8 y = 1.5;` is a compile error.
 
-If nothing gives such a literal a type, it's a compile error asking for a type suffix or an explicit type. A declaration with `auto` doesn't take its type from such a literal, because nothing in the literal says how wide its type should be: `auto count = 0;` and `auto ratio = 0.5;` are compile errors, while `auto count = 0u64;` and `u64 count = 0;` are valid. String and character literals have types of their own without an expected type ([Encoding](#encoding), [Character literals](#character-literals)), so `auto` can take its type from them.
+If nothing gives an integer literal a type, it takes the smallest integer type that can hold its value: `u8`, `u16`, `u32` or `u64` if the value isn't negative, and `i8`, `i16`, `i32` or `i64` if it is. The value is that of the whole expression made only of such literals, evaluated exactly, so `0 - 1` is `-1` and takes `i8`. The two bounds of a range that are both such expressions take one type that can hold both values, so `-1..1` is an `i8..i8` ([Ranges](expressions.md#ranges)). A value outside the ranges of `u64` and `i64` is a compile error. This serves the positions where the value is used once and then converted implicitly ([Implicit conversions](expressions.md#implicit-conversions)), such as the offset of pointer arithmetic: in `p + 1`, `1` is a `u8` that converts to `usize`, and in `p[-1..1]`, the bounds are `i8` values that convert to `isize` ([Pointer arithmetic](types.md#pointer-arithmetic)).
+
+A floating-point literal that nothing gives a type is a compile error asking for a type suffix or an explicit type. The same holds for an integer literal whose type would be kept: a declaration with `auto` doesn't take its type from such a literal, and a comptime parameter isn't deduced from one ([Deduction order](compile-time.md#deduction-order)), because nothing in the literal says how wide the kept type should be. So `auto count = 0;` and `auto ratio = 0.5;` are compile errors, while `auto count = 0u64;` and `u64 count = 0;` are valid. String and character literals have types of their own without an expected type ([Encoding](#encoding), [Character literals](#character-literals)), so `auto` can take its type from them.
 
 ```aoo
 void literals(u16 count) {

@@ -206,3 +206,10 @@ type BadEqualityReturn {
 type BadConversionSelf {
     public op i32(self) => 0; // Error: Explicit conversion operators must take `~self`.
 }
+
+type OperandMarkers {
+    public OperandMarkers op+(~self, OperandMarkers other) => OperandMarkers {}; // Error: The receiver of `op+` is an immutable view. Declare a member function that takes `~self`.
+    public OperandMarkers op-(self, ~OperandMarkers other) => OperandMarkers {}; // Error: The parameter of `op-` is an immutable view.
+    public OperandMarkers op*(self, OperandMarkers! other) => OperandMarkers {}; // Error: The parameter of `op*` is an immutable view.
+    public OperandMarkers op/(self, u8!* out) => OperandMarkers {}; // OK: `u8!*` is the type of the parameter.
+}

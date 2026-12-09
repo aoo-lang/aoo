@@ -35,8 +35,9 @@ An expression has an expected type when its context decides the type it must hav
 4. An argument for a parameter whose type is known after deduction ([Deduction order](compile-time.md#deduction-order)), including every parameter whose type has no comptime parameters to deduce.
 5. A field initializer of a value construction, whose expected type is the type of the field, and an element of an initializer list ([Value construction](#value-construction)).
 6. The payload of an enum variant construction, whose expected type is the payload type of the variant once the comptime arguments of the enum are known, which may be after deduction ([Enum variant construction](#enum-variant-construction), [Deducing the parameters of a type](compile-time.md#deducing-the-parameters-of-a-type)).
-7. A bound of a range written directly in a slicing, whose expected type is `usize` ([Range bounds](#range-bounds)), and a bound of a range written directly as the iterable of a `for ... in` loop whose loop variable has an explicit type, whose expected type is that type ([Loops](statements.md#loops)).
+7. The index of an array, a slice or a value of a type that declares index operators, and a bound of a range written directly in a slicing of one of them, whose expected type is `usize` ([Indexing and slicing](#indexing-and-slicing), [Range bounds](#range-bounds)). The index and the bounds of a pointer have no expected type, because they can be `usize` or `isize` ([Pointer arithmetic](types.md#pointer-arithmetic)). A bound of a range written directly as the iterable of a `for ... in` loop whose loop variable has an explicit type, whose expected type is that type ([Loops](statements.md#loops)).
 8. A `break value;` or `=> value;` of a value match ([`match`](statements.md#match)), or a branch of a value `if` ([`if`](statements.md#if)), whose result type is already known from one of the places above.
+9. An integer pattern of a `match`, whose expected type is the type of the matched expression ([Patterns](statements.md#patterns)).
 
 The expected type decides these constructs:
 
@@ -129,7 +130,10 @@ After the implicit conversions ([Implicit conversions](#implicit-conversions)), 
 | `==`, `!=` | Two `bool` values | `==` is `true` exactly when both operands have the same logical value; `!=` is its inverse |
 | `==`, `!=` | Two arrays whose element types are the same primitive numeric type or `bool`, with any lengths, such as two string literals ([Encoding](lexical.md#encoding)) | `==` is `true` exactly when both operands have the same length and equal elements at every index; `!=` is its inverse |
 | `==`, `!=` | Pointer values of a common pointer type | `==` is `true` exactly when both operands contain the same address; `!=` is its inverse; comparison between a nullable pointer and `void` follows [Nullable pointers](types.md#nullable-pointers) |
-| `==`, `!=` | Two values of the same enum type, provided that the payload type of every payload-bearing variant supports equality | `==` is `true` exactly when both operands hold the same variant and either that variant has no payload or their payload values compare equal; `!=` is its inverse |
+| `==`, `!=` | Trait pointer values of a common trait pointer type | `==` is `true` exactly when both operands hold the same address of the value and the same dispatch table ([Trait pointers](traits.md#trait-pointers)); `!=` is its inverse; comparison between a nullable trait pointer and `void` follows [Nullable pointers](types.md#nullable-pointers) |
+| `==`, `!=` | Two closure values of a common closure type without captures, or of its nullable type | `==` is `true` exactly when both operands come from the same declaration or lambda expression ([Comparing closure and function values](types.md#comparing-closure-and-function-values)); `!=` is its inverse; comparison between a nullable closure value and `void` follows [Nullable closure types](types.md#nullable-closure-types) |
+| `==`, `!=` | Two function values of the same function type | `==` is `true` exactly when both operands are copies of the same function value ([Comparing closure and function values](types.md#comparing-closure-and-function-values)); `!=` is its inverse |
+| `==`, `!=` | Two values of the same enum type that has a tag ([Enums without a tag](types.md#enums-without-a-tag)), provided that the payload type of every payload-bearing variant supports equality | `==` is `true` exactly when both operands hold the same variant and either that variant has no payload or their payload values compare equal; `!=` is its inverse |
 | `&&`, `\|\|` | Two conditions ([Conditions](#conditions)): `bool` values or values whose types have condition blocks | A `bool` |
 
 Enums have no built-in relational operators. Applying `<`, `<=`, `>` or `>=` to enum values requires the applicable overloaded operators ([Operator overloading](#operator-overloading)).
@@ -182,7 +186,7 @@ A type declares how its values are tested as conditions with a condition block i
 
 `self` is an immutable view of the value being tested ([Methods and receivers](functions.md#methods-and-receivers)). The receiver can't be written `self!` or `~self`, so testing a value never modifies or voids it. Using a value as a condition passes it to the block as a view, so the value isn't duplicated or voided, whatever its `dup` mode ([`dup`](ownership.md#dup)). A prvalue used as a condition is destroyed after the condition is evaluated ([Places and prvalues](#places-and-prvalues)).
 
-A condition block isn't a member function. It has no name, can't be called, isn't listed among the type's member functions by reflection, and can't be turned into a callable value. It only runs when a value of its type is used as a condition.
+A condition block isn't a member function. It has no name, can't be called, has no reflection item, and can't be turned into a callable value. It only runs when a value of its type is used as a condition.
 
 A condition block is unrelated to the conversion operator `op bool(~self)`, which is called only by `as bool` and consumes its operand like every conversion operator ([Operator overloading](#operator-overloading)). A type can declare either of them, or both, and neither one implies the other.
 
@@ -242,6 +246,7 @@ The index and slice operators are defined in [Indexing and slicing](#indexing-an
 2. The "or equal" comparisons and `!=` aren't overloadable. They're generated from the corresponding operators: for example, `a >= b` is `a > b || a == b`, and `a != b` is `!(a == b)`.
 3. Assignment operators aren't overloadable. A compound assignment is generated from the corresponding operator and assignment: `a += b` calls `op+` with the value of `a` and `b`, and then assigns the result to `a`, evaluating the place `a` only once ([Assignment](#assignment)).
 4. An explicit conversion operator `op T(~self)` is called only by `as` ([Conversions](#conversions)).
+5. Apart from the `self!` receiver of `op++` and `op--` and the `~self` receiver of an explicit conversion operator, the receiver and the other parameter of an operator function are immutable view parameters ([View parameters](functions.md#view-parameters)), so writing them with `!` or `~`, as in `T op+(~self, U other)` or `T op+(self, ~U other)`, is a compile error. An operand of an operator is never a position that consumes a place ([Moving and voiding](ownership.md#moving-and-voiding)), so `a + b` can't void `a` without a visible marker, and `~a + b` stays a void expression. An operation that consumes or modifies an operand is declared as a member function, as in `String concat(~self, String* tail)`. The type of the parameter can still be a pointer with a mutable pointee, as in `T op+(self, u8!* out)`, because that's a type rather than a parameter marker.
 
 A binary expression `a op b` has at most two candidate operator functions: the left form declared by the type of `a` whose `U` can receive `b`, and the right form declared by the type of `b` whose `U` can receive `a`, where `U` receives the other operand like a parameter receives an argument. The operands are never swapped: the left form of the type of `b` and the right form of the type of `a` are never candidates. So an operator that is commutative for a type is declared in both forms to accept both orders, as in `Vec2 op*(self, f32 scalar)` for `v * 2.0` and `Vec2 op*(f32 scalar, self)` for `2.0 * v`, and an operator that isn't commutative, like `+` for concatenation, is never applied in the wrong order. The candidate is chosen as follows:
 
@@ -300,6 +305,15 @@ The result of slicing is a prvalue, not a place, so the operator is chosen by th
 
 ### Range bounds
 
+A bound of a range written directly as the index of a slicing can be left out, and the value being sliced supplies it. A left bound is `0`, the first index of every value that can be sliced. A right bound is the length of the value, so it can only be left out when the value has a length, and `..` without either bound needs the same. This gives each kind of value that can be sliced these forms:
+
+| Sliced value | `x[a..b]`, `x[a..=b]` | `x[..b]`, `x[..=b]` | `x[a..]`, `x[..]` |
+|---|---|---|---|
+| An array `T[N]` | Valid | Valid | Valid: the length is `N` |
+| A slice | Valid | Valid | Valid: the length is `x.len()` |
+| A value of a type that declares slice operators | Valid | Valid | Valid only if the type has a length, as defined below |
+| A pointer | Valid | Valid | A compile error, because a pointer has no length ([Pointer arithmetic](types.md#pointer-arithmetic)) |
+
 Before an array, a slice or a value of a type that declares slice operators is sliced, the range is converted to a `usize..usize` from `start` to `end`:
 
 | Range | `start` | `end` |
@@ -311,9 +325,9 @@ Before an array, a slice or a value of a type that declares slice operators is s
 | `a..` | `a` | the length of `x` |
 | `..` | `0` | the length of `x` |
 
-`..` without either bound can only be written as the whole index of a slicing, as in `x[..]`, which slices all of `x`. It isn't a value and has no range type ([Ranges](#ranges)), so `auto r = ..;` and `for i in .. {}` are compile errors.
+A range with a bound left out can only be written as the whole index of a slicing, as in `x[2..]` or `x[..]`, which slices all of `x`. It isn't a value and has no range type ([Ranges](#ranges)), so `auto r = ..;`, `auto r = 2..;` and `for i in .. {}` are compile errors.
 
-The bounds of the range must be implicitly convertible to `usize` ([Conversions](#conversions)). In a range written directly in a slicing, `usize` is the expected type of each bound ([Expected type](#expected-type)), so `x[0..2]` is valid. `b + 1` is a checked addition ([Built-in operators](#built-in-operators)), so it fails if `b` is the maximum value of `usize`. For `a..` and `..`, the length of an array is its element count, the length of a slice is `x.len()`, and the length of a value of another type is `x.len()`, which must be a member function with a `self` receiver that returns `usize`, and which is called after the range is evaluated. If there's no such member function, `a..` and `..` are compile errors.
+The bounds of the range must be implicitly convertible to `usize` ([Conversions](#conversions)). In a range written directly in a slicing, `usize` is the expected type of each bound ([Expected type](#expected-type)), so `x[0..2]` is valid. The index of `x[i]` has the expected type `usize` in the same way, so `x[0]` is valid. `b + 1` is a checked addition ([Built-in operators](#built-in-operators)), so it fails if `b` is the maximum value of `usize`. For `a..` and `..`, the length of an array is its element count, the length of a slice is `x.len()`, and the length of a value of another type is `x.len()`, which must be a member function with a `self` receiver that returns `usize`, and which is called after the range is evaluated. If there's no such member function, `a..` and `..` are compile errors.
 
 Pointers aren't sliced through this conversion, because a pointer has no length ([Pointer arithmetic](types.md#pointer-arithmetic)).
 
@@ -437,7 +451,7 @@ If a positional type has several consecutive fields of exactly the same type in 
 
 A value of a positional type can be reassigned with the positional syntax, as in `instance = Type [newValue1, newValue2];`.
 
-Only type-public fields can be initialized outside of the type body ([Visibility](types.md#visibility)). An initialization must provide a value for every required field. A field with a default value can be omitted, and then it takes its default value. In the positional syntax, `auto` can be written for a field with a default value, so that it takes its default value and the following fields can still be initialized.
+Only public fields can be initialized outside of the type body ([Visibility](types.md#visibility)). An initialization must provide a value for every required field. A field with a default value can be omitted, and then it takes its default value. In the positional syntax, `auto` can be written for a field with a default value, so that it takes its default value and the following fields can still be initialized.
 
 It follows that a type with a private required field can only be constructed inside its type body. Code outside of the type then has to use a static member function that returns a value of the type, which acts as a constructor.
 
@@ -520,18 +534,15 @@ A range is a value of a range type ([Range types](types.md#range-types)). It's c
 | Syntax | Type | Values |
 |---|---|---|
 | `start..end` | `T..T` | From `start` up to but not including `end` |
-| `start..` | `T..` | From `start` |
-| `..end` | `..T` | Up to but not including `end` |
 | `start..=end` | `T..=T` | From `start` to `end`, including `end` |
-| `..=end` | `..=T` | Up to `end`, including `end` |
 
-There's no `start..=` form, because a range without an end has nothing to include; writing it is a compile error suggesting `start..`. `..` without either bound can only be written as the whole index of a slicing ([Range bounds](#range-bounds)).
+The forms `start..`, `..end`, `..=end` and `..` leave out a bound. They can only be written as the whole index of a slicing, where the value being sliced supplies the missing bound: `0` for the start and its length for the end ([Range bounds](#range-bounds)). Everywhere else, such as in a loop, a pattern or an initial value, nothing supplies it: the maximum value of a type isn't the end of anything that's counted, and `0` isn't the natural start of a signed type. So a range there has both bounds, and `for u8 i in 250u8.. {}` and `auto r = ..10;` are compile errors that suggest writing the bound, as in `250u8..=255` or `0..10`. A count without an end is written as a C-style loop ([Loops](statements.md#loops)). There's no `start..=` form, because a range without an end has nothing to include; writing it is a compile error suggesting `start..`.
 
 The bounds must be primitive integers. If both bounds are present, they must have a common type, as for a binary built-in operator ([Built-in operators](#built-in-operators)). If `start` is greater than `end`, the range is empty.
 
-When a range is used to slice a value, its bounds are converted as defined in [Range bounds](#range-bounds) and [Pointer arithmetic](types.md#pointer-arithmetic). Otherwise, the omitted bound is deduced: it's `0` for `..end` and `..=end`, and the maximum value of the type of `start` for `start..`.
+When a range is used to slice a value, its bounds are converted as defined in [Range bounds](#range-bounds) and [Pointer arithmetic](types.md#pointer-arithmetic).
 
-Inclusive ranges are accepted wherever `start..end` is: as an integer pattern in a `match` ([`match`](statements.md#match)), as in `0..=9 => ...;`, as the index of a slicing ([Indexing and slicing](#indexing-and-slicing)), as in `slice[1..=3]` or `slice[..=3]`, and in anonymous range loops and iterator-based loops ([Loops](statements.md#loops)), as in `for 0..=255 { ... }` or `for auto i in 0..=n { ... }`.
+Inclusive ranges are accepted wherever `start..end` is: as an integer pattern in a `match` ([`match`](statements.md#match)), as in `0..=9 => ...;`, as the index of a slicing ([Indexing and slicing](#indexing-and-slicing)), as in `slice[1..=3]` or `slice[..=3]`, and in anonymous range loops and iterator-based loops ([Loops](statements.md#loops)), as in `for 0..=255 { ... }` or `for usize i in 0..=n { ... }`.
 
 An inclusive range can reach the maximum value of its type, which `start..end` can't express. Iterating such a range ends after the maximum value without overflowing, so `for u8 i in 0..=255` runs 256 times.
 
@@ -550,3 +561,15 @@ If the left-hand side and the right-hand side of an assignment are the same vari
 An assignment produces `void`, so assignments can't be chained, as in `x = y = z`, and an assignment can't be used as a condition by mistake for a comparison.
 
 The `=` in other syntax isn't an assignment, such as in a field declaration with a default value like `type T { Type field = defaultValue; }` ([Fields](types.md#fields)) or in an explicit discriminant like `Variant = value` ([Discriminants](types.md#discriminants)). The `:=` of a parameter default like `void func(Type param := defaultValue)` and of a named argument like `func(param := value)` isn't an assignment either, and doesn't itself copy or void its value ([Default values](functions.md#default-values), [Named arguments](functions.md#named-arguments)). A transfer `left := right` is a separate operation, which moves a value into or out of a place reached through a dereference without destroying anything ([Transfers](ownership.md#transfers)).
+
+## Evaluation order
+
+An expression evaluates its parts from left to right in the order they're written, and each part exactly once. This holds for every construct, including these:
+
+1. The operands of a built-in operator ([Built-in operators](#built-in-operators)) and of an overloaded operator, whose left operand is evaluated before its right operand like the receiver before an argument ([Operator overloading](#operator-overloading)). `&&` and `||` keep their own rules for whether the right operand is evaluated at all.
+2. A call evaluates the called closure value or function value if there is one, then the receiver of a member function, then the arguments in the order they're written in the call, which differs from the order of the parameters when named arguments are used ([Named arguments](functions.md#named-arguments)), and then calls the function.
+3. Indexing and slicing evaluate the indexed value before the index, and a range evaluates its start before its end ([Indexing and slicing](#indexing-and-slicing), [Ranges](#ranges)).
+4. A value construction and an initializer list evaluate their values in the order they're written, not in the order of the fields, and the default values of the fields left out afterwards, in the order of the field declarations ([Value construction](#value-construction)).
+5. A simple assignment `a = b` evaluates the place `a` before `b`, like a compound assignment ([Assignment](#assignment)). So in `x[next()] = make();`, `next()` is called before `make()`.
+
+The prvalues created while a statement is evaluated that no construct takes ownership of are destroyed at the end of the statement, in the reverse order of their creation ([Places and prvalues](#places-and-prvalues), [Destruction](ownership.md#destruction)).

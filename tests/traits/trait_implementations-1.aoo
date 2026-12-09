@@ -163,3 +163,27 @@ type Plain {
 }
 
 trait Identify in Plain {...} // Error: `Plain` already implements `Identify`.
+
+trait Convert<type U> {
+    U convert(self);
+}
+
+type Celsius {
+    i32 degrees;
+
+    trait Convert<i32> {
+        i32 convert(self) => self.degrees;
+    }
+
+    trait Convert<i64> { // OK: `Convert<i64>` is a different trait from `Convert<i32>`.
+        i64 convert(self) => self.degrees;
+    }
+
+    trait Convert<i32> {...} // Error: `Celsius` already implements `Convert<i32>`.
+}
+
+trait Convert<type U> in Plain {...} // Error: An implementation can't declare the comptime arguments of its trait.
+
+trait Convert<T*> in Wrapper<type T> { // OK: One instantiation of `Convert` for each `Wrapper<T>`.
+    T* convert(self) => &self.value;
+}
