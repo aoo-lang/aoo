@@ -1,0 +1,37 @@
+void ranges(usize n, u8 m) {
+    usize..usize all = 0..n; // OK
+    usize first = all.start; // OK: `0`.
+    usize last = all.end; // OK: `n`.
+    u8..=u8 digits = 0..=9; // OK
+    u8.. tail = m..; // OK
+    ..u8 head = ..m; // OK
+    ..=u8 small = ..=9; // OK
+    u8 start = head.start; // Error: `..u8` has only the field `end`.
+    u8..u16 mixed = 0..9; // Error: Both bounds of a range type must have the same type.
+    f64..f64 floats = 0.0..1.0; // Error: The bounds of a range must be primitive integers.
+    u8..u8 wrongKind = 0..=9; // Error: `0..=9` is a `u8..=u8`.
+    u8..=u8 copy = digits; // OK: A range type has implicit `dup`.
+    u8..=u8 still = digits; // OK: `digits` wasn't voided.
+}
+
+void constructs(u8..u8 r) {
+    (u8..u8)* p = &r; // OK: A pointer to a range.
+    u8..u8* q = void; // Error: A range type is written in parentheses before `*`, as in `(u8..u8)*`.
+    (u8..u8)[2] pair = [0..1, 2..3]; // OK
+    u8 ..  u8 spaced = 0..1; // OK: Trivia is allowed around `..`.
+}
+
+(u8..u8)~>void chunks(~u8 count) {...} // OK: An iterator that yields ranges.
+u8~>(u8..u8) finish(~u8 count) {...} // OK: An iterator that finishes with a range.
+u8..u8~>void ambiguous(~u8 count) {...} // Error: A range type and an iterator type don't combine without grouping parentheses.
+
+type Window {
+    u8[] bytes;
+
+    public u8[] op[..](self, usize..usize range) => self.bytes[range.start..range.end]; // OK
+}
+
+void iterate(u8..=u8 digits) {
+    for u8 d in digits {} // OK: The built-in iteration operators of a range type.
+    for u8 d in 0..=9 {} // OK
+}

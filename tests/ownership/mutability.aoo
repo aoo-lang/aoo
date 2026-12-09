@@ -1,0 +1,58 @@
+type Counter {
+    public u32 value;
+
+    public void add(self!, u32 amount) {
+        self.value += amount;
+    }
+}
+
+void readOnly(Counter c) {}
+
+void inspect(Counter c) {
+    c.add(1); // Error: `add` takes `self!`, but `c` is an immutable view.
+}
+
+type Holder {
+    public Counter!* target;
+}
+
+void mutability() {
+    Counter counter {value = 0};
+    counter.value = 1; // Error: `counter` is immutable.
+    counter.add(1); // Error: `add` takes `self!`, but `counter` is immutable.
+
+    Counter! moved = counter; // OK: The new binding chooses its own mutability.
+    Counter other! = moved; // Error: `!` is never written after a declared name. Use `Counter! other`.
+    moved.value = 1; // OK: Direct mutation doesn't need `!`.
+    moved.value++;
+    moved.add(1); // OK: A receiver grants mutable access without `!`.
+    moved!.add(1); // Error: A receiver is never written with `!`. Use `moved.add(1)`.
+
+    Counter! duplicated = dup moved;
+    Counter frozen = dup moved;
+
+    readOnly(moved);
+    readOnly(moved!); // Error: `readOnly` takes an immutable view. Remove `!`.
+
+    ~frozen.value; // OK: Voiding requires ownership, not mutability.
+    frozen.value = 5; // OK: Initializing a voided field again is not a mutation.
+
+    Holder holder {target = &duplicated!};
+    holder.target->value = 10; // OK: Immutability doesn't propagate through pointers.
+    holder.target = &moved!; // Error: `holder` is immutable.
+
+    Counter* view = &moved;
+    view->value = 3; // Error: The pointee of `view` is immutable.
+    Counter!* upgraded = &(*view)!; // Error: The pointee of `view` is immutable and cannot grant mutable access.
+
+    u8 n = 1;
+    u8 m = n!!; // Error: There is no postfix operator for removing mutability.
+}
+
+type Resource {
+    public void close(~self!) {}
+}
+
+void consume(~Resource resource) {
+    resource.close(); // OK: A receiver doesn't need `~`. Passing an owned value to `~self!` moves it; the callee chooses the mutability.
+}

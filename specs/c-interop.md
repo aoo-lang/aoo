@@ -1,0 +1,162 @@
+# C interoperability
+
+This chapter defines how an AOO program uses declarations of C headers and how C code calls AOO functions. AOO interoperates only through the C ABI of the target platform.
+
+## Importing C declarations
+
+A path that starts with the string literal `"C"` names a declaration of the C headers that the build gives for the module of the file ([Modules](program.md#modules)). Such a path is written like any other path, as in `"C":strlen(text)`, and imported like any other path, as in `import "C":strlen;`, `import "C":{malloc, free};` or `import "C":size_t as Size;` ([Imports](program.md#imports)). C declarations live in one flat namespace, so `import "C":*;`, `import "C":**;` and `import module "C";` are compile errors. A name that the headers don't declare is a compile error.
+
+The declarations that can be named this way are functions ([Calling C functions](#calling-c-functions)), global variables, types and the constants of enums ([C types](#c-types)). Preprocessor macros are never imported, whether they expand to a constant, an expression or anything else. A program that needs a value such as `EOF` declares it in AOO, and the standard library does so for the values it uses.
+
+The names of C declarations are translated as follows:
+
+1. A struct, union or enum tag gets the prefix `struct_`, `union_` or `enum_`, so `struct stat` is `"C":struct_stat`. C keeps tags apart from other names, so `struct stat` and the function `stat` can both be imported. A typedef name, as in `typedef struct {...} Vector2;`, keeps its name.
+2. A name that is an AOO keyword or a built-in name ([Keywords](lexical.md#keywords), [Built-in names](lexical.md#built-in-names)) gets `_` appended, so a field `type` is `type_` and a field `i32` is `i32_`. If the result is still taken in the same scope, which is the C namespace for top-level names and the type for fields and variants, `_` is appended again until it isn't.
+
+The name used for linking is always the C name: a function `match` imported as `"C":match_` still calls the symbol `match`.
+
+```aoo
+import "C":{strlen, stat, struct_stat}; // OK
+import "C":*; // Error: C declarations can't be imported with `*`.
+import "C":EOF; // Error: `EOF` is a macro, and macros aren't imported.
+
+usize measure() => "C":strlen(c"aoo"); // OK: A full path doesn't need an import.
+```
+
+## C types
+
+Each C type is translated to an AOO type. A declaration that uses a C type without a translation, such as `long double`, `_Complex double` or `__int128`, can't be imported, and naming it is a compile error.
+
+The alignment of each primitive type on a target is the alignment that the C compiler of the target gives it as a member of a struct ([Layout](types.md#layout)).
+
+### Primitive C types
+
+| C type | AOO type |
+|---|---|
+| `_Bool` | `bool` |
+| `float`, `double` | `f32`, `f64` |
+| `void` | `void` |
+| `char`, `unsigned char`, `signed char` | `u8`, `u8`, `i8` |
+| `short`, `int`, `long`, `long long` | The signed integer type of the same width on the target |
+| `unsigned short`, `unsigned int`, `unsigned long`, `unsigned long long` | The unsigned integer type of the same width on the target |
+| `size_t`, `uintptr_t` | `usize` |
+| `ptrdiff_t`, `intptr_t`, `ssize_t` | `isize` |
+
+`char` is always `u8`, whether it's signed on the target or not. `size_t` and the other types in the last two rows are typedefs in C, but they're translated to `usize` and `isize` whatever type they're defined as, because they hold sizes, indexes and addresses. Every other typedef is a type alias of the translation of its type ([Type aliases](types.md#type-aliases)).
+
+The C keyword types are also available as type aliases through `"C"`, with the words of the name joined by `_`: `"C":char`, `"C":signed_char`, `"C":unsigned_char`, `"C":short`, `"C":unsigned_short`, `"C":int`, `"C":unsigned_int`, `"C":long`, `"C":unsigned_long`, `"C":long_long` and `"C":unsigned_long_long`. A type alias is the same type as its original type, so `"C":long` is `i64` on a target where `long` is 64 bits wide and `i32` on one where it's 32 bits wide, and code that names it compiles on both.
+
+### Pointers
+
+Every pointer is translated to a nullable pointer at every level, because C doesn't say which pointers can be null ([Nullable pointers](types.md#nullable-pointers)). A pointee is mutable unless it's `const`. So `char*` is `u8!*?`, `const char*` is `u8*?`, `char**` is `u8!*?!*?` and `char* const*` is `u8!*?*?`. A `const` on the pointer itself, as in `char* const p`, has no translation, because the mutability of a binding isn't part of a type ([Mutability](ownership.md#mutability)). `void*` and `const void*` are both `void*?`, because `void*` doesn't record the mutability of its pointee ([Pointer types](types.md#pointer-types)).
+
+An array parameter, as in `int values[]`, is a pointer, as in C. A pointer to a function is translated to a nullable C-compatible closure type, as in `[]i32(~void*?, ~void*?)?` for `int (*)(const void*, const void*)` ([C-compatible closure types](#c-compatible-closure-types)).
+
+### Structs
+
+A struct is translated to a compound type with its members as fields in the same order ([Compound types](types.md#compound-types)). An array member `T member[N]` is a field of type `T[N]` ([Arrays](types.md#arrays)). The fields are type-public ([Visibility](types.md#visibility)), and each field has the zero value of its type as its default value: `0` for a number, `false` for `bool`, null for a pointer or a nullable closure type, and all bytes zero for an array, a struct or a union. So `struct_stat! st = {};` is a value whose bytes are all zero, and a value construction can name only the fields it sets ([Value construction](expressions.md#value-construction)). A translated struct has implicit `dup` ([`dup`](ownership.md#dup)).
+
+AOO lays out the fields of a compound type in the order C does, with the same padding ([Layout](types.md#layout)), so the translated type has the layout of the C struct. A struct whose layout these rules can't express, such as a packed struct, a struct with a member of extra alignment, or a struct with a flexible array member, is translated to an incomplete type instead ([Incomplete types](#incomplete-types)).
+
+A run of consecutive bit-fields, as in `unsigned ready : 1; unsigned mode : 3;`, is translated to one field of the unsigned integer type that has the size of the storage the C compiler gives the run, named `bitsN`, where `N` counts the runs of the struct from `0`. The program reads and writes the bit-fields with shifts and masks. A bit-field of width `0` ends a run without being part of one.
+
+An anonymous struct or union member, as in `struct { int kind; union { int i; float f; }; }`, is translated to a field named `anonymousN`, where `N` counts the anonymous members of the struct from `0`, and its members are reached through it, as in `value.anonymous0.i`.
+
+### Unions
+
+A union is translated to an enum without a tag ([Enums without a tag](types.md#enums-without-a-tag)) with one variant for each member, in order, whose payload is the type of the member. So `union Value { int i; float f; };` is `enum union_Value as void { i(i32), f(f32) }`, and `value.f` reads the member `f`. Its default value as a field has all bytes zero, as does `union_Value {}`.
+
+### Enums
+
+An enum type is translated to a type alias of the integer type that the C compiler of the target uses for it, so `enum Color` is the type alias `"C":enum_Color`. A C enum doesn't restrict its values to its constants, so it isn't translated to an AOO enum ([Enums](types.md#enums)). Each constant of the enum is an immutable global variable of that integer type, whose value is compile-time known ([Global variables](program.md#global-variables), [Compile-time known expressions](compile-time.md#compile-time-known-expressions)), as in `"C":RED`.
+
+### Incomplete types
+
+A struct or a union that the headers declare without defining it, as `FILE` usually is, is translated to an incomplete type. A struct or a union whose layout can't be expressed is too ([Structs](#structs)).
+
+An incomplete type has no values: it can only be the pointee of a pointer, as in `FILE!*?`. Declaring a variable, a field, a parameter or an array of it, constructing a value of it, dereferencing a pointer to it with `*` or `->`, pointer arithmetic, indexing and slicing on a pointer to it ([Pointer arithmetic](types.md#pointer-arithmetic)), and its reflection items `type:size` and `type:align` are compile errors. A pointer to it can be passed, stored, compared and converted with `as` like any other pointer.
+
+### Global variables
+
+A global variable of C is a global variable of its translated type, which is mutable unless it's `const` ([Global variables](program.md#global-variables)). It's initialized by the C code that defines it, so its value isn't compile-time known.
+
+```aoo
+import "C":{FILE, fopen, struct_stat, union_Value, size_t};
+
+void types() {
+    struct_stat! st = {}; // OK: Every byte is zero.
+    FILE!* file = fopen(c"data.txt", c"r") else return; // OK
+    FILE copy = *file; // Error: `FILE` is an incomplete type, which has no values.
+    union_Value v = {}; // OK: Every byte is zero.
+    usize size = 0;
+    size_t same = size; // OK: `size_t` is `usize`.
+}
+```
+
+## Calling C functions
+
+An imported C function has a `~T` parameter for each parameter of the C function, because C passes every argument by value ([Void contracts](functions.md#void-contracts)), and returns the translation of its return type. A function declared `_Noreturn` or `[[noreturn]]` returns `^` ([NoReturn type](types.md#noreturn-type)). The types of the parameters follow [C types](#c-types), so `long strtol(const char* s, char** end, int base)` is imported as `"C":long strtol(~u8*? s, ~u8!*?!*? end, ~"C":int base)`. Every C-compatible type has implicit `dup`, so an argument that is a named place is duplicated and is written without `~` ([C-compatible closure types](#c-compatible-closure-types)).
+
+A C function is called with positional arguments only. The names of its parameters aren't part of its declaration in C, so a named argument is a compile error ([Named arguments](functions.md#named-arguments)).
+
+An argument for a parameter of a C function isn't converted ([Implicit conversions](expressions.md#implicit-conversions)), but it's matched without the type attributes, which C doesn't have: the type of the argument must be the type of the parameter after removing every `!` and `?` from both, at every level, including inside the parameter lists of closure types. Type attributes don't change the representation of a value ([Postfix type constructs](types.md#postfix-type-constructs)), so the argument is passed with its bits unchanged. One check remains: if the parameter is a pointer whose pointee is mutable and isn't `void`, which is a pointer to a non-`const` object in C, the pointee of the argument must be mutable too, so a pointer to a local variable is written as `&value!`. A C function that doesn't modify an object it takes without `const` is given the pointer with `as`, as in `&value as T!*`.
+
+What a C function does isn't checked. The program is responsible for passing arguments that the C function accepts, such as a non-null pointer where it needs one, and for what the C function does with them ([Pointer safety](ownership.md#pointer-safety)). A C function that stores null into a non-nullable pointer of the program causes undefined behavior, as producing such a null value does in AOO ([Nullable pointers](types.md#nullable-pointers)).
+
+The return value and the fields of translated structs are not matched this way: they have exactly their translated types, with every level nullable and mutable unless `const`. The outermost level can be converted implicitly, as in `u8* home = getenv(c"HOME") else return;`, and inner levels are changed with `as` ([Changing type attributes](expressions.md#changing-type-attributes)). Calls through a closure value follow the ordinary rules even when its type comes from C ([Callable types](types.md#callable-types)).
+
+### Variadic functions
+
+A variadic C function, such as `int printf(const char* format, ...)`, takes extra arguments after its parameters. C applies its default argument promotions to the extra arguments, so an extra argument must have a type that these promotions don't change: `i32`, `u32`, `i64`, `u64`, `isize`, `usize`, `f64`, a pointer type, a C-compatible closure type or a translated struct or union type. A narrower integer, `f32` and `bool` are compile errors, and are converted with `as` or written as a value `if` instead, as in `x as f64` or `if (flag) 1i32 else 0i32` ([`as`](expressions.md#as), [`if`](statements.md#if)). An extra argument whose type depends on its expected type has the expected type `"C":int` if it's an integer literal, and `f64` if it's a floating-point literal ([Expected type](expressions.md#expected-type)).
+
+A variadic C function can't be used as a value, because a closure type can't express its extra arguments.
+
+```aoo
+import "C":{strlen, strtol, getenv, qsort, printf};
+
+i32 compare(~void*? a, ~void*? b) {...}
+i32 compareViews(void*? a, void*? b) {...}
+
+void calls(u8[] text, i32![] numbers, f32 ratio) {
+    strlen(text.ptr()); // OK: `u8*` matches `u8*?`.
+    u8*?! end = void;
+    strtol(c"12x", &end!, 10); // OK: `u8*?!*` matches `u8!*?!*?`, and its pointee is mutable.
+    strtol(c"12x", &end, 10); // Error: `char**` points to a non-const object. Write `&end!`.
+    strtol(s := c"12x", end := &end!, base := 10); // Error: A C function takes positional arguments only.
+    u8* home = getenv(c"HOME") else return; // OK
+    qsort(numbers.ptr() as void*, numbers.len(), i32:type:size, compare); // OK
+    qsort(numbers.ptr() as void*, numbers.len(), i32:type:size, compareViews); // Error: `compareViews` takes views, not `~void*?`.
+    printf(c"%d %f\n", 42, ratio as f64); // OK: `42` is a `"C":int`.
+    printf(c"%f\n", ratio); // Error: An `f32` is promoted by C. Write `ratio as f64`.
+    auto print = printf; // Error: A variadic C function can't be used as a value.
+}
+```
+
+## C-compatible closure types
+
+A type is C-compatible if it is one of these:
+
+1. An integer type, `f32`, `f64` or `bool` ([Primitive types](types.md#primitive-types)).
+2. A pointer type, nullable or not, except a trait pointer ([Pointers](types.md#pointers), [Trait pointers](traits.md#trait-pointers)).
+3. A C-compatible closure type, nullable or not.
+4. A type translated from C, except an incomplete type ([C types](#c-types)).
+
+A C-compatible closure type is a closure type without captures whose parameters are all `~T` with a C-compatible `T`, and whose return type is C-compatible, `void` or `^`, as in `[]i32(~void*?, ~void*?)` ([Closure types](types.md#closure-types)). The code of its values follows the C calling convention of the target and receives no pointer to a capture group, unlike other closure types ([Representation](types.md#representation)). So a function declaration or a lambda whose closure type is C-compatible can be given to C code as a function pointer, and a C function pointer can be called as a closure value. A function that C code calls back declares its parameters with `~`, as in `i32 compare(~void*? a, ~void*? b)`; with view parameters its type isn't C-compatible.
+
+An imported C function used as a value is a value of a C-compatible closure type, as in `auto measure = "C":strlen;`.
+
+> Note: Converting a value of a C-compatible closure type to a function type ([Converting closure values to function values](types.md#converting-closure-values-to-function-values)) can need an adapter, because the code of a function value receives a pointer to a capture group.
+
+## Exporting functions to C
+
+`export "C"` written before a top-level function gives C code a symbol for it, named after the function, as in `export "C" i32 compare(~void*? a, ~void*? b) {...}`. The closure type of the function must be C-compatible ([C-compatible closure types](#c-compatible-closure-types)), so every parameter is `~T`, and the function can't have comptime parameters or be a generator function ([Generator functions](functions.md#generator-functions)). `export "C"` also exports the function to other modules, as `export` does ([Exports](program.md#exports)).
+
+`export "C"` can only be written before a top-level function, not before a member, a type, a global variable or anything else. Two functions exported to C with the same name in one program are a compile error.
+
+```aoo
+export "C" i32 compare(~void*? a, ~void*? b) {...} // OK
+export "C" i32 compareViews(void*? a, void*? b) {...} // Error: A function exported to C takes every parameter as `~T`.
+export "C" T first<type T>(~T* values) {...} // Error: A function exported to C can't have comptime parameters.
+export "C" usize total(~u8[] bytes) {...} // Error: A slice isn't C-compatible.
+export "C" u64 limit = 10; // Error: `export "C"` can only be written before a function.
+```

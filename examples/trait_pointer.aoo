@@ -1,0 +1,58 @@
+import std:io:println;
+
+// Design demo for trait pointers (specs/traits.md#trait-pointers): `as Move*` creates a non-owning pointer to a value implementing `Move`.
+// Calling `move` through that pointer dispatches to the concrete type's implementation.
+trait Move {
+    void move(self, u32 hours);
+}
+
+type Car {
+    public u32 speed;
+
+    trait Move {
+        void move(self, u32 hours) {
+            println(f"Car drives {self.speed * hours} km.");
+        }
+    }
+}
+
+type Boat {
+    public u32 speed;
+
+    trait Move {
+        void move(self, u32 hours) {
+            println(f"Boat sails {self.speed * hours} km.");
+        }
+    }
+}
+
+type Plane {
+    public u32 speed;
+
+    trait Move {
+        void move(self, u32 hours) {
+            println(f"Plane flies {self.speed * hours} km.");
+        }
+    }
+}
+
+// The same function accepts any vehicle through `Move*`.
+void travel(Move* vehicle, u32 hours) {
+    vehicle->move(hours);
+}
+
+i32 main() {
+    Car car {speed = 80};
+    Boat boat {speed = 30};
+    Plane plane {speed = 900};
+
+    // The vehicles remain alive for all uses of these non-owning pointers.
+    Move* car_move = &car as Move*;
+    Move* boat_move = &boat as Move*;
+    Move* plane_move = &plane as Move*;
+
+    travel(car_move, 2); // Car drives 160 km.
+    travel(boat_move, 2); // Boat sails 60 km.
+    travel(plane_move, 2); // Plane flies 1800 km.
+    return 0;
+}

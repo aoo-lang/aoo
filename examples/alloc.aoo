@@ -1,0 +1,12 @@
+module std:mem;
+
+// Some heap management functions...
+void*? malloc(usize size) {...}
+
+T!*? alloc<type T>(~T value) {
+    T!* obj = malloc(T:type:size) as T!*? else return;
+    *obj := value; // The storage holds no value yet, so the transfer writes without destroying anything (specs/ownership.md#transfers).
+    return obj;
+}
+
+void*? alloc_raw(usize size) => malloc(size);

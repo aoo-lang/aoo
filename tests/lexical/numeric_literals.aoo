@@ -1,0 +1,72 @@
+u32 a = 1'000'000; // OK
+u32 b = 1'000_000; // Error: Underscore isn't a digit separator, so this is `1'000` followed by the identifier `_000`. Use `'`.
+u32 c = 1_000_000; // Error: Underscore isn't a digit separator, so this is `1` followed by the identifier `_000_000`. Use `'`.
+
+void literalTypes(u16 count, i32 offset) {
+    u64 size = 4096; // OK
+    auto next = count + 1; // OK: `1` is a `u16`, and so is `next`.
+    auto shifted = offset << 3; // OK: `3` is a `u32`, the unsigned type with the width of `offset`.
+    u64 big = 1 << 40; // OK: Evaluated exactly at compile time.
+    i8 low = -128; // OK
+    u8 overflow = 300; // Error: `300` is out of the range of `u8`.
+    u8 sum = 200 + 100; // Error: `300` is out of the range of `u8`.
+    bool less = 1 < 2; // OK
+    auto zero = 0; // Error: `0` has no type. Write `0u64` or an explicit type.
+    auto! counter = 0; // Error: `0` has no type. Write `0u64` or an explicit type.
+    auto half = 0.5; // Error: `0.5` has no type. Write `0.5f64` or an explicit type.
+    auto typed = 0u64; // OK
+    auto name = "aoo"; // OK: `u8[3]`.
+    auto letter = 'a'; // OK: `u8`.
+}
+
+void bases() {
+    u32 hex = 0xFF; // OK
+    u32 binary = 0b1010; // OK
+    u32 octal = 0o755; // OK
+    u32 upperDigits = 0xAbCd; // OK: Hexadecimal digits can be uppercase.
+    u32 upperPrefix = 0XFF; // Error: Base prefixes are lowercase. Use `0x`.
+    u32 noDigits = 0x; // Error: A base prefix must be followed by a digit.
+    u32 badBinary = 0b102; // Error: `2` isn't a binary digit.
+    u32 leading = 007; // Error: A decimal literal can't start with `0`. Use `0o7` for an octal literal.
+    u32 zero = 0; // OK
+    u8 typedZero = 0u8; // OK
+    f64 half = 0.5; // OK
+}
+
+void separators() {
+    u32 a = 0xFFFF'FFFF; // OK
+    u32 b = 0x'FF; // Error: A digit separator can't follow a base prefix.
+    u32 c = 1''000; // Error: Two digit separators can't be next to each other.
+    u32 d = 1'000'u32; // Error: A digit separator can't be next to a type suffix.
+    f64 e = 1'000.5; // OK
+    f64 f = 1'000'.5; // Error: A digit separator can't be next to `.`.
+    f64 g = 1.5'e3; // Error: A digit separator can't be next to an exponent.
+}
+
+void floats() {
+    f64 a = 1.5; // OK
+    f64 b = 2.5e-3; // OK
+    f64 c = 1e10; // OK
+    f64 d = 0x1.8p4; // OK: `24.0`.
+    f64 e = 0x1p-3; // OK: `0.125`.
+    f64 f = 0x1.8; // Error: A hexadecimal floating-point literal needs an exponent. Add `p0`.
+    f64 g = 1E5; // Error: The exponent marker is lowercase. Use `e`.
+    f64 h = 0x1P4; // Error: The exponent marker is lowercase. Use `p`.
+    f64 i = 1.; // Error: `1.` isn't a floating-point literal. Write `1.0`.
+    f64 j = .5; // Error: `.5` isn't a floating-point literal. Write `0.5`.
+    f64 k = 0b1.1p1; // Error: Binary floating-point literals don't exist.
+    f32 l = 1e39f32; // Error: `1e39` is beyond the range of `f32`.
+}
+
+void suffixes() {
+    f32 a = 1f32; // OK: The same as `1.0f32`.
+    f32 b = 0x1.8p4f32; // OK
+    u32 c = 0x10f32; // OK: The hexadecimal integer `0x10F32`.
+    f32 d = 0x10p0f32; // OK: `16.0`.
+    usize e = 8usize; // OK
+    u8 f = 1.5u8; // Error: A floating-point literal can't have an integer suffix.
+    f32 g = 0b1f32; // Error: A floating-point suffix can't follow a binary literal.
+    u8 h = 256u8; // Error: `256` is out of the range of `u8`.
+    f32 i = 1; // OK: The integer literal gets the type `f32`.
+    u8 j = 1.5; // Error: A floating-point literal can't get an integer type.
+}

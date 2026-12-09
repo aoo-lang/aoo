@@ -1,0 +1,8 @@
+void tokens(u32 a, u32 b) {
+    bool c = a>=b; // OK: `>=` is one token.
+    u32 d = a>>1; // OK
+    auto e = a +++ b; // Error: Read as `a ++ + b`, and `a ++` is a `void` expression.
+    u32 f = a @ b; // Error: `@` is reserved for macros.
+    u32 g = $a; // Error: `$` is reserved for macros.
+    u32 h = a \ b; // Error: A `\` can't be written outside of a literal.
+}

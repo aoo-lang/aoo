@@ -1,0 +1,75 @@
+u64 limit = 100;
+
+type Resource {
+    public u64 value;
+
+    ~self {}
+}
+
+u64 double(u64 v) => v * 2;
+
+u64 apply<type F>(F f, u64 x) if (u64(u64) in F) => f(x);
+
+void captures() {
+    u64 a = 1;
+    Resource r = Resource {value = 2};
+    auto both = [a, Resource res = r] u64 () => a + res.value; // OK: `a` is duplicated and `r` is moved.
+    u64 b = r.value; // Error: `r` has been voided.
+    Resource other = Resource {value = 3};
+    auto marked = [Resource res = ~other] u64 () => res.value; // Error: An initialization already voids a named place, so `~` can't be written there.
+    u64 hidden = 4;
+    auto missing = [] u64 () => hidden; // Error: The local variable `hidden` isn't captured.
+    auto global = [] u64 () => limit; // OK: Global variables aren't captured.
+    auto voiding = [Resource res = Resource {value = 5}] Resource () => res; // Error: A capture can't be voided.
+    auto holder = [Resource res = Resource {value = 6}] u64 () => res.value; // OK
+    auto holderCopy = dup holder; // Error: `[Resource]u64()` has `dup` disabled, because `Resource` has a destructor.
+}
+
+void viewCaptures(u64 count, Resource res) {
+    auto copied = [count] u64 () => count; // OK: `u64` has implicit `dup`, so the capture is a copy.
+    auto viewed = [res] u64 () => res.value; // Error: `res` is a view, so it can't be moved into the capture.
+    auto pointed = [Resource* p = &res] u64 () => p->value; // Error: The address of a view parameter can't be taken.
+}
+
+void mutableCaptures() {
+    auto next = [u64! count = 0] u64 () {
+        count += 1;
+        return count;
+    }; // OK
+    next(); // Error: `next` has a mutable capture, so it can only be called through a mutable place.
+    auto! nextMutable = [u64! count = 0] u64 () {
+        count += 1;
+        return count;
+    }; // OK
+    nextMutable(); // OK: Returns 1.
+    nextMutable(); // OK: Returns 2, because the capture persists between calls.
+    auto frozen = [u64 count = 0] u64 () {
+        count += 1; // Error: The capture `count` is immutable.
+        return count;
+    };
+}
+
+u64 pointerToLocal(u64[3] items) {
+    u64! total = 0;
+    for usize i in 0..3 {
+        apply([u64!* sum = &total!] u64 (u64 v) {
+            *sum += v;
+            return *sum;
+        }, items[i]); // OK: The closure value doesn't outlive `total`.
+    }
+    return total;
+}
+
+[u64*]u64() escape() {
+    u64 local = 1;
+    return [u64* p = &local] u64 () => *p; // Error: A pointer to the local variable `local` is stored in a capture of a returned closure value.
+}
+
+u64(u64)(u64) add3Moving() {
+    Resource a = Resource {value = 42};
+    return [a] (u64(u64)) (u64 b) {
+        return [Resource a = a, b] u64 (u64 c) { // Error: A capture can't be voided.
+            return a.value + b + c;
+        } as auto;
+    } as auto;
+}

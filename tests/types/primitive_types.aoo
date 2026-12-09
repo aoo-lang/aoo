@@ -1,0 +1,15 @@
+usize boolSize = bool:type:size; // 1
+usize u16Size = u16:type:size; // 2
+usize i64Size = i64:type:size; // 8
+usize f32Size = f32:type:size; // 4
+usize voidSize = void:type:size; // 0
+
+char letter = 'a'; // Error: There is no type `char`. A character literal is a `u8`, `u16` or `u32`.
+u8 byteLetter = 'a'; // OK
+
+void truth(u8!* byte) {
+    *byte = 2;
+    bool* flag = (byte as void*) as bool*; // OK: The user asserts the pointee type.
+    bool read = *flag; // OK: A byte that isn't `0` reads as `true`.
+    bool same = read == true; // OK: `true`, because `bool` values are compared by their truth.
+}

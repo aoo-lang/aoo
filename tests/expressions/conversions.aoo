@@ -1,0 +1,155 @@
+void fn(u8! x) {}
+
+void implicitConversions() {
+    i32 a = 42;
+    i64 b = a; // OK: An implicit widening from `i32` to `i64`.
+    i8 c = b; // Error: Cannot implicitly narrow from `i64` to `i8`. Use `b as i8` to explicitly cast.
+
+    u8 d = 255;
+    u16 e = d; // OK
+
+    u8* f = &d;
+    u8*? g = f; // OK: A non-nullable pointer converts to a nullable one.
+    u8* h = g; // Error: Cannot implicitly remove nullability. Use `g??` to explicitly unwrap the nullable pointer.
+
+    u8! i = 1;
+    u8 j = i; // OK: The new binding chooses its own mutability.
+    u8! k = j; // OK: The new binding chooses its own mutability.
+
+    fn(k); // Error: Mutable access must be granted explicitly. Use `k!`.
+    fn(k!);
+    fn(j!); // Error: `j` is immutable and cannot grant mutable access.
+
+    u8! l = 2;
+    u8!* m = &l!;
+    u8* n = m; // OK: A mutable pointee converts to an immutable one.
+
+    u8!*! o = &l!;
+    u8!*!* p = &o!;
+    u8!** q = p; // OK: Removes the `!` of the pointee itself.
+    u8*!* r = p; // Error: Only the `!` of the pointee itself can be removed. Writing `&d` through `r` would store a pointer to an immutable value into `o`.
+
+    u8![] s = m[..1];
+    u8[] t = s; // OK: A slice with mutable elements converts to one with immutable elements.
+    u8!*![] u = p[..1];
+    u8*![] v = u; // Error: Only the `!` of the elements themselves can be removed.
+
+    u8!*[1] w = u8!*[1] [m];
+    u8*[1] x = w; // Error: Arrays don't convert implicitly, even when their elements would.
+
+    u8*? y = m; // OK: Removes the `!` of the pointee and adds `?` in one implicit conversion.
+}
+
+void readByte(u8* p) {}
+void readWide(u16 value) {}
+void readMaybe(u8*? p) {}
+
+void arguments(u8 small, u8!* writable, u8* readable) {
+    readWide(small); // Error: An argument isn't converted implicitly. Write `small as u16`.
+    readWide(small as u16); // OK
+    readWide(300); // OK: The literal gets the type `u16` from the parameter.
+    readByte(writable); // Error: An argument isn't converted implicitly. Write `writable as u8*`.
+    readByte(writable as u8*); // OK
+    readMaybe(readable); // Error: An argument isn't converted implicitly. Write `readable as u8*?`.
+    readMaybe(readable as u8*?); // OK
+    u16 wide = small; // OK: An initialization converts implicitly.
+    bool same = writable == readable; // OK: The operands of a built-in operator convert implicitly to `u8*`.
+}
+
+void attributeConversions(u8* readable, u8*? maybe, u8!*!* nested, u8*?* slots, u8*!* writableSlot) {
+    u8*? added = readable as u8*?; // OK: Safe.
+    u8* sure = maybe as u8*; // OK: Not checked, like `maybe??`. Undefined behavior if `maybe` is null.
+    u8!* forced = readable as u8!*; // OK: Not checked. Modifying an immutable object through `forced` is undefined behavior.
+    u8!* both = maybe as u8!*; // OK: Removes `?` and adds `!` at once. Neither is checked.
+    u8** shared = nested as u8**; // OK: Safe, because the outer pointee is immutable in the result.
+    u8*!* loose = nested as u8*!*; // OK: Not checked. Writing a pointer to an immutable object through `loose` and modifying it through `nested` later is undefined behavior.
+    u8** present = slots as u8**; // OK: Not checked. Reading a null through `present` is undefined behavior.
+    u8*?!* nullable = writableSlot as u8*?!*; // OK: Not checked. Writing a null through `nullable` and reading it through `writableSlot` later is undefined behavior.
+    u8*[2] pair = u8*[2] [readable, readable];
+    u8*?[2] maybes = pair as u8*?[2]; // OK: Safe. The elements of an array are at the outermost level.
+    u8 byte = 1;
+    u8 copy = byte as u8!; // Error: `as` doesn't choose the mutability of a binding.
+    u16 widened = byte as u16!; // Error: `as` doesn't choose the mutability of a binding.
+    []void(u8*) callback = [] void (u8* p) {};
+    []void(u8!*) other = callback as []void(u8!*); // Error: `as` doesn't change the type attributes inside a callable type.
+}
+
+void explicitConversions() {
+    u16 var1 = 10;
+
+    u32 var2 = var1; // OK: Implicit widening.
+
+    u8 var3 = var1; // Error: Implicit narrowing is not allowed, use `as`.
+
+    u8 var4 = var1 as u8;
+
+    auto var5 = var1 as u8;
+
+    auto var6 = var1 as f64;
+
+    u16 var7 = var1 as u16; // OK: No-op, but emits a warning about a redundant cast.
+
+    u8 var8 = var1 as u8; // OK: `u16` has implicit `dup`, so `as` duplicates `var1` instead of voiding it.
+    u8 var9 = ~var1 as u8; // Error: `~var1` produces `void`, which can't be converted to `u8`. Write `var1 as u8`, then `~var1;` to void it.
+    ~var1; // OK: Voids `var1` explicitly.
+    u16 var1_again = var1; // Error: `var1` cannot be used because it's voided.
+
+    u16 var10 = 10;
+
+    auto ptr1 = &var10; // OK: `ptr1` is a `u16*`.
+
+    auto address = ptr1 as usize; // OK: The pointer's literal address.
+
+    auto u64ptr1 = ptr1 as u64; // Error: Pointers can only be cast to `usize`.
+
+    auto i64ptr1 = ptr1 as i64; // Error: Pointers can only be cast to `usize`.
+
+    usize var11 = 10;
+    void*? ptr2 = var11 as void*?;
+    auto ptr3 = var11 as void*?;
+    void* ptr4 = var11 as void*; // Error: Integers can only be cast to `void*?`.
+    u8* ptr5 = var11 as u8*; // Error: Integers can only be cast to `void*?`.
+    u16 var12 = 10;
+    void*? ptr6 = var12 as void*?; // Error: Only `usize` can be cast to a pointer type.
+    i64 var13 = 10;
+    void*? ptr7 = var13 as void*?; // Error: Only `usize` can be cast to a pointer type.
+
+    auto ptr8 = ptr1 as u16*; // OK: No-op, but emits a warning about a redundant cast.
+
+    u16*? ptr9 = &var10; // OK: `&var10` converts to `u16*?` implicitly.
+
+    // Type erasure conversions.
+    auto ptr10 = ptr1 as void*;
+    auto ptr11 = ptr9 as void*?;
+
+    auto ptr12 = ptr9 as void*; // Error: The nullability differs. Change it in a separate step: `ptr9 as u16* as void*`.
+
+    auto ptr13 = ptr1 as void*?; // Error: The nullability differs. Change it in a separate step: `ptr1 as u16*? as void*?`.
+
+    // Mutability conversions.
+    u16! var14 = var10 as u16!; // Error: `as` doesn't choose the mutability of a binding. Choose it in the declaration instead: `u16! var14 = var10;`.
+    u16! var15 = var10;
+    u16 var16 = var15; // OK: Binding mutability isn't a part of the value's type, so no conversion is needed.
+
+    // User assertion conversions.
+    u16* ptr14 = ptr10 as u16*;
+    u16*? ptr15 = ptr10 as u16*?; // Error: The nullability differs. Write `ptr10 as u16*`, which converts to `u16*?` implicitly in the initialization.
+    u16* ptr16 = ptr9 as u16*; // OK: Not checked, like `ptr9??`. Undefined behavior if `ptr9` is null.
+
+    u16! var17 = 10;
+    void* ptr17 = &var17! as void*; // OK: The mutability of the pointee is erased with its type.
+    u16!* ptr18 = ptr17 as u16!*; // OK: The user asserts that the pointee is a mutable `u16`.
+    u16!* ptr19 = ptr10 as u16!*; // OK: Not checked, although `ptr10` was erased from the immutable `ptr1`.
+    void!* ptr20 = ptr17; // OK: Emits a warning, because `void!` is the same type as `void`.
+}
+
+void numeric(u16 big, i8 negative, f64 huge, f64 fraction, f64 missing, bool flag) {
+    u8 low = big as u8; // OK: Keeps the low 8 bits, so `0x1234` becomes `0x34`.
+    u16 extended = negative as u16; // OK: Extends the sign bit, so `-1` becomes `0xFFFF`.
+    i32 saturated = huge as i32; // OK: A value above the range of `i32` becomes its maximum.
+    i32 truncated = fraction as i32; // OK: `-2.7` becomes `-2`.
+    i32 nan = missing as i32; // OK: NaN becomes `0`.
+    f32 narrowed = huge as f32; // OK: A value beyond the range of `f32` becomes an infinity.
+    u8 literal = 300 as u8; // Error: `300` is out of the range of `u8`.
+    u8 number = flag as u8; // Error: `bool` isn't a numeric type. Write `if (flag) 1u8 else 0u8`.
+}

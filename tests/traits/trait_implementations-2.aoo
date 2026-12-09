@@ -1,0 +1,6 @@
+module app:render;
+
+import geometry:Point;
+import io:Show;
+
+trait Show in Point {...} // Error: An out-of-line implementation must be written in the module of `Show` or of `Point`.

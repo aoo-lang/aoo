@@ -1,0 +1,110 @@
+import std:{print, container:String, mem:{alloc, free}};
+
+type Logger {
+    public String name;
+
+    ~self {
+        print(f"{self.name} closed");
+    }
+}
+
+type Pair {
+    public Logger first;
+    public String label;
+}
+
+void consume(~Logger logger) {}
+
+void earlyDestroy() {
+    Logger a {name = String:new("a")};
+    ~ a; // Error: No trivia is allowed after `~`.
+    ~a; // Prints "a closed" here instead of at the end of the scope.
+    print(a.name); // Error: `a` cannot be used because it's voided.
+    a = Logger {name = String:new("b")}; // OK: A voided binding can be initialized again.
+} // Prints "b closed".
+
+void callSiteMarker() {
+    Logger a {name = String:new("a")};
+    Logger moved = ~a; // Error: `~a` produces `void`, not `Logger`. Initialization already voids `a`, so write `Logger moved = a;`.
+    Logger b = a; // OK: Moves `a`.
+    consume(b); // Error: Passing `b` to the void contract parameter `logger` voids it. Write `~b`.
+    consume(~b); // OK: Required at the call site (specs/functions.md#void-contracts).
+}
+
+void destroyField() {
+    Pair pair {first = Logger {name = String:new("first")}, label = String:new("pair")};
+    ~pair.first; // OK: Prints "first closed". `pair` is partially voided.
+    ~pair.label;
+}
+
+Logger forward(~Logger logger) {
+    return ~logger; // Error: `~logger` produces `void`, not `Logger`. `return` already voids `logger`, so write `return logger;`.
+}
+
+Logger forwardBody(~Logger logger) => ~logger; // Error: `~logger` produces `void`, not `Logger`. An expression body already voids `logger`, so write `=> logger;`.
+
+void closeBody(~Logger logger) => ~logger; // OK: `~logger` is a void expression, so it can be the expression body of a function that returns `void`.
+
+void viewParameter(Logger logger) {
+    ~logger; // Error: `logger` is a view and isn't owned by this function.
+}
+
+u8 counter = 1;
+
+void voidGlobal() {
+    ~counter; // Error: Global variables cannot be voided.
+}
+
+void notAPlace() {
+    ~(1 + 2); // Error: `~` requires a place.
+}
+
+void addressExposed() {
+    Logger a {name = String:new("a")};
+    Logger* p = &a;
+    ~a; // Error: `a` cannot be voided because its address has been taken.
+}
+
+void destroyPointee() {
+    Logger!*? raw = alloc<Logger>(Logger {name = String:new("heap")});
+    if (raw == void) return;
+    Logger!* p = raw??;
+    ~*p; // Prints "heap closed". The storage is still allocated.
+    free(p); // Releasing the storage is up to the allocator.
+}
+
+void replacePointee(Logger!* p) {
+    *p = Logger {name = String:new("new")}; // Destroys the previous pointee first, like assigning to a variable.
+}
+
+void refillPointee(Logger!* p) {
+    ~*p;
+    *p := Logger {name = String:new("again")}; // OK: A transfer writes without destroying anything.
+}
+
+void refillPointeeWrongly(Logger!* p) {
+    ~*p;
+    *p = Logger {name = String:new("again")}; // Not checked: Destroys a pointee that holds no value. Write `*p := ...` instead.
+}
+
+void moveOutPointee(Logger* p) {
+    Logger marked = ~*p; // Error: `~*p` destroys the pointee and produces `void`. Write `Logger marked := *p;` to move the pointee out.
+    Logger taken := *p; // OK: Moves the pointee out. The pointee doesn't need to be mutable.
+    Logger implicit = *p; // Error: Dereferencing `p` cannot void its pointee implicitly. Write `:=` to move it out.
+    consume(~*p); // Error: The void marker can't be applied to a dereference. Move it out with `:=` first.
+    ~*p; // Not checked: Destroying a pointee twice is the programmer's responsibility.
+}
+
+void pointeeFields(Pair!* pair, Logger* logger) {
+    ~pair->first; // OK: Destroys only `first`.
+    ~logger->name; // Error: `Logger` has a destructor, so its field `name` can't be voided outside of the destructor.
+}
+
+void bitwise() {
+    u8 bits = 0b1010;
+    u8 complement = !bits; // 0b11110101: Prefix `!` is the bitwise complement of an integer.
+    bool flag = !true; // false
+    u8 moved = ~bits; // Error: `~bits` voids `bits` and produces `void`. The bitwise complement is `!bits`.
+    u8! toggled = 0b1010;
+    toggled = !toggled; // There's no compound form for prefix operators. `toggled != toggled` is a comparison.
+}

@@ -1,0 +1,57 @@
+module std:mem;
+
+/**Aka CB. This is a documentation comment.
+ */
+type ControlBlock<type T> {
+public:
+    T value;
+    u64 strongCount;
+}
+
+// This is a documentation comment.
+// Markdown *test* **test** `test` /* */*/
+// # Heading 1
+// ## Heading 2
+// ### Heading 3
+// @test
+// ```
+// auto a = SharedPtr:adopt(5u32);
+// ```
+export type SharedPtr<type T> {
+    dup = void;
+
+    ControlBlock<T>!*? cb = void;
+
+    public SharedPtr<T> adopt(~T obj) => SharedPtr<T> {
+        cb = alloc(ControlBlock<T> {value = obj, strongCount = 1});
+    };
+
+public:
+
+    SharedPtr<T> share(self) {
+        if (self.cb == void) return {};
+        self.cb??->strongCount++;
+        return {cb = self.cb};
+    }
+
+    T*? get(self) => if (auto cb = self.cb) &cb->value else void;
+    T!*? getMut(self) => if (auto cb = self.cb) &cb->value! else void;
+
+    u64 strongCount(self) => if (auto cb = self.cb) cb->strongCount else 0;
+
+    if(self) => self.cb != void;
+
+    ~self! {
+        auto cb = self.cb else return;
+        cb->strongCount--;
+        if cb->strongCount == 0 {
+            ~cb->value;
+            free(cb);
+            self.cb = void;
+        }
+    }
+
+    trait Clone if Clone in T {
+        SharedPtr<T> clone(self) => if (auto cb = self.cb) adopt(cb->value.clone()) else SharedPtr<T> {};
+    }
+}

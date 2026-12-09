@@ -1,0 +1,125 @@
+// This example demonstrates runtime polymorphism using traits in AOO. We define two traits, `Greets` and `Ages`, and implement them for different data types representing different people. The `Person` enum can hold any of these data types and allows us to call the trait methods on them without knowing their specific types at compile time.
+
+import std:{print, container:String};
+
+trait Greets {
+    void greet(self);
+}
+
+trait Ages {
+    void age(self!);
+}
+
+type AliceData {
+    public u8 age;
+    public String hobby;
+
+    trait Greets {
+        void greet(self) {
+            print("Alice is {} years old and enjoys {}", self.age, self.hobby);
+        }
+    }
+
+    trait Ages {
+        void age(self!) => self.age++;
+    }
+}
+
+type BobData {
+    public u8 age;
+    public String city;
+}
+
+trait Greets in BobData {
+    void greet(self) {
+        print("Bob is {} years old and lives in {}", self.age, self.city);
+    }
+}
+
+trait Ages in BobData {
+    void age(self!) => self.age++;
+}
+
+type CharlieData {
+    public u8 age;
+    public String profession;
+
+    trait Greets {
+        void greet(self) {
+            print("Charlie is {} years old and works as a {}", self.age, self.profession);
+        }
+    }
+
+    trait Ages {
+        void age(self!) {
+            self.age++;
+        }
+    }
+}
+
+enum Person for Greets & Ages as u8 {
+    Alice(AliceData) = 66,
+    Bob(BobData), // defaults to 67
+    Charlie(CharlieData),
+    Dave, // 69
+    None = 0
+
+    trait Greets {
+        void greet(self) => match self {
+            Alice(data) => data.greet(); // This also works, but this may make it ambiguous if there are multiple traits with the same method name. We need to suggest developers to always use the fully qualified syntax to avoid footguns. We compiler has no way to know if the developers' intention is to call the method from the current trait or from another trait that has the same method name, but consider raising a warning.
+            Bob(data) => Greets:greet(data);
+            Charlie(data) => Greets:greet(data);
+            Dave => print("Dave says hi!");
+            None => print("There's no one to greet!");
+        };
+    }
+}
+
+trait Ages in Person {
+    void age(self!) => match self! {
+        Alice(data) => Ages:age(data!);
+        Bob(data) => Ages:age(data!);
+        Charlie(data) => Ages:age(data!);
+        else => print("This person cannot age.");
+    };
+}
+
+void main() {
+    Person! a = Person:Alice(AliceData { hobby = String:new("painting"), age = 30 });
+
+    a.greet(); // Output: Alice is 30 years old and enjoys painting
+    a.age();
+    a.greet(); // Output: Alice is 31 years old and enjoys painting
+
+    match a {
+        Alice(data) => print("Alice is {} years old and enjoys {}", data.age, data.hobby);
+        Bob(data) {
+            print("Bob is {} years old and lives in {}", data.age, data.city);
+        }
+        Charlie(data) => print("Charlie is {} years old and works as a {}", data.age, data.profession);
+        else {}
+    };
+}
+
+trait Identify {
+    u64 id(self);
+}
+
+type Wrapper<type T> {
+    T value;
+}
+
+trait Identify in Wrapper<type T> if Identify in T { // OK: For every `Wrapper<T>` whose `T` implements `Identify`.
+    u64 id(self) => self.value.id();
+}
+
+trait Identify in type T {...} // Error: A trait can't be implemented for every type at once.
+
+type Plain {
+    trait Identify {
+        u64 id(self) => 1;
+        u64 extra(self) => 2; // Error: `Identify` doesn't declare `extra`.
+    }
+}
+
+trait Identify in Plain {...} // Error: `Plain` already implements `Identify`.

@@ -1,0 +1,32 @@
+type Table {...} // OK
+type Table {
+    public u8 rows;
+} // OK: Other declaration blocks of `Table` aren't affected.
+type Pair [...] // OK
+enum Token {...} // OK
+trait Shape {...} // OK
+
+Table parseTable(u8[] text) {...} // OK
+^ crash() {...} // OK: A block hole has type `^`.
+void later() { /* Not written yet. */ ... } // OK
+
+u8 rows(Table table) => table.rows; // OK
+u8 width(Table table) => table.width; // OK: The members of `Table` are unknown.
+
+Table emptyTable() => Table {...}; // OK
+Pair firstPair() => Pair [...]; // OK
+Table declared {...}; // OK
+
+[]u8(u8) square = [] u8 (u8 x) {...}; // OK
+
+void loops() {
+    for 0..3 {...} // OK
+}
+
+Table copyTable(Table table) => Table {...table}; // OK: A spread, not a hole.
+trait AnyOf<type... Ts> = Ts | ...; // OK: A fold, not a hole.
+
+u8 zero = ...; // Error: A hole must be the whole content of a body.
+Table call() => parseTable(...); // Error: A hole must be the whole content of a body.
+void partial() { crash(); ... } // Error: A hole must be the whole content of a body.
+Table mixed() => Table {rows = 1, ...}; // Error: A hole must be the whole content of a body.

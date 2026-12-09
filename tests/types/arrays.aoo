@@ -1,0 +1,29 @@
+u8[3] other = u8[3] [1, 2, 3];
+
+u8[auto] copy = other; // OK: `u8[3]`.
+u8[auto] listed = u8[auto] [1, 2, 3, 4]; // OK: `u8[4]`.
+u16[auto] name = "AOO"; // OK: `u16[3]`.
+u8[auto][auto] grid = u8[2][3] [u8[2] [1, 2], u8[2] [3, 4], u8[2] [5, 6]]; // OK: Both lengths are deduced.
+u8[auto] missing; // Error: There is no initializer to deduce the length from.
+u16[auto] notArray = 5; // Error: The initializer isn't an array, so the length can't be deduced.
+
+void takes(u8[auto] values) {} // Error: The length of a parameter type can't be `auto`.
+
+type Holder {
+    u8[auto] values; // Error: The length of a field type can't be `auto`.
+}
+
+u8[auto] make() => other; // Error: The length of a return type can't be `auto`.
+
+void indexAndSlice() {
+    u8[4]! letters = "abcd";
+    u8[4] fixed = "abcd";
+
+    letters[0] = 'x'; // OK: `letters` is a mutable place.
+    fixed[0] = 'x'; // Error: `fixed` is immutable, so its elements are too.
+
+    u8![] front = letters[0..2]; // OK: The expected type has mutable elements, and `letters` is mutable.
+    u8[] back = letters[2..]; // OK: The end is the element count, 4.
+    u8[] some = fixed[1..=2]; // OK: The same as `fixed[1..3]`.
+    u8![] wrong = fixed[0..2]; // Error: `fixed` is immutable, so it can't be sliced into mutable elements.
+}

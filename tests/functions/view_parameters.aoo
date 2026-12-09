@@ -1,0 +1,8 @@
+
+i32 add(i32 a, i32 b) {
+    return a + b;
+}
+
+void add3(i32 a, i32! b) {
+    b = a + b;
+}

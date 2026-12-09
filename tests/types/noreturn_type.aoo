@@ -1,0 +1,23 @@
+^ abort() {
+    for {}
+}
+
+^ fail() => abort();
+
+u8 valueOrAbort(bool should_abort) => if (should_abort) abort() else 42;
+
+[]^() abort_function = abort; // OK: A function declaration used as a value has a closure type without captures.
+
+^ fallsThrough() {} // Error: A function returning `^` cannot reach the end of its body.
+
+^ returnsNormally() {
+    return; // Error: A function returning `^` cannot return normally.
+}
+
+^! attributedNoReturn() {
+    for {}
+} // Error: Type attributes cannot be applied to NoReturn.
+
+^ impossible = abort(); // Error: NoReturn can only be used as a direct function return type.
+
+u8 xorValues(u8 lhs, u8 rhs) => lhs ^ rhs;

@@ -1,0 +1,159 @@
+import std:{abort, print, container:String};
+
+type Error {
+    public String message;
+}
+
+type SyntaxError {
+    public String message;
+}
+
+type RuntimeError {
+    public String message;
+}
+
+type Table {...}
+type Config {
+    public u16 port;
+}
+
+enum Result<type T, type E> {
+    Ok(T),
+else:
+    Err(E),
+}
+
+enum ConfigResult {
+    Ok(Config),
+else:
+    Syntax(SyntaxError),
+    Runtime(RuntimeError),
+}
+
+enum Option<type T> {
+    Some(T),
+else:
+    None,
+}
+
+Result<String, Error> readFile(String path) {...}
+Result<Table, SyntaxError> parseToml(String text) {...}
+Result<u16, Error> getInt(Table table, String key) {...}
+
+Result<Table, Error> forwardSameName(String path) {
+    String text = readFile(path) else return; // OK: Returns the failed `Err` as this function's `Err`.
+    return Ok(Table {...});
+}
+
+ConfigResult parseConfig(String text) {
+    Table table = parseToml(text) else return; // Error: `ConfigResult` has no failure variant named `Err`. Write the value to return, or use `else match`.
+    Table handled = parseToml(text) else match {
+        Err(e) { return Syntax(~e); } // OK
+    };
+    u16 port = getInt(handled, String:new("port")) else match {
+        Err(e) => 8080; // OK: Falls back to a default value.
+    };
+    u16 timeout = getInt(handled, String:new("timeout")) else 30; // OK: Same as an `else match` whose arms all give `30`.
+    return Ok(Config {port});
+}
+
+Result<Config, Error> load(String path) {
+    String text = readFile(path) else return;
+    Config config = parseConfig(text) else match {
+        Syntax(e) { return Err(Error {message = String:format(f"Syntax error: {e.message}")}); }
+        Runtime(e) { return Err(Error {message = String:format(f"Runtime error: {e.message}")}); }
+    };
+    return Ok(config);
+}
+
+Config partial(String text) {
+    Config config = parseConfig(text) else match {
+        Syntax(e) { abort(); }
+    }; // Error: `match` must be exhaustive. Add an arm for `Runtime`, or an `else` arm.
+    Config listed = parseConfig(text) else match {
+        Ok(c) => c; // Error: `Ok` is the success variant and can't be matched in `else match`.
+        else { abort(); }
+    };
+    return listed;
+}
+
+Option<u8> lookup(u8 key) {...}
+
+void handlers() {
+    'scan: for u8 i in 0..10 {
+        u8 a = lookup(i) else continue; // OK
+        u8 b = lookup(i) else break 'scan; // OK
+        u8 c = lookup(i) else abort(); // OK: `abort` returns `^`.
+        u8 d = lookup(i) else print("missing"); // Error: The handler has type `void`, but `u8` is expected.
+        u8 e = lookup(i) else 0; // OK: Falls back to `0`.
+    }
+}
+
+u8 nonEnumReturn() {
+    u8 value = lookup(1) else return; // Error: `u8` has no failure variant named `None`. Write the value to return.
+    return value;
+}
+
+void returnsNothing() {
+    u8 value = lookup(1) else return; // OK: Returns normally from a `void` function.
+}
+
+enum SaveResult {
+    Saved,
+else:
+    Failed(Error),
+}
+
+SaveResult save(String path) {...}
+
+void saveOrLog(String path) {
+    save(path) else print("save failed"); // OK: The success variant has no payload, so a `void` handler is allowed and execution goes on.
+}
+
+void ownership() {
+    Option<String> name = Some(String:new("aoo"));
+    String marked = ~name else return; // Error: `~name` produces `void`, which can't be unwrapped with `else`. Write `name else return`, which already voids `name`.
+    String moved = name else return; // OK: Voids `name`.
+    String again = name else return; // Error: `name` cannot be used because it's voided.
+}
+
+void position() {
+    u8 sum = 1 + (lookup(1) else return); // Error: `else` must be the whole initializer, assignment value or expression statement.
+}
+
+void bracelessBody(bool cond, String text) {
+    if (cond) parseToml(text) else return; // Error: Wrap the body in `{ ... }`. This `else` unwraps `parseToml(text)` and doesn't belong to `if`.
+    if (cond) { parseToml(text) else return; } // OK
+    if (cond) return; else lookup(1) else return; // Error: Wrap the body in `{ ... }`. This `else` unwraps `lookup(1)` and doesn't belong to `if`.
+    if (cond) return; else { lookup(1) else return; } // OK
+    u8! value = 0;
+    for (u8 i in 0..3) value = lookup(i) else break; // Error: Wrap the body in `{ ... }`. This `else` unwraps `lookup(i)` and doesn't belong to `for`.
+    for (u8 i in 0..3) { value = lookup(i) else break; } // OK
+}
+
+u8*? find(u8 key) {...}
+
+u8*? forwardNull(u8 key) {
+    u8* p = find(key) else return; // OK: Returns `void` as this function's null pointer.
+    return p;
+}
+
+void pointerHandlers(u8*? q, u8* fallback) {
+    u8* a = q else return; // OK
+    u8* b = q else abort(); // OK: `q` has implicit `dup` and isn't voided.
+    u8* c = q else match {
+        else { abort(); } // Error: A nullable pointer can't be unwrapped with `else match`.
+    };
+    u8* d = q else fallback; // OK: Falls back to `fallback`.
+}
+
+u8 pointerReturnsValue(u8*? q) {
+    u8* p = q else return; // Error: `u8` isn't a nullable pointer type. Write the value to return.
+    return *p;
+}
+
+Config loadOrDefault(String path) {
+    Config a = load(path) else Config {port = 80}; // OK
+    Config b = load(path) else {port = 80}; // Error: The handler can't be an initializer list without a type name. Write `Config {port = 80}`.
+    return a;
+}

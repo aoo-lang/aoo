@@ -1,0 +1,208 @@
+type Bag<type T> {
+    T!* data;
+    usize count;
+
+    public T*~>void items(self) {
+        for usize i in 0..self.count {
+            yield self.data + i;
+        }
+    }
+
+    public void clear(self!) {...}
+}
+
+type Holder {
+    u32*~>void numbers;
+}
+
+type Name {
+    u8* data;
+    usize length;
+}
+
+Bag<u32> makeBag() {...}
+
+u32*~>void countdown(~u32 from) {
+    for (u32! current = from; current > 0; current--) {
+        u32 item = current;
+        yield &item; // OK: `yield` doesn't leave the scope of `item`.
+    }
+}
+
+u32*~>void viewing(u32 from) { // Error: A generator function can't have a view parameter. Declare it `~u32 from`.
+    u32 item = from;
+    yield &item;
+}
+
+u32~>void echo(~u32 start) {
+    yield start;
+}
+
+u32~>void viewingName(Name name) { // Error: A generator function can't have a view parameter. Declare it `~Name name`.
+    yield 1;
+}
+
+u32~>void ownedName(~Name name) { // OK
+    yield 1;
+}
+
+u32~>void pointedName(Name* name) { // Error: A generator function can't have a view parameter, even of a pointer type. Declare it `~Name* name`.
+    yield 1;
+}
+
+u32~>void ownedPointer(~Name* name) { // OK: The frame owns a copy of the pointer.
+    yield 1;
+}
+
+u32~>void mutableCount(u32! count) { // Error: A generator function can't have a view parameter. Declare it `~u32! count`.
+    yield 1;
+}
+
+u32~>void ownedCount(~u32! count) { // OK
+    count += 1;
+    yield count;
+}
+
+u32~>void packed<type... Ts>(Ts... values) { // Error: A generator function can't have a view parameter. Declare it `~Ts... values`.
+    yield 1;
+}
+
+u32~>void ownedPack<type... Ts>(~Ts... values) { // OK
+    yield 1;
+}
+
+u32*~>void firstTen() => countdown(10); // OK: An ordinary function that returns an iterator.
+
+u32*~>void empty() {} // Error: Without a `yield`, the function returns `void` instead of `u32*~>void`.
+
+u32*~>bool finish(~u32 value) {
+    u32 copy = value;
+    yield &copy;
+    return true; // OK: Finishes with the return type `bool`.
+}
+
+u32*~>void wrongYield() {
+    u8 small = 1;
+    yield small; // Error: The yield type is `u32*`, not `u8`.
+}
+
+u32*~>void wrongReturn() {
+    u32 item = 1;
+    yield &item;
+    return 1; // Error: The return type is `void`.
+}
+
+u32* plain() {
+    u32 item = 1;
+    yield &item; // Error: `yield` can only be written in a generator function.
+    return &item; // Error: Returning a pointer to local variable `item`.
+}
+
+u32*~>void nestedLambda() {
+    u32 item = 1;
+    yield &item;
+    auto inner = [] void () {
+        u32 other = 2;
+        yield &other; // Error: `yield` belongs to the lambda, and its return type `void` isn't an iterator type.
+    };
+}
+
+u64 total(u32*~>void numbers) {
+    u64! sum = 0;
+    for auto n in numbers {
+        sum += n;
+    }
+    return sum;
+}
+
+void keep(~u32*~>void numbers) {}
+
+u32*~>void leak(Bag<u32> bag) => bag.items(); // OK: `bag` refers to the caller's object.
+
+u32*~>void leakLocal() {
+    Bag<u32> local = makeBag();
+    return local.items(); // Error: The iterator keeps the address of the local variable `local`.
+}
+
+type Ticker {
+    u32 count;
+
+    public u32~>void ticks(self) => echo(self.count);
+}
+
+Ticker makeTicker() {...}
+
+u32~>void ticksOf() => makeTicker().ticks(); // Error: The check uses only the signature of `ticks`, so the iterator is treated as keeping the address of the temporary.
+
+void receivers(Bag<u32>! bag) {
+    for auto n in bag.items() {} // OK
+    total(bag.items()); // OK: Passed to a view parameter.
+    bag.items()(); // OK: Resumed directly.
+    auto it = bag.items(); // OK: `it` doesn't outlive `bag`.
+    keep(bag.items()); // OK
+    for auto n in bag.items() {
+        bag.clear(); // OK: The loop holds only the iterator, so this isn't checked.
+    }
+    for auto n in bag {
+        bag.clear(); // Error: `bag` is held by the loop.
+    }
+    for auto n in makeBag().items() {} // OK: The result of `makeBag()` is destroyed when the loop ends.
+    auto dangling = makeBag().items(); // Error: The iterator keeps the address of a temporary that is destroyed at the end of the statement.
+    Bag<u32> kept = makeBag();
+    auto fine = kept.items(); // OK: `fine` doesn't outlive `kept`.
+}
+
+void owning(Name name) {
+    u32 start = 3;
+    auto numbers = countdown(start); // OK: `start` has implicit `dup`, so the frame owns a copy.
+    Holder h {numbers = countdown(5)}; // OK
+    keep(countdown(1)); // OK
+    auto a = ownedPack(1u32, 2u8); // OK
+    auto b = ownedPack(1u32, name); // Error: `name` is a view, so it can't be passed to a void contract parameter.
+    auto c = ownedPack(1u32, dup name); // OK
+}
+
+void copies() {
+    u32! start = 3;
+    auto numbers = echo(start); // OK: `start` has implicit `dup`, so the frame owns a copy.
+    start = 10; // OK: `numbers` still yields `3`.
+}
+
+void generatorLambdas() {
+    auto numbers = [] u32~>void () { // OK: A generator lambda without captures.
+        yield 1;
+        yield 2;
+    };
+    for auto n in numbers() {} // OK
+    auto kept = numbers(); // OK: The iterator holds no views.
+
+    u32 limit = 3;
+    auto upTo = [limit] u32~>void () {
+        for u32 i in 0..limit {
+            yield i;
+        }
+    };
+    for auto n in upTo() {} // OK
+    auto stored = upTo(); // OK: `stored` doesn't outlive `upTo`.
+}
+
+u32~>void leakClosure() {
+    auto local = [u32 n = 1] u32~>void () {
+        yield n;
+    };
+    return local(); // Error: The iterator keeps the address of the local closure value `local`.
+}
+
+void~>void ticks(~u32 count) {
+    for u32 i in 0..count {
+        yield; // OK: The yield type is `void`.
+    }
+}
+
+void~>void wrongTick() {
+    yield 1; // Error: The yield type is `void`, so `yield` takes no value.
+}
+
+u32~>void missingValue() {
+    yield; // Error: `yield` needs a value of type `u32`.
+}

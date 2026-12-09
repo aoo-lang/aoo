@@ -1,0 +1,46 @@
+import std:container:String;
+
+void print<u8[auto]... Pieces, type... Ts>(Ts... args) {}
+void printWide<u16[auto]... Pieces, type... Ts>(Ts... args) {}
+void printAs<type T, u8[auto]... Pieces, type... Ts>(Ts... args) {}
+void append<u8[auto]... Pieces, type... Ts>(String! out, Ts... args) {}
+void consume<u8[auto]... Pieces>(~String text) {}
+void fixed(u32 value) {}
+String format<u8[auto]... Pieces, type... Ts>(Ts... args) {...}
+
+type Pair [
+    public String first;
+    public u32 second;
+]
+
+void calls(u32 x, u32 y, String! buffer, String name) {
+    print(f"x = {x}, y = {y}"); // OK: Same as `print<"x = ", ", y = ", "">(x, y)`.
+    print(f"plain"); // OK: Same as `print<"plain">()`.
+    print(x); // OK: Without a formatted string, `Pieces` is empty.
+    printWide(f"x = {x}"); // OK: The pieces are encoded in UTF-16.
+    append(buffer!, f"{x} items"); // OK: Same as `append<"", " items">(buffer!, x)`.
+    append(f"{x} items", buffer!); // Error: Same as `append<"", " items">(x, buffer!)`, and `x` isn't a `String`.
+    printAs<u64>(f"{x}"); // OK: Same as `printAs<u64, "", "">(x)`.
+    printAs(f"{x}"); // Error: Same as `printAs<"", "">(x)`, and `""` isn't a type.
+    consume(f"{~name}"); // OK: The void marker is written in the interpolation.
+    consume(f"{name}"); // Error: `text` is a void contract parameter, so the argument must be written `~name`.
+    fixed(f"{x}"); // Error: `fixed` has no comptime parameters to receive the pieces.
+    print(f"{x}", f"{y}"); // Error: A call can have at most one formatted string argument.
+    print(args := f"{x}"); // Error: The pieces are positional comptime arguments, and a call can't mix positional and named arguments.
+    String text = format(f"{x} and {y}"); // OK: A function builds the string.
+    auto bad = f"x = {x}"; // Error: A formatted string isn't a value.
+    Pair pair = Pair [f"{x}", 1]; // Error: A formatted string can only be an argument of a call.
+}
+
+type Hex<type T> {
+public:
+    T value;
+    usize width;
+}
+
+Hex<T> hex<type T>(~T value, usize width := 0) => {value, width};
+
+void wrappers(u64 address) {
+    print(f"{hex(address, width := 16)}"); // OK: `print` receives a `Hex<u64>`.
+    print(f"{address:x}"); // Error: There are no format specifiers, so `:x` is part of the expression, and `u64` has no item `x`.
+}

@@ -1,0 +1,73 @@
+import std:container:String;
+
+type Error {
+    public String message;
+}
+
+enum Result<type T, type E> {
+    Ok(T),
+else:
+    Err(E),
+}
+
+enum Light { Red, Green }
+
+Result<u8, Error> full() {
+    return Result<u8, Error>:Ok(1); // OK: The full path always works.
+}
+
+Result<u8, Error> inferred() {
+    return Ok(1); // OK: Same as `Result<u8, Error>:Ok(1)`.
+}
+
+Result<u8, Error> forwardError(Error error) {
+    return Err(~error); // Error: `error` is a view and cannot be voided.
+}
+
+Result<u8, Error> moveError(~Error error) {
+    return Err(error); // Error: Constructing `Err` voids `error`. Write `~error`.
+}
+
+Result<u8, Error> moveErrorExplicitly(~Error error) {
+    return Err(~error); // OK
+}
+
+Result<u8, Error> fromTemporary() {
+    return Err(Error {message = String:new("bad")}); // OK: A prvalue payload doesn't need `~`.
+}
+
+Light! light = Green; // OK: The declaration's type is the expected type.
+void assignLight() {
+    light = Red; // OK: Assignment.
+}
+
+void paint(Light light) {}
+void paintRed() {
+    paint(Red); // OK: The parameter's type is the expected type.
+}
+
+auto unknown = Red; // Error: `Red` is not declared. The expected type is unknown, so enum variants must be written with their full path, like `Light:Red`.
+
+u8 Green() => 0;
+
+Light clash = Green; // Error: `Green` is both a variant of `Light` and a function in this scope. Write `Light:Green` or call `Green()`.
+
+Light next(Light current) {
+    Light chosen = match current {
+        Red => Green; // OK: The value match's result type is known from the declaration.
+        Green => Red;
+    };
+    return chosen;
+}
+
+type Pen {
+    public Light light;
+}
+
+T pick<type T>(T a, T b) {...}
+
+void expectedPlaces(Light current) {
+    Pen pen = Pen {light = Red}; // OK: The type of the field is the expected type.
+    pick(current, Red); // OK: `T` is `Light` from `current`, so `Red` is `Light:Red`.
+    pick(Red, Red); // Error: Nothing gives `T` a type, so `Red` is not declared.
+}

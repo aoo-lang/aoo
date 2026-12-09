@@ -1,0 +1,86 @@
+import std:{print, container:String};
+
+type Logger {
+    public String name;
+
+    ~self {
+        print(f"{self.name} closed");
+    } // After the block, `self.name` is destroyed because it hasn't been voided.
+}
+
+type Buffer {
+    public u8!* data;
+    public usize size;
+
+    ~self! {
+        self.size = 0; // OK: `~self!` can mutate the instance.
+    }
+}
+
+type Pair {
+    public Logger first;
+    public Logger second;
+} // No destructor: destroying a `Pair` destroys `second`, then `first`.
+
+void scopeEnd() {
+    Logger a {name = String:new("a")};
+    Logger b {name = String:new("b")};
+} // Prints "b closed", then "a closed".
+
+void earlyExit(bool stop) {
+    Logger a {name = String:new("a")};
+    if stop {
+        return; // Prints "a closed".
+    }
+    Logger moved = a; // OK: The whole value can be moved.
+} // Prints "a closed" once, through `moved`. `a` is voided and isn't destroyed again.
+
+type Handle {
+    public String path;
+
+    ~self {
+        String path = self.path; // OK: Fields can be voided inside the destructor.
+        print(path);
+    }
+}
+
+type Logger {
+    ~self {} // Error: `Logger` already has a destructor at [destruction.aoo:6:5](./destruction.aoo:6:5).
+}
+
+void callDestructor(~Logger logger) {
+    logger.drop(); // Error: `Logger` has no member function `drop`. Use `~logger;` to destroy it.
+}
+
+void takeField(~Logger logger) {
+    String name = logger.name; // Error: `Logger` has a destructor, so its field `name` can't be voided outside of the destructor.
+    String copy = logger.name.clone(); // OK: `String` has `dup` disabled, so it's copied with `clone`.
+}
+
+String takeFieldByContract(Logger logger) ~logger.name { // Error: `Logger` has a destructor, so its field `name` can't be included in a void contract.
+    return logger.name;
+}
+
+trait Drop {
+    void drop(~self!);
+}
+
+type NotADestructor {
+    trait Drop {
+        void drop(~self!) {
+            print("never called automatically");
+        }
+    }
+} // An ordinary trait: nothing named `Drop` or `drop` is special, so the compiler never calls this.
+
+enum Slot {
+    Empty,
+    Full(Logger)
+} // Destroying a `Slot` destroys the payload of its active variant.
+
+void consumePayload(~Slot slot) {
+    match ~slot {
+        Full(logger) {} // OK: `Slot` has no destructor.
+        Empty {}
+    };
+}

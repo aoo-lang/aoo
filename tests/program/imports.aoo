@@ -1,0 +1,23 @@
+import std:io:*; // OK
+
+import std:io:**; // OK
+
+import std:container:Array as Arr; // OK
+
+export module aa; // Error: Modules cannot be explicitly written to export. They are always exposed. Use `import module ...` to import them.
+
+import std:io:somethingPrivate; // Error: `somethingPrivate` is not an exported item in `std:io`.
+
+import std:io; // Error: `io` is a module. Use `import module std:io`.
+
+import module std:io; // OK
+
+import path:{item1 as alias1, item2, module1:{item3 as alias3, item4, module2:*, module3:**}};
+
+import path:{error}; // Error: Only one item found in `{error}`. Remove the curly braces.
+
+import path:{path1, path2}:{item1, item2}; // Error: Curly braces are not allowed in the path part of an import statement.
+
+import path:{item1, *}; // Error: Wildcard imports cannot be combined with named imports in the same import statement.
+
+import path:{item1, **}; // Error: Recursive imports cannot be combined with named imports in the same import statement.

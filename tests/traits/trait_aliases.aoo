@@ -1,0 +1,25 @@
+trait Readable {
+    u8 read(self!);
+}
+
+trait Writable {
+    void write(self!, u8 b);
+}
+
+trait Stream = Readable & Writable; // OK
+trait Number = u8 | u16 | u32 | u64; // OK
+trait OneOf<type... Ts> = Ts | ...; // OK
+
+void order() {
+    bool early = Small in u8; // Error: `Small` is declared later in this block.
+    trait Small = u8 | u16; // OK
+    bool late = Small in u8; // OK
+}
+
+void local<type T>() {
+    trait Same = OneOf<T>; // OK: A trait alias in a block can use `T`.
+}
+
+type Holder {
+    trait Inner = Readable; // Error: A trait alias can't be declared in the body of a type.
+}

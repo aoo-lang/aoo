@@ -1,0 +1,7 @@
+trait Draw {
+    void draw(self);
+}
+
+bool drawNamed = Draw:trait:is_named; // true
+auto drawName = Draw:trait:name; // "Draw"
+usize drawArgs = Draw:trait:args:len; // 0

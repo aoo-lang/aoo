@@ -1,0 +1,157 @@
+void runtimeDefaults(u8... values := 1; 2; 3) {}
+
+void runtimePackDefaults() {
+    runtimeDefaults(auto); // The pack uses all three default values.
+    runtimeDefaults(values := auto);
+}
+
+void comptimeDefaults<type... Ts := u8; u16>() {}
+
+void comptimePackDefaults() {
+    comptimeDefaults<auto>(); // The pack uses both default types.
+    comptimeDefaults<Ts := auto>();
+}
+
+void legacyRuntimeDefaults(u8... values = 1; 2) {} // Error: Default parameter values use `:=`.
+void legacyComptimeDefaults<type... Ts = u8; u16>() {} // Error: Default parameter values use `:=`.
+
+trait OneOf<type... Ts> = Ts | ...;
+trait AllOf<trait... Ts> = Ts & ...;
+trait PointerTo<type... Ts> = Ts* | ...;
+
+void small<OneOf<u8, u16> T>(T value) {} // OK: `OneOf<u8, u16>` is `u8 | u16`.
+void nothing<OneOf<> T>(T value) {} // Error: Folding an empty pack has no result.
+
+trait Extended<type T, type... Ts> = T | Ts | ...; // OK: The union of `T` and every element of `Ts`.
+trait LeftFold<type... Ts> = ... | Ts; // Error: A fold is written `pattern op ...`.
+trait SumFold<type... Ts> = Ts + ...; // Error: Only `|` and `&` of type expressions can be folded.
+
+void sink<type... Ts>(Ts... values) {}
+void consumeAll<type... Ts>(~Ts... values) {}
+void bumpAll<type... Ts>(Ts!... values) {}
+
+void forward<type... Ts>(Ts... args) {
+    sink(args...); // OK
+    sink<Ts...>(args...); // OK
+    sink(dup args...); // OK: Expands to `dup a0, dup a1, ...`.
+    sink(args); // Error: A pack must be expanded with `...`.
+    sink(args..., args...); // OK: Views of the same elements don't overlap a mutable access.
+}
+
+void forwardOwned<type... Ts>(~Ts... args) {
+    consumeAll(~args...); // OK: Expands to `~a0, ~a1, ...`.
+}
+
+void forwardMutable<type... Ts>(Ts!... args) {
+    bumpAll(args!...); // OK
+    bumpAll(args...); // Error: Mutable access must be granted explicitly. Write `args!...`.
+}
+
+type Then {}
+
+void lockstep<type... Ks, type... Vs>(Ks... keys, Then sep, Vs... values) {
+    sink(keys..., values...); // OK
+}
+
+void adjacentAny<type... Ks, type... Vs>(Ks... keys, Vs... values) {} // Error: Both packs accept every type, so no call could give both of them elements.
+void adjacentSame(u16... a, u16... b) {} // Error: Both packs have `u16` elements.
+void adjacentWider<type... Ts>(Ts... a, u32... b) {} // Error: `Ts` accepts every type, including `u32`.
+void adjacentDistinct(u64... wide, u32... narrow) {} // OK
+void packThenSame(u64... values, u64 last) {} // OK: `last` always receives the last argument.
+void tail<type... Ts>(Ts... values, u32 last) {}
+void sum(u64... values) {}
+void typesThenType<type... Ts, type U>() {}
+
+void distribution(u32 x, u32 y) {
+    lockstep(1u8, 2u16, Then {}, 3u32); // OK: Only `sep` can receive `Then {}`.
+    lockstep(1u8, Then {}, Then {}); // Error: Either `Then {}` can be received by `sep`.
+    tail(1u8, 2u32); // OK: `last` receives `2u32`.
+    tail(1u8); // Error: `last` can't receive `1u8`, because an argument isn't converted implicitly. Write `tail(1u32)`.
+    tail(1); // OK: `values` is empty, and the literal gets the type `u32` from `last`.
+    adjacentDistinct(1u64, x, y); // OK: `x` and `y` can't be received by `wide`.
+    adjacentDistinct(x as u64, y); // OK
+    adjacentDistinct(1, 2); // Error: Both packs can receive the literals. Write `1u64` or `1u32`.
+    sum(1, 2, 3); // OK: The literals get the type `u64`.
+    sum(x); // Error: Implicit conversions don't apply to the elements of a pack. Write `x as u64`.
+    sum(); // OK: `values` is empty.
+    packThenSame(1u64, 2u64); // OK
+    sink<u8, u16>(1, 2); // OK: The types of `values` are known, so it receives exactly two arguments.
+    sink<u8>(1u8, 2u16); // Error: `Ts` is exactly `u8`, so `values` receives one argument.
+    typesThenType<u8, u16>(); // Error: `u16` can be received by `Ts` or by `U`, because `U` can also be left to deduction.
+    typesThenType<u8>(); // Error: `u8` can be received by `Ts` or by `U`.
+    typesThenType<U := u8>(); // OK: `Ts` is empty.
+}
+
+void iterate<type... Ts>(Ts... args) {
+    for auto arg in args {
+        sink(arg);
+    } // OK: Unrolled once per element.
+    for auto! arg in args! {} // Error: `args` is an immutable view.
+}
+
+void iterateMutable<type... Ts>(Ts!... args) {
+    for auto! arg in args! {
+        bumpAll(arg!);
+    } // OK
+}
+
+void iterateOwned<type... Ts>(~Ts... args) {
+    for ~auto arg in args {} // Error: A loop variable can't be declared with `~`. Expand the pack with `consumeAll(~args...)`.
+    for auto arg in ~args {} // Error: A loop never voids the pack.
+    for auto arg in args {
+        sink(arg);
+    } // OK: `args` isn't voided.
+    consumeAll(~args...); // OK
+}
+
+void lengths<type... Ts>(Ts... args) {
+    usize count = Ts:len; // OK
+    usize same = args:len; // OK
+    usize old = Ts:type:len; // Error: A pack has no namespaces. Write `Ts:len`.
+    Ts[0] first = dup args[0]; // OK: The first element.
+    sink<Ts[2]...>(); // OK: Arrays of 2 elements of every type in `Ts`.
+    auto missing = args[Ts:len]; // Error: Index out of range.
+}
+
+type Triple [
+    public u8 a;
+    public u16 b;
+    public u32 c;
+]
+
+Triple fromPack<type... Ts>(~Ts... args) => Triple [args...]; // OK: Initializes the fields in declaration order.
+
+void initializers(u8 x, u16 y, u32 z) {
+    Triple t = fromPack(x, y, z); // OK
+    Triple short = fromPack(x, y); // Error: Required field `c` of `Triple` is missing.
+}
+
+void typePacks<type... Ts, trait... Rs>() {
+    for type U in Ts {
+        usize size = U:type:size; // OK: `U` is one element of `Ts`.
+    } // OK
+    for trait R in Rs {} // OK
+    for auto U in Ts {} // Error: `Ts` holds types. Write `for type U in Ts`.
+    for type R in Rs {} // Error: `Rs` holds traits. Write `for trait R in Rs`.
+}
+
+void enumPacks<enum... Es>() {
+    for enum E in Es {
+        usize count = E:enum:variants:len; // OK
+    } // OK
+    for type E in Es {} // OK: An enum type is a type.
+}
+
+void valuePacks<usize... Ns>() {
+    for auto n in Ns {
+        usize size = u8[n]:type:size; // OK: `n` is compile-time known.
+    } // OK
+    for auto! n in Ns {} // Error: The loop variable of a pack of compile-time values can't be mutable.
+}
+
+void handlePacks<type T>(T obj) if T:type:is_compound {
+    for auto f in T:type:fields {
+        usize offset = f:offset; // OK: `f` is a field handle.
+    } // OK
+    for auto! f in T:type:fields {} // Error: The loop variable of a pack of compile-time values can't be mutable.
+}

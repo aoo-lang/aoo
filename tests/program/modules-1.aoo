@@ -1,0 +1,7 @@
+module a;
+
+module std:s; // Error: A module declaration can only be the first tokens of a file.
+
+module s:s:s:s:s:s:s:s:s:s:s:s:s; // Error: A module declaration can only be the first tokens of a file.
+
+b:c:d:e; // Error: Statements can only be written in a function body.

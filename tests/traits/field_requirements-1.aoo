@@ -1,0 +1,156 @@
+trait ReadValue {
+    u8 value;
+}
+
+trait WriteValue {
+    u8 value;
+}
+
+type SharedValue {
+    public u8 value;
+
+    trait ReadValue {}
+    trait WriteValue {}
+}
+
+void sharedField() {
+    SharedValue! shared_value {
+        value = 1
+    };
+
+    u8 value_from_type = shared_value.value; // 1
+    u8 value_from_read_trait = (ReadValue in shared_value).value; // 1
+    u8 value_from_write_trait = (WriteValue in shared_value).value; // 1
+
+    (WriteValue in shared_value).value = 2;
+
+    u8 updated_value_from_type = shared_value.value; // 2: The trait requirement is a view of the type's field.
+    u8 updated_value_from_read_trait = (ReadValue in shared_value).value; // 2: Both traits view the same field.
+}
+
+trait PublicView {
+    u8 value;
+}
+
+type PrivateStorage {
+    private u8 value = 3;
+
+    trait PublicView {}
+}
+
+void privateStorage() {
+    PrivateStorage private_storage {};
+
+    private_storage.value; // Error: Field `value` is private in type `PrivateStorage`.
+    u8 value_through_public_trait = (PublicView in private_storage).value; // 3: Trait visibility is independent from type visibility.
+}
+
+trait PrivateView {
+    private u8 value;
+}
+
+type PublicStorage {
+    public u8 value;
+
+    trait PrivateView {}
+}
+
+void publicStorage() {
+    PublicStorage public_storage {
+        value = 4
+    };
+
+    u8 value_through_public_type = public_storage.value; // 4
+    (PrivateView in public_storage).value; // Error: Field `value` is private in trait `PrivateView`.
+}
+
+trait RequiresField {
+    u8 required;
+}
+
+type MissingRequiredField {
+    trait RequiresField {} // Error: Type `MissingRequiredField` does not have field `required` required by trait `RequiresField`.
+}
+
+trait RequiresPointer {
+    u8* pointer;
+}
+
+type ExactPointer {
+    public u8* pointer;
+
+    trait RequiresPointer {}
+}
+
+type ValueInsteadOfPointer {
+    public u8 pointer;
+
+    trait RequiresPointer {} // Error: Field `pointer` must have exact type `u8*` required by trait `RequiresPointer`, but has type `u8`.
+}
+
+type NullablePointerInstead {
+    public u8*? pointer;
+
+    trait RequiresPointer {} // Error: Field `pointer` must have exact type `u8*` required by trait `RequiresPointer`, but has type `u8*?`.
+}
+
+type MutablePointeePointerInstead {
+    public u8!* pointer;
+
+    trait RequiresPointer {} // Error: Field `pointer` must have exact type `u8*` required by trait `RequiresPointer`, but has type `u8!*`.
+}
+
+type MutablePointerInstead {
+    public u8*! pointer;
+
+    trait RequiresPointer {} // Error: Field `pointer` must have exact type `u8*` required by trait `RequiresPointer`, but has type `u8*!`.
+}
+
+trait RequiresNullableMutablePointeePointer {
+    u8!*? pointer;
+}
+
+type ExactNullableMutablePointeePointer {
+    public u8!*? pointer;
+
+    trait RequiresNullableMutablePointeePointer {}
+}
+
+type ImmutablePointeePointerInstead {
+    public u8*? pointer;
+
+    trait RequiresNullableMutablePointeePointer {} // Error: Field `pointer` must have exact type `u8!*?` required by trait `RequiresNullableMutablePointeePointer`, but has type `u8*?`.
+}
+
+trait RequirementWithDefaultValue {
+    u8 value = 1; // Error: Field requirements cannot have default values.
+}
+
+trait HasId {
+    u32 id;
+}
+
+type User {
+    public u32 id;
+
+    trait HasId {}
+}
+
+type Order {
+    public u32 total;
+    public u32 id;
+
+    trait HasId {}
+}
+
+enum Record for HasId { // Error: An enum can't meet `HasId`, because `HasId` has field requirements and an enum has no fields.
+    UserRecord(User),
+    OrderRecord(Order),
+}
+
+enum Entry {
+    UserEntry(User),
+    OrderEntry(Order),
+}
+
+trait HasId in Entry {} // Error: An enum can't meet `HasId`, because `HasId` has field requirements and an enum has no fields.

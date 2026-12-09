@@ -1,0 +1,55 @@
+import std:container:String;
+
+type Counter {
+    public u32 value;
+
+    public void add(self!, u32 amount) {
+        self.value += amount;
+    }
+
+    public Counter reset(~self!) {
+        self.value = 0;
+        return self;
+    }
+}
+
+Counter makeCounter() => Counter {value = 1};
+
+void inspect(Counter c) {}
+void bump(Counter! c) {}
+void keep(~Counter c) {}
+void keepMutable(~Counter! c) {
+    c.value = 2;
+}
+
+enum Message { Text(String), Quit }
+
+Message makeMessage() {...}
+
+void consume(~String text) {}
+
+void prvalues() {
+    inspect(makeCounter()); // OK: The prvalue is viewed and destroyed at the end of the statement.
+    keep(makeCounter()); // OK: The prvalue is moved into `c`.
+    keep(~makeCounter()); // Error: `~` can't be written on a prvalue, which is always voided.
+    keepMutable(makeCounter()); // OK: The new owner chooses its own mutability.
+    bump(makeCounter()); // OK: A prvalue grants mutable access without `!`.
+    bump(makeCounter()!); // Error: `!` can't be written on a prvalue.
+    makeCounter().add(1); // OK
+    Counter reset = makeCounter().reset(); // OK: A `~self!` receiver takes ownership.
+    Counter! owned = makeCounter(); // OK
+    owned.add(1); // OK
+
+    match makeMessage() {
+        Text(text) { consume(~text); } // OK: The bindings own the payload.
+        Quit {}
+    };
+
+    match makeMessage()! { // Error: `!` can't be written on a prvalue.
+        else {}
+    };
+
+    match ~makeMessage() { // Error: `~` can't be written on a prvalue.
+        else {}
+    };
+}

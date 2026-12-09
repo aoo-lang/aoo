@@ -1,0 +1,528 @@
+# Types
+
+This chapter defines the types of AOO, how type expressions are written, and how values of each type are laid out in memory.
+
+## Primitive types
+
+The primitive types are built into the language, and their names are built-in names ([Built-in names](lexical.md#built-in-names)):
+
+| Type | Size in bytes | Values |
+|---|---|---|
+| `bool` | 1 | `true` and `false` |
+| `u8`, `u16`, `u32`, `u64` | 1, 2, 4, 8 | Unsigned integers |
+| `i8`, `i16`, `i32`, `i64` | 1, 2, 4, 8 | Signed integers in two's complement |
+| `usize`, `isize` | The size of an address | Unsigned and signed integers in two's complement |
+| `f32`, `f64` | 4, 8 | IEEE 754 binary32 and binary64 floating-point numbers |
+| `void` | 0 | None |
+
+The integer types are the unsigned and signed types above, from `u8` to `isize`. The integer types, `f32` and `f64` are the primitive numeric types. `bool` isn't a numeric type ([`as`](expressions.md#as)).
+
+`usize` and `isize` are as wide as an address on the target platform, and they're also used for sizes, lengths and indexes. There is no separate integer type for addresses: a pointer converts to `usize` and back ([`as`](expressions.md#as)).
+
+A `bool` is one byte. The compiler always stores `false` as `0` and `true` as `1`, and it reads a byte with any other value as `true`, so a byte that is not `0`, for example one reached through a pointer conversion, is never undefined behavior. Operations on `bool` values work on their truth, not on their bytes: two `bool` values that are both `true` are equal.
+
+There is no character type. A character literal is an integer of the type of a code unit ([Character literals](lexical.md#character-literals)).
+
+The alignment of a primitive type depends on the target platform ([Layout](#layout)). `void` has no values ([Pointer types](#pointer-types)).
+
+## Type expressions
+
+`type(expr)` evaluates to the static type of `expr` and is itself a type expression, usable in declaration position, in comptime arguments, or anywhere a type name is. The inner expression is consumed by the type checker and never evaluated at runtime.
+
+### Postfix type constructs
+
+A postfix type construct is a type-expression construct that takes the type expression immediately to its left as its operand and constructs or qualifies another type. A postfix type construct can consist of multiple tokens and can contain type or value operands; it is not required to be one token.
+
+The currently defined postfix type constructs are:
+
+1. `*`, which constructs a pointer type ([Pointer types](#pointer-types)).
+2. `?`, which adds nullability to a pointer type or to a closure type without captures ([Nullable pointers](#nullable-pointers), [Nullable closure types](#nullable-closure-types)).
+3. `!`, which adds mutability ([Mutability](ownership.md#mutability)).
+4. `[]`, which constructs a slice type ([Slices](#slices)).
+5. `[N]`, where `N` is a compile-time known unsigned integer expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), which constructs an array type ([Arrays](#arrays)).
+6. `(ParamType1, ParamType2, ...)`, which constructs a function type whose return type is the left operand and whose parameter types are the types inside the parentheses ([Callable types](#callable-types)). The parameter list can be empty.
+
+They fall into two kinds:
+
+1. Type attributes: `!` and `?`. They don't change the representation of a value, only the operations allowed on it. Converting between types that differ only in type attributes, such as `T!*` to `T*`, `T*` to `T*?` or `p??`, doesn't void the source ([Conversions](expressions.md#conversions), [Nullable pointers](#nullable-pointers)).
+2. Type constructors: `*`, `[]`, `[N]` and function types. They construct a type with a different representation and different operations. Converting to a type with a different base type or different type constructors is a type conversion, which is written with `as` and voids the source ([Conversions](expressions.md#conversions)), such as `T*` to `void*` or a pointer to `usize`.
+
+For a multi-token postfix type construct, the first token is its introducer. The introducer is `[` for both `[]` and `[N]`, and `(` for a function type. Whether a bracket construct is a slice or an array is determined by whether a value expression remains between `[` and `]` after trivia is discarded.
+
+No trivia is allowed between the last token of the left operand and the introducer of a postfix type construct. Trivia inside a multi-token postfix type construct follows the ordinary trivia rules ([Trivia](lexical.md#trivia)), so it doesn't affect whether the construct is considered to be attached to the left operand. For example, `Type [N]` is invalid because of the trivia ` ` between `Type` and `[`, but `Type[N]` and `Type[ N ]` are valid; `Type *` in `Type * value` is invalid (the whole expression would be parsed as a multiplication expression) because of the trivia ` ` in `Type *`, but `Type* value` and `Type*value` are valid and equivalent.
+
+Postfix type constructs have higher precedence than every non-postfix type-expression construct and associate from left to right. The result of each construct is the left operand of the next one. Applying a construct to a type for which it is not defined is a compile error.
+
+### Closure type construct
+
+A closure type `[CaptureType1, CaptureType2, ...]ReturnType(ParamType1, ParamType2, ...)` ([Closure types](#closure-types)) is read as a whole before the postfix type constructs after it apply. A `[` at the start of a type expression can only begin its capture list, because the brackets of slices and arrays are postfix type constructs. The capture list is followed by the return type and then by the parameter list, which is the first function type introducer after the return type. So the return type can have any postfix type constructs except a function type, as in `[u64]u8*(u64)`, whose return type is `u8*`. A return type that is a function type is written in grouping parentheses, as in `[u64](u64(u64))(u64)` ([Grouping and disambiguation](#grouping-and-disambiguation)), and a return type that begins with `[` is a closure type of its own, as in `[u64][u8]u8(u8)(u64)`, whose return type is `[u8]u8(u8)`.
+
+The closure type is the left operand of the postfix type constructs after its parameter list. So `[u64]u64(u64)*` is a pointer to a closure value, `[u64]u64(u64)[3]` is an array of three closure values, `[u64!]u64()!` is a mutable closure type, and `[u64]u64(u64)(u64)` is a function type whose return type is the closure type `[u64]u64(u64)`.
+
+Trivia is allowed inside the brackets and between `]` and the return type, so `[ u64! ] u64(u64)` is valid. The parameter list follows the rule of postfix type constructs and must be directly adjacent to the return type, so `[u64] u64 (u64)` is invalid. Its parameters are written as defined in [Parameter lists of callable types](#parameter-lists-of-callable-types).
+
+### Grouping and disambiguation
+
+A `(` at the start of a type expression begins grouping parentheses, `(TypeExpression)`, which make the type expression inside a single operand of the constructs around it. For example, `(u32~>void)*` is a pointer to an iterator ([Iterator types](#iterator-types)), and `[u64](u64(u64))(u64)` is a closure type whose return type is the function type `u64(u64)`. A `(` directly adjacent to the end of a type is the introducer of a function type instead.
+
+At a position where both a declaration and an expression can begin, such as the start of a statement, tokens beginning with `[`, `(`, `..` or `..=` are parsed as a type expression if they form a complete type expression followed by a declaration name, and as an expression otherwise ([Range types](#range-types)). A lambda expression always has a body, `{` or `=>`, after its parameter list, while a closure type in a declaration is followed by the declaration name, so `[u64]u64(u64) f = g;` is a declaration and `([] u64 () => 1)();` is an expression statement.
+
+## Type identity
+
+Types, traits and enums can be compared using `==` and `!=`. The equal comparison is `true` if one of the following conditions is met, and `false` otherwise:
+
+1. Both declarations are concrete and are the same type.
+2. Both are the same parametric declaration or instantiations of it, and in each position of its comptime parameters, either neither has an argument yet, or both have arguments that are the same type, trait or compile time value, where whether type and trait are the same is determined recursively with the same rules.
+
+A declaration is identified by the declaration itself, not by its name or its parameters. Types declared with the same name in different modules are different declarations ([Declaration blocks](#declaration-blocks)), so if the modules `a` and `b` each declare `Box<type T>`, `a:Box == b:Box` is `false`, and so is `a:Box<u8> == b:Box<u8>`. A type alias is the same type as its original type, so `originalType == aliasName` is `true` ([Type aliases](#type-aliases)), and an alias of a parametric declaration is that declaration.
+
+Functions can also be compared, but two function declarations are never identical, so a function comparison always involves at least one closure value or function value, which materializes the other side and uses a value comparison instead.
+
+> Note: Compiler implementers can safely omit function comparison.
+
+## Type aliases
+
+Type aliases or parametric type (partial) specializations can be declared with the syntax `type AliasName = ExistingType;` and `type AliasName = ExistingType<...>;`.
+
+An alias is not a new type. It's another name for the original type, so they can be used in place of each other without any conversion ([Type identity](#type-identity)).
+
+A type alias can be declared at the top level of a file or as a statement in a block, such as a function body. A top-level alias is visible in the whole module, like the other top-level declarations ([Top-level declarations](program.md#top-level-declarations)). An alias declared in a block is visible from the end of its declaration statement to the end of that block, like a local variable. Its original type can use the comptime parameters of the enclosing declarations, like a local parametric constant ([Parametric constants](compile-time.md#parametric-constants)). An alias can't be declared in the body of a type or a trait.
+
+## NoReturn type
+
+The NoReturn type is spelled `^`. It has no values and represents an expression whose evaluation does not complete normally. Calls to functions returning `^`, control-flow expressions that leave the current expression, and infinite loops with no reachable `break` have type `^`.
+
+A named function returning NoReturn is declared with syntax `^ functionName(...)`, and a function type returning NoReturn is written as `^(ParamType1, ParamType2, ...)`. Every reachable path through a function returning `^` must diverge. Reaching the end of its body or executing a `return` that completes the call normally is a compile error.
+
+An expression of type `^` can be used where an expression of any other type is expected because it never produces a value. No expression of another type can be converted or cast to `^`.
+
+The `^` spelling is only allowed as the direct return type of a named function, lambda or function type. It cannot be used as the type of a variable, field or parameter, and postfix type constructs cannot be applied to it ([Postfix type constructs](#postfix-type-constructs)).
+
+In value expressions, `^` remains the binary bitwise-XOR operator. It denotes NoReturn only when the parser is expecting a direct function return type. `^=` remains the compound bitwise-XOR assignment operator and never denotes NoReturn.
+
+## Pointers
+
+### Pointer types
+
+Adding a `*` to an existing concrete type makes a new type that is a non-nullable immutable pointer to the original type. The immutable means the pointer itself cannot be mutated (to point to another address) and it has nothing to do with the mutability of the pointee.
+
+The `*` must stick to the right side of the existing type with no trivia in between ([Postfix type constructs](#postfix-type-constructs)).
+
+`void` has no values, so `!` doesn't change it: `void!` is the same type as `void`, and `void!*` is the same type as `void*`. The compiler emits a warning for a `void!` written directly, but not for one that comes from a comptime parameter, as in `T!*` with `T` being `void`. A `void*` doesn't record whether its pointee is mutable, so converting a pointer to `void*` and back with `as` restores whatever mutability the user asserts ([`as`](expressions.md#as)).
+
+### Nullable pointers
+
+Adding `?` after a pointer type makes it nullable. For example, `Type*?` is a nullable pointer to `Type`. `?` can only be added directly after `*` with no trivia in between, or after a closure type without captures ([Nullable closure types](#nullable-closure-types)).
+
+Nullable pointers can hold the null value, which is represented with `void`. It can be assigned to any nullable pointer type as a value expression, and used to check if a nullable pointer is null using the syntax `ptr == void` or `ptr != void`. Using `void` as a value expression in any other context is a compile error.
+
+A nullable pointer can also be used directly as the condition of an `if` or a `for` statement, as in `if ptr { ... }`, which is the same as `if ptr != void { ... }`. This follows the general rule for conditions ([Conditions](expressions.md#conditions)): every nullable pointer type has a built-in condition block that returns `false` for null and `true` otherwise. A non-nullable pointer has no condition block and can't be used as a condition, because it would always be `true`.
+
+A non-nullable pointer converts to a nullable pointer implicitly, except as an argument of a call ([Implicit conversions](expressions.md#implicit-conversions)), and explicitly with `as`, as in `ptr as T*?`. Adding `??` after a pointer object with no trivia in between casts it to a non-nullable pointer type: `ptr??` is short for `ptr as T*` where `ptr` is a `T*?`, keeping the mutability of the pointee ([Changing type attributes](expressions.md#changing-type-attributes)). Being postfix, it can be followed by `->` without parentheses, as in `ptr??->field`. This type attribute conversion doesn't void the pointer object ([Conversions](expressions.md#conversions)).
+
+A nullable pointer has the same representation as the non-nullable pointer type ([Postfix type constructs](#postfix-type-constructs)). A null pointer has all of its bits zero, like in C. For a nullable trait pointer ([Trait pointers](traits.md#trait-pointers)), both of its parts are zero.
+
+A non-nullable pointer never holds null. Producing a null value of a non-nullable pointer type is undefined behavior, whether it's produced by `??` or `as` on a null pointer, or read from storage that holds null through a pointer whose pointee type is a non-nullable pointer, as after `u8*?* as u8**` ([Changing type attributes](expressions.md#changing-type-attributes)). `??` doesn't check its operand, so applying it to a null pointer is undefined behavior. A nullable pointer can be unwrapped with a check through `expr else handler` ([Unwrapping with `else`](statements.md#unwrapping-with-else)).
+
+A nullable pointer can't be dereferenced with `*` or `->`, used in pointer arithmetic, indexed or sliced ([Pointer arithmetic](#pointer-arithmetic)). Doing so is a compile error. The pointer has to become non-nullable first, either without a check through `??`, as in `ptr??->field`, `*ptr??` or `T* q = ptr??;`, or with a check through `T* q = ptr else handler;`. Comparing a nullable pointer with `void` and using it as a condition don't dereference it and are allowed.
+
+### Pointer arithmetic
+
+Pointer types have built-in support for pointer arithmetic. The following operations are supported:
+
+1. Adding or subtracting `usize` or `isize` to a pointer, which moves the pointer by that many elements. The pointer must point to a type whose size is not `0` (`void` has size `0` and thus `void*` is not allowed for this kind of arithmetic).
+2. Subtracting two pointers of the same type, which returns the distance between them in number of elements in `isize`.
+
+To do byte-based pointer arithmetic, the pointer needs to be cast to `u8*` or `usize` first.
+
+A pointer can also be indexed and sliced like a slice:
+
+1. `p[i]`, where `i` is a `usize` or an `isize`, is the place `*(p + i)`.
+2. `p[a..b]` is a slice of the `b - a` elements starting at `p + a`, and `p[a..=b]` also includes the element at `p + b` ([Ranges](expressions.md#ranges)). The bounds are `usize` or `isize` like `i`, so `p[-1..1]` holds the element before `p` and the element at `p`. `p[..b]` and `p[..=b]` start at `p` ([Ranges](expressions.md#ranges)). If the range is empty, such as when `a` is greater than `b`, the slice is empty. `p[a..]` is a compile error, because a pointer doesn't know where the elements end.
+
+The elements of the slice have the pointee mutability of the pointer, so slicing a `T!*` gives a `T![]` and slicing a `T*` gives a `T[]`. Neither indexing nor slicing is checked: the programmer asserts that every element reached is valid ([Pointer safety](ownership.md#pointer-safety)).
+
+Pointer arithmetic, indexing and slicing need a pointee type with a known size that isn't `0`, so they aren't allowed on `void*` or on trait pointers ([Trait pointers](traits.md#trait-pointers)). They aren't allowed on nullable pointers either ([Nullable pointers](#nullable-pointers)).
+
+## Slices
+
+A slice is a view into a contiguous sequence of elements. The syntax for slice type is `Type[]`, where `Type` is the type of the elements in the slice.
+
+A slice is made of two parts, laid out in this order like fields ([Layout](#layout)):
+
+1. A pointer to the first element of the slice, type `Type*`.
+2. The count of elements included in the slice, type `usize`.
+
+The parts have no names. The member function `ptr()` returns the pointer and `len()` returns the count, both with a `self` receiver. The pointer of an empty slice isn't null, but it must not be dereferenced.
+
+`[]` is a type constructor ([Postfix type constructs](#postfix-type-constructs)) like `*`, and it can be combined with other postfix type constructs, like `Type![]` for a slice of mutable elements (whose `ptr()` returns `Type!*`), `Type*?[]!` for a slice of nullable pointer elements that is mutable itself (whose `ptr()` returns `Type*?*`), and so on.
+
+A slice is created by slicing an array, another slice or a pointer with a range, as in `array[1..3]` or `p[..n]` ([Pointer arithmetic](#pointer-arithmetic), [Indexing and slicing](expressions.md#indexing-and-slicing)).
+
+Contrary to ordinary compound types, the mutability of a slice doesn't affect the mutability of its elements. You can also think of it as the slice type constructor having two slots for controlling mutability: one for the slice itself and one for the elements, so the slice's mutability doesn't affect the elements' mutability. It's also consistent with pointer types and function types, whose mutability of pointee and parameters are also independent from the mutability of the pointer and function value itself.
+
+Slices don't own the data they point to, so destroying a slice doesn't destroy its elements ([Destruction](ownership.md#destruction)).
+
+Slices can be indexed with a `usize` and sliced with a range ([Indexing and slicing](expressions.md#indexing-and-slicing)). `s[i]` is the element at index `i`, which is mutable only if the element type is, and slicing a slice gives a slice with the same element type.
+
+## Arrays
+
+An array is an owning continuous sequence of elements with a fixed size known at compile time. The syntax for array type is `Type[N]`, where `Type` is the type of the elements in the array and `N` is a compile-time known unsigned integer expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)) that specifies the number of elements in the array. `N` is a part of the type and different values of `N` means different types.
+
+`[N]` is a type constructor ([Postfix type constructs](#postfix-type-constructs)). It behaves like the slice type constructor `[]`.
+
+Arrays don't have any named fields and can only be initialized with the positional syntax: `Type[N] [value1, value2, ..., valueN]`.
+
+The length of an array type can be written `auto` when something next to it decides the length. In the declared type of a variable with an initializer, each `auto` length is deduced from the type of the initializer, as in `u16[auto] name = "AOO";`, which declares a `u16[3]` ([Encoding](lexical.md#encoding)), or `u8[auto] copy = other;`. In a positional initializer, it's the number of values, so `u8[auto] [1, 2, 3]` is a `u8[3]`. In the type of a comptime value parameter, it's deduced from the argument or the default value, so `Name` in `void greet<u8[auto] Name>()` is a `u8[3]` in `greet<"AOO">()`, and in a comptime value pack such as `u8[auto]... Names`, each element has the length of its own argument ([Parameter packs](compile-time.md#parameter-packs)). A length that can't be deduced this way is a compile error. `auto` can't be written as the length anywhere else, such as in a runtime parameter type, a field type, a return type, a comptime argument or the target type of `as`, because nothing there decides the length.
+
+Arrays can be indexed and sliced like slices ([Indexing and slicing](expressions.md#indexing-and-slicing)). `a[i]` is an element of `a`, so it's mutable only if `a` is a mutable place. Slicing an array gives a slice with mutable elements if the expected type of the slicing is a slice with mutable elements, which needs `a` to be a mutable place, and a slice with immutable elements otherwise.
+
+Destroying an array destroys its elements ([Destruction](ownership.md#destruction)).
+
+For an array type `A`, the reflection item `A:type:is_array` is `true`, `A:type:ElementType` is the element type, and `A:type:len` is the element count as a `usize` ([`type` items](reflection.md#type-items)). For a type that isn't an array, `is_array` is `false`, and the other two items exist only if another type category provides them.
+
+Arrays don't decay into pointers.
+
+## Compound types
+
+A type declared with `type` is a compound type.
+
+### Declaration blocks
+
+Type declaration blocks have the following syntax: `type TypeName { ... }` for regular types and `type TypeName [...]` for positional types.
+
+Multiple type declaration blocks naming the same type are merged across the module, including member functions, in-type trait impls, and operators. All blocks must use the same block syntax (curly or square), and either all of them or none of them are written with `export` ([Exports](program.md#exports)).
+
+However, fields must all live in exactly one block. Adding a field in a second block is a compile error.
+
+Same type name in different module paths are not the same type, and thus not merged.
+
+### Type bodies
+
+A type body can only contain fields ([Fields](#fields)), member functions, including static ones, operators, in-type trait impls, the `dup` declaration ([`dup`](ownership.md#dup)), the destructor ([Destruction](ownership.md#destruction)), the condition block ([Condition blocks](expressions.md#condition-blocks)) and visibility specifiers ([Visibility](#visibility)). An enum body can also contain its variants and its `else:` section ([Failure variants](#failure-variants)). Nothing else can be declared in a type or enum body: there are no nested types, enums or traits, no type aliases ([Type aliases](#type-aliases)), no global variables and no parametric constants ([Parametric constants](compile-time.md#parametric-constants)). Modules are the only way to group declarations under a name ([Modules](program.md#modules)).
+
+### Fields
+
+Field declarations may appear in one of the declaration bodies of a type.
+
+The syntax of field declaration is `Type fieldName;`. If the field has a default value, the syntax is `Type fieldName = defaultValue;`. Every name in the field declaration must be unique in the whole type declaration.
+
+Mutable type attribute is not allowed in field declarations. All fields' mutability is determined by the outside type instance's mutability. A field that code outside of the type shouldn't change is declared `private` and read through a `public` member function.
+
+How a value of a compound type is constructed is defined in [Value construction](expressions.md#value-construction), and how it's laid out in memory in [Layout](#layout).
+
+## Visibility
+
+Every field and member function declared in a type has `private` visibility by default. Every field requirement and member function declared in a trait has `public` visibility by default.
+
+The `public` keyword and `private` keyword can be used to explicitly set the visibility of fields and member functions with two syntax forms:
+
+`public Type fieldName;` or `private Type fieldName;`. In this form, the visibility applies only to the single field or member function being declared, and has higher precedence than the second form.
+
+```aoo
+public:
+    Type fieldName;
+    Type fieldName2;
+```
+
+In this form, the visibility applies to all fields and member functions declared after it until the next visibility specifier or the end of the type/trait body.
+
+Every field and member function with `private` visibility is only accessible within the type body and the traits implemented for the type. Every field and member function with `public` visibility is accessible from anywhere the type is visible.
+
+## Enums
+
+### Enum declarations
+
+An enum is declared with `enum Name { ... }`. Its comptime parameters, the traits it meets ([Trait implementations](traits.md#trait-implementations)) and its tag type ([Tag type](#tag-type)) are written in this order before the body, as in `enum Name<type T> for Trait as u8 { ... }`.
+
+The body starts with the variants, separated by `,`. A `,` after the last variant is optional. Each variant is a name, optionally followed by a payload ([Payloads](#payloads)) and then a discriminant ([Discriminants](#discriminants)), as in `Alice(AliceData) = 66`. The `else:` section begins between two variants, after the `,` of the earlier one ([Failure variants](#failure-variants)). The variants end at the `}` of the body or at the first member, and the members follow as in a type body ([Type bodies](#type-bodies)).
+
+An enum can be declared in several declaration blocks, which are merged like those of a compound type ([Declaration blocks](#declaration-blocks)). Every block must write the same `for` traits and the same tag type, so a block that leaves out `for Trait` or `as Type`, or writes a different one, is a compile error. All of its variants must be in one block, like the fields of a compound type, so declaring a variant in a second block is a compile error.
+
+```aoo
+enum Shape as u8 {
+    Circle(f64),
+    Square(f64) = 4,
+    Empty // OK: The last `,` is optional before a member.
+
+    public f64 area(self) => match self {
+        Circle(r) => 3.14 * r * r;
+        Square(a) => a * a;
+        Empty => 0.0;
+    };
+}
+
+enum Shape as u8 {
+    Triangle, // Error: All variants of `Shape` must be in one declaration block.
+}
+
+enum Shape { // Error: Every declaration block of `Shape` must write `as u8`.
+    public bool isEmpty(self) => match self { Empty => true; else => false; };
+}
+```
+
+### Tag type
+
+The `as` keyword can be used in enums to specify the type of the tag. The syntax is `enum E as Type`. `Type` must resolve to a primitive unsigned integer type, such as `u8` or `usize`, or to `void`, which gives an enum without a tag ([Enums without a tag](#enums-without-a-tag)). The tag of each variant in `E` has the size of `Type`, so the largest discriminant of an enum with the tag type `usize` depends on the target platform ([Primitive types](#primitive-types)).
+
+If the number of variants in the enum exceeds the number of values `Type` can represent, which is its maximum value plus one, it's a compile error. So `enum E as u8` can have at most 256 variants.
+
+If any of the explicitly assigned variants in the enum has a discriminant value that exceeds the maximum value of `Type`, it's a compile error.
+
+If not specified, the default tag type is the smallest unsigned integer type that can fit all the variants.
+
+### Discriminants
+
+Enums' discriminant values can be explicitly assigned with `= value` after the variant name. The assigned value must be a compile-time known expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)) that evaluates to an unsigned integer.
+
+If not specified, the first variant's discriminant value is `0`, and each subsequent variant's discriminant value is one greater than the previous variant's discriminant value.
+
+If the next variant's discriminant value exceeds the maximum value of the enum's tag type, and the compiler cannot widen the tag type anymore (due to explicit tag type or the tag type being already the largest possible), it's a compile error instead of looping around the range.
+
+If two variants in the same enum have the same discriminant value, regardless of whether it's assigned explicitly or implicitly, it's a compile error.
+
+### Payloads
+
+Variants in an enum can have an optional payload of the form `Variant(Type)`. The payload can be of any type but not `void`: writing `Variant(void)` is a compile error, and a variant without a payload is written without the parentheses.
+
+A payload type that becomes `void` through a comptime parameter, as `T` in `Ok(T)` of `Result<void, E>`, is allowed, and the variant then has no payload: it's constructed, matched and unwrapped like a variant written without parentheses, as in `Ok` ([Payload bindings](statements.md#payload-bindings)).
+
+### Failure variants
+
+An enum can mark some of its variants as failures with an `else:` section. Variants before `else:` are success variants, and variants after it are failure variants:
+
+```aoo
+enum Result<type T, type E> {
+    Ok(T),
+else:
+    Err(E),
+}
+```
+
+An enum with an `else:` section must have exactly one success variant and at least one failure variant, and it can have only one `else:` section. The section doesn't change discriminants, payloads or matching. A value of such an enum can be unwrapped with `expr else handler` ([Unwrapping with `else`](statements.md#unwrapping-with-else)).
+
+### Enums without a tag
+
+An enum whose tag type is `void`, as in `enum Bits as void { whole(u32), halves(u16[2]) }`, has no tag ([Tag type](#tag-type)). A value of it doesn't record which variant it holds: the program has to know. Its tag has size `0`, so its payload storage starts at the beginning of the value ([Layout](#layout)), and the payloads of all of its variants overlap there, like the members of a C union ([Unions](c-interop.md#unions)).
+
+Every variant of an enum without a tag must have a payload, and the type of every payload must have implicit `dup`. The enum has implicit `dup` too ([`dup`](ownership.md#dup)), so moving, duplicating and destroying a value never depend on which variant it holds.
+
+Every operation that reads the tag is a compile error on an enum without a tag: matching it with `match` ([`match`](statements.md#match)), unwrapping it with `else` ([Unwrapping with `else`](statements.md#unwrapping-with-else)) and reading its reflection item `value:tag` ([`enum` items](reflection.md#enum-items)). So are a discriminant and an `else:` section in its declaration ([Discriminants](#discriminants), [Failure variants](#failure-variants)).
+
+A value is constructed like a value of any enum, as in `Bits:whole(1)`, or `whole(1)` where `Bits` is the expected type ([Enum variant construction](expressions.md#enum-variant-construction)). The bytes of the payload storage that the payload doesn't cover are zero. `Bits {}` constructs a value whose payload storage is all zero bytes.
+
+`value.name`, where `name` is a variant of the enum, is the place of the payload of `name`, at the beginning of the payload storage ([Member access](expressions.md#member-access)). It's mutable if `value` is a mutable place ([Mutability](ownership.md#mutability)). Reading it gives the bytes of the payload storage as a value of the payload type, whichever variant was written last, and it isn't checked: reading bytes that aren't a valid value of the payload type, such as null as a non-nullable pointer, is undefined behavior, as producing such a value anywhere is ([Nullable pointers](#nullable-pointers)). Assigning to it writes the bytes of the payload and leaves the other bytes of the payload storage unchanged. Like a payload of any enum, it can't be voided on its own ([Moving and voiding](ownership.md#moving-and-voiding)). `value.name` on an enum with a tag is a compile error; its payloads are reached with `match` or `else`.
+
+```aoo
+enum Bits as void {
+    whole(u32),
+    halves(u16[2]),
+}
+
+enum Mixed as void {
+    count(u32),
+    empty, // Error: A variant of an enum without a tag must have a payload.
+}
+
+void bits() {
+    Bits! b = whole(0x0001'0002); // OK
+    u16[2] parts = b.halves; // OK: The bytes of `whole`, read as `u16[2]`.
+    b.halves = [1, 2]; // OK
+    Bits zero = Bits {}; // OK: Every byte is zero.
+    match b { whole(w) {} halves(h) {} }; // Error: An enum without a tag can't be matched.
+    ~b.whole; // Error: A payload can't be voided on its own.
+}
+```
+
+## Callable types
+
+A callable type is a type whose values can be called with `f(args)`. There are three kinds of callable types: closure types, function types and iterator types ([Iterator types](#iterator-types)). Their values are called callable values: closure values, function values and iterators respectively. Closure types and function types are built from a signature, a return type and a parameter list, and the rest of this section defines them. Calling an iterator resumes it, always with an empty argument list ([Iterator values](#iterator-values)). The representations of closure values and function values are defined in [Representation](#representation).
+
+### Closure types
+
+A closure type is written `[CaptureType1, CaptureType2, ...]ReturnType(ParamType1, ParamType2, ...)`. The types in the brackets are the types of the captures of a lambda ([Lambdas and captures](functions.md#lambdas-and-captures)) in the order of its capture list, including their mutability, as in `[u64!, std:mem:SharedPtr<Resource>]u64(u64)`. The names of the captures aren't part of the type. The brackets can be empty, as in `[]u64(u64)`. Lambdas with the same capture types and the same signature have the same closure type, even if their bodies differ. A closure value holds its captures by value, so it isn't allocated anywhere: like any other value, it's stored in the variable, field or temporary that holds it. The parsing of closure types is defined in [Closure type construct](#closure-type-construct).
+
+### Function types
+
+A function type is written `ReturnType(ParamType1, ParamType2, ...)`, as in `u64(u64)`. A function value can hold any closure value or function value with the same signature. Its captures are stored in a block allocated on the heap, which is shared by all of its copies.
+
+### Parameter lists of callable types
+
+Each parameter in the parameter list of a closure type or a function type is written like a runtime parameter declaration without its name: `T` for an immutable view parameter, `T!` for a mutable view parameter ([View parameters](functions.md#view-parameters)), and `~T` for a void contract parameter ([Void contracts](functions.md#void-contracts)). No trivia is allowed after `~`. These markers are part of the signature, so `void(Text)`, `void(Text!)` and `void(~Text)` are three different types, and none of them converts to another, even when the parameter type has implicit `dup`. Writing `~T!` in a type is a compile error: whether a function modifies an argument it owns can't be observed by its caller, so a parameter declared `~T! name` appears as `~T` in the type.
+
+A call through a closure value or a function value is written and checked like a direct call of a function with those parameters: an argument for `T!` is written with `!` and must be a mutable place or a prvalue, an argument for `~T` that is a named place is written with `~` and is voided ([Moving and voiding](ownership.md#moving-and-voiding)), unless `T` has implicit `dup` and the argument is written without `~`, in which case it's duplicated ([Void contracts](functions.md#void-contracts)), and the arguments follow [Access overlap](ownership.md#access-overlap). Parameter names and default values aren't part of the type, so a call through a closure value or a function value passes every argument positionally ([Named arguments](functions.md#named-arguments), [Default values](functions.md#default-values)).
+
+A function declaration or a lambda used as a value has the parameters of its declaration in its type. A member function used as a value through its path, as in `auto bump = Counter:bump;`, has its receiver as its first parameter: a `self` receiver becomes `T`, `self!` becomes `T!`, and `~self` becomes `~T` ([Methods and receivers](functions.md#methods-and-receivers)). A function with a partial void contract ([Void contracts](functions.md#void-contracts)) can't be used as a value, because a closure type or a function type can't say which fields it voids. A lambda that takes the whole value, as in `[] void (~Pair p) => takeFirst(~p)`, can be used instead.
+
+### Closure and function values
+
+A lambda expression evaluates to a value of its closure type. A function declaration used as a value evaluates to a value of the closure type `[]ReturnType(ParamTypes...)`.
+
+A function declaration is not a variable holding a callable value. Whenever it is used as a value, it materializes a new closure value of type `[]R(P...)` as a prvalue, which can be converted to the function type `R(P...)` with `as` without allocating. Assigning or passing this value does not void the declaration or remove its name binding; the declaration remains available for subsequent calls and materializations. Variables holding callable values still follow the ordinary voiding rules.
+
+Unlike C/C++, taking address from a function declaration using `&` like `&fn_decl` is forbidden. To explicitly create a closure value, assign the function to a variable of the proper type (or use `auto`), like `auto fn = fn_decl;`, or pass the function as an argument to a suitable parameter.
+
+Taking the address of a closure value or a function value works exactly as taking the address of any other value and doesn't result in a function value.
+
+### Converting closure values to function values
+
+A closure value is converted to the function type with the same signature with `as` ([Conversions](expressions.md#conversions)), as in `u64(u64) f = handler as u64(u64);` or `register(handler as u64(u64))`. There's no implicit conversion, so using a closure value where a function value is expected is a type error. Like other `as` conversions, it voids a named place, unless its type has implicit `dup`, in which case it's duplicated, and `~` isn't written on its operand ([Moving and voiding](ownership.md#moving-and-voiding)). `as auto` takes the function type from the context, as in `register(handler as auto)`. A lambda with an expression body must be put in parentheses before `as`, as in `([u64 base = 1] u64 (u64 v) => v + base) as u64(u64)`, because otherwise `as` would be part of its body.
+
+Converting a closure value with captures allocates a block, sets its count to 1, moves the capture group into it and copies the code pointer. If the allocation fails, the program panics ([Terminology](introduction.md#terminology)). Converting a closure value without captures copies the code pointer and sets the block pointer to null, without allocating.
+
+### `dup` of closure and function values
+
+The `dup` mode ([`dup`](ownership.md#dup)) of a closure type or a function type is fixed:
+
+1. A closure type without captures, such as `[]u64(u64)`, has implicit `dup`, like a pointer.
+2. A closure type with at least one capture has explicit `dup`, like a type that doesn't declare its `dup` mode. If the type of any of its captures has `dup` disabled, for example because it has a destructor, the closure type has `dup` disabled too.
+3. A function type has explicit `dup`. `dup f` copies the function value and increments the count of its shared block. It's the only `dup` that does more than a bitwise copy, and function types are the only types with a destructor whose `dup` isn't disabled. `dup` of a value that holds function values by value, such as a compound type with a function type field, does this for each of them ([`dup`](ownership.md#dup)).
+
+`dup` of a function value whose block pointer isn't null increments the count. Destroying such a function value decrements the count, and when the count reaches 0, calls the destroy function if it isn't null and frees the block. Only `dup` and destruction change the count. Moving a function value, passing it to a view parameter and calling it don't.
+
+The count isn't atomic. Duplicating or destroying copies of the same function value on different threads at the same time is a data race, and so is calling them at the same time if a call changes a mutable capture. Preventing such races is up to the program, for example by duplicating on only one thread and handing other threads pointers to the function value, by using locks, or by giving each thread its own closure value.
+
+Sharing a value that has a destructor between several closure values or function values is written explicitly, for example with `std:mem:SharedPtr` and its `share` member function.
+
+### Nullable closure types
+
+Adding `?` after a closure type without captures makes it nullable, as in `[]i32(~void*?, ~void*?)?`, the type of a C function pointer ([Pointers](c-interop.md#pointers)). A value of it holds a closure value or null, which is written `void`. It has the representation of the closure type, which is a pointer to the code ([Representation](#representation)), and null has all of its bits zero. Adding `?` after a closure type with captures or after a function type is a compile error.
+
+A nullable closure type works like a nullable pointer type ([Nullable pointers](#nullable-pointers)): `void` can be assigned to it and compared with it, it can be used as a condition, the non-nullable closure type converts to it implicitly except as an argument of a call ([Implicit conversions](expressions.md#implicit-conversions)), `??` makes it non-nullable without a check, and `expr else handler` unwraps it with a check ([Unwrapping with `else`](statements.md#unwrapping-with-else)). Producing null as a value of a closure type that isn't nullable is undefined behavior. A nullable closure value can't be called, so it's made non-nullable first, as in `callback??(x)` or `auto f = callback else return;`. It has implicit `dup`, like the closure type ([`dup` of closure and function values](#dup-of-closure-and-function-values)).
+
+```aoo
+void callbacks([]i32(~i32)? callback, []i32(~i32) plain) {
+    if callback { callback??(1); } // OK
+    callback(1); // Error: `callback` is nullable. Write `callback??(1)` or unwrap it with `else` first.
+    auto f = callback else return; // OK: `f` is a `[]i32(~i32)`.
+    []i32(~i32)? maybe = plain; // OK: An implicit conversion.
+    bool none = maybe == void; // OK
+    [u8]i32(~i32)? captured = void; // Error: A closure type with captures can't be nullable.
+    i32(~i32)? shared = void; // Error: A function type can't be nullable.
+}
+```
+
+### Representation
+
+Closure values and function values have the following representations, and the representation of iterators is defined in [Iterator values](#iterator-values):
+
+1. A closure value of type `[C1, C2, ...]R(P...)` holds a pointer to the code, followed by its capture group: the captures in the order of the capture list, laid out like the fields of a compound type. A closure value of type `[]R(P...)` holds only the code pointer.
+2. A function value of type `R(P...)` holds a pointer to the code, followed by a nullable pointer to a block allocated on the heap. The block holds a count of type `usize`, a nullable pointer to a function that destroys the capture group, and the capture group. The destroy pointer is null if no capture needs to be destroyed by running code, which is the case when the reflection item `needs_destroy` is `false` for the type of every capture ([`type` items](reflection.md#type-items)). So a capture whose type has no destructor but holds a field with one, or a capture of a function type, needs the destroy function ([Destruction](ownership.md#destruction)). The block pointer is null if the value that was converted to the function value had no captures.
+
+The parts have no names and are laid out in the order listed above, like fields ([Layout](#layout)). The code receives a pointer to the capture group in addition to the arguments, except the code of a C-compatible closure type, which follows the C calling convention ([C-compatible closure types](c-interop.md#c-compatible-closure-types)).
+
+```aoo
+u64 apply<type F>(F f, u64 x) if (u64(u64) in F) => f(x);
+
+u64(u64)(u64) add3From42() {
+    std:mem:SharedPtr<Resource> a = std:mem:SharedPtr<Resource>:adopt(Resource {value = 42});
+    return [a] (u64(u64)) (u64 b) {
+        return [std:mem:SharedPtr<Resource> a = a.share(), b] u64 (u64 c) {
+            return a.get()??->value + b + c;
+        } as auto;
+    } as auto;
+}
+
+void example() {
+    u64! total = 0;
+    [u64]u64(u64) addTen = [u64 base = 10] u64 (u64 v) => v + base; // A closure value; nothing is allocated.
+    apply([u64!* sum = &total!] u64 (u64 v) { *sum += v; return *sum; }, 5); // A pointer to a local variable.
+    auto! next = [u64! count = 0] u64 () { count += 1; return count; }; // A mutable capture.
+    u64(u64) shared = addTen as u64(u64); // `addTen` is moved into a block on the heap.
+    u64(u64) other = dup shared; // Both function values share the block.
+}
+```
+
+## Iterator types
+
+An iterator type is written `YieldType~>ReturnType`, as in `u32*~>void`. A value of an iterator type is an iterator. Iterator types are callable types ([Callable types](#callable-types)), and calling an iterator resumes it. It's created by calling a generator function ([Generator functions](functions.md#generator-functions)), and each time it's resumed, it runs until it produces a value of the yield type or finishes with a value of the return type.
+
+### Iterator type construct
+
+`~>` is a type constructor written between two type expressions. It has lower precedence than every postfix type construct and than the closure type construct ([Closure type construct](#closure-type-construct)), so `u32*~>bool*` is an iterator type whose yield type is `u32*` and whose return type is `bool*`, and `[u64]u64(u64)~>void` is an iterator type that yields closure values. Grouping parentheses make an iterator type the operand of other constructs ([Grouping and disambiguation](#grouping-and-disambiguation)): `(u32~>bool)*` is a pointer to an iterator, and `(u32~>bool)[4]` is an array of four iterators.
+
+`~>` doesn't chain. A yield type or a return type that is itself an iterator type is written in grouping parentheses, as in `(u32~>void)~>void`, and `u32~>u32~>void` is a compile error. Trivia is allowed around `~>`.
+
+### Iterator values
+
+An iterator holds a pointer to its frame, which stores the state of its generator function: its parameters, the local variables that are alive at a `yield`, and where to continue. The layout of a frame isn't specified.
+
+An iterator is resumed by calling it with an empty argument list, as in `g()`. The result is a value of the standard library enum `std:iterator:Step<Y, R>` ([Standard library](program.md#standard-library)), where `Y` is the yield type and `R` is the return type. Its success variant `Yielded(Y)` holds a produced value, or nothing if `Y` is `void`, and its failure variant `Returned(R)` holds the value the iterator finished with, or nothing if `R` is `void` ([Failure variants](#failure-variants), [Payloads](#payloads)). So `if (auto item = g()) { ... }` runs its branch with each produced value ([Unwrapping declarations](statements.md#unwrapping-declarations)). Resuming an iterator that has finished panics, and so does resuming an iterator whose body is running, for example from a function that its body calls.
+
+An iterator refers to its frame the way a pointer refers to its pointee, and immutability is shallow over it, as over pointers and function values ([Mutability](ownership.md#mutability)): an immutable iterator can be resumed, and nothing is written at the call site.
+
+An iterator type has `dup` disabled ([`dup`](ownership.md#dup)), because a copy would either share the frame with the original, so that resuming one advances the other, or copy a frame that may hold pointers into itself. Moving an iterator moves only the pointer, so its frame stays where it is.
+
+Destroying an iterator destroys the values its frame holds and releases the frame ([Generator functions](functions.md#generator-functions)).
+
+### Frame storage
+
+The frame of an iterator is allocated on the heap when the iterator is created. If the allocation fails, the program panics ([Terminology](introduction.md#terminology)). The frame isn't allocated when the iterator is a prvalue that is directly:
+
+1. the iterable of a `for ... in` loop ([Loops](statements.md#loops)), or
+2. an argument for a view parameter ([View parameters](functions.md#view-parameters)).
+
+In these cases the frame is stored like a temporary of the loop or the call. If they're in a generator function and the iterator is alive at a `yield`, the frame is stored inside the frame of that generator function. If this would make a frame contain a frame of the same generator function with the same comptime arguments, directly or through other frames, as a recursive generator function does, the inner frame is allocated instead. The implementation can also avoid allocating in other cases ([Implementation freedom](introduction.md#implementation-freedom)).
+
+> Note: To store a frame without allocating, the caller needs its size, so an implementation makes the body of a generator function available to the modules that call it, as for parametric declarations.
+
+```aoo
+u32*~>void countdown(~u32 from) {
+    for (u32! current = from; current > 0; current--) {
+        u32 item = current;
+        yield &item;
+    }
+}
+
+void example() {
+    u32*~>void numbers = countdown(3); // The frame is allocated, because `numbers` stores the iterator.
+    if (auto first = numbers()) {} // `numbers` is immutable, but it can be resumed.
+    u32*~>void moved = numbers; // Moves the pointer to the frame.
+    u32*~>void copy = dup moved; // Error: Iterator types have `dup` disabled.
+    for auto n in countdown(5) {} // The frame is stored with the loop, without allocating.
+}
+```
+
+## Range types
+
+A range type is the type of a range ([Ranges](expressions.md#ranges)). It's written like the range with the type of its bounds in place of each bound, and there's one range type for each form of a range:
+
+| Range | Range type | Fields |
+|---|---|---|
+| `start..end` | `T..T` | `start` and `end` |
+| `start..=end` | `T..=T` | `start` and `end` |
+| `start..` | `T..` | `start` |
+| `..end` | `..T` | `end` |
+| `..=end` | `..=T` | `end` |
+
+`T` must be a primitive integer type, and both types of `T..T` and `T..=T` must be the same, so `usize..usize` is valid and `u8..u16` is a compile error. A range type is built into the language, like a slice type, and doesn't depend on any declaration of the standard library.
+
+The fields are type-public and have the type `T` ([Visibility](#visibility)). They're laid out in the order of the table, `start` before `end`, like the fields of a compound type ([Layout](#layout)). A range type has implicit `dup` ([`dup`](ownership.md#dup)), and it has the built-in iteration operators `op in` and `op in!`, which produce the values of the range in increasing order ([Iteration](statements.md#iteration)).
+
+The range type construct has the precedence of the iterator type construct, lower than every postfix type construct and than the closure type construct ([Iterator type construct](#iterator-type-construct)). The two don't combine without grouping parentheses, so a range type is written as an operand of other constructs in parentheses, as in `(u8..u8)*` for a pointer to a range, `(u8..u8)~>void` for an iterator that yields ranges, and `u8~>(u8..u8)` for one that finishes with a range ([Grouping and disambiguation](#grouping-and-disambiguation)). Trivia is allowed around `..` and `..=`.
+
+```aoo
+void ranges(usize n) {
+    usize..usize all = 0..n; // OK
+    usize first = all.start; // OK: `0`.
+    u8..=u8 digits = 0..=9; // OK
+    ..=u8 small = ..=9; // OK
+    u8..u16 mixed = 0..9; // Error: Both bounds of a range type must have the same type.
+    (u8..u8)* p = &digits; // Error: `&digits` is a `(u8..=u8)*`.
+    u8..u8* q = void; // Error: A range type is written in parentheses before `*`, as in `(u8..u8)*`.
+}
+```
+
+## Layout
+
+A value of a type is laid out in memory with its fields in declaration order. The compiler never reorders fields. Each field is placed at the lowest offset after the previous field that is a multiple of the field type's alignment, and the size of the type is rounded up to a multiple of its own alignment, which is the largest alignment of its fields. Built-in types that are described as made of parts, such as slices ([Slices](#slices)), closure values and function values ([Representation](#representation)) and trait pointers ([Trait pointers](traits.md#trait-pointers)), lay out their parts the same way.
+
+A type without fields, such as `type Unit {}`, has size `0` and alignment `1`, and so does an array of length `0`, whatever its element type. Values of such types occupy no storage, and pointers to them can't be used for pointer arithmetic ([Pointer arithmetic](#pointer-arithmetic)).
+
+A type can't hold itself by value, directly or through the fields, array elements, enum payloads or captures that it or the types it holds by value hold, because its size would be infinite. Such a cycle, as in `type Node { u8 tag; Node next; }`, is a compile error naming the fields that form it. Holding the type through a pointer, a slice or a function value, whose captures are stored in a block on the heap, is valid, as in `type Node { u8 tag; Node*? next; }`.
+
+An enum value is laid out like a type with two fields: first the tag, whose type is the tag type ([Tag type](#tag-type)), then the payload storage. The payloads of all variants share the same payload storage, which holds the payload of the active variant. Its size is the largest size among the payload types, and its alignment is the largest alignment among them. An enum without payloads holds only its tag, and an enum without a tag holds only its payload storage ([Enums without a tag](#enums-without-a-tag)).
+
+For every concrete type `T`, the reflection item `T:type:size` is the number of bytes a value of `T` occupies, including padding, as a compile-time known `usize` ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)). It's also the distance in bytes between two adjacent elements of `T[N]`, so `T[N]:type:size` is `N * T:type:size`. The value depends on the target platform. For a type whose body is a hole ([Holes](program.md#holes)), it's unknown.
+
+The reflection item `T:type:align` is the alignment of `T` in bytes, as a compile-time known `usize`. It's a power of two, and `T:type:size` is a multiple of it. A value of `T` is always stored at an address that is a multiple of it. The alignment of a primitive type depends on the target platform, an array has the alignment of its element type, and the alignment of a type with fields is defined above. For a type whose body is a hole ([Holes](program.md#holes)), it's unknown.

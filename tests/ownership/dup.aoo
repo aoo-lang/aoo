@@ -1,0 +1,181 @@
+u8 a = 10;
+u8 b = a; // OK: `u8` has implicit `dup`, so `a` is duplicated and isn't voided.
+u8 c = a; // OK
+
+u8 d = b, e = d, f = e, g = f;
+
+u8 h = g;
+
+type A {
+    public u8 a;
+}
+
+void explicitDup() {
+    A a1 {
+        a = 10
+    };
+
+    A a2 = a1;
+
+    A a3 = a1; // Error: `a1` cannot be used because it's voided. Use `dup a1` to duplicate it instead of moving it.
+
+    A a4 = dup a2, a5 = dup a4;
+
+    A a6 = dup a5;
+}
+
+type B {
+    dup = void;
+    public u8 b;
+}
+
+B b1 { b = g };
+
+void disabledDup() {
+    B b2 = dup b1; // Error: Type `B` has duping disabled.
+}
+
+type C {
+    dup = void;
+    public u8 c;
+    dup = void; // Error: Duplicate `dup` definitions are not allowed.
+}
+
+C c1 { c = b1.b };
+
+void assignment() {
+    u8! assigned = 0;
+    assigned = g;
+    u8 still_available = g; // OK: Copying does not void `g`.
+
+    u8 removed_initializer := g; // Error: A transfer needs a place reached through a dereference. Use `=`.
+    assigned := g; // Error: A transfer needs a place reached through a dereference. Use `=`.
+    B removed_field_initializer { b := g }; // Error: `:=` cannot initialize a field. Use `=`.
+}
+
+type Closer {
+    public u8 id;
+
+    ~self {}
+}
+
+type HoldsCloser {
+    public Closer closer;
+}
+
+type HoldsCloserPointer {
+    public Closer* closer;
+}
+
+type RedundantDup {
+    dup = void; // OK: Redundant, because the destructor already disables `dup`.
+
+    ~self {}
+}
+
+void destructorDisablesDup() {
+    Closer closer1 { id = 1 };
+    Closer closer2 = dup closer1; // Error: Type `Closer` has duping disabled because it declares a destructor.
+
+    HoldsCloser holder1 { closer = Closer { id = 2 } };
+    HoldsCloser holder2 = dup holder1; // Error: Type `HoldsCloser` has duping disabled because its field `closer` has duping disabled.
+
+    Closer[2] closers = Closer[2] [Closer { id = 3 }, Closer { id = 4 }];
+    Closer[2] closers_copy = dup closers; // Error: Type `Closer[2]` has duping disabled because its element type `Closer` has duping disabled.
+
+    HoldsCloserPointer pointer_holder1 { closer = &closer1 };
+    HoldsCloserPointer pointer_holder2 = dup pointer_holder1; // OK: Duplicating a pointer doesn't duplicate its pointee.
+}
+
+type Task {
+    public void() run;
+}
+
+void dupHoldsFunctionValue(Task task) {
+    Task copy = dup task; // OK: The function value in `run` is duplicated too, so the count of its shared block is incremented.
+}
+
+type Point {
+    dup = auto;
+    public i32 x, y;
+}
+
+void implicitDupPoint() {
+    Point p1 {x = 1, y = 2};
+    Point p2 = p1; // OK: `Point` has implicit `dup`, so `p1` is duplicated and isn't voided.
+    Point p3 = dup p1; // OK: `dup` can still be written explicitly.
+    Point p4 = ~p1; // Error: `~p1` produces `void`, not `Point`. Write `Point p4 = p1;`, then `~p1;` to void it.
+    ~p1; // OK: Voids `p1` explicitly.
+    Point p5 = p1; // Error: `p1` cannot be used because it's voided.
+}
+
+type Segment {
+    dup = auto;
+    public Point[2] ends; // OK: An array has the same `dup` mode as its element type.
+    public u8* label;
+}
+
+type NotImplicit {
+    dup = auto; // Error: Field `a` of type `A` doesn't have implicit `dup`.
+    public A a;
+}
+
+type ImplicitAndDisabled {
+    dup = auto;
+    dup = void; // Error: Duplicate `dup` definitions are not allowed.
+}
+
+type ImplicitWithDestructor {
+    dup = auto; // Error: Type `ImplicitWithDestructor` has duping disabled because it declares a destructor.
+
+    ~self {}
+}
+
+type Wrapper<type T> {
+    dup = auto;
+    public T value;
+}
+
+Wrapper<u8> w1 {value = 1}; // OK
+Wrapper<A> w2 {value = A {a = 1}}; // Error: `Wrapper<A>` declares `dup = auto;`, but its field `value` of type `A` doesn't have implicit `dup`.
+
+type Pair<type T, type U> {
+    dup = auto if T:type:dup_auto && U:type:dup_auto;
+    public T first;
+    public U second;
+}
+
+void conditionalDup() {
+    Pair<u8, f32> pair1 {first = 1, second = 2.0};
+    Pair<u8, f32> pair2 = pair1; // OK: Both parameters have implicit `dup`, so `pair1` is duplicated and isn't voided.
+    Pair<u8, A> pair3 {first = 1, second = A {a = 1}}; // OK: The condition is `false`, so `Pair<u8, A>` has explicit `dup`.
+    Pair<u8, A> pair4 = pair3;
+    Pair<u8, A> pair5 = pair3; // Error: `pair3` cannot be used because it's voided.
+}
+
+type Forced<type T> {
+    dup = auto if true;
+    public T value;
+}
+
+Forced<A> forced {value = A {a = 1}}; // Error: `Forced<A>` declares `dup = auto;`, but its field `value` of type `A` doesn't have implicit `dup`.
+
+type TwoConditions<type T> {
+    dup = auto if T:type:dup_auto;
+    dup = void if !T:type:dup_auto; // Error: Duplicate `dup` definitions are not allowed.
+    public T value;
+}
+
+type SelfDependent<type T> {
+    dup = auto if SelfDependent<T>:type:dup_auto; // Error: The condition depends on the `dup` mode of `SelfDependent<T>` itself.
+    public T value;
+}
+
+bool u8_auto = u8:type:dup_auto; // true
+bool array_auto = u8[4]:type:dup_auto; // true: An array has the same `dup` mode as its element type.
+bool a_auto = A:type:dup_auto, a_void = A:type:dup_void; // false, false: `A` has explicit `dup`.
+bool b_void = B:type:dup_void; // true
+bool closer_void = Closer:type:dup_void; // true: Disabled automatically by the destructor.
+bool pair_auto = Pair<u8, f32>:type:dup_auto; // true
+bool pair_with_a_auto = Pair<u8, A>:type:dup_auto; // false
+bool wrapper_auto = Wrapper:type:dup_auto; // Error: `Wrapper` is parametric. Use a concrete instantiation like `Wrapper<u8>`.

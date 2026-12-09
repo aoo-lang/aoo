@@ -1,0 +1,40 @@
+import std:print;
+
+void fn() {}
+void fn() {} // Error: Reimplementation of function `fn`.
+
+void fn(i32, i32) {} // Error: Function overloading is not supported in AOO.
+i32 fn(i32, i32) {} // Error: Function overloading is not supported in AOO.
+
+i32 add(i32 a, i32 b) {
+    return a + b;
+}
+
+i32 add2(i32 a, i32 b) {
+    std:print(f"Adding {a} and {b}");
+    return a + b;
+}
+
+void callables() {
+    auto a = add; // []i32(i32, i32) a
+    type(a) b = add2;
+
+    std:print(b(a(10, 20), 30)); // Prints "Adding 30 and 30" "60"
+
+    type(b) c = [] i32 (i32 x, i32 y) {
+        return x * y;
+    };
+
+    type(a)! d = [] i32 (i32 x, i32 y) {
+        return 0;
+    };
+
+    d = c; // OK: Closure types without captures have implicit `dup`. This duplicates the code pointer, not the function itself.
+
+    i32(i32(i32, i32), i32) e = [] i32 (i32(i32, i32) f, i32 y) {
+        return f(10, 20) + y;
+    } as i32(i32(i32, i32), i32); // OK: A closure value without captures is converted to a function value without allocating.
+
+    std:print(e(d as i32(i32, i32), 20)); // Prints "220"
+    std:print(e(d, 20)); // Error: `[]i32(i32, i32)` isn't `i32(i32, i32)`. Convert it with `as`.
+}

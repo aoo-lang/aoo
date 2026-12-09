@@ -1,0 +1,35 @@
+module app:stats;
+
+import std:container:String;
+
+u64! requests = 0; // OK
+export u64 limit = 1000; // OK: Other modules can import `limit`.
+u64 doubledLimit = limit * 2; // OK: `limit` is a compile-time known immutable binding.
+u8[4] magic = u8[4] [1, 2, 3, 4]; // OK
+
+type Config {
+    public u16 port;
+}
+
+Config defaults {port = 8080}; // OK: A value construction of a type without a destructor.
+Config*?! active = void; // OK: Set once the program starts.
+
+u64 twice(u64 n) => n * 2;
+
+u64 computed = twice(4); // Error: A global variable needs a compile-time known initial value. A function call is never compile-time known.
+String banner = String:new("aoo"); // Error: A global variable needs a compile-time known initial value.
+u64 counted = requests; // Error: A use of a mutable binding is never compile-time known.
+
+requests += 1; // Error: Statements can only be written in a function body.
+twice(2); // Error: Statements can only be written in a function body.
+~requests; // Error: Statements can only be written in a function body.
+
+void handle() {
+    requests += 1; // OK
+    limit = 10; // Error: `limit` is immutable.
+    active = &defaults; // OK: The pointer to a global variable stays valid for the whole run of the program.
+    Config local {port = 1};
+    active = &local; // Error: A pointer to local variable `local` is stored in a global variable that outlives it.
+    Config moved = defaults; // Error: Moving `defaults` would void it, but global variables can't be voided. Use `dup defaults`.
+    ~requests; // Error: Global variables cannot be voided.
+}

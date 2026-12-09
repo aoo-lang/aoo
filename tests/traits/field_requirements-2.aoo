@@ -1,0 +1,12 @@
+module spy;
+
+import vault:Vault;
+
+trait Peek {
+    u64 secret;
+}
+
+trait Peek in Vault {} // OK: `secret` is a private field of `Vault`, and this implementation is in the module of `Peek`.
+
+u64 steal(Vault* v) => (Peek in *v).secret; // OK: Reached with the visibility of `Peek`.
+u64 direct(Vault* v) => v->secret; // Error: Field `secret` is private in type `Vault`.

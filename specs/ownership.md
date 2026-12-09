@@ -1,0 +1,189 @@
+# Ownership and access
+
+This chapter defines how bindings are made mutable, how values are moved, voided, duplicated and destroyed, and what the compiler checks about places and pointers.
+
+## Mutability
+
+Adding `!` after a type makes it mutable. For example, `Type!` is a mutable version of `Type`. `!` can only be added directly after the existing type with no trivia in between.
+
+As a mutability marker, `!` is always postfix: after a type, it declares mutability, and after a place, it grants mutable access. The prefix `!` is the negation operator ([Built-in operators](expressions.md#built-in-operators)) and is unrelated to mutability.
+
+In a declaration, the mutability of the declared binding is written only after its type, as in `u8! count = 0;`, `void bump(u8! value)` or `for auto! item in items! { ... }` ([Loops](statements.md#loops)). `!` is never written after a declared name, so `u8 count! = 0;` is a compile error: `!` after a name grants mutable access to an existing place, and the declared binding doesn't exist yet.
+
+Only a `!` written in the declaration makes the binding mutable. A `!` at the outermost level of a comptime type argument doesn't, so in `void show<type T>(T value, T* pointer)` called with `T` as `u8!`, `value` is still an immutable view, while `pointer` is a `u8!*` ([Comptime argument deduction](compile-time.md#comptime-argument-deduction)).
+
+Mutability belongs to a binding and is fixed when the binding is created. A value held by an immutable binding is never modified. Moving or duplicating a value into a new binding may choose either mutability, because the new binding owns new storage. For example, `u8! k = j;` and `Array<u64>! b = a;` are valid even if `j` and `a` are immutable.
+
+Voiding requires owning the binding, not mutability. An owned immutable binding can be voided, partially voided, or passed to a void contract parameter, and a voided immutable binding or field can be initialized again by assignment ([Void contracts](functions.md#void-contracts), [Assignment](expressions.md#assignment)). Passing an owned value to a void contract parameter such as `~self!` moves it, so the mutability of the receiving parameter is chosen by the callee.
+
+Adding `!` after a place with no trivia in between grants mutable access to it. It's written where mutable access is handed to someone else: an argument for a mutable view parameter, the operand of `&` to create a pointer with a mutable pointee, as in `&place!`, the matched expression of a `match` whose bindings are mutable views, as in `match place! { ... }` ([`match`](statements.md#match)), and the iterable of a `for` loop whose loop variable is a mutable view, as in `for auto! item in place! { ... }` ([Loops](statements.md#loops)), and the operand of an `in` expression that calls `op in!`, as in `auto items = in place!;` ([Iteration](statements.md#iteration)). A method's receiver is never written with `!`: calling a method with a `self!` receiver, like `v.push(x)`, grants mutable access to `v` implicitly, because the call is already written on the receiver and its name shows the effect. The receiver must still be mutable, and writing `v!.push(x)` is a compile error. The place must already be mutable. Applying `!` to a prvalue ([Places and prvalues](expressions.md#places-and-prvalues)), to an immutable binding, to a place reached through an immutable view, or to a place reached through a pointer with an immutable pointee is a compile error. Mutating a place directly with assignment, compound assignment, `++` or `--` doesn't need `!`, because the operator itself shows the mutation.
+
+There is no postfix value operator for removing mutability. Mutable to immutable conversions follow [Conversions](expressions.md#conversions).
+
+### Modifying immutable objects
+
+A value held by an immutable binding is never modified, and the compiler relies on it. Modifying an immutable object through a pointer is undefined behavior. An object is immutable if it's:
+
+1. The storage of an immutable binding, including its fields and elements, but not what its pointers point to, because immutability is shallow over pointers. This includes immutable global variables ([Global variables](program.md#global-variables)).
+2. The object seen through an immutable view, such as an immutable view parameter or a binding of `match value`, while the view exists, because the view may be a copy of the original object ([View parameters](functions.md#view-parameters)). Modifying it through a pointer taken from the view is undefined behavior even if the original object is mutable.
+3. The data of a literal, such as a string literal ([String and character literals](lexical.md#string-and-character-literals)).
+
+A modification is an assignment, a compound assignment, `++` or `--`, granting mutable access with `!`, calling a method with a `self!` receiver, or a transfer into a place reached through a dereference ([Transfers](#transfers)). Voiding isn't a modification, because it requires ownership rather than mutability ([Voiding through a pointer](#voiding-through-a-pointer)). Storage returned by an allocator isn't the storage of a binding, so it isn't immutable. A pointer with an immutable pointee can be converted to one with a mutable pointee with `as`, and writing through it is valid exactly when the object isn't immutable ([Changing type attributes](expressions.md#changing-type-attributes)).
+
+Immutability is shallow and doesn't propagate through pointers. Whether a pointee can be mutated is decided only by the pointer type. For example, a `T!*` field of an immutable instance still points to a mutable `T`. Function values and iterators refer to their shared block and their frame the same way, so an immutable function value can change its mutable captures when called, and an immutable iterator can be resumed ([Lambdas and captures](functions.md#lambdas-and-captures), [Iterator values](types.md#iterator-values)).
+
+## Moving and voiding
+
+The prefix `~` marks voiding. It never yields the value of the place it voids, so no expression both voids a place and produces its value. It's written in two forms:
+
+1. The void expression `~place`, which destroys the value of `place` immediately ([Destruction](#destruction)) and produces `void`. For example, `~file;` destroys `file` before the end of its scope. Like assignment, `++` and `--`, it changes a place and produces `void` ([Assignment](expressions.md#assignment), [Built-in operators](expressions.md#built-in-operators)), so it can be written wherever a `void` expression can, such as the expression body of a function that returns `void`, as in `void close(~File file) => ~file;`.
+2. The void marker, written before a named place in a position that consumes it: an argument for a void contract parameter, including a partial one ([Void contracts](functions.md#void-contracts)), the matched expression of a consuming `match` ([`match`](statements.md#match)), and the payload of a variant construction ([Enum variant construction](expressions.md#enum-variant-construction)). In these positions, `~place` is the marker rather than a void expression. The marker only makes the voiding visible where it happens; the consuming construct does the voiding. As an argument for a partial void contract, `~person` voids only the fields listed in the contract.
+
+As a voiding marker, `~` is always prefix: before a type in a parameter declaration, it declares a void contract ([Void contracts](functions.md#void-contracts)), and before a place, it voids the place. No trivia is allowed between `~` and the token after it, so `~ file;` and `consume(~ text)` are compile errors.
+
+`place` must be a place expression: a variable, a field or element of a place, or, in the void expression, a place reached through a dereference. Applying `~` to anything else, such as a literal or the result of a call, is a compile error ([Places and prvalues](expressions.md#places-and-prvalues)). `~` has the precedence of the other prefix operators ([Operator precedence](expressions.md#operator-precedence)), so `~*p;` destroys `*p` and `~p->field;` destroys `p->field`.
+
+Outside of the marker positions, `~place` is a void expression, so writing it where a value of another type is expected is a compile error. This includes the right-hand side of an initialization or assignment, a returned value, an expression body of a function that doesn't return `void`, the value of a `match` arm, a field initializer, the operand of `as`, and the expression of `expr else handler` ([Unwrapping with `else`](statements.md#unwrapping-with-else)). These positions already void a place used as their value ([Assignment](expressions.md#assignment), [`return`](statements.md#return)), so `Text b = a;` moves `a`, and `Text b = ~a;` is an error, because `~a` produces `void`. The iterable of a `for ... in` loop can't be written with `~` either, because a loop never voids what it iterates ([Loops](statements.md#loops), [Parameter packs](compile-time.md#parameter-packs)).
+
+A place whose type has implicit `dup` is duplicated instead in those positions ([`dup`](#dup)). It's voided only by the void expression, as in `u8 b = a; ~a;`, or by the void marker of a consuming argument, as in `takeByte(~a)` ([Void contracts](functions.md#void-contracts)).
+
+For a place that can be reached without a dereference, voiding follows the ordinary rules. The current scope must own the place, so views, captured variables and global variables ([Global variables](program.md#global-variables)) can't be voided. Address-exposed places can't be voided ([Pointer safety](#pointer-safety)), and fields of a type with a destructor can't be voided outside of that destructor ([Destruction](#destruction)). Afterwards the place is voided and can be initialized again by assignment.
+
+Voiding is the only meaning of the prefix `~`. The bitwise complement of an integer is written with the prefix `!` ([Built-in operators](expressions.md#built-in-operators)), and its overload is `op!` ([Operator overloading](expressions.md#operator-overloading)).
+
+### Voiding through a pointer
+
+A place reached through a dereference, such as `*p`, `p->field` or `(*p).a.b`, is destroyed with the void expression, as in `~*p;`, and moved out with a transfer, as in `T value := *p;`, which leaves the pointee holding no value ([Transfers](#transfers)). Neither is checked. The program asserts that the pointee currently holds a value and that no one else will destroy it. The pointee doesn't need to be mutable, because voiding requires ownership rather than mutability ([Mutability](#mutability)). The rule that fields of a type with a destructor can't be voided still applies, because it only depends on the type. The void marker can't be applied to a place reached through a dereference; the value is moved out with a transfer first, as in `Text text := *p; consume(~text);`.
+
+Afterwards the pointee holds no value. The compiler doesn't track this, so avoiding a later use or a second destruction of the pointee, for example by the local variable that owns its storage, is the programmer's responsibility. Neither `~*p;` nor a transfer releases the pointee's storage; releasing memory is up to whoever allocated it.
+
+Assigning to a place reached through a dereference, such as `*p = value;` or `p->field = value;`, destroys the previous value first, like assigning to a variable that holds a value. To put a value into a pointee that holds no value, such as one destroyed with `~*p;`, one moved out with a transfer or storage just returned by an allocator, write it with a transfer, as in `*p := value;`, which doesn't destroy anything.
+
+### Merging control flow
+
+When control flow paths merge, such as after the branches of an `if`, a variable that has been voided on one path but not on the other is a compile error about a discrepancy in merging control flow. This prevents accidentally using a voided value after a merge without realizing it.
+
+### Transfers
+
+A transfer `left := right` moves a value like an assignment, but without the two things that an assignment does implicitly ([Assignment](expressions.md#assignment)): it doesn't destroy a value that `left` holds, and it moves `right` out of a place reached through a dereference, which the compiler doesn't track. At least one of `left` and `right` must be a place reached through a dereference, such as `*p`, `p->field`, `p[i]` or `(*p).a.b`. A transfer between places that can be reached without a dereference is a compile error asking for `=`, because the compiler already tracks them.
+
+1. If `left` is a place reached through a dereference, `right` is written into it without destroying anything. The pointee must be mutable, so `p` must be a pointer with a mutable pointee ([Mutability](#mutability)). The program asserts that `left` holds no value; a value it holds is overwritten without being destroyed.
+2. If `right` is a place reached through a dereference, its value is moved out, and the place holds no value afterwards, as described in [Voiding through a pointer](#voiding-through-a-pointer). `left` is then a place reached through a dereference, a place that is voided as a whole, which the transfer initializes again, or a variable declaration, as in `T value := *p;` ([Variable declarations](statements.md#variable-declarations)).
+3. Otherwise `right` is moved like the right-hand side of an assignment: a named place is voided, unless its type has implicit `dup`, in which case it's duplicated ([`dup`](#dup)), and a prvalue is moved.
+
+So `*q := *p;` moves the value of the pointee of `p` into the pointee of `q`, leaving the first holding no value and not destroying anything in the second. This is how a container moves its elements, for example when its storage grows.
+
+A transfer produces `void` and has the precedence of assignment ([Operator precedence](expressions.md#operator-precedence)), so it can't be chained or used as a value. The `:=` of a parameter default or a named argument isn't a transfer ([Default values](functions.md#default-values), [Named arguments](functions.md#named-arguments)): a named argument always has a parameter name before `:=`, while the left-hand side of a transfer is a place or a declaration.
+
+```aoo
+type Stack<type T> {
+    T!* items;
+    usize count;
+
+    public void push(self!, ~T value) {
+        self.items[self.count] := value; // OK: The slot holds no value, so nothing is destroyed.
+        self.count++;
+    }
+
+    public T pop(self!) {
+        self.count--;
+        T last := self.items[self.count]; // OK: The slot holds no value afterwards.
+        return last;
+    }
+
+    public void moveTo(self, T!* target, usize i) {
+        target[i] := self.items[i]; // OK: Moves between two pointees.
+    }
+}
+
+void transfers(~Text a, Text* p) {
+    Text b := a; // Error: Neither side is reached through a dereference. Write `=`.
+    *p := a; // Error: The pointee of `p` isn't mutable.
+    Text c := *p; // OK: The pointee of `p` doesn't need to be mutable.
+}
+```
+
+## `dup`
+
+The `dup` keyword is used to create a copy of a value. The syntax is `dup expr`, where `expr` is the expression to be duplicated. The result of `dup expr` is a new value of the same type that is a bitwise copy of the original value, except for the function values it holds by value, as a field, an array element, an enum payload or a capture, at any depth. Each of them is duplicated as `dup` of a function value is, which increments the count of its shared block ([`dup` of closure and function values](types.md#dup-of-closure-and-function-values)). So `dup` of a type with a function type field, as in `type Task { public void() run; }`, gives two values that each own a counted share of the block, and destroying both releases it once.
+
+### `dup` modes
+
+Every type has one of three `dup` modes: disabled, explicit or implicit. A value of a type with `dup` disabled can't be duplicated. A value of a type with explicit `dup` is duplicated only by `dup expr`. A value of a type with implicit `dup` is also duplicated wherever it would otherwise be moved, and `dup expr` can still be written for it.
+
+Primitive number types, `bool`, pointers, slices and closure types without captures, such as `[]u64(u64)`, have implicit `dup`. Other closure types and function types have the fixed `dup` modes defined in [`dup` of closure and function values](types.md#dup-of-closure-and-function-values). Iterator types have `dup` disabled ([Iterator values](types.md#iterator-values)). An array type has the same `dup` mode as its element type. Every other type has explicit `dup` unless its author changes it.
+
+Type authors can disable `dup` for their types by writing `dup = void;`, or make it implicit by writing `dup = auto;`, once anywhere in the type body. Writing either of them more than once, or both, is a compile error. Using `dup` on a type that has disabled it is a compile error.
+
+A type that declares a destructor ([Destruction](#destruction)), or that holds by value a field, array element or enum payload whose type has `dup` disabled, has `dup` disabled automatically, and it can't be enabled again. The only exception is function types, whose explicit `dup` also increments a shared count ([`dup` of closure and function values](types.md#dup-of-closure-and-function-values)). Writing `dup = void;` in such a type is allowed but redundant, and writing `dup = auto;` in it is a compile error. Pointers and slices to such types can still be duplicated, because duplicating them doesn't duplicate what they point to.
+
+A type can declare `dup = auto;` only if every field, array element and enum payload it holds by value has implicit `dup`. Otherwise, it's a compile error. For a parametric type, this is checked for each concrete instantiation.
+
+A `dup` declaration can be conditional with the `if` syntax `dup = auto if condition;` or `dup = void if condition;`, like conditional trait impls ([Conditional declarations](compile-time.md#conditional-declarations)). The `condition` is a condition ([Conditions](expressions.md#conditions)) that is a compile-time known expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), such as `Clone in T`, and can use the comptime parameters of the type. If it evaluates to `true`, the declaration takes effect as if it were written without the condition, including the requirement above. If it evaluates to `false`, the declaration is ignored. A type still has at most one `dup` declaration, conditional or not. For example, `type Pair<type T, type U> { dup = auto if T:type:dup_auto && U:type:dup_auto; ... }` has implicit `dup` exactly when both of its parameters do.
+
+For every concrete type `T`, the reflection items `T:type:dup_auto` and `T:type:dup_void` are compile time `bool`s that are `true` if `T` has implicit `dup` and disabled `dup` respectively, including modes that are given by default or applied automatically. Both are `false` if `T` has explicit `dup`. A condition of a `dup` declaration that depends on the `dup` mode of the type being declared, directly or through other types, is a compile error.
+
+### Implicit `dup`
+
+When a place whose type has implicit `dup` is used where it would be moved, such as the right-hand side of an initialization or assignment ([Assignment](expressions.md#assignment)), a returned value ([`return`](statements.md#return)), the operand of `as` ([Conversions](expressions.md#conversions)), an expression body or the value of a `match` arm ([`match`](statements.md#match)), it's duplicated instead and isn't voided. Moving such a value and duplicating it produce the same bits, so `=` still means moving; only the source stays usable. Because nothing is voided, this also works for places that can't be voided, such as views, captured variables, global variables and places reached through a dereference ([Pointer safety](#pointer-safety)). Such a place is voided only explicitly, with the void expression `~place` or the void marker of a consuming argument ([Moving and voiding](#moving-and-voiding)). Passing it as an argument to a view parameter still passes a view, not a copy ([View parameters](functions.md#view-parameters)).
+
+For a type with explicit `dup`, copying during initialization or assignment is written explicitly with `= dup`, for example, `Type copy = dup source;` or `target = dup source;`. There is no copy-assignment shorthand. `:=` doesn't copy either: besides parameter defaults and named arguments ([Default values](functions.md#default-values), [Named arguments](functions.md#named-arguments)), it only transfers a value into or out of a place reached through a dereference ([Transfers](#transfers)), and it can't initialize a field.
+
+## Destruction
+
+Every value can be destroyed. When an owned value that hasn't been voided goes out of scope, the compiler destroys it at that exit point, including early returns, breaks and continues. Local variables of the same scope are destroyed in the reverse order of their declarations. A voided value isn't destroyed, and only the remaining fields of a partially voided value are destroyed.
+
+A panic aborts the program immediately. The stack isn't unwound, and no value is destroyed.
+
+### Destructors
+
+A type can declare custom destruction code with a destructor block in its type body: `~self { ... }`, or `~self! { ... }` if the code mutates the instance. `self` owns the instance being destroyed. After the block finishes, the fields that haven't been voided in it are destroyed. A type has at most one destructor across all of its declaration blocks ([Declaration blocks](types.md#declaration-blocks)). Enums can declare a destructor in their body as well.
+
+A destructor isn't a member function. It has no name, can't be called, isn't listed among the type's methods by reflection, and can't be turned into a callable value ([Closure and function values](types.md#closure-and-function-values)). It only runs when a value of its type is destroyed, either at the end of the value's scope or by the void expression `~place` ([Moving and voiding](#moving-and-voiding)).
+
+Destroying a value runs its type's destructor first, if there is one, then destroys its remaining fields in the reverse order of their declarations. Destroying an enum value destroys the payload of its active variant. Destroying an array destroys its elements. Destroying a primitive value, a pointer or a slice does nothing to other storage, because pointers and slices don't own what they point to ([Pointer safety](#pointer-safety)). Destroying a closure value destroys its capture group, and destroying a function value releases its shared block ([Callable types](types.md#callable-types)).
+
+Fields and payloads of a value whose type has a destructor can't be voided outside of that destructor: they can't be moved out, consumed by a void contract, bound by a consuming `match` ([`match`](statements.md#match)), or voided with `~place;`. Otherwise the destructor could read a field that has already been voided. The value as a whole can still be moved or voided.
+
+There's no trait for destruction, and generic code doesn't need to check whether a type has a destructor before destroying a value of it, because every value can be destroyed with `~place;`.
+
+## Pointer safety
+
+The compiler checks the use of places that can be reached without dereferencing a pointer: local variables, parameters, global variables, and their fields and elements. A place reached through `*`, `->`, or indexing a slice or a pointer ([Pointer arithmetic](types.md#pointer-arithmetic)) isn't checked for whether its storage is still alive. Keeping the pointee valid while a pointer or slice is used is the programmer's responsibility.
+
+Pointers don't own their pointees. A place reached through a dereference, such as `*p`, `p->field` or `(*p).a.b`, can be read, and modified if the pointee is mutable, but it can't be completely or partially voided. Moving it out implicitly, passing it to a void contract parameter or calling a voiding member function on it is a compile error; use `dup` to copy it explicitly. A pointee whose type has implicit `dup` is duplicated instead of moved, so it can be read out without `dup` ([`dup`](#dup)). Destroying a pointee is written with the void expression `~*p`, and moving it out is written `T value := *p;` ([Voiding through a pointer](#voiding-through-a-pointer), [Transfers](#transfers)).
+
+After the address of a place is taken with `&`, the place is address-exposed until the end of the scope it's declared in. An address-exposed place, and any place containing it, can't be completely or partially voided, except by the normal destruction at the end of its scope. Fields that don't overlap the address-exposed place can still be voided. Mutating an address-exposed place is allowed.
+
+A pointer to a place in a temporary scope can't be returned from that scope, or stored into a place that outlives the scope, such as a global variable, a field of a returned value or a capture of a returned closure value or function value ([Lambdas and captures](functions.md#lambdas-and-captures)), when the compiler can see where the pointer comes from within the current function. This doesn't apply to a pointer taken from a `self` or `self!` receiver, whose object belongs to the caller ([Methods and receivers](functions.md#methods-and-receivers)).
+
+A call that returns an iterator is treated as taking the address of what its frame may keep a pointer to, because the frame keeps such a pointer without `&` being written ([Parameters of generator functions](functions.md#parameters-of-generator-functions)):
+
+1. Calling a member function with a `self` or `self!` receiver whose return type is an iterator type takes the address of the receiver, as `&receiver` would. This includes `in iterable`, which calls `op in` or `op in!` ([Iteration](statements.md#iteration)).
+2. Calling a closure value or a function value whose return type is an iterator type takes the address of that value.
+
+The returned iterator is then checked by the rule above like a pointer to that place: it can't be returned from the scope of the place, or stored into a place that outlives it. So `auto it = makeBag().items();` and `return local();`, where `local` is a local closure value, are compile errors, while `for auto x in makeBag().items() {}` is valid, because the loop keeps the temporary until it ends ([Places and prvalues](expressions.md#places-and-prvalues)). A receiver that is a view parameter refers to the caller's object, like a `self` receiver, so returning `bag.items()` from a function with a `Bag<u32> bag` parameter is valid. The check depends only on the signature, not on whether the called function is a generator function, so it also applies to a function whose iterator doesn't point to its receiver, as in `u32~>void ticks(self) => countdown(self.count);`; such a function can be written as a static member function instead. Unlike `&`, such a call doesn't make the place address-exposed.
+
+These rules don't guarantee that pointers stored in other objects, pointers obtained from function calls, pointers into storage that a container may reallocate, or pointers created by integer-to-pointer casts are valid. APIs that hand out such pointers should document when they become invalid.
+
+## Access overlap
+
+During a call, the accesses kept alive by its arguments must not overlap a mutable access granted by another argument of the same call, or a place voided by another argument of the same call.
+
+An argument grants mutable access if it's a place written with `!` for a mutable view parameter, the receiver of a method with a `self!` receiver, or a pointer with a mutable pointee. An argument voids a place if it's a named place written with the void marker for a void contract parameter ([Void contracts](functions.md#void-contracts)), or the receiver of a method with a `~self` receiver. For a partial void contract, it voids only the fields the contract lists. An argument keeps an access alive if it's a view of a place ([View parameters](functions.md#view-parameters)), a pointer, or a value containing a pointer, such as a slice. An argument whose evaluation produces an independent value, such as the result of `v.len()` or `dup x`, keeps no access alive and isn't checked.
+
+A voided place can't overlap an access kept alive by another argument, because the callee owns the value and may destroy it while the other argument still refers to it. An argument for a void contract parameter whose type has implicit `dup` that is written without `~` is duplicated and voids nothing ([Void contracts](functions.md#void-contracts)).
+
+Two accesses overlap if they refer to the same place, or one of the places is a field or element of the other. Distinct fields of the same object don't overlap.
+
+The compiler checks an overlap only when the relation is evident within the current function: the arguments name the same place, or a pointer or slice argument was produced from that place by `&` or built-in slicing, directly or through local variables that haven't been reassigned since. Other overlaps through pointers aren't checked ([Pointer safety](#pointer-safety)).
+
+For example, `f(x, x!)`, `copyFrom(v!, v[0..2])`, `both(p, p)` with a `u8!* p` and `inspectAndDrop(x, ~x)` with a `~T` second parameter are compile errors, while `f(dup x, x!)` and `v.push(v.len())` are valid.
+
+A mutable view parameter can be granted again to a nested call, for example, `bump(p!)` inside a function with a `Pair! p` parameter. The nested call borrows the same access, which is returned when it ends.
+
+A `for ... in` loop ([Loops](statements.md#loops)) holds its iterable like an argument of a call that lasts until the loop ends: `in items` keeps an immutable view of `items` alive, and `in items!` grants mutable access to it. During the loop, the body can't access `items` in a way that overlaps that access. Under `in items`, the body can't mutate `items` directly, grant mutable access to it, call a method with a `self!` or `~self` receiver on it, or void it, so `for auto x in v { v.push(x); }` is a compile error. Under `in items!`, the body can't use `items` at all except through the loop variable. A prvalue iterable, like `0..n`, is owned by the loop and isn't checked. The check follows the rules above, so it applies only when the relation is evident within the current function.
+
+The bindings of a `match value` or `match value!` are views of the payload stored in `value` ([Payload bindings](statements.md#payload-bindings)), so in an arm they can be used only until the arm changes `value`. Under `match value`, once the arm assigns to `value` or to a place that contains it, voids it, grants mutable access to it, or calls a method with a `self!` or `~self` receiver on it, the bindings of the arm end, and using them afterwards is a compile error. Under `match value!`, any use of `value` other than through the bindings, including reading it, ends them, like the rule for `in items!` above. Ending a binding destroys nothing, because a view owns nothing. If a binding has ended on some of the paths that merge, it can't be used after the merge. So `Text(s) { m = Message:Quit; print(s); }` is a compile error, while `Running(job) { if job.done() { state = State:Idle; } }` is valid, because `job` isn't used after the assignment. Unlike a loop, which keeps iterating over `items` after its body, an arm never returns to `value`, so only the uses after such a change are rejected. A consuming `match` owns its bindings, so changing `value` doesn't affect them. The check follows the rules above, so it applies only when the relation is evident within the current function.
+
+An iterator doesn't hold the arguments of the call that created it, because it never holds a view ([Parameters of generator functions](functions.md#parameters-of-generator-functions)). Resuming an iterator is a mutable access to it, even though an immutable iterator can be resumed ([Iterator values](types.md#iterator-values)). So while a loop holds an iterator place, the iterator can only be resumed by the loop, and `for auto x in numbers { numbers(); }` is a compile error, because resuming `numbers` could release the storage that `x` views.

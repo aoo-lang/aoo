@@ -1,0 +1,148 @@
+trait SourceA {
+    u8 source(self);
+}
+
+trait SourceB {
+    u8 source(self);
+}
+
+type HasTypeAndTraitMethod {
+    public u8 source(self) => 1;
+
+    trait SourceA {
+        u8 source(self) => 2;
+    }
+}
+
+void typeAndTraitMethods() {
+    HasTypeAndTraitMethod type_and_trait {};
+
+    u8 explicit_type_method = HasTypeAndTraitMethod:source(type_and_trait); // 1
+    u8 explicit_trait_impl_method = (SourceA in HasTypeAndTraitMethod):source(type_and_trait); // 2
+    u8 explicit_trait_instance_method = (SourceA in type_and_trait):source(); // 2
+    u8 instance_method = type_and_trait.source(); // 1: The type method takes precedence.
+}
+
+type HasOneTraitMethod {
+    trait SourceA {
+        u8 source(self) => 2;
+    }
+}
+
+void oneTraitMethod() {
+    HasOneTraitMethod one_trait {};
+
+    u8 instance_trait_method = one_trait.source(); // 2: Falls back to the only visible trait method.
+}
+
+type HasAmbiguousTraitMethods {
+    trait SourceA {
+        u8 source(self) => 1;
+    }
+
+    trait SourceB {
+        u8 source(self) => 2;
+    }
+}
+
+void ambiguousTraitMethods() {
+    HasAmbiguousTraitMethods ambiguous_traits {};
+
+    ambiguous_traits.source(); // Error: Method `source` is ambiguous between `SourceA` and `SourceB`.
+    u8 explicit_source_a = (SourceA in HasAmbiguousTraitMethods):source(ambiguous_traits); // 1
+    u8 explicit_source_b = (SourceB in HasAmbiguousTraitMethods):source(ambiguous_traits); // 2
+}
+
+trait SelectNoArg {
+    u8 select(self);
+}
+
+trait SelectWithArg {
+    u8 select(self, u8 value);
+}
+
+type HasDifferentTraitSignatures {
+    trait SelectNoArg {
+        u8 select(self) => 3;
+    }
+
+    trait SelectWithArg {
+        u8 select(self, u8 value) => value;
+    }
+}
+
+void differentSignatures() {
+    HasDifferentTraitSignatures different_signatures {};
+
+    u8 selected_no_arg_trait = different_signatures.select(); // 3
+    u8 selected_with_arg_trait = different_signatures.select(4); // 4
+}
+
+type TypeMethodBlocksTraitFallback {
+    public u8 select(self, u8 value) => value;
+
+    trait SelectNoArg {
+        u8 select(self) => 3;
+    }
+}
+
+void blockedFallback() {
+    TypeMethodBlocksTraitFallback blocked_fallback {};
+
+    blocked_fallback.select(); // Error: The type method exists but is not callable with no arguments, so the trait method is not tried.
+}
+
+trait AddA {
+    type(self) op+(self, type(self) other);
+}
+
+trait AddB {
+    type(self) op+(self, type(self) other);
+}
+
+type HasTypeAndTraitOperator {
+    public HasTypeAndTraitOperator op+(self, HasTypeAndTraitOperator other) => HasTypeAndTraitOperator {};
+
+    trait AddA {
+        HasTypeAndTraitOperator op+(self, HasTypeAndTraitOperator other) => HasTypeAndTraitOperator {};
+    }
+}
+
+void typeAndTraitOperators() {
+    HasTypeAndTraitOperator type_operator_lhs {};
+    HasTypeAndTraitOperator type_operator_rhs {};
+
+    auto explicit_type_operator = HasTypeAndTraitOperator:op+(type_operator_lhs, type_operator_rhs);
+    auto explicit_trait_operator = (AddA in HasTypeAndTraitOperator):op+(type_operator_lhs, type_operator_rhs);
+    auto instance_type_operator = type_operator_lhs + type_operator_rhs; // Calls the type's `op+`.
+}
+
+type HasOneTraitOperator {
+    trait AddA {
+        HasOneTraitOperator op+(self, HasOneTraitOperator other) => HasOneTraitOperator {};
+    }
+}
+
+void oneTraitOperator() {
+    HasOneTraitOperator one_trait_operator_lhs {};
+    HasOneTraitOperator one_trait_operator_rhs {};
+
+    auto instance_trait_operator = one_trait_operator_lhs + one_trait_operator_rhs; // Calls `AddA`'s `op+`.
+}
+
+type HasAmbiguousTraitOperators {
+    trait AddA {
+        HasAmbiguousTraitOperators op+(self, HasAmbiguousTraitOperators other) => HasAmbiguousTraitOperators {};
+    }
+
+    trait AddB {
+        HasAmbiguousTraitOperators op+(self, HasAmbiguousTraitOperators other) => HasAmbiguousTraitOperators {};
+    }
+}
+
+void ambiguousTraitOperators() {
+    HasAmbiguousTraitOperators ambiguous_operator_lhs {};
+    HasAmbiguousTraitOperators ambiguous_operator_rhs {};
+
+    auto ambiguous_operator = ambiguous_operator_lhs + ambiguous_operator_rhs; // Error: Operator `op+` is ambiguous between `AddA` and `AddB`.
+}

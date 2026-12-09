@@ -1,0 +1,70 @@
+
+
+void fn1(u8 a := 10, u8! b) {
+    b = a + 1;
+}
+
+void namedArguments() {
+    u8! b_recv = 0;
+
+    fn1(19, b_recv!);
+
+    fn1(auto, b_recv!);
+
+    fn1(b_recv); // Error: Argument for parameter `b` is missing. (We recognize `b_recv` as an immutable view for argument `a` which is correct, so we don't report an error for the missing argument `a`; then we check for `b` and got nothing, so we report an error for the missing argument `b`.)
+
+    fn1(b := b_recv!, a := 19); // `b_recv` is 20: Naming does not copy the mutable argument.
+
+    fn1(a := 19, b_recv!); // Error: Cannot mix positional and named arguments in a function call.
+
+    fn1(a := auto, b := b_recv!);
+
+    fn1(b := b_recv!);
+
+    fn1(a = 19, b = b_recv!); // Error: Named arguments use `:=`.
+}
+
+type NonCopyable {
+    dup = void;
+    public u8 value;
+}
+
+void observe(NonCopyable value) {}
+
+u8 take(~NonCopyable value) {
+    return value.value;
+}
+
+void namedPassing() {
+    NonCopyable source { value = 10 };
+    observe(value := source); // OK: Naming does not require `dup`.
+    observe(value := source); // OK: The non-consuming call leaves `source` usable.
+    u8 taken = take(value := ~source); // The parameter's void contract voids `source`.
+    observe(value := source); // Error: `source` cannot be used because it is voided.
+}
+
+type Plain {
+    public u8 value;
+}
+
+void consume(~Plain value) {}
+
+void namedExplicitCopy() {
+    Plain source { value = 10 };
+    consume(value := dup source);
+    consume(value := source); // Error: Passing `source` to the void contract parameter `value` voids it. Write `~source`.
+    consume(value := ~source); // OK: The previous call consumed the explicit copy.
+    consume(value := ~source); // Error: `source` cannot be used because it is voided.
+}
+
+u8 next(u8! sequence) {
+    sequence += 1;
+    return sequence;
+}
+
+u8 combine(u8 first, u8 second) => first * 10 + second;
+
+void namedEvaluationOrder() {
+    u8! sequence = 0;
+    u8 result = combine(second := next(sequence!), first := next(sequence!)); // 21: Arguments are evaluated in call-site order.
+}

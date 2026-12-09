@@ -1,0 +1,37 @@
+import std:container:String;
+
+bool isSmall<type T> = T:type:size <= 16; // OK
+usize larger<usize A, usize B> = if (A > B) A else B; // OK
+u64 factorial<u64 N> = if (N == 0) 1 else N * factorial<N - 1>; // OK: The untaken branch isn't instantiated, so the recursion stops at `0`.
+u64 countdown<u64 N> = if (N == 0) 0 else countdown<N - 1>; // OK
+
+usize twice(usize n) => n * 2;
+
+usize doubled<usize N> = twice(N); // Error: A function call is never compile-time known.
+u64! counter<u64 N> = N; // Error: A parametric constant can't be mutable.
+String name<type T> = String:new("aoo"); // Error: A function call is never compile-time known.
+
+void store<type T>(T value) {
+    if isSmall<T> {
+        value.smallOnly(); // Only checked when `isSmall<T>` is `true`.
+    }
+    else {
+        value.largeOnly(); // Only checked when `isSmall<T>` is `false`.
+    }
+    type Buffer = u8[larger<T:type:size, 8>]; // OK
+    type Six = u8[factorial<3>]; // OK
+    bool sameSize<type U> = U:type:size == T:type:size; // OK: A local parametric constant can use the enclosing `T`.
+    type Picked = u8[if (sameSize<u64>) 1 else 2]; // OK
+    type Missing = u8[isSmall]; // Error: `isSmall` needs its comptime arguments.
+}
+
+void bindings(usize n) {
+    usize four = 4;
+    usize atLeast<usize M> = if (M > four) M else four; // OK: `four` is a compile-time known immutable binding.
+    type AtLeast = u8[atLeast<2>]; // OK: 4 elements.
+    usize perN<usize M> = M * n; // Error: `n` is a runtime parameter, so the initializer isn't compile-time known.
+}
+
+void failures() {
+    u64 tooDeep = countdown<100000000>; // Error: Too many nested instantiations.
+}

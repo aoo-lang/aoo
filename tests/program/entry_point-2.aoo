@@ -1,0 +1,1 @@
+void main() {} // Error: The entry point must be declared as `i32 main()`.

@@ -1,0 +1,110 @@
+import module std;
+
+type Person { u8 age; std:container:String name; }
+
+type Person { u8 getAge(self) => self.age; }
+
+type Person {
+    trait A {
+        void a() {}
+    }
+}
+
+type Person {
+    op u8(~self) => self.age;
+}
+
+type Person { f64 weight; } // Error: Fields of type `Person` is already defined at [compound_types.aoo:3:1](./compound_types.aoo:3:1).
+
+type MutabilityFromInstance {
+    public u8 value;
+}
+
+void mutability() {
+    MutabilityFromInstance immutable_instance {
+        value = 1
+    };
+
+    immutable_instance.value = 3; // Error: `immutable_instance` is immutable.
+    immutable_instance!.value = 6; // Error: `immutable_instance` is immutable and cannot grant mutable access.
+
+    MutabilityFromInstance! mutable_instance {
+        value = 4
+    };
+
+    mutable_instance.value = 6;
+
+    ~immutable_instance.value; // OK: Voiding requires ownership, not mutability.
+}
+
+type MutableFieldDeclaration {
+    public u8! value; // Error: Mutable type attribute is not allowed in field declarations.
+}
+
+type BornImmutableField {
+    public u8!! value; // Error: `!!` isn't a type attribute. Declare the field `private` and read it through a `public` member function.
+}
+
+type DuplicateFieldName {
+    public u8 value;
+    public u16 value; // Error: Duplicate field `value`.
+}
+
+type OneFieldBody {
+    public void fn1() {}
+
+    public u8 first;
+
+private:
+
+    void fn2() {}
+    public u8 second;
+
+    public void fn3() {}
+}
+
+type OneFieldBody {
+    public void fn4() {}
+}
+
+type OneFieldBody {
+    public u8 third; // Error: Field declarations must appear together in one declaration body.
+}
+
+type Unit {}
+
+usize unitSize = Unit:type:size; // 0: A type without fields occupies no storage.
+usize unitAlign = Unit:type:align; // 1
+usize emptyArraySize = u64[0]:type:size; // 0
+
+void unitPointer(Unit* p) {
+    Unit* next = p + 1; // Error: Pointer arithmetic needs a pointee type whose size isn't `0`.
+}
+
+type Node {
+    u8 tag;
+    Node next; // Error: `Node` holds itself by value through the field `next`, so its size would be infinite.
+}
+
+type Outer {
+    Inner inner;
+}
+
+type Inner {
+    Outer outer; // Error: `Outer` and `Inner` hold each other by value through the fields `Outer.inner` and `Inner.outer`, so their sizes would be infinite.
+}
+
+type LinkedNode {
+    u8 tag;
+    LinkedNode*? next; // OK: A pointer doesn't hold its pointee by value.
+}
+
+type Array<type T> {
+    T* data;
+}
+
+type LocalBytes = Array<u8>;
+
+bool sameDeclaration = Array == std:container:Array; // false: Different declarations, even with the same name and comptime parameters.
+bool sameInstantiation = Array<u8> == std:container:Array<u8>; // false
+bool sameAlias = LocalBytes == Array<u8>; // true: An alias is the same type as its original type.

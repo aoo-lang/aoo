@@ -1,0 +1,22 @@
+// The build gives this module the headers <stdio.h>, <stdlib.h>, <string.h> and <sys/stat.h>, and this header:
+//
+//     struct Event { int type; int in; };
+//     int match(const char* pattern);
+
+import "C":strlen; // OK
+import "C":{malloc, free}; // OK
+import "C":size_t as Size; // OK
+import "C":{stat, struct_stat}; // OK: The tag `stat` is imported as `struct_stat`, so it doesn't collide with the function `stat`.
+import "C":*; // Error: C declarations can't be imported with `*`.
+import "C":**; // Error: C declarations can't be imported with `**`.
+import module "C"; // Error: `"C"` isn't a module.
+import "C":EOF; // Error: `EOF` is a macro, and macros aren't imported.
+import "C":not_declared; // Error: The headers don't declare `not_declared`.
+import "C":match; // Error: `match` is a keyword. The function is imported as `match_`.
+import "C":match_; // OK: Calls the symbol `match`.
+import "C":struct_Event; // OK
+
+usize measure() => "C":strlen(c"aoo"); // OK: A full path doesn't need an import.
+
+i32 kind(struct_Event e) => e.type_; // OK: The field `type` is translated to `type_`.
+i32 direction(struct_Event e) => e.in; // Error: `in` is a keyword. The field is translated to `in_`.

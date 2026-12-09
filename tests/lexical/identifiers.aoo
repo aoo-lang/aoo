@@ -1,0 +1,24 @@
+import std:io:print as i32; // Error: `i32` is a built-in name.
+
+u32 名前 = 1; // OK
+u32 _ = 2; // OK: `_` alone is an identifier.
+u32 _count = 3; // OK
+u32 café = 4; // OK: `é` is one code point, so the identifier is in NFC.
+u32 café = 5; // Error: The identifier isn't in Unicode Normalization Form C. Write `é` as one code point.
+u32 1st = 6; // Error: An identifier can't start with a digit.
+u32 If = 7; // OK: Keywords are case-sensitive.
+u32 yield = 8; // Error: `yield` is a keyword.
+u32 total = 1 € 2; // Error: `€` isn't a token.
+
+type u8 {...} // Error: `u8` is a built-in name.
+type usize = u64; // Error: `usize` is a built-in name.
+void flag(bool true) {...} // Error: `true` is a built-in name.
+
+type Point {
+    u32 i64; // Error: `i64` is a built-in name.
+}
+
+void locals() {
+    u64 f32 = 1; // Error: `f32` is a built-in name.
+    'if: for u8 i in 0..1 {} // Error: `if` is a keyword.
+}

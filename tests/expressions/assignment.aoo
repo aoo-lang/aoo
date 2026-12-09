@@ -1,0 +1,29 @@
+void assignments() {
+    u8 a = 10;
+    u8 b = a; // OK: `u8` has implicit `dup`, so `a` is duplicated and isn't voided.
+    u8 c = ~a; // Error: `~a` produces `void`, not `u8`. Write `u8 c = a;`, then `~a;` to void it.
+    ~a; // OK: Voids `a` explicitly.
+    u8 d = a; // Error: `a` cannot be used because it's voided.
+
+    u8! e = c + b;
+
+    e = e; // OK: No-op, but emits a warning.
+
+    a += b; // Error: `a` cannot be used because it's voided. (The problem is in the `+=` expansion `a + b`, not the assignment itself)
+
+    a = b + b; // OK: It's completely legal to assign to a voided variable.
+
+    u8 g = 1;
+    g = 2; // Error: `g` is immutable and still holds a value. Only a place voided as a whole can be assigned without being mutable.
+}
+
+type Box {
+    public u8 value;
+}
+
+void boxes() {
+    Box x {value = 1};
+    Box y = x;
+    Box z = x; // Error: `x` cannot be used because it's voided. Use `dup x` to duplicate it instead of moving it.
+    Box w = dup y;
+}

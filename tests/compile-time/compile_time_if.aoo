@@ -1,0 +1,69 @@
+import std:{print, container:String};
+import std:prim:Number;
+
+usize count<type T>(T value) {
+    if T:type:is_array {
+        return T:type:len; // Only checked when `T` is an array.
+    }
+    else {
+        return 1;
+    }
+}
+
+void counts() {
+    count(u8[3] [1, 2, 3]); // 3
+    count(7); // 1
+}
+
+void describe<type T>(T value) {
+    if T in Number {
+        print(f"number {value}"); // Only checked when `T` implements `Number`.
+    }
+    else if T == String {
+        print(f"string of length {value.len()}"); // `value.len()` isn't checked for numbers.
+    }
+    else {
+        print("something else");
+    }
+}
+
+void describes() {
+    describe(1);
+    describe(String:new("hi"));
+}
+
+void mixed<type T>(T value, bool flag) {
+    if flag { // Known only at runtime: both branches are checked.
+        value.len(); // Error: Type `u8` has no member function `len`. Both branches are checked, even when `T` is `u8`.
+    }
+    else if T:type:is_array {
+        u8 x = 0;
+    }
+}
+
+void mixedCall() {
+    mixed(5, true);
+}
+
+type Gate {
+    public bool open;
+
+    if(self) => self.open;
+}
+
+Gate gate = Gate {open = true};
+
+void gated() {
+    if gate { // Known only at runtime: `Gate` declares its own condition block, which runs like a function call.
+        gate.len(); // Error: Type `Gate` has no member function `len`. Both branches are checked, even though `gate` is compile-time known.
+    }
+}
+
+type Point {
+    public i32 x, y;
+}
+
+usize length = Point:type:len; // Error: `Point` isn't an array, so it has no reflection item `len`.
+type Item = u8[4]:type:ElementType; // u8
+bool arr = u8[4]:type:is_array; // true
+bool notArr = Point:type:is_array; // false

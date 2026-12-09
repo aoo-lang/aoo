@@ -1,0 +1,25 @@
+// The build gives this module the header <string.h>, and this header:
+//
+//     struct Handlers { int (*on_key)(int code); void (*on_quit)(void); };
+
+import "C":{strlen, struct_Handlers};
+
+i32 onKey(~i32 code) {...}
+i32 onKeyView(i32 code) {...}
+
+void values(struct_Handlers handlers) {
+    []usize(~u8*?) measure = strlen; // OK: An imported C function is a value of a C-compatible closure type.
+    auto key = onKey; // OK: `[]i32(~i32)` is C-compatible.
+    struct_Handlers! set = {on_key = onKey}; // OK: `on_quit` takes its default value, null.
+    set.on_key = onKeyView; // Error: `[]i32(i32)` takes a view, so it isn't `[]i32(~i32)`.
+    set.on_key = [] i32 (~i32 code) => code + 1; // OK: A lambda without captures.
+    set.on_key = [u8 step = 1] i32 (~i32 code) => code + step; // Error: A closure type with captures isn't C-compatible.
+    i32 result = handlers.on_key??(1); // OK: Calls C code through a function pointer.
+    auto quit = handlers.on_quit else return; // OK
+    quit(); // OK
+}
+
+void conversions() {
+    i32(~i32) shared = onKey as i32(~i32); // OK: Converted to a function value.
+    []i32(~i32)? back = shared; // Error: A function value isn't a closure value.
+}

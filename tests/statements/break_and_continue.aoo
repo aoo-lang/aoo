@@ -1,0 +1,29 @@
+void labels() {
+    'outer: for 0..10 {
+        for u8 i in 0..10 {
+            if (i == 6) break 'outer;
+            else if (i == 7) break outer; // Error: `outer` is not a label. Do you mean `'outer`?
+        }
+    }
+
+    u8 code = 1;
+
+    'rows: for 0..3 {
+        u8 n = match code {
+            1 { continue 'rows; } // OK: Skips to the next iteration of `'rows`.
+            else => 0;
+        };
+    }
+
+    'named: match code {
+        1 { continue 'named; } // Error: `continue` can only target a loop. `'named` labels a `match`.
+        else {}
+    };
+
+    'outerLoop: for 0..3 {
+        'pick: match code {
+            1 { break 'pick 5; } // Error: `'pick` labels a statement match, which doesn't produce a value.
+            else { break 'outerLoop; } // OK
+        };
+    }
+}

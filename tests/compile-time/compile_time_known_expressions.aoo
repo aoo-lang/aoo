@@ -1,0 +1,36 @@
+usize twice(usize n) => n * 2;
+
+u64 bufferSize = 4096; // OK
+
+type Point {
+    public u8 x;
+    public u8 y;
+}
+
+Point origin<u8 N> = Point {x = N, y = N}; // OK: Every initializer is compile-time known.
+
+[]u64(u64) doubler = [] u64 (u64 n) { // OK: A lambda with an empty capture list is compile-time known.
+    return n * 2;
+};
+[]usize(usize) twiceValue = twice; // OK: A function declaration used as a value is compile-time known.
+[u64]u64(u64) adder = [u64 base = 1] u64 (u64 n) { // Error: A lambda with captures is never compile-time known.
+    return n + base;
+};
+
+void store() {
+    type Page = u8[bufferSize]; // OK: An immutable binding initialized with a compile-time known expression.
+}
+
+void bindings(usize n) {
+    usize four = 4;
+    type Four = u8[four]; // OK
+    usize! five = 5;
+    type Five = u8[five]; // Error: A use of a mutable binding is never compile-time known.
+    usize fromCall = twice(2);
+    type FromCall = u8[fromCall]; // Error: `fromCall` is initialized with a function call, which is never compile-time known.
+    type FromParameter = u8[n]; // Error: `n` is a runtime parameter.
+}
+
+void failures() {
+    u8 overflow = 200 + 100; // Error: The checked addition overflows at compile time.
+}

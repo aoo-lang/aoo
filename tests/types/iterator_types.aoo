@@ -1,0 +1,43 @@
+u32*~>void countdown(~u32 from) {
+    for (u32! current = from; current > 0; current--) {
+        u32 item = current;
+        yield &item;
+    }
+}
+
+u32*~>bool digits(~u32 value) {
+    u32 digit = value % 10;
+    yield &digit;
+    return value >= 10;
+}
+
+void constructs() {
+    u32*~>void a = countdown(3); // OK
+    u32* ~> void b = countdown(3); // OK: Trivia is allowed around `~>`.
+    (u32*~>void)* p = &a; // OK: A pointer to an iterator.
+    u32*~>void* q = &a; // Error: `~>` has lower precedence than `*`, so this declares an iterator whose return type is `void*`.
+    (u32*~>void)~>void nested = countdown(3); // Error: `countdown` returns `u32*~>void`.
+    u32~>u32~>void chained = countdown(3); // Error: `~>` doesn't chain. Use grouping parentheses.
+}
+
+void resuming() {
+    u32*~>void numbers = countdown(3);
+    if (auto first = numbers()) {} // OK: `numbers` is immutable, but it can be resumed.
+    numbers(1); // Error: An iterator is resumed with an empty argument list.
+    std:iterator:Step<u32*, void> step = numbers(); // OK
+
+    u32*~>bool parts = digits(42);
+    match parts() {
+        Yielded(digit) {}
+        Returned(more) {} // OK: `more` is the `bool` that the iterator finished with.
+    };
+}
+
+void ownership() {
+    u32*~>void numbers = countdown(3);
+    u32*~>void moved = numbers; // OK: Moves the pointer to the frame.
+    numbers(); // Error: `numbers` has been voided.
+    u32*~>void copy = dup moved; // Error: Iterator types have `dup` disabled.
+    (u32*~>void)! reused = countdown(3);
+    reused = countdown(5); // OK: Destroys the old iterator.
+}

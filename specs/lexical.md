@@ -1,0 +1,292 @@
+# Lexical structure
+
+This chapter defines the source text of a program and how it's divided into tokens.
+
+## Source text
+
+A source file is encoded in UTF-8. Its line breaks are written either as `\n` or as `\r\n`. A `\r` that isn't directly followed by `\n` isn't a line break. A raw string records the line breaks of the file as they are written ([Raw strings](#raw-strings)).
+
+## Trivia
+
+Trivia is source text stored in tokens' trivia attributes. Trivia is never itself a token. It consists of:
+
+1. Whitespace: space, horizontal tab, carriage return and line feed.
+2. A line comment, which starts with `//` outside of a literal and continues up to but not including the next line break, or to the end of the file if there is no following line break.
+3. A block comment, which starts with `/*` outside of a literal and ends at the first following `*/`. Block comments may span line breaks and don't nest. An unterminated block comment is a compile error.
+
+Every token has leading-trivia and trailing-trivia attributes. Source trivia before a token is stored in its leading-trivia attribute or the preceding token's trailing-trivia attribute. Source trivia after a token is stored in its trailing-trivia attribute or the following token's leading-trivia attribute. The trivia attributes preserve all trivia in source order without treating it as part of the token's spelling.
+
+A boundary between two consecutive tokens contains trivia if the left token's trailing-trivia attribute or the right token's leading-trivia attribute is nonempty. The tokens are directly adjacent if both attributes are empty. Any positive amount of trivia forms a trivia boundary, regardless of the number or kinds of trivia included. Trivia can occur at a token boundary unless a syntax rule requires direct adjacency or requires trivia there; trivia cannot occur within a token.
+
+## Identifiers
+
+An identifier starts with `_` or a character with the Unicode property `XID_Start`, followed by any number of characters with the property `XID_Continue`, as defined by Unicode Standard Annex #31. `_` alone is an identifier. Identifiers are case-sensitive, and two identifiers are the same only if they're made of the same code points.
+
+An identifier must be in Unicode Normalization Form C (NFC). An identifier that isn't in NFC is a compile error, and the compiler doesn't normalize it, so two identifiers that look the same are always written with the same code points. The compiler may emit a warning for identifiers that are easily confused with each other, such as one written with the Latin `a` and one written with the Cyrillic `а`.
+
+Outside of comments and literals, a character that isn't trivia and doesn't belong to a token is a compile error ([Operators and punctuation](#operators-and-punctuation)).
+
+### Keywords
+
+The following identifiers are keywords. A keyword can't be used as the name of a declaration, a parameter or a label.
+
+```
+as        auto      break     continue  dup       else      enum
+export    for       if        import    in        match     module
+op        private   public    return    self      trait     type
+void      yield
+```
+
+Keywords are case-sensitive, so `If` is an ordinary identifier.
+
+### Built-in names
+
+The names of the primitive types ([Primitive types](types.md#primitive-types)) and the values `true` and `false` aren't keywords, and the lexer reads them as identifiers:
+
+```
+bool      true      false
+u8        u16       u32       u64       usize
+i8        i16       i32       i64       isize
+f32       f64
+```
+
+They name built-in declarations that are visible everywhere. Declaring anything with one of these names is a compile error, whether it's a type, a function, a global variable, a local variable, a parameter, a field, a capture or an import alias.
+
+```aoo
+u32 名前 = 1; // OK
+type u8 {...} // Error: `u8` is a built-in name.
+void f(bool true) {...} // Error: `true` is a built-in name.
+import std:io:print as i32; // Error: `i32` is a built-in name.
+u32 If = 2; // OK: Keywords are case-sensitive.
+u32 if = 3; // Error: `if` is a keyword.
+```
+
+## Compiler identifiers
+
+An identifier that starts with `#` is a compiler identifier. Compiler identifiers are reserved for features that are specific to a compiler. A compiler doesn't have to provide any of them. When this specification defines what a compiler identifier does, a compiler that provides it must give it exactly that meaning.
+
+## Numeric literals
+
+A numeric literal is an integer literal or a floating-point literal, optionally followed by a type suffix ([Type suffixes](#type-suffixes)).
+
+### Bases
+
+An integer literal is written in one of four bases:
+
+| Base | Prefix | Digits |
+|---|---|---|
+| Decimal | none | `0` to `9` |
+| Hexadecimal | `0x` | `0` to `9`, `a` to `f` and `A` to `F` |
+| Binary | `0b` | `0` and `1` |
+| Octal | `0o` | `0` to `7` |
+
+The prefixes are lowercase, so `0X`, `0B` and `0O` are compile errors. A prefix must be followed by at least one digit.
+
+A decimal literal can't start with `0` unless the `0` is its only digit before a fractional part, an exponent or a type suffix, so `007` is a compile error that suggests `0o7`, because C reads it as an octal literal. `0`, `0.5` and `0u8` are valid.
+
+### Digit separators
+
+The digit separator of a numeric literal is the single quote `'`. It can only be written between two digits of the literal. It can't follow a base prefix, be next to a `.`, an exponent or a type suffix, or be next to another `'`. A `'` directly after a digit always belongs to the numeric literal, so a separator in a wrong place is a compile error rather than the start of a character literal or a label.
+
+An underscore isn't a digit separator, and it can start an identifier, so the lexer reads `1_000_000` as the literal `1` followed by the identifier `_000_000`.
+
+```aoo
+u32 a = 1'000'000; // OK
+u32 b = 1_000_000; // Error: Underscore isn't a digit separator, so this is `1` followed by the identifier `_000_000`. Use `'`.
+u32 c = 0xFFFF'FFFF; // OK
+u32 d = 0x'FF; // Error: A digit separator can't follow a base prefix.
+u32 e = 1''000; // Error: Two digit separators can't be next to each other.
+u32 f = 1'000'u32; // Error: A digit separator can't be next to a type suffix.
+```
+
+### Floating-point literals
+
+A literal is a floating-point literal if it has a fractional part, an exponent or both:
+
+1. A decimal floating-point literal is written with decimal digits, an optional fractional part `.` followed by decimal digits, and an optional exponent `e` followed by an optional `+` or `-` and decimal digits, as in `1.5`, `2.5e-3` or `1e10`. Its value is the significand multiplied by 10 to the power of the exponent.
+2. A hexadecimal floating-point literal is written with `0x` and hexadecimal digits, an optional fractional part `.` followed by hexadecimal digits, and an exponent `p` followed by an optional `+` or `-` and decimal digits, as in `0x1.8p4` or `0x1p-3`. Its value is the significand multiplied by 2 to the power of the exponent, so `0x1.8p4` is `24.0`. The exponent is required, so a hexadecimal literal with a fractional part and no exponent, as in `0x1.8`, is a compile error that suggests adding `p0`. A hexadecimal floating-point literal can describe every finite floating-point value exactly, which a decimal literal can't.
+
+Binary and octal floating-point literals don't exist. The exponent markers are lowercase, so `1E5` and `0x1P4` are compile errors. A `.` in a numeric literal needs a digit on each side, so `1.` and `.5` aren't floating-point literals, and `1..5` is a range of the integer literals `1` and `5` ([Ranges](expressions.md#ranges)).
+
+A floating-point literal is converted to the nearest value of its type, with ties to the value whose last bit of the significand is even. A literal whose value is beyond the range of its type, so that it would become an infinity, is a compile error.
+
+### Type suffixes
+
+A type suffix is the name of a primitive numeric type ([Primitive types](types.md#primitive-types)) written directly after the literal, with no trivia between them, as in `0u8`, `42i32`, `0xFFu64`, `2.5f32`, `1e10f64` or `0x1.8p4f32`. A literal with a type suffix has that type, and its value must be in the range of that type.
+
+1. An integer suffix, which is `u8`, `u16`, `u32`, `u64`, `usize`, `i8`, `i16`, `i32`, `i64` or `isize`, can follow any integer literal. A floating-point literal with an integer suffix, as in `1.5u8`, is a compile error.
+2. A floating-point suffix, which is `f32` or `f64`, can follow a floating-point literal or a decimal integer literal, so `1f32` is the same as `1.0f32`. After a hexadecimal integer literal, `f` is a hexadecimal digit, so `0x10f32` is the integer `0x10F32`. A hexadecimal floating-point literal ends with its decimal exponent, so a suffix can follow it directly, as in `0x10p0f32`. A floating-point suffix after a binary or octal literal is a compile error.
+
+```aoo
+u8 a = 255u8; // OK
+u8 b = 256u8; // Error: `256` is out of the range of `u8`.
+f32 c = 0x1.8p4f32; // OK: `24.0`.
+f64 d = 1e10f64; // OK
+u32 e = 0x10f32; // OK: The hexadecimal integer `0x10F32`.
+f32 f = 0x1.8; // Error: A hexadecimal floating-point literal needs an exponent. Add `p0`.
+u8 g = 1.5u8; // Error: A floating-point literal can't have an integer suffix.
+u32 h = 007; // Error: A decimal literal can't start with `0`. Use `0o7` for an octal literal.
+u32 i = 0X1F; // Error: Base prefixes are lowercase. Use `0x`.
+```
+
+### Types of numeric literals
+
+An integer or floating-point literal without a type suffix has no type of its own. It gets its type from the first of these that applies:
+
+1. Its expected type ([Expected type](expressions.md#expected-type)), as in `u64 size = 4096;`, or an argument for a `u16` parameter.
+2. The other operand of a binary operator, as `1` in `count + 1` gets the type of `count`. The right operand of `<<` or `>>` gets the unsigned integer type with the width of the left operand instead, because a shift amount is unsigned ([Built-in operators](expressions.md#built-in-operators)).
+3. The target type of `as` ([Conversions](expressions.md#conversions)), as in `5 as u64`.
+
+An expression made only of such literals and built-in operators, such as `1 << 40` or `-128`, is evaluated exactly at compile time, and its result is again a literal without a type, so `u64 big = 1 << 40;` and `i8 low = -128;` are valid. A comparison of such literals is a `bool`, so `if 1 < 2` is valid. The value must be in the range of the type it gets, so `u8 x = 300;` is a compile error.
+
+An integer literal without a type suffix can get a floating-point type in the same way, so `f32 x = 1;` is valid. A floating-point literal can't get an integer type, so `u8 y = 1.5;` is a compile error.
+
+If nothing gives such a literal a type, it's a compile error asking for a type suffix or an explicit type. A declaration with `auto` doesn't take its type from such a literal, because nothing in the literal says how wide its type should be: `auto count = 0;` and `auto ratio = 0.5;` are compile errors, while `auto count = 0u64;` and `u64 count = 0;` are valid. String and character literals have types of their own without an expected type ([Encoding](#encoding), [Character literals](#character-literals)), so `auto` can take its type from them.
+
+```aoo
+void literals(u16 count) {
+    u64 size = 4096; // OK
+    auto next = count + 1; // OK: `1` is a `u16`, and so is `next`.
+    u64 big = 1 << 40; // OK: Evaluated exactly, then converted to `u64`.
+    u8 small = 300; // Error: `300` is out of the range of `u8`.
+    auto zero = 0; // Error: `0` has no type. Write `0u64` or an explicit type.
+    auto half = 0.5; // Error: `0.5` has no type. Write `0.5f64` or an explicit type.
+    auto name = "aoo"; // OK: `u8[3]`.
+}
+```
+
+## String and character literals
+
+### Prefixes
+
+A string literal is written between double quotes `"`, optionally preceded by prefixes. There are three prefixes: `c` makes a C string ([C strings](#c-strings)), `f` makes a formatted string, and `r` makes a raw string ([Raw strings](#raw-strings)). Each prefix can be written at most once, `c` and `f` can't be combined, and `r` must be the last prefix, so that the `#` fences of a raw string directly follow it. The valid prefixes are therefore `c`, `f`, `r`, `cr` and `fr`, and `rc"..."`, `rf"..."`, `cc"..."` and `cf"..."` are compile errors.
+
+### Encoding
+
+The text of a literal is UTF-8 in the source ([Source text](#source-text)). Without an expected type, a literal is encoded in UTF-8: `"..."` and `r"..."` have the type `u8[N]`, where `N` is the number of bytes, and `c"..."` and `cr"..."` have the type `u8*` and end with one `u8` of value `0` ([C strings](#c-strings)).
+
+When the literal has an expected type, the element type of the expected type chooses the encoding. The expected type is known in the same places as for a bare variant name ([Expected type](expressions.md#expected-type)), such as the initializer of a declaration with an explicit type and an argument for a parameter whose type is known after deduction ([Deduction order](compile-time.md#deduction-order)):
+
+| Expected type | Encoding | Terminator of `c"..."` |
+|---|---|---|
+| `u8[N]`, or `u8*` for `c"..."` | UTF-8 | one `u8` of value `0` |
+| `u16[N]`, or `u16*` for `c"..."` | UTF-16 | one `u16` of value `0` |
+| `u32[N]`, or `u32*` for `c"..."` | UTF-32 | one `u32` of value `0` |
+
+The elements can carry type attributes, as in `u16![N]`, and the expected pointer type of `c"..."` can be nullable, as in `u8*?` for a parameter of a C function ([Calling C functions](c-interop.md#calling-c-functions)), in which case the literal has that type. Any other expected element type, such as `i16` or `u64`, is a compile error. `N` is the number of code units, that is the number of elements, and it must be equal to the length of the expected type. A character outside the Basic Multilingual Plane takes two code units in UTF-16, a surrogate pair, so `u16[2] smile = "😀";` is valid and `u16[1] smile = "😀";` is a compile error. The length can be left to the literal with `auto`, as in `u16[auto] smile = "😀";` ([Arrays](types.md#arrays)). The code units are ordinary integers in the byte order of the target platform, and no byte order mark is added.
+
+The operands of `==` and `!=` have no expected type, so a literal there is always `u8[N]`. An argument for a parameter whose type is deduced from other arguments or from the expected type of the call is encoded for that type, and one whose parameter type can only be deduced from the literal itself is `u8[N]` ([Deduction order](compile-time.md#deduction-order)). The names produced by reflection are always `u8[N]` ([Reflection](reflection.md)). The pieces of a formatted string are encoded for the comptime parameter that receives them ([Formatted strings](#formatted-strings)).
+
+### Escapes
+
+Outside of a raw string, a backslash starts one of these escapes. A backslash followed by anything else is a compile error.
+
+| Escape | Meaning |
+|---|---|
+| `\n`, `\r`, `\t` | Line feed, carriage return and horizontal tab. |
+| `\\`, `\"`, `\'` | A backslash, a double quote and a single quote. |
+| `\0` | The character `U+0000`. |
+| `\xHH` | One byte, written with exactly two hexadecimal digits, from `\x00` to `\xFF`. |
+| `\u{H...}` | One Unicode scalar value, written with one to six hexadecimal digits between the braces. |
+
+There are no octal escapes, so `"\012"` is the character `U+0000` followed by the digits `1` and `2`. The compiler may emit a warning for a `\0` followed by a digit, because C reads it as an octal escape. `\u{...}` must be a Unicode scalar value: a value above `10FFFF` or a surrogate from `D800` to `DFFF` is a compile error. It's encoded in the encoding of the literal like any other character, so a UTF-16 literal never contains an unpaired surrogate. `\xHH` writes a byte as it is, so it can only be used in a literal encoded in UTF-8; in a UTF-16 or UTF-32 literal it's a compile error. A literal encoded in UTF-8 is a sequence of bytes, and it isn't checked to be valid UTF-8.
+
+Outside of a raw string, a line break can't be written in a literal directly and must be written as an escape.
+
+### Raw strings
+
+A raw string has no escapes: a backslash is an ordinary character.
+
+The fence of a raw string can be widened with `#`. A raw string opens with `r`, N `#` characters and `"`, and it closes only at a `"` followed by exactly N `#` characters. The lexer counts the `#` characters of the opening fence and doesn't end the string at a narrower closing fence.
+
+```aoo
+r"plain raw"
+r#"contains "quotes""#
+r##"contains "# fragment"##
+```
+
+A raw string can span several lines. Its data holds the line breaks exactly as the file writes them, `\r\n` in a file with CRLF line breaks and `\n` in a file with LF line breaks, and the lexer doesn't normalize them. The difference can be observed in the length of the resulting `u8[N]`, or in the number of code units of the literal's encoding ([Encoding](#encoding)).
+
+### C strings
+
+A C string `c"..."` ends with one code unit of value `0`, which the compiler appends. Without an expected type, it has the type `u8*`. With an expected type of `u16*` or `u32*`, or of one of these made nullable, as in `u16*?`, it's encoded in UTF-16 or UTF-32 and ends with a code unit of value `0` of that width ([Encoding](#encoding)).
+
+A C string can't contain the character `U+0000` in any form, whether it's written as `\0`, `\x00` or `\u{0}`, because the terminator marks its end.
+
+### Formatted strings
+
+A formatted string `f"..."` or `fr"..."` is made of literal text and interpolations. An interpolation is an expression written between `{` and `}`. Outside the interpolations, `{{` and `}}` write a single `{` and a single `}` into the text. A `}` that doesn't close an interpolation and isn't part of `}}` is a compile error, and so is an empty interpolation `{}`.
+
+The interpolations split the text into the pieces of the formatted string: the text before the first interpolation, between each two interpolations and after the last one. There is always one more piece than interpolations, and a piece can be empty. `f"x={x}, y={y}"` has the pieces `"x="`, `", y="` and `""`, and the interpolations `x` and `y`. A formatted string without interpolations has one piece.
+
+Each piece is a string literal of its own. Escapes are processed in the pieces of `f"..."` and not in those of `fr"..."` ([Escapes](#escapes), [Raw strings](#raw-strings)), and `{{` and `}}` are recognized in both, because they aren't escapes. A raw formatted string can be widened with `#` fences like any raw string. Each piece is encoded as its expected type chooses ([Encoding](#encoding)).
+
+In an interpolation, the lexer reads ordinary tokens up to the `}` that matches the opening `{`, counting the braces of the expression itself, such as those of an initializer list. String literals, formatted strings included, can be written in an interpolation, and their quotes don't end the enclosing formatted string. Comments can't be written in an interpolation, and a line break can be written in an interpolation only in a raw formatted string. A `:` in an interpolation belongs to the expression, as in `{T:type:len}`, because there are no format specifiers.
+
+A formatted string isn't an expression and has no type. It can only be written as an argument of a call ([Formatted string arguments](functions.md#formatted-string-arguments)).
+
+```aoo
+print(f"x={x}, y={y}"); // The pieces "x=", ", y=" and "", and the interpolations `x` and `y`.
+print(f"{{literal}} {value}"); // The pieces "{literal} " and "".
+print(fr"C:\{name}.txt"); // The pieces `C:\` and `.txt`: a raw string has no escapes.
+auto text = f"x={x}"; // Error: A formatted string isn't a value.
+```
+
+### Character literals
+
+A character literal is written between single quotes `'`, as in `'a'` or `'\n'`, and holds exactly one Unicode scalar value or one escape. It can't have prefixes, and `''` is a compile error. It's one code unit, and its type is chosen by its expected type in the same way as for a string literal ([Encoding](#encoding)): `u8`, `u16` or `u32`, and `u8` without an expected type. The character must be exactly one code unit in that encoding, so `u32 middle = '中';` and `u16 middle = '中';` are valid, while `u8 middle = '中';` and `u16 smile = '😀';` are compile errors. `\xHH` can only be used in a character literal of type `u8`.
+
+```aoo
+u8[5] bytes = "hello"; // UTF-8
+u16[5] wide = "hello"; // UTF-16
+u32[auto] chinese = "中文"; // u32[2]
+auto plain = "hello"; // u8[5]
+u32 middle = '中';
+
+void openWide(u16* path) {...}
+
+void open() {
+    openWide(c"C:\\data.txt"); // A UTF-16 string ending with a `u16` of value `0`.
+}
+```
+
+## Labels
+
+A label name is a `'` directly followed by an identifier, as in `'outer`, and it's one token. A `'` begins either a label name or a character literal ([Character literals](#character-literals)), except in a numeric literal ([Digit separators](#digit-separators)), and the lexer decides which one as follows:
+
+1. If the `'` is followed by an identifier and the character directly after the identifier is `'`, it's a character literal, as in `'a'`, `'_'` or `'中'`. An identifier of more than one character between the quotes, as in `'ab'`, makes a character literal of more than one character, which is a compile error.
+2. If the `'` is followed by an identifier and the character after the identifier is anything else, it's a label name.
+3. Otherwise, such as when the `'` is followed by an escape, trivia, a digit or punctuation, it's a character literal, as in `'\n'`, `' '`, `'1'` or `':'`.
+
+A label is declared with a label name directly followed by `:`, with no trivia between them, as in `'outer: for ...` ([`break` and `continue`](statements.md#break-and-continue)). Everywhere else a label name is an ordinary token, so trivia can follow it, as in `break 'outer ;`.
+
+> Note: When a label name is followed by another `'` on the same line, as in `'a '`, the compiler can report a character literal of more than one character, which is the likely mistake.
+
+```aoo
+u8 a = 'a'; // OK
+u8 colon = ':'; // OK: A `'` followed by punctuation begins a character literal.
+u8 two = 'ab'; // Error: A character literal holds one character.
+
+void scan() {
+    'outer: for u8 i in 0..10 { // OK
+        'inner : for u8 j in 0..10 { // Error: A label is declared with `:` directly after its name.
+            break 'outer ; // OK
+        }
+    }
+}
+```
+
+## Operators and punctuation
+
+The following are tokens:
+
+| Kind | Tokens |
+|---|---|
+| Operators | `+` `-` `*` `/` `%` `++` `--` `<<` `>>` `<` `<=` `>` `>=` `==` `!=` `&` `\|` `^` `&&` `\|\|` `!` `~` `~>` `=` `+=` `-=` `*=` `/=` `%=` `<<=` `>>=` `&=` `^=` `\|=` `??` `?` `->` `.` `..` `..=` `...` |
+| Punctuation | `(` `)` `[` `]` `{` `}` `,` `;` `:` `:=` `=>` |
+
+The lexer reads the longest token that the remaining text starts with, so `a+++b` is `a ++ + b`. The parser can split a `>>` or `>>=` token into its characters where `>` closes a comptime argument list ([The `<` token](expressions.md#the--token)), and it combines two `*` tokens into a recursive import ([Imports](program.md#imports)).
+
+`#` and `'` aren't tokens on their own. `#` begins a compiler identifier ([Compiler identifiers](#compiler-identifiers)) or the fence of a raw string ([Raw strings](#raw-strings)), and `'` begins a label name ([Labels](#labels)) or a character literal, or separates digits ([Digit separators](#digit-separators)).
+
+`@`, `$` and `` ` `` are reserved for macros. Until macros are specified, using them outside of comments and literals is a compile error. A `\` outside of a literal is a compile error.

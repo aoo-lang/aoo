@@ -1,0 +1,177 @@
+type Resource {
+    public u64 value;
+
+    ~self {}
+}
+
+u64 double(u64 v) => v * 2;
+
+u64 apply<type F>(F f, u64 x) if (u64(u64) in F) => f(x);
+
+void register(u64(u64) handler) {}
+
+void closureTypes() {
+    u64 base = 10;
+    [u64]u64(u64) addBase = [base] u64 (u64 v) => v + base; // OK: `base` has implicit `dup`, so it's duplicated into the capture.
+    [u64]u64(u64) addMore = [u64 more = base * 2] u64 (u64 v) => v + more; // OK: Same capture types and signature, same closure type.
+    [u64]u64(u64) moved = addBase; // OK: A closure type with captures has explicit `dup`, so `addBase` is moved.
+    addBase(1); // Error: `addBase` has been voided.
+    [u64]u64(u64) copied = dup moved; // OK
+    []u64(u64) plain = [] u64 (u64 v) => v * 3; // OK
+    []u64(u64) plainCopy = plain; // OK: A closure type without captures has implicit `dup`.
+    []u64(u64) fromDeclaration = double; // OK: A function declaration used as a value has a closure type without captures.
+    [u64]u64(u64) wrongCaptures = [u8 small = 1] u64 (u64 v) => v; // Error: The closure type `[u8]u64(u64)` isn't `[u64]u64(u64)`.
+    [ u64 ] u64(u64) spaced = [base] u64 (u64 v) => v; // OK: Trivia is allowed inside the brackets and after `]`.
+}
+
+void functionValues() {
+    u64(u64) shared = [u64! count = 0] u64 (u64 step) {
+        count += step;
+        return count;
+    } as u64(u64); // OK: The capture group is moved into a block allocated on the heap.
+    u64(u64) other = dup shared; // OK: Increments the count of the shared block.
+    shared(1); // OK: Returns 1. Calling an immutable function value can change its mutable captures.
+    other(1); // OK: Returns 2, because `shared` and `other` share the capture group.
+    u64(u64) third = shared; // OK: A function type has explicit `dup`, so `shared` is moved without changing the count.
+    shared(1); // Error: `shared` has been voided.
+    u64(u64) fromDeclaration = double as u64(u64); // OK: Nothing is allocated, because `[]u64(u64)` has no captures.
+    u64(u64) fromClosure = ([u64 base = 1] u64 (u64 v) => v + base) as u64(u64); // OK
+    u64(u64) implicit = [u64 base = 1] u64 (u64 v) { return v + base; }; // Error: `[u64]u64(u64)` isn't `u64(u64)`. Convert it with `as`.
+    u64(u64) inBody = [u64 base = 1] u64 (u64 v) => v + base as u64(u64); // Error: `as` is part of the expression body. Put the lambda in parentheses.
+}
+
+void conversions() {
+    auto handler = [u64 base = 1] u64 (u64 v) => v + base;
+    register(handler); // Error: `[u64]u64(u64)` isn't `u64(u64)`. Convert it with `as`.
+    register(handler as u64(u64)); // OK: `handler` is moved into a block on the heap.
+    handler(1); // Error: `handler` has been voided.
+    auto other = [u64 base = 2] u64 (u64 v) => v + base;
+    register(~other as u64(u64)); // Error: `~other` produces `void`, which can't be converted. `as` already voids `other`, so write `other as u64(u64)`.
+    register(other as auto); // OK: The function type is taken from the parameter.
+    register([u64 base = 1] u64 (u64 v) {
+        return v + base;
+    } as u64(u64)); // OK
+    []u64(u64) plain = [] u64 (u64 v) => v;
+    register(plain as u64(u64)); // OK: `plain` has implicit `dup`, so it's duplicated and nothing is allocated.
+    register(double); // Error: `[]u64(u64)` isn't `u64(u64)`. Convert it with `as`.
+    register(double as u64(u64)); // OK
+    u64(u64) f = double as u64(u64);
+    [u64]u64(u64) back = f as [u64]u64(u64); // Error: A function value can't be converted to a closure type.
+}
+
+void generics() {
+    apply([u64 base = 10] u64 (u64 v) => v + base, 5); // OK: The closure value isn't converted to a function type.
+    apply(double, 5); // OK
+    u64(u64) f = double as u64(u64);
+    apply(f, 5); // OK: A function type is a callable type too.
+    apply([] bool (u64 v) => v > 0, 5); // Error: The condition `u64(u64) in F` of `apply` is `false`.
+}
+
+u64(u64)(u64) add3From42() {
+    std:mem:SharedPtr<Resource> a = std:mem:SharedPtr<Resource>:adopt(Resource {value = 42});
+    return [a] (u64(u64)) (u64 b) {
+        return [std:mem:SharedPtr<Resource> a = a.share(), b] u64 (u64 c) {
+            return a.get()??->value + b + c;
+        } as auto; // OK: Every function value returned by a call shares the resource.
+    } as auto; // OK
+}
+
+void typeSyntax([u64]u64(u64)* pointer, [u64]u64(u64)[3] closures, [u64](u64(u64))(u64) curried) {} // OK
+void closureResult([u64]u64(u64)(u64) makeClosure) {} // OK: A function type whose return type is the closure type `[u64]u64(u64)`.
+void nestedClosure([u64][u8]u8(u8)(u64) outer) {} // OK: The return type is the closure type `[u8]u8(u8)`.
+void groupedClosure(([u64]u64(u64))* pointer) {} // OK: The parentheses are redundant.
+void spacedFunction([u64] u64 (u64) closure) {} // Error: The parameter list of a closure type must be directly adjacent to its return type.
+
+void mutableClosure() {
+    [u64!]u64()! next = [u64! count = 0] u64 () { count += 1; return count; }; // OK: A mutable closure type.
+    next(); // OK
+    [u64!]u64() frozen = [u64! count = 0] u64 () { count += 1; return count; };
+    frozen(); // Error: Calling a closure value with a mutable capture needs a mutable place.
+}
+
+void statements() {
+    [u64]u64(u64) declared = [u64 b = 1] u64 (u64 v) => v + b; // OK: A declaration, because a declaration name follows the type.
+    ([] u64 () => 1)(); // OK: An expression statement.
+}
+
+type Text {
+    u8* data;
+    usize length;
+}
+
+type Pair {
+    public Text first;
+    public Text second;
+}
+
+type Counter {
+    u64 value;
+
+    public void bump(self!) => self.value++;
+    public u64 get(self) => self.value;
+    public u64 finish(~self) => self.value;
+}
+
+Text makeText() {...}
+void show(Text text) {}
+void edit(Text! text) {}
+void take(~Text text) {}
+void keep(~Text! text) {}
+void takeFirst(Pair p) ~p.first {}
+
+void parameterMarkers() {
+    []void(Text) viewer = show; // OK
+    []void(Text!) editor = edit; // OK
+    []void(~Text) taker = take; // OK
+    []void(~Text) keeper = keep; // OK: `~Text! text` appears as `~Text` in the type.
+    []void(~Text!) wrong = keep; // Error: `~Text!` can't be written in a type. Write `~Text`.
+    []void(~ Text) spaced = take; // Error: No trivia is allowed after `~`.
+    []void(Text) mixed = take; // Error: `[]void(~Text)` isn't `[]void(Text)`.
+    []void(u64) copyView = [] void (~u64 n) {}; // Error: `[]void(~u64)` isn't `[]void(u64)`, even though `u64` has implicit `dup`.
+    void(~Text) shared = take as void(~Text); // OK
+
+    Text! local = makeText();
+    viewer(local); // OK
+    editor(local!); // OK
+    editor(local); // Error: An argument for a `Text!` parameter must be written `local!`.
+    shared(~local); // OK
+    viewer(local); // Error: `local` has been voided.
+    Text other = makeText();
+    taker(other); // Error: Passing `other` to a `~Text` parameter voids it. Write `~other`.
+    editor(other!); // Error: `other` is immutable.
+    taker(makeText()); // OK: A prvalue doesn't need `~`.
+
+    []void(~u64) countTaker = [] void (~u64 n) {};
+    u64 count = 1;
+    countTaker(count); // OK: `u64` has implicit `dup`, so `count` is duplicated and isn't voided.
+    countTaker(~count); // OK: Voids `count` explicitly.
+    countTaker(count); // Error: `count` has been voided.
+}
+
+void memberValues(Counter! counter) {
+    []void(Counter!) bump = Counter:bump; // OK: The `self!` receiver becomes the parameter `Counter!`.
+    []u64(Counter) get = Counter:get; // OK
+    []u64(~Counter) finish = Counter:finish; // OK
+    []void(Counter) wrongBump = Counter:bump; // Error: `[]void(Counter!)` isn't `[]void(Counter)`.
+    bump(counter!); // OK
+    get(counter); // OK
+}
+
+void partialContracts(Pair! pair) {
+    auto split = takeFirst; // Error: A function with a partial void contract can't be used as a value.
+    auto whole = [] void (~Pair p) => takeFirst(~p); // OK
+    auto named = [] void (Text text) {}; // OK
+    named(text := pair.first); // Error: Parameter names aren't part of a callable type, so a callable value takes only positional arguments.
+}
+
+void nullableClosures([]i32(~i32)? callback, []i32(~i32) plain) {
+    if callback { callback??(1); } // OK
+    callback(1); // Error: `callback` is nullable. Write `callback??(1)` or unwrap it with `else` first.
+    auto f = callback else return; // OK: `f` is a `[]i32(~i32)`.
+    if auto g = callback { g(2); } // OK
+    []i32(~i32)? maybe = plain; // OK: An implicit conversion.
+    bool none = maybe == void; // OK
+    []i32(~i32) sure = callback; // Error: `callback` is nullable. Write `callback??` or unwrap it with `else`.
+    [u8]i32(~i32)? captured = void; // Error: A closure type with captures can't be nullable.
+    i32(~i32)? shared = void; // Error: A function type can't be nullable.
+}

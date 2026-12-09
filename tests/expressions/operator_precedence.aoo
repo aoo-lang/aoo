@@ -1,0 +1,20 @@
+T max<type T>(T a, T b) {...}
+void check(bool a, bool b) {}
+usize pick<bool B> = if (B) 1 else 0;
+
+void comptimeArguments(u32 a, u32 b, u32 c, u32 d) {
+    max<u32>(a, b); // OK: Comptime arguments, because the matching `>` is followed by `(`.
+    bool shifted = a < b >> c; // OK: `>>` is a shift, so this is `a < (b >> c)`.
+    check(a < b, c > d); // OK: Two comparisons, because the matching `>` is followed by `d`.
+    check(a < b, c > (d)); // OK: Two comparisons, because a `<` after trivia is relational.
+    check(a<b, c>(d)); // Error: This is read as `a<b, c>(d)`, a call with the comptime arguments `b, c`. Write `a < b`.
+    check((a<b), c>(d)); // OK
+    max <u32>(a, b); // Error: A `<` after trivia is relational, so this is `max < u32 > (a, b)`.
+    bool chained = a < b > c; // Error: Relational operators don't associate.
+    usize n = pick<(3 < 4)>; // OK
+    usize m = pick<3 < 4>; // Error: A comparison inside a comptime argument list must be parenthesized, as in `pick<(3 < 4)>`.
+    usize sum = pick<true> + 1; // OK: The matching `>` is followed by the binary operator `+`, so `pick<true>` has comptime arguments.
+    bool same = pick<true> == 1; // OK
+    u8 narrow = pick<true> as u8; // OK
+    check(a<b, c>-d); // Error: This is read as `a<b, c> - d`, a subtraction from `a` with the comptime arguments `b, c`. Write `a < b`.
+}

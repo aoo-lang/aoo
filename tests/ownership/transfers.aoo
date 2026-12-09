@@ -1,0 +1,62 @@
+import std:container:String;
+
+type Text {
+public:
+    String value;
+}
+
+type Logger {
+    public String name;
+
+    ~self {}
+}
+
+type Pair {
+public:
+    Text first;
+    Text second;
+}
+
+void consume(~Text text) {}
+
+void writes(Text!* p, Text* q, ~Text a, ~Text b) {
+    *p := a; // OK: Writes without destroying the previous value of `*p`. `a` is voided.
+    String s = a.value; // Error: `a` is voided.
+    *q := b; // Error: The pointee of `q` isn't mutable.
+    *p := Text {value = String:new("new")}; // OK: A prvalue is moved. The previous value is overwritten without being destroyed.
+}
+
+void reads(Text* p) {
+    Text taken := *p; // OK: The pointee doesn't need to be mutable, and it holds no value afterwards.
+    auto again := *p; // OK: Not checked. Moving out of a pointee that holds no value is the programmer's responsibility.
+    Text! changed := *p; // OK: A mutable binding.
+    Text wrong := taken; // Error: Neither side is reached through a dereference. Write `=`.
+    consume(~*p); // Error: The void marker can't be applied to a dereference. Move it out with `:=` first.
+    Text moved := *p;
+    consume(~moved); // OK
+}
+
+void reinitialize(Text* p) {
+    Text! t = Text {value = String:new("a")};
+    ~t;
+    t := *p; // OK: `t` is voided as a whole, so the transfer initializes it again.
+    t := *p; // Error: `t` holds a value. Write `~t;` first, or `t = ...` from a place the compiler tracks.
+}
+
+void relocate(Text!* from, Text!* to, usize n) {
+    to[0] := from[0]; // OK: Moves between two pointees without destroying anything.
+    for usize i in 1..n {
+        to[i] := from[i]; // OK
+    }
+}
+
+void fields(Pair!* pair, Logger* logger) {
+    Text first := pair->first; // OK: Only `first` of the pointee holds no value afterwards.
+    pair->first := first; // OK
+    String name := logger->name; // Error: `Logger` has a destructor, so its field `name` can't be voided outside of the destructor.
+}
+
+void notValues(Text!* p, ~Text a) {
+    auto r = (*p := a); // Error: A transfer produces `void`.
+    u8 x := 1; // Error: Neither side is reached through a dereference. Write `=`.
+}

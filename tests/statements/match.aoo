@@ -1,0 +1,311 @@
+import std:{io:print, container:String};
+
+enum Grade { A, B, C, D, E, F }
+
+void grades() {
+    Grade grade = Grade:A;
+
+    match grade {
+        A | B { print("good"); }
+        C | D | E { print("ok"); }
+        else { print("bad"); }
+    };
+
+    u8 bonus = 5;
+
+    u8 score = match grade {
+        A | B => 90;
+        C {
+            u8 base = 70;
+            break base + bonus; // OK: Finishes the value match with `75`.
+        }
+        else => 0;
+    };
+
+    u8 missing = match grade {
+        A | B => 1;
+    }; // Error: `match` must be exhaustive. Add arms for `C`, `D`, `E` and `F`, or an `else` arm.
+
+    u8 mismatched = match grade {
+        A => 1;
+        else => print("bad"); // Error: Arms of a value match must produce values of the same type.
+    };
+
+    match grade {
+        A => print("good");
+        else {} // OK: The remaining values are ignored explicitly.
+    };
+
+    u8 noValue = match grade {
+        A { print("A"); } // Error: This arm of a value match must produce a value with `break value;`.
+        else => 0;
+    };
+
+    match grade {
+        A { break; } // Error: `break;` targets a loop, but there is none. Label the `match` to leave this arm early.
+        else {}
+    };
+
+    'check: match grade {
+        A {
+            if bonus > 3 { break 'check; } // OK: Ends this arm early.
+            print("small bonus");
+        }
+        else {}
+    };
+}
+
+void loopInsideValueMatch(Grade g) {
+    u8 found = match g {
+        A {
+            for u8 i in 0..10 {
+                if i == 3 { break i; } // OK: A `break` with a value targets the value match, not the loop.
+                if i == 5 { break; } // OK: A `break` without a value targets the loop.
+            }
+            break 0;
+        }
+        else => 1;
+    };
+    for 0..3 {
+        break 1; // Error: A `break` with a value targets a value match, but there is none. Loops don't produce values.
+    }
+}
+
+u8 classify(Grade g) {
+    match g {
+        A { return 1; } // OK: Returns from `classify`.
+        else { print("not A"); }
+    };
+    return 0;
+}
+
+u8 classifyNested(Grade g) {
+    u8 result = match g {
+        A {
+            match g {
+                A { return 1; } // OK: Returns from `classifyNested`, even inside a value match.
+                else {}
+            };
+            break 2; // OK: Finishes the value match with `2`.
+        }
+        else => 0;
+    };
+    return result + 10;
+}
+
+enum Token { Number(u8), Skip, End }
+
+u8 sum(Token[] tokens) {
+    u8! total = 0;
+    for auto token in tokens {
+        u8 n = match token {
+            Number(value) => value;
+            Skip { continue; } // OK: Targets the `for` loop.
+            End { break; } // OK: Targets the `for` loop.
+        };
+        total += n;
+    }
+    return total;
+}
+
+void skipEnd(Token token) {
+    u8 n = match token {
+        Number(value) => value;
+        End => break; // Error: `break` is a statement. Use `End { break; }`.
+        else => 0;
+    };
+}
+
+void payloads(Token! token, Token other) {
+    match token {
+        Number(auto value) {} // Error: A payload binding has no type. Write `Number(value)`.
+        else {}
+    };
+    match token {
+        Number(value) { value++; } // Error: `value` is an immutable view. Use `match token! { ... }`.
+        else {}
+    };
+    match token! {
+        Number(value) { value++; } // OK: `value` is a mutable view.
+        else {}
+    };
+    match other! { // Error: `other` is an immutable view.
+        Number(value) {}
+        else {}
+    };
+    match token! { // Error: No arm creates a binding, so nothing needs mutable access.
+        Number {}
+        else {}
+    };
+    match token {
+        Skip() {} // Error: `Skip` has no payload.
+        else {}
+    };
+}
+
+type Size { public f32 width, height; }
+
+enum Shape { Circle(f32), Square(f32), Rect(Size), Empty }
+
+void shapes(Shape shape) {
+    f32 size = match shape {
+        Circle(r) | Square(r) => r; // OK: Both alternatives bind `r` as an immutable view of `f32`.
+        Rect(data) => data.width;
+        Empty => 0.0;
+    };
+    u8 kind = match shape {
+        Circle | Square => 1; // OK: The payloads aren't used, so no binding is created.
+        Rect => 2;
+        Empty => 0;
+    };
+    match shape {
+        Circle(r) | Rect(r) {} // Error: Alternatives must bind `r` with the same type. `Circle` binds `f32`, but `Rect` binds `Size`.
+        else {}
+    };
+    match shape {
+        Circle(r) | Square(radius) {} // Error: Alternatives must bind the same names. `Circle` binds `r`, but `Square` binds `radius`.
+        else {}
+    };
+    match shape {
+        Circle(r) | Square {} // Error: `Square` must also bind `r`.
+        else {}
+    };
+}
+
+void growShape(Shape! shape) {
+    match shape {
+        Circle { print("circle"); } // OK: No binding is created, so `shape!` isn't needed.
+        else {}
+    };
+    match shape! {
+        Circle(r) | Square(r) { r *= 2.0; } // OK
+        else {}
+    };
+}
+
+enum Message { Text(String), Quit }
+
+Message makeMessage() {...}
+
+void consume(~String text) {}
+
+void consumeMessage(~Message message) {
+    match message {
+        Text(text) { consume(~text); } // Error: `text` is a view and cannot be voided. Use `match ~message { ... }`.
+        else {}
+    };
+    match ~message {
+        Text(text) { consume(~text); } // OK: `text` owns the payload.
+        Quit {} // OK: `message` is voided in this arm too.
+    };
+    print(message); // Error: `message` cannot be used because it's voided.
+}
+
+void consumeImmutable(~Message message) {
+    match ~message {
+        Text(text) { text.clear(); } // Error: `text` is immutable. Use `match ~message! { ... }`.
+        Quit {}
+    };
+}
+
+void consumeMutable(~Message message) {
+    match ~message! { // Error: Bindings of a consuming `match` are immutable, and nothing is left to grant mutable access to.
+        else {}
+    };
+    match ~message {
+        Text(text) {
+            String! edited = text; // OK: Moves the payload into a mutable binding.
+            edited.clear();
+        }
+        Quit {}
+    };
+}
+
+void consumeTemporary() {
+    match makeMessage() {
+        Text(text) { consume(~text); } // OK: A prvalue doesn't need `~`, and `text` owns the payload.
+        Quit {}
+    };
+    match makeMessage()! { // Error: `!` can't be written after the matched expression of a consuming `match`.
+        else {}
+    };
+}
+
+void consumeView(Message message) {
+    match ~message { // Error: `message` is a view and cannot be voided.
+        else {}
+    };
+}
+
+void replaceWhileMatched(Message! message, bool done) {
+    match message {
+        Text(text) {
+            message = Message:Quit; // OK: Ends `text`, which views the payload that this assignment destroys.
+            print(text); // Error: `text` can't be used after `message` is assigned.
+        }
+        Quit {}
+    };
+    match message {
+        Text(text) {
+            if done { message = Message:Quit; } // OK: `text` isn't used afterwards.
+        }
+        Quit { message = Message:Text(String:new("again")); } // OK: This arm has no binding.
+    };
+    match message {
+        Text(text) {
+            if done { message = Message:Quit; }
+            print(text); // Error: `text` has ended on the path where `message` is assigned.
+        }
+        Quit {}
+    };
+    match message! {
+        Text(text) {
+            text.clear(); // OK
+            print(message); // OK: Ends `text`, because `message` is granted mutably to the bindings.
+            text.clear(); // Error: `text` can't be used after `message` is used directly.
+        }
+        Quit {}
+    };
+}
+
+void consumeWhileMatched(~Message message) {
+    match ~message {
+        Text(text) {
+            message = Message:Quit; // OK: The consuming `match` has voided `message`, so this initializes it again.
+            print(text); // OK: `text` owns the payload, so changing `message` doesn't end it.
+        }
+        Quit { return; }
+    };
+}
+
+u8 limit = 10;
+
+void integerPatterns(u8 value, u8 runtimeLimit) {
+    match value {
+        0 { print("zero"); }
+        1..limit { print("small"); } // OK: `limit` is compile-time known.
+        limit..=255 { print("large"); }
+    }; // OK: Exhaustive for `u8`.
+    match value {
+        0..runtimeLimit { print("below"); } // Error: Both ends of a range pattern must be compile-time known (specs/compile-time.md#compile-time-known-expressions).
+        else {}
+    };
+    match value {
+        runtimeLimit { print("equal"); } // Error: An integer pattern must be compile-time known (specs/compile-time.md#compile-time-known-expressions).
+        else {}
+    };
+}
+
+enum V {
+    A
+}
+
+void matches() {
+    V v = V:A;
+
+    u64 res = match v { A => 1; };
+
+    match v { A {} };
+
+    match v { A {} } // Error: Expected `;` after `match`.
+}

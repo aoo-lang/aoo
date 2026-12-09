@@ -1,0 +1,37 @@
+usize pageSize = 4096;
+usize! counter = 0;
+
+type Ring<type T, usize N> if N > 0 { // OK
+    public T[N] items;
+}
+
+type Ring<type T, usize N> if T:type:size <= 64 { // OK: Every condition of every block must be `true`.
+    public usize capacity(self) => N;
+}
+
+type Small = Ring<u8, 4>; // OK
+type Empty = Ring<u8, 0>; // Error: The condition `N > 0` of `Ring` is `false`.
+type Large = Ring<u8[128], 1>; // Error: The condition `T:type:size <= 64` of `Ring` is `false`.
+
+enum Choice<usize N> if N >= 2 {
+    First,
+    Second,
+}
+
+Choice<1> single = First; // Error: The condition `N >= 2` of `Choice` is `false`.
+
+void fill<type T, type... Ts>(T! target, Ts... values) if Ts:len == 3 {...} // OK
+
+u8 sum<type T>(T value) if T:type:is_array => value[0] + value[1]; // OK: The condition precedes the expression body.
+
+void conditions(u8! target, u8[2] pair, u8 single) {
+    fill(target!, 1, 2, 3); // OK
+    fill(target!, 1, 2); // Error: The condition `Ts:len == 3` of `fill` is `false`.
+    u8 a = sum(pair); // OK
+    u8 b = sum(single); // Error: The condition `T:type:is_array` of `sum` is `false`. The body isn't checked for `u8`.
+}
+
+void initPages() if pageSize > 0 {} // OK: An assertion about a compile-time known value.
+void initNothing() if pageSize == 0 {} // Error: The condition `pageSize == 0` of `initNothing` is `false`.
+void readCounter() if counter == 0 {} // Error: `counter` is mutable, so the condition isn't compile-time known.
+void runtimeCondition(u8 n) if n > 0 {} // Error: The condition can't use the runtime parameter `n`.

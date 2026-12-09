@@ -1,0 +1,208 @@
+type Number {
+    public i32 value;
+
+    public Number op+(self, Number other) => Number {value = self.value + other.value};
+    public Number op-(self, Number other) => Number {value = self.value - other.value};
+    public Number op-(i32 other, self) => Number {value = other - self.value};
+    public Number op*(self, i32 scalar) => Number {value = self.value * scalar};
+    public Number op/(self, i32 divisor) => Number {value = self.value / divisor};
+    public Number op/(i32 dividend, self) => Number {value = dividend / self.value};
+    public Number op%(self, i32 divisor) => Number {value = self.value % divisor};
+    public Number op%(i32 dividend, self) => Number {value = dividend % self.value};
+    public Number op-(self) => Number {value = -self.value};
+
+    public void op++(self!) => self.value++;
+    public void op--(self!) => self.value--;
+
+    public Number op<<(self, u8 amount) => Number {value = self.value << amount};
+    public Number op<<(u8 value, self) => Number {value = value << self.value};
+    public Number op>>(self, u8 amount) => Number {value = self.value >> amount};
+    public Number op>>(u8 value, self) => Number {value = value >> self.value};
+
+    public Number op|(self, Number other) => Number {value = self.value | other.value};
+    public Number op&(self, Number other) => Number {value = self.value & other.value};
+    public Number op^(self, Number other) => Number {value = self.value ^ other.value};
+    public Number op!(self) => Number {value = !self.value};
+
+    public bool op==(self, Number other) => self.value == other.value;
+    public bool op<(self, Number other) => self.value < other.value;
+    public bool op>(self, Number other) => self.value > other.value;
+
+    public op i32(~self) => self.value;
+}
+
+void operators() {
+    Number! number {
+        value = 8
+    };
+
+    Number other_number {
+        value = 3
+    };
+
+    auto sum = number + other_number;
+    auto difference = number - other_number;
+    auto reversed_difference = 20 - number;
+    auto product = number * 2;
+    auto quotient = number / 2;
+    auto reversed_quotient = 24 / number;
+    auto remainder = number % 3;
+    auto reversed_remainder = 19 % number;
+    auto negated = -number;
+
+    number++;
+    number--;
+
+    auto shifted_left = number << 1;
+    auto reverse_shifted_left = 1 << number;
+    auto shifted_right = number >> 1;
+    auto reverse_shifted_right = 128 >> number;
+
+    auto bit_or = number | other_number;
+    auto bit_and = number & other_number;
+    auto bit_xor = number ^ other_number;
+    auto bit_not = !number;
+
+    bool equal = number == other_number;
+    bool less = number < other_number;
+    bool greater = number > other_number;
+
+    bool not_equal = number != other_number; // OK: Generated using `op==`.
+    bool less_or_equal = number <= other_number; // OK: Generated using `op<` and `op==`.
+    bool greater_or_equal = number >= other_number; // OK: Generated using `op>` and `op==`.
+
+    number += other_number; // OK: Calls `op+` with the value of `number` and `other_number`, then assigns the result to `number`, which is evaluated only once.
+
+    i32 converted = Number {value = 9} as i32; // OK: Calls `Number:op i32`.
+}
+
+type LeftOnly {}
+
+type RightWithoutAdd {}
+
+type LeftOnly {
+    public LeftOnly op+(self, RightWithoutAdd other) => LeftOnly {};
+}
+
+void leftOnlyOperator() {
+    auto left_only_result = LeftOnly {} + RightWithoutAdd {}; // OK: Uses the left operand's `op+`.
+}
+
+type LeftWithoutAdd {}
+
+type RightOnly {}
+
+type RightOnly {
+    public RightOnly op+(LeftWithoutAdd other, self) => RightOnly {};
+}
+
+void rightOnlyOperator() {
+    auto right_only_result = LeftWithoutAdd {} + RightOnly {}; // OK: Uses the right operand's `op+`.
+}
+
+type LeftPreferred {
+    public u8 selected;
+}
+
+type RightAlsoApplicable {}
+
+type LeftPreferred {
+    public LeftPreferred op+(self, RightAlsoApplicable other) => LeftPreferred {selected = 1};
+}
+
+type RightAlsoApplicable {
+    public LeftPreferred op+(LeftPreferred other, self) => LeftPreferred {selected = 2};
+}
+
+void leftPreferred() {
+    LeftPreferred left_preferred_result = LeftPreferred {selected = 0} + RightAlsoApplicable {}; // OK: Uses the left operand's `op+`; `selected` is 1.
+}
+
+type Scaled {
+    public f32 factor;
+
+    public Scaled op*(self, f32 k) => Scaled {factor = self.factor * k};
+    public Scaled op*(f32 k, self) => Scaled {factor = k * self.factor};
+}
+
+void bothOrders(Scaled s, f32 k) {
+    Scaled left = s * k; // OK: Uses the left form `op*(self, f32)`.
+    Scaled right = k * s; // OK: Uses the right form `op*(f32, self)`.
+}
+
+type Words {
+    public Words op+(self, u8 suffix) => Words {};
+}
+
+void neverSwapped(Words words, u8 suffix) {
+    Words appended = words + suffix; // OK
+    Words prepended = suffix + words; // Error: Neither `u8` nor `Words` declares an `op+` with `u8` on the left and `Words` on the right. Operands are never swapped.
+}
+
+type Symmetric {
+    public Symmetric op+(self, Symmetric other) => Symmetric {};
+    public Symmetric op+(Symmetric other, self) => Symmetric {}; // OK: The compiler emits a warning, because the left form is always chosen for two `Symmetric` values, so this right form is never used.
+}
+
+type UnsupportedOperator {
+    public UnsupportedOperator op&&(self, UnsupportedOperator other) => UnsupportedOperator {}; // Error: Operator `&&` cannot be overloaded.
+}
+
+type VoidOperator {
+    public VoidOperator op~(self) => VoidOperator {}; // Error: Operator `~` voids a place and cannot be overloaded. The bitwise complement is overloaded with `op!`.
+}
+
+type AssignmentOperator {
+    public AssignmentOperator op+=(self, AssignmentOperator other) => AssignmentOperator {}; // Error: Assignment operators cannot be overloaded.
+}
+
+type GeneratedOperators {
+    public bool op!=(self, GeneratedOperators other) => false; // Error: Operator `!=` cannot be overloaded; it is generated using `op==`.
+    public bool op>=(self, GeneratedOperators other) => false; // Error: Operator `>=` cannot be overloaded; it is generated using `op>` and `op==`.
+}
+
+type DifferentReturn {
+    public u8 value;
+}
+
+type DifferentAccepted {
+    public u8 value;
+}
+
+type DifferentSelf {
+    public u8 value;
+
+    public DifferentReturn op+(self, DifferentAccepted other) => DifferentReturn {value = self.value + other.value};
+}
+
+void differentTypes() {
+    DifferentReturn different_return = DifferentSelf {value = 1} + DifferentAccepted {value = 2}; // OK: The accepted type, self type and return type can all differ.
+}
+
+type BadBinaryParameters {
+    public BadBinaryParameters op+(BadBinaryParameters lhs, BadBinaryParameters rhs) => BadBinaryParameters {}; // Error: One parameter of `op+` must be `self`.
+}
+
+type BadIncrementReturn {
+    public BadIncrementReturn op++(self!) => BadIncrementReturn {}; // Error: `op++` must return `void`.
+}
+
+type BadIncrementSelf {
+    public void op++(self) {} // Error: `op++` must take mutable `self!`.
+}
+
+type BadDecrementReturn {
+    public BadDecrementReturn op--(self!) => BadDecrementReturn {}; // Error: `op--` must return `void`.
+}
+
+type BadDecrementSelf {
+    public void op--(self) {} // Error: `op--` must take mutable `self!`.
+}
+
+type BadEqualityReturn {
+    public BadEqualityReturn op==(self, BadEqualityReturn other) => BadEqualityReturn {}; // Error: `op==` must return `bool`.
+}
+
+type BadConversionSelf {
+    public op i32(self) => 0; // Error: Explicit conversion operators must take `~self`.
+}

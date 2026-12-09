@@ -1,0 +1,120 @@
+u8 larger(u8 a, u8 b) => if (a > b) a else b; // OK
+
+void statements(u8! x, u8*? p) {
+    if x > 1 {
+        x = 1;
+    } // OK
+    if (x > 1) {
+        x = 1;
+    } // OK
+    if (x > 1) x = 1; // OK
+    if x > 1 x = 1; // Error: A branch without braces needs the condition in parentheses.
+    if (x > 1) x = 1; else x = 2; // OK
+    if (x > 1) {
+        x = 1;
+    }
+    else if x > 0 {
+        x = 0;
+    } // OK
+    if (x > 1) x = 1; else { x = 2; } // OK
+    if p {
+        x = 3;
+    } // OK: A nullable pointer is a condition (specs/types.md#nullable-pointers).
+    if (x + 1) * 2 > 4 {
+        x = 4;
+    } // Error: `(x + 1)` is taken as the condition, and `* 2 > 4 { ... }` isn't a statement.
+    if ((x + 1) * 2 > 4) {
+        x = 4;
+    } // OK
+}
+
+void values(u8 a, u8 b, bool flag) {
+    u8 m = if (a > b) a else b; // OK
+    u8 n = if (flag) a else { u8 c = a + b; break c; }; // OK: Branches with and without braces can be mixed.
+    u8 o = if (flag) a; // Error: A value `if` needs an `else` branch.
+    u8 q = if (flag) 1 else if (a > b) 2 else 3; // OK: A chain.
+    u8 r = if (flag) a else b + 1; // OK: The `else` branch is `b + 1`.
+    u8 s = if (flag) a else { u8 c = a; }; // Error: The branch doesn't produce a value with `break value;`.
+    u8 t = if (flag) a else "text"; // Error: The branches have different types.
+    u8 u = 'outer: if (flag) {
+        if (a > b) {
+            break 'outer a;
+        }
+        break b;
+    } else 0; // OK: `break 'outer a;` targets the labeled value `if`.
+}
+
+u8 leaves(bool flag) {
+    u8 v = if (flag) 1 else { return 0; }; // OK: The `else` branch has type `^`.
+    u8 w = if (flag) 1 else return 0; // Error: `return` is a statement. Write `else { return 0; }`.
+    return v;
+}
+
+u8 fallback(u8*? p) {
+    u8* q = if (p != void) p?? else { return 0; }; // OK
+    return *q;
+}
+
+type Node {
+    public u64 count;
+    public Node*? parent;
+}
+
+enum Lookup {
+    Found(Node),
+else:
+    Missing,
+    Expired(u64),
+}
+
+enum Status {
+    Done,
+else:
+    Failed(u64),
+}
+
+Lookup find(u64 key) {...}
+Status check() {...}
+u8 next() {...}
+void use(Node node) {}
+
+u64 countOf(Node*? node) => if (auto found = node) found->count else 0; // OK: `found` is a `Node*`.
+
+void pointers(Node*? start) {
+    if (auto node = start) {
+        u64 count = node->count; // OK
+    }
+    else {
+        u64 count = node->count; // Error: `node` is only visible in the first branch.
+    }
+    if auto node = start { // OK: Written without parentheses.
+        Node* same = node; // OK
+    }
+    if (Node* node = start) {} // OK: The type of the success payload.
+    if (Node!* node = start) {} // Error: `Node*` doesn't convert to `Node!*`.
+    if (auto! node = start) { // OK: A mutable binding.
+        node = start??; // OK
+    }
+    Node*? still = start; // OK: Pointers have implicit `dup`, so `start` isn't voided.
+}
+
+void enums() {
+    Lookup result = find(1);
+    if (auto node = result) { // OK: Consumes `result` without `~`.
+        use(node); // OK: `node` owns the payload of `Found`.
+    }
+    else if (auto other = find(2)) { // OK: A prvalue.
+        use(other); // OK
+    }
+    Lookup again = result; // Error: `result` was voided by the `if`.
+
+    if (auto done = check()) {} // Error: The success variant `Done` has no payload to bind.
+}
+
+void notUnwrappable(bool ready, Node*? start) {
+    if (u8 count = next()) {} // Error: `u8` has no success and failure variants.
+    if (!(auto node = start)) {} // Error: A declaration head isn't a condition.
+    if ((auto node = start) && ready) {} // Error: A declaration head isn't a condition.
+    for (; auto node = start; ) {} // Error: A declaration can only be the head of an `if`.
+    if (auto node = start else return) {} // Error: The initializer of a declaration head can't be `expr else handler`.
+}

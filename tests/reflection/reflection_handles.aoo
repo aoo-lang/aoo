@@ -1,0 +1,129 @@
+import std:io:print;
+
+enum Shape as u8 {
+    Empty,
+    Circle(f64) = 4,
+    Square(f64)
+}
+
+enum Color { Red, Green }
+
+type Point {
+    public i32 x, y;
+}
+
+u8 circle = Shape:Circle:tag; // 4
+u8 square = Shape:Square:tag; // 5
+type Radius = Shape:Circle:PayloadType; // f64
+type Nothing = Shape:Empty:PayloadType; // void
+auto circleName = Shape:Circle:name; // "Circle"
+u8 wrongTag = Shape:Circle:enum:tag; // Error: There is no namespace after a reflection handle. Write `Shape:Circle:tag`.
+u8 constantTag = Shape:Empty:tag; // 0
+
+type Account {
+    public u64 id;
+    u64 secret;
+}
+
+type IdType = Account:id:Type; // u64
+auto idName = Account:id:name; // "id"
+usize secretIndex = Account:secret:index; // 1
+usize secretOffset = Account:secret:offset; // 8: Fields are never reordered.
+bool idPublic = Account:id:is_public; // true
+bool secretPublic = Account:secret:is_public; // false: Reflection can name private fields.
+type FirstType = Account:type:fields[0]:Type; // u64
+usize idSize = Account:id:type:size; // Error: There is no namespace after a reflection handle. Write `Account:id:Type:type:size`.
+
+auto stored = Account:id; // Error: A reflection handle only exists at compile time, so it can't be stored in a binding.
+type HandleType = type(Account:id); // Error: A reflection handle can't be used in `type(...)`.
+
+void takes<type F>(F field) {}
+
+void handles() {
+    takes(Account:id); // Error: A reflection handle can't be passed as an argument. Pass `Account:id:index` as a comptime argument.
+}
+
+void members(Account account, Account* pointer, Point point) {
+    for auto f in Account:type:fields {
+        if f:is_public {
+            u64 value = account.(f); // OK: Only checked for public fields.
+        }
+    } // OK
+    u64 id = account.(Account:id); // OK
+    u64 viaPointer = pointer->(Account:id); // OK: Same as `(*pointer).(Account:id)`.
+    u64 secret = account.(Account:secret); // Error: Field `secret` is private.
+    u64 hidden = account.secret; // Error: Field `secret` is private.
+    i32 wrong = point.(Account:id); // Error: `Account:id` isn't a field of `Point`.
+    u64* raw = (&account as void* as u8* + Account:secret:offset) as void* as Account:secret:Type*; // OK: Not checked.
+    for auto f in Account:type:fields {
+        u64 value = account.(f); // Error: Field `secret` is private. Every instantiation of the body is checked.
+    }
+}
+
+void sortBy<type T, usize field>(T![] items) if T:type:is_compound && field < T:type:fields:len {
+    for auto i in 1..items.len() {
+        for (usize! j = i; j > 0 && items[j].(T:type:fields[field]) < items[j - 1].(T:type:fields[field]); j--) {
+            std:mem:swap(&items[j]!, &items[j - 1]!);
+        }
+    }
+}
+
+void sorting(Account![] accounts) {
+    sortBy<Account, Account:id:index>(accounts!); // OK
+    sortBy<Account, 5>(accounts!); // Error: The condition `T:type:is_compound && field < T:type:fields:len` of `sortBy` is `false`.
+}
+
+void debug<enum E>(E value) {
+    for auto v in E:enum:variants {
+        if v:PayloadType == void {
+            if (value:tag == v:tag) print(v:name);
+        }
+        else {
+            match value {
+                (v)(payload) { print(payload); } // OK: Only instantiated for variants with a payload.
+                else {}
+            };
+        }
+    }
+}
+
+void variants(Shape shape, Color color) {
+    Shape circle = (Shape:Circle)(1.0); // OK: Same as `Shape:Circle(1.0)`.
+    Shape empty = (Shape:Empty); // OK: Same as `Shape:Empty`.
+    auto square = (Shape:Square)(2.0); // OK: The handle knows its enum, so no expected type is needed.
+    Shape wrong = (Shape:Empty)(1.0); // Error: `Empty` has no payload.
+    match shape {
+        (Shape:Circle)(r) { print(r); }
+        (Shape:Empty) {}
+        else {}
+    }; // OK
+    match color {
+        (Shape:Empty) {} // Error: `Shape:Empty` isn't a variant of `Color`.
+        else {}
+    };
+}
+
+type Text {
+    u8[] bytes;
+}
+
+type Callback = [u64!, Text]u8*(~Text, u8!);
+
+type FirstParam = Callback:type:params[0]:Type; // Text: `~` isn't part of the type.
+bool firstVoided = Callback:type:params[0]:is_void_contract; // true
+type SecondParam = Callback:type:params[1]:Type; // u8!
+bool secondVoided = Callback:type:params[1]:is_void_contract; // false
+bool secondMutable = Callback:type:params[1]:Type:type:is_mutable; // true: A mutable view parameter.
+usize secondIndex = Callback:type:params[1]:index; // 1
+type Counter = Callback:type:captures[0]:Type; // u64!
+bool captureVoided = Callback:type:captures[1]:is_void_contract; // false: A capture list holds no `~`.
+auto paramName = Callback:type:params[0]:name; // Error: Parameter names aren't part of a callable type, so a parameter handle has no `name`.
+auto storedParam = Callback:type:params[0]; // Error: A reflection handle only exists at compile time, so it can't be stored in a binding.
+
+void describe<type F>() if F:type:is_closure || F:type:is_function {
+    for auto p in F:type:params {
+        if p:is_void_contract { print("owned"); }
+        else if p:Type:type:is_mutable { print("mutable view"); }
+        else { print("view"); }
+    } // OK: `~`, `!` and plain views are told apart.
+}

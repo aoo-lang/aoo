@@ -1,0 +1,134 @@
+type Fields {
+    public u8 required;
+    public u8 defaulted = 2;
+    private u8 private_defaulted = 3;
+
+    public u8 getPrivateDefault(self) => self.private_defaulted;
+}
+
+void initializers() {
+    Fields shorthand {
+        required = 1
+    };
+
+    u8 shorthand_default = shorthand.defaulted; // 2
+    u8 shorthand_private_default = shorthand.getPrivateDefault(); // 3
+
+    Fields expression = Fields {
+        required = 5,
+        defaulted = 6
+    };
+
+    u8 expression_default_override = expression.defaulted; // 6
+
+    Fields missing_required {
+        defaulted = 8
+    }; // Error: Required field `required` is missing.
+}
+
+type PrivateRequired {
+    private u8 value;
+
+    public PrivateRequired new(u8 value) => PrivateRequired {value = value};
+}
+
+void privateRequired() {
+    PrivateRequired private_required = PrivateRequired:new(10); // Private required fields can be initialized inside the type body.
+
+    PrivateRequired external_private_initialization {
+        value = 11 // Error: Field `value` is private in type `PrivateRequired`.
+    };
+
+    PrivateRequired missing_private_required {}; // Error: Required field `value` is missing.
+}
+
+type Payload {
+    public u8 value;
+}
+
+type Endpoint {
+    public u16 port;
+    public Payload payload;
+    public u8 retries = 3;
+}
+
+void reassign(Endpoint! target) {
+    u16 port = 443;
+    Payload payload = Payload {value = 4};
+    u8 retries = 6;
+    target = {port, payload, retries}; // OK: The shorthand is allowed in the reassigning form.
+}
+
+void expandFieldByField(Endpoint view) {
+    Endpoint source = Endpoint {port = 1, payload = Payload {value = 2}};
+    Endpoint first = {payload = Payload {value = 3}, ...source}; // OK: `port` and `retries` are duplicated, so `source` stays whole.
+    Payload taken = source.payload; // OK: `source` is partially voided.
+    Endpoint second = {payload = Payload {value = 4}, ...source}; // OK: `payload` isn't taken from `source`.
+    Endpoint third = {port = 5, ...source}; // Error: `source.payload` is voided.
+    Endpoint! local = Endpoint {port = 6, payload = Payload {value = 7}};
+    local = {port = 8, ...local}; // OK: `local.payload` is moved out, and then the rest of the old value is destroyed.
+    Endpoint copy = {port = 9, ...view}; // Error: `view.payload` can't be moved out of a view. Write `payload = dup view.payload`.
+}
+
+type Listener {
+    public u16 port;
+
+    public Endpoint toEndpoint(self) => Endpoint {self.port, payload = Payload {value = 8}}; // Error: Only a bare identifier can be used as a field initializer shorthand. Write `port = self.port`.
+}
+
+void connect(u16 port := 80, u8 retries := 3) {}
+
+void shorthands() {
+    u16 port = 8080;
+    Payload payload = Payload {value = 1};
+
+    Endpoint shorthand_fields {port, payload}; // OK: Same as `{port = port, payload = payload}`.
+    u16 port_after_shorthand = port; // OK: `u16` has implicit `dup`, so `port` isn't voided.
+    Payload payload_after_shorthand = payload; // Error: `payload` cannot be used because it's voided.
+
+    Payload payload2 = Payload {value = 2};
+    Endpoint mixed_fields = Endpoint {port = 80, payload2, retries = 5}; // Error: Field `payload2` doesn't exist in type `Endpoint`.
+
+    Payload payload3 = Payload {value = 3};
+    Endpoint copied_field {port, payload = dup payload3}; // OK: An explicit copy is written in full.
+    Payload payload3_after_copy = payload3; // OK
+
+    Payload payload6 = Payload {value = 6};
+    Endpoint with_spread {payload = payload6, ...shorthand_fields}; // OK: `port` and `retries` come from `shorthand_fields`.
+    Endpoint shorthand_with_spread {...with_spread, port}; // OK: The shorthand can be mixed with `...existingValue`.
+
+    Endpoint missing_variable {port, payload = Payload {value = 9}, timeout}; // Error: Field `timeout` doesn't exist in type `Endpoint`.
+
+    connect(port := port); // OK
+    connect(port); // OK: A positional argument, not a named-argument shorthand.
+}
+
+type Point {
+    public i32 x;
+    public i32 y = 0;
+}
+
+type Triple [
+    public u8 a;
+    public u8 b;
+    public u8 c;
+]
+
+enum Shade { Light, Dark }
+
+void draw(Point p) {}
+
+Point origin() => {x = 0}; // OK: `Point` is the expected type of the expression body.
+Triple zeros() => [0; 3]; // OK
+Point mirrored(bool left) => if (left) Point {x = -1} else {}; // Error: The branch `{}` is an empty block, which produces no value. Write the type name, as in `else Point {x = 1}`.
+
+Point bareInitializers(Point! p) {
+    Point q = {x = 1}; // OK
+    p = {x = 2, ...q}; // OK
+    draw({x = 3}); // OK: The parameter's type is the expected type.
+    Triple t = [1, 2, 3]; // OK
+    auto r = {x = 4}; // Error: There's no expected type. Write `Point {x = 4}`.
+    Shade s = {}; // Error: An initializer list can't construct an enum.
+    u8* pointer = {}; // Error: An initializer list can't construct a pointer.
+    return {x = 6}; // OK
+}

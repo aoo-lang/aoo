@@ -1,0 +1,44 @@
+// Design demo for view parameters (specs/functions.md#view-parameters), mutability (specs/ownership.md#mutability), access overlap (specs/ownership.md#access-overlap) and pointer safety (specs/ownership.md#pointer-safety): parameters are checked views, pointers are unchecked addresses.
+
+u8 f1(u8 a, u8! b) {
+    b++;
+    return a;
+}
+
+u8 f3(u8 a, u8!* b) {
+    (*b)++;
+    return a;
+}
+
+u8* choose(u8* x, u8* y) {
+    return if (*x > *y) x else y; // OK: No lifetime annotation. Keeping both pointees alive is the caller's responsibility.
+}
+
+u8!* dangling() {
+    u8! local = 1;
+    return &local!; // Error: Returning a pointer to local variable `local`.
+}
+
+type A {
+    public i32 a, b;
+
+    public i32 getLarger(self) => if (self.a > self.b) self.a else self.b;
+}
+
+void parameters() {
+    u8! a = 10;
+    f1(a, a!); // Error: `a` is passed as an immutable view while `a!` grants mutable access to it in the same call.
+    f1(dup a, a!); // OK: The first argument is an independent copy.
+
+    u8!* b = &a!;
+    f3(a, b); // Error: `b` points to `a`, which is also passed as a view in the same call.
+
+    u8 c = 100;
+    u8!* d = &c!; // Error: `c` is immutable and cannot grant mutable access.
+
+    u8! e = 100;
+    e++;
+    u8!* g = &e!;
+    (*g)++;
+    e++; // OK: Pointers are unchecked, so mutating through the owner is not checked against them.
+}

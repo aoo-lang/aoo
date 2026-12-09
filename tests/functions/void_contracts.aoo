@@ -1,0 +1,124 @@
+import std:container:String;
+
+u8 a = 1;
+
+u8 b() {
+    return a; // OK: `u8` has implicit `dup`, so the global variable `a` is duplicated.
+}
+
+u8 c(u8 d) {
+    return d; // OK: The view `d` is duplicated.
+}
+
+String text = String:new("text"); // Error: A global variable needs a compile-time known initial value (specs/program.md#global-variables).
+
+type Label {
+    public u8 id;
+}
+
+Label label {id = 1};
+
+Label labelB() {
+    return label; // Error: Returning `label` would void it, but global variables can't be voided (specs/program.md#global-variables). Use `dup label`.
+}
+
+String textC(String s) {
+    return s; // Error: Trying to void `s` without a void contract. Parameters not marked with void contract. Use `~String s` or `s.clone()`.
+}
+
+u8 e() {
+    return a + 1; // OK: prvalue
+}
+
+u64 beGone(~String s) {
+    return s.len();
+    // Good IDE analyzer toolchain may insert a `~s;` virtual line here to let user know compiler is generating a call to automatically fulfill the void contract. This visual aid is not required, but it can be helpful.
+}
+
+void consumeGreeting() {
+    beGone(String:new("Hello, world!")); // prvalue -> voided in the function.
+
+    String greeting = String:new("Hi");
+    beGone(greeting); // Error: Passing `greeting` to the void contract parameter `s` voids it. Write `~greeting`.
+    beGone(~greeting); // OK
+}
+
+void spaced(~ String s) {} // Error: No trivia is allowed after `~`.
+
+void declarations() {
+    ~String notAParameter = String:new("x"); // Error: `~` before a type is only written in a parameter declaration or in the parameter list of a callable type.
+}
+
+u8 takeByte(~u8 byte) => byte; // OK: `takeByte` owns a copy of the argument.
+
+u8 halve(~u8! byte) {
+    byte /= 2; // OK: Changes the copy, not the original object.
+    return byte;
+}
+
+void dropId(Label label) ~label.id {} // OK: The partial void contract is redundant because `u8` has implicit `dup`, but emits a warning.
+
+void bytes() {
+    u8 byte = 1;
+    takeByte(byte); // OK: `byte` is duplicated and isn't voided.
+    halve(byte); // OK: `byte` is still 1.
+    takeByte(~byte); // OK: Voids `byte` explicitly.
+    takeByte(byte); // Error: `byte` cannot be used because it's voided.
+}
+
+u64 notBeGone(String s) {
+    return s.len();
+}
+
+void borrowTemporary() {
+    notBeGone(String:new("Hello, world!")); // prvalue -> borrowed into `notBeGone:args[0]` -> destroyed at the end of this line (temporary scope ends here).
+}
+
+type Person {
+public:
+    String name;
+    u8 age;
+}
+
+void voidsTheWholeObject(~Person p) {}
+
+void voidsTheWholeObject_mutable(~Person! p) {
+    p.name = String:new(""); // The old `p.name` is destroyed here.
+    p.age = 0; // The old `p.age` is destroyed here.
+    // The new `p.name` and `p.age` are destroyed here.
+}
+
+String getStr(Person p) ~p.name { // Voiding requires ownership, not mutability.
+    return p.name;
+}
+
+Person returnPartiallyVoidedObject() {
+    Person p {
+        name = String:new("Alice"),
+        age = 30
+    };
+    auto name = getStr(~p);
+    return p; // Error: Cannot return `p` that is partially voided.
+}
+
+Person returnPartiallyVoidedObject_restored() {
+    Person p {
+        name = String:new("Alice"),
+        age = 30
+    };
+    auto name = getStr(~p);
+    p.name = String:new(""); // OK: Initializing a voided field again is not a mutation.
+    return p;
+}
+
+Person returnPartiallyVoidedObject_restored2() {
+    Person p {
+        name = String:new("Alice"),
+        age = 30
+    };
+    auto name = getStr(~p);
+    return Person {
+        ...p,
+        name = String:new("")
+    };
+}

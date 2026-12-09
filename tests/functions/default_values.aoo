@@ -1,0 +1,25 @@
+import std:print;
+
+void fn1(u8 a := 10, u8! b) {
+    b = a + 1;
+}
+
+void defaults() {
+    u8! b_recv = 0;
+
+    fn1(19, b_recv!);
+    print("b_recv: {}", b_recv); // "20"
+
+    fn1(auto, b_recv!);
+    print("b_recv: {}", b_recv); // "11"
+}
+
+void consumeDefault(~u8 value := 10) {}
+
+void consumeDefaults() {
+    consumeDefault(auto);
+    consumeDefault(auto); // OK: The constant default can be used again after a consuming call.
+}
+
+void legacyDefault(u8 value = 10) {} // Error: Default parameter values use `:=`.
+void runtimeDefault(u8 value, u8 fallback := value) {} // Error: Default parameter values must be compile-time constants.

@@ -1,0 +1,111 @@
+T add1<type T := u8>(T a, T b) {
+    return a + b;
+}
+
+void comptimeDefaults() {
+    add1(1, 2);
+    add1<f64>(1.5f32, 2.5f32);
+    add1<T := f64>(1.5f32, 2.5f32);
+    add1<T := auto>(1, 2);
+    add1<T := u8>(b := 2, a := 1);
+    add1("asd", "asd"); // Error: Type `u8[3]` does not define `op+`, which `a + b` in `add1` needs.
+}
+
+trait Addable {
+    type(self) op+(self, type(self) other);
+}
+
+T add2<Addable T>(T a, T b) {
+    return a + b;
+}
+
+void addNumbers() {
+    add2(1, 2); // Error: Nothing gives `T` a type, and it has no default value. Write `add2(1u8, 2)` or `add2<u8>(1, 2)`.
+}
+
+trait Addable in u8[] {
+    u8[] op+(self, u8[] other) {...}
+}
+
+void addSlices(u8[] a, u8[] b) {
+    add2(a, b); // "asdasd" but bad practice (destroying a slice doesn't release its elements, so it leaks memory unless explicitly managed), don't use it in production.
+}
+
+u8 configured<u8 N := 10>(u8 value := N) => value;
+
+void configuredDefaults() {
+    configured<auto>(auto); // 10
+    configured<N := 20>(auto); // 20
+    configured<N := 20>(value := 3); // 3
+}
+
+void legacyComptimeDefault<type T = u8>() {} // Error: Default parameter values use `:=`.
+
+enum Light { Red, Green }
+
+usize variantCount<enum E>() => E:enum:variants:len;
+
+void enumParameters() {
+    variantCount<Light>(); // 2
+    variantCount<u8>(); // Error: `u8` isn't an enum type, which the `enum` parameter `E` of `variantCount` needs.
+}
+
+T max<type T>(T a, T b) {...}
+T parse<type T := u64>(u8[] text) {...}
+T* first<type T>(T[] items) {...}
+T*? find<type T>(T*? start) {...}
+bool same<type C, usize N>(C[N] a, C[N] b) {...}
+U apply<type T, type U>(T value, []U(T) f) {...}
+usize count<type... Ts>(Ts... values) => Ts:len;
+T zero<type T>() {...}
+
+void deduction(u16 small, u32 large, u8! counter, u8![] bytes, u8[4] array, u16[2] wide, u8[] text, u8!* cursor) {
+    max(small, 1); // OK: `T` is `u16` from `small`, and `1` is a `u16`.
+    max(1, small); // OK: The order of the arguments doesn't matter.
+    max(small, large); // Error: `T` is `u16` from `small` and `u32` from `large`.
+    max<u32>(small, large); // Error: `small` isn't converted to `u32` implicitly, because it's an argument. Write `small as u32`.
+    max<u32>(small as u32, large); // OK
+    max(1u8, 2u16); // Error: `T` is `u8` from `1u8` and `u16` from `2u16`. No common type is chosen.
+    max(1, 300); // Error: Nothing gives `T` a type, and it has no default value.
+    max<u16>(1, 300); // OK
+    u64 total = max(large, large); // OK: `T` is `u32`, and the result is converted to `u64`.
+    max(counter, counter); // OK: `T` is `u8`. The mutability of `counter` isn't part of its type.
+    u8* head = first(bytes); // OK: `T` is `u8!`, and the returned `u8!*` converts to `u8*` in the initialization.
+    u8!* mutableHead = first(bytes); // OK: `T` is `u8!`, so `first` returns a `u8!*`.
+    u8!* fromText = first(text); // Error: `T` is `u8`, so `first` returns a `u8*`, which doesn't convert to `u8!*`.
+    first(array); // Error: `T[]` doesn't match `u8[4]`. Write `first(array[..])`.
+    first(array[..]); // OK
+    u8*? found = find(cursor); // Error: `T*?` doesn't match the non-nullable `u8!*`. Write `find(cursor as u8!*?)`.
+    u8*? located = find(cursor as u8!*?); // OK: `T` is `u8!`.
+    same(wide, "ab"); // OK: `C` is `u16` and `N` is `2` from `wide`, so `"ab"` is encoded in UTF-16.
+    same("ab", wide); // OK: The same.
+    same("ab", "cd"); // OK: `C` is `u8` and `N` is `2`, from the literals without an expected type.
+    u32 port = parse(text); // OK: `T` is `u32` from the expected type.
+    auto size = parse(text); // OK: `T` is the default `u64`.
+    u16 next = apply(small, [] u16 (u16 v) { return v + 1; }); // OK: `T` and `U` are `u16`.
+    count(1u8, small, text); // OK: `Ts` is `u8, u16, u8[]`.
+    count(1, small); // Error: Nothing gives the first element of `Ts` a type.
+    u8 nothing = zero(); // OK: `T` is `u8` from the expected type.
+    auto unknown = zero(); // Error: Nothing gives `T` a type, and it has no default value.
+}
+
+type Box<type T> {
+    T value;
+
+    public Box<T> wrap(~T value) => {value};
+}
+
+enum Maybe<type T> {
+    Some(T),
+    None,
+}
+
+void typeDeduction() {
+    auto a = Box:wrap(5u32); // OK: `Box<u32>`.
+    Box<u64> b = Box:wrap(5); // OK: `T` is `u64` from the expected type, so `5` is a `u64`.
+    auto c = Box:wrap(5); // Error: Nothing gives `T` a type.
+    auto d = Box<u8>:wrap(5); // OK
+    auto e = Maybe:Some(5u8); // OK: `Maybe<u8>`.
+    auto f = Maybe:None; // Error: Nothing gives `T` a type.
+    Maybe<u8> g = Maybe:None; // OK
+}

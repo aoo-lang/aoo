@@ -1,0 +1,55 @@
+trait Draw {
+    void draw(self);
+}
+
+type Node {
+    public Node!*? parent;
+    public u8 value;
+
+    trait Draw {
+        void draw(self) {}
+    }
+
+    Node* address(self) => &self; // OK: The object belongs to the caller.
+    u8* valueAddress(self) => &self.value; // OK
+    Draw* asDraw(self) => &self as Draw*; // OK
+    bool same(self, Node other) => &self == &other; // Error: Only `self` can have its address taken. Make `other` a pointer parameter.
+
+    void adopt(self!, Node! child) {
+        child.parent = &self!; // OK
+    }
+
+    Node!* mutableAddress(self) => &self!; // Error: `self` is an immutable view. Use a `self!` receiver.
+
+    Node* consumed(~self) => &self; // Error: Returning a pointer to local variable `self`.
+}
+
+Node makeNode() {...}
+
+void temporaryReceiver() {
+    Node* p = makeNode().address(); // Not checked: The temporary is destroyed at the end of the statement, so `p` dangles.
+}
+
+void notExposed() {
+    Node node = makeNode();
+    Node* p = node.address();
+    Node moved = node; // OK: `&self` doesn't make `node` address-exposed. Keeping `p` valid is the programmer's responsibility.
+}
+
+type Counter {
+    u64 value;
+
+    public Counter zero() => {value = 0}; // OK: A static member function.
+    public u64 get(self) => self.value; // OK
+    public void add(self!, u64 amount) => self.value += amount; // OK
+    public u64 scaled(u64 factor, self) => self.value * factor; // Error: The receiver must be the first parameter.
+    public u64 both(self, self) => 0; // Error: A function has at most one receiver.
+}
+
+void count() {
+    Counter! c = Counter:zero(); // OK
+    c.add(2); // OK
+    Counter:add(c!, 3); // OK: The first argument is the receiver.
+    u64 v = Counter:get(c); // OK
+    c.zero(); // Error: `zero` has no receiver.
+}

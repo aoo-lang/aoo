@@ -1,0 +1,121 @@
+enum Shape as u8 {
+    Empty,
+    Circle(f64) = 4,
+    Square(f64)
+}
+
+trait Draw {
+    void draw(self);
+}
+
+type Point {
+    public i32 x, y;
+}
+
+bool shapeIsEnum = Shape:type:is_enum; // true
+bool pointIsEnum = Point:type:is_enum; // false
+usize pointAlign = Point:type:align; // OK: The largest alignment of its fields.
+
+type Byte = u8![]:type:ElementType; // u8!
+type Pointee = u8!*:type:ElementType; // u8!
+type Old = u8[4]:type:Element; // Error: There is no item `Element`. Use `ElementType`.
+bool slice = u8[]:type:is_slice; // true
+bool pointer = Point*:type:is_pointer; // true
+bool traitPointer = Draw*:type:is_pointer; // false: The pointee of a trait pointer isn't a type.
+type Drawn = Draw*:type:ElementType; // Error: `is_pointer` is `false` for a trait pointer, so it has no `ElementType`.
+usize arrayLen = u8[4]:type:len; // 4
+usize sliceLen = u8[]:type:len; // Error: The length of a slice isn't part of its type. Call `len()` on the slice.
+
+bool mutableSlice = u8![]:type:is_mutable; // false: The slice itself doesn't carry `!`.
+bool mutableElement = u8![]:type:ElementType:type:is_mutable; // true
+bool nullable = u8*?:type:is_nullable; // true
+bool notNullable = u8*:type:is_nullable; // false
+
+bool pointNamed = Point:type:is_named; // true
+auto pointName = Point:type:name; // "Point"
+auto byteName = u8!:type:name; // "u8": Type attributes aren't part of the name.
+auto byteModule = u8:type:module; // "": A built-in type isn't declared in a module.
+bool pointerNamed = u8*:type:is_named; // false
+auto pointerName = u8*:type:name; // Error: `u8*` has no name, so it has no `name`.
+
+type Map = std:container:HashMap<u8, u64>;
+auto mapName = Map:type:name; // "HashMap"
+auto mapModule = Map:type:module; // "std:container"
+usize mapArgs = Map:type:args:len; // 2
+bool keyIsType = Map:type:args[0]:is_type; // true
+type Key = Map:type:args[0]:Type; // u8
+usize valueIndex = Map:type:args[1]:index; // 1
+type Value = Map:type:args[1]:Type; // u64
+
+type Buffer<type T, usize N> {
+    T[N] items;
+}
+
+type Small = Buffer<u8, 16>;
+bool lengthIsValue = Small:type:args[1]:is_value; // true
+usize length = Small:type:args[1]:value; // 16
+type NotType = Small:type:args[1]:Type; // Error: The argument `16` isn't a type, so it has no `Type`.
+
+type Handle {
+    u64 id;
+    ~self {}
+}
+
+type Holder {
+    Handle handle;
+}
+
+bool plain = Point:type:needs_destroy; // false
+bool own = Handle:type:needs_destroy; // true
+bool held = Holder:type:needs_destroy; // true: It holds a `Handle` by value.
+bool pointed = Handle*:type:needs_destroy; // false: A pointer doesn't own its pointee.
+bool callable = u64(u64):type:needs_destroy; // true: Destroying a function value releases its shared block.
+
+type Account {
+    public u64 id;
+    u64 secret;
+}
+
+usize fieldCount = Account:type:fields:len; // 2: Private fields are listed too.
+bool compound = Account:type:is_compound; // true
+bool notCompound = u8:type:is_compound; // false
+usize missing = u8:type:fields:len; // Error: `u8` isn't a compound type, so it has no `fields`.
+
+type Text {
+    u8[] bytes;
+}
+
+type Callback = [u64!, Text]u8*(~Text, u8!);
+type Shared = u64(u64);
+type Bare = []u64(u64);
+type Numbers = u32*~>bool;
+
+bool callbackIsClosure = Callback:type:is_closure; // true
+bool bareIsClosure = Bare:type:is_closure; // true: A closure type without captures is still a closure type.
+bool sharedIsClosure = Shared:type:is_closure; // false
+bool sharedIsFunction = Shared:type:is_function; // true
+bool numbersIsIterator = Numbers:type:is_iterator; // true
+bool callbackIsIterator = Callback:type:is_iterator; // false
+bool callbackNamed = Callback:type:is_named; // false: An alias doesn't give a callable type a name.
+
+type Result = Callback:type:ReturnType; // u8*
+type Produced = Numbers:type:YieldType; // u32*
+type Finished = Numbers:type:ReturnType; // bool: Not `std:iterator:Step<u32*, bool>`.
+usize callbackParams = Callback:type:params:len; // 2
+usize callbackCaptures = Callback:type:captures:len; // 2
+usize bareCaptures = Bare:type:captures:len; // 0
+usize sharedCaptures = Shared:type:captures:len; // Error: `u64(u64)` isn't a closure type, so it has no `captures`.
+usize numbersParams = Numbers:type:params:len; // Error: `u32*~>bool` isn't a closure type or a function type, so it has no `params`.
+type NoYield = Shared:type:YieldType; // Error: `u64(u64)` isn't an iterator type, so it has no `YieldType`.
+
+u64 twice(u64 n) => n * 2;
+type TwiceResult = twice:type:ReturnType; // u64: Used as a value, `twice` has the type `[]u64(u64)`.
+
+bool drawIsTraitPointer = Draw*:type:is_trait_pointer; // true
+bool pointIsTraitPointer = Point*:type:is_trait_pointer; // false
+trait DrawTarget = Draw!*?:type:ElementTrait; // Draw
+auto drawTargetName = Draw*:type:ElementTrait:trait:name; // "Draw"
+bool drawMutable = Draw!*:type:is_element_mutable; // true
+bool drawImmutable = Draw*:type:is_element_mutable; // false
+bool drawNullable = Draw!*?:type:is_nullable; // true: `?` belongs to the pointer itself.
+bool byteElementMutable = u8!*:type:is_element_mutable; // Error: `u8!*` isn't a trait pointer, so it has no `is_element_mutable`. Use `ElementType:type:is_mutable`.

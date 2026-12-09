@@ -1,0 +1,85 @@
+import std:print;
+
+void nullable() {
+    u8 a = 10;
+    u8*! pa = &a;
+    pa = void; // Error: `pa` is not nullable.
+    u8**?! ppa = &pa;
+    ppa = void; // OK
+
+    if (ppa == void) {
+        print("ppa is null");
+    }
+
+    if ppa { // OK: Same as `ppa != void`.
+        print("ppa is not null");
+    }
+
+    if pa { // Error: `pa` is not nullable, so it has no condition block.
+        print("always true");
+    }
+}
+
+type Node {
+    public u8 value;
+}
+
+void reads(Node*? maybe) {
+    u8 a = maybe->value; // Error: `maybe` is nullable. Write `maybe??->value` or unwrap it with `else` first.
+    u8 b = (*maybe).value; // Error: `maybe` is nullable. Write `(*maybe??).value` or unwrap it with `else` first.
+    u8 c = maybe??->value; // OK: Not checked. Undefined behavior if `maybe` is null.
+    u8 d = (*maybe??).value; // OK: Not checked.
+    Node* sure = maybe??; // OK: Not checked.
+    bool missing = maybe == void; // OK: A comparison doesn't dereference.
+
+    if maybe { // OK: A condition doesn't dereference.
+        u8 e = maybe->value; // Error: The condition doesn't change the type of `maybe`. Write `maybe??->value`.
+    }
+
+    Node* checked = maybe else return; // OK: Checked.
+    u8 f = checked->value; // OK
+}
+
+void writes(Node!*? maybe) {
+    maybe->value = 1; // Error: `maybe` is nullable. Write `maybe??->value` or unwrap it with `else` first.
+    maybe??->value = 1; // OK: Not checked.
+}
+
+trait Draw {
+    void draw(self);
+}
+
+void arithmetic(u8* p, u8!* q) {
+    u8* next = p + 1; // OK
+    isize distance = next - p; // 1
+    u8* back = next - 1; // OK
+}
+
+void indexing(u8* p, u8!* q) {
+    u8 second = p[1]; // OK: Same as `*(p + 1)`. Not checked.
+    u8 previous = p[-1]; // OK: Same as `*(p - 1)`. Not checked.
+    q[0] = 7; // OK: The pointee is mutable.
+    p[0] = 7; // Error: Cannot assign to an immutable `u8` element.
+    p[1.5]; // Error: A pointer can only be indexed with a `usize` or an `isize`.
+}
+
+void slicing(u8* p, u8!* q) {
+    u8[] three = p[..3]; // OK: The elements at `p`, `p + 1` and `p + 2`.
+    u8[] around = p[-1..1]; // OK: The element before `p` and the element at `p`.
+    u8[] inclusive = p[1..=2]; // OK: The elements at `p + 1` and `p + 2`.
+    u8[] backwards = p[3..1]; // OK: Empty.
+    u8![] writable = q[..2]; // OK: Slicing a `u8!*` gives a `u8![]`.
+    u8[] readable = q[..2]; // OK: `u8![]` converts to `u8[]` implicitly.
+    u8![] notWritable = p[..2]; // Error: Slicing a `u8*` gives a `u8[]`, whose elements are immutable.
+    u8[] rest = p[2..]; // Error: A pointer doesn't know where its elements end.
+}
+
+void unsupported(void* raw, Draw* drawable, u8*? maybe) {
+    raw + 1; // Error: The size of `void` is `0`.
+    raw[0]; // Error: The size of `void` is `0`.
+    drawable + 1; // Error: The size of the pointee of a trait pointer isn't known.
+    drawable[..1]; // Error: The size of the pointee of a trait pointer isn't known.
+    maybe + 1; // Error: `maybe` is nullable. Write `maybe?? + 1` or unwrap it with `else` first.
+    maybe[0]; // Error: `maybe` is nullable. Write `maybe??[0]` or unwrap it with `else` first.
+    maybe[..1]; // Error: `maybe` is nullable. Write `maybe??[..1]` or unwrap it with `else` first.
+}

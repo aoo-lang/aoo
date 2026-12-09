@@ -1,0 +1,107 @@
+void prefixes() {
+    auto a = c"text"; // OK
+    auto b = cr"C:\path"; // OK: Raw, so `\p` isn't an escape.
+    auto c = cr#"say "hi""#; // OK: The fences directly follow `r`.
+    print(fr"{x}"); // OK
+    auto e = rc"text"; // Error: `r` must be the last prefix. Write `cr"..."`.
+    print(rf"{x}"); // Error: `r` must be the last prefix. Write `fr"..."`.
+    auto g = cc"text"; // Error: A prefix can be written at most once.
+    auto h = rr"text"; // Error: A prefix can be written at most once.
+    print(cf"x={n}"); // Error: The `c` and `f` prefixes can't be combined.
+}
+
+void encodings() {
+    u8[5] bytes = "hello"; // OK: UTF-8
+    u16[5] wide = "hello"; // OK: UTF-16
+    u32[2] chinese = "中文"; // OK: UTF-32
+    u16![5] writable = "hello"; // OK: The elements can carry type attributes.
+    auto plain = "hello"; // OK: `u8[5]` without an expected type.
+    u8[6] chineseBytes = "中文"; // OK: Each character takes 3 bytes in UTF-8.
+    u16[2] smile = "😀"; // OK: One surrogate pair.
+    u16[1] tooShort = "😀"; // Error: The literal has 2 UTF-16 code units, but the type has 1.
+    u16[auto] counted = "😀"; // OK: `u16[2]`.
+    i16[5] signed = "hello"; // Error: A string literal can only be encoded as `u8`, `u16` or `u32` elements.
+    bool same = "abc" == wide; // Error: Can't compare `u8[3]` with `u16[5]`.
+}
+
+void openWide(u16* path) {}
+void openNarrow(u8* path) {}
+void openAny<type T>(T path) {}
+
+void cStrings() {
+    openWide(c"C:\\data.txt"); // OK: UTF-16, ending with a `u16` of value `0`.
+    openNarrow(c"C:\\data.txt"); // OK: UTF-8, ending with a `u8` of value `0`.
+    openAny(c"data.txt"); // OK: `T` is deduced, so there is no expected type, and the literal is a `u8*`.
+    u32* utf32 = c"text"; // OK: UTF-32, ending with a `u32` of value `0`.
+    u16*? nullable = c"text"; // OK: UTF-16. The literal has the nullable type `u16*?`.
+    auto hello = c"hello"; // OK: The bytes `h`, `e`, `l`, `l`, `o` and a `u8` of value `0`.
+    auto zero = c"a\0b"; // Error: A C string can't contain `U+0000`.
+    auto a = c"a\x00b"; // Error: A C string can't contain `U+0000`.
+    auto b = c"a\u{0}b"; // Error: A C string can't contain `U+0000`.
+}
+
+void escapes() {
+    auto a = "line\n\ttab\r\\\"\'"; // OK
+    auto b = "\x41\xff"; // OK: Two bytes. The literal isn't checked to be valid UTF-8.
+    auto c = "\x4"; // Error: `\x` needs exactly two hexadecimal digits.
+    auto d = "\x41BC"; // OK: The byte `A` followed by `B` and `C`.
+    auto e = "\u{4e2d}\u{6587}"; // OK: "中文"
+    auto f = "\u{1f600}"; // OK: "😀"
+    auto g = "\u4e2d"; // Error: The digits of `\u` must be written between braces, as in `\u{4e2d}`.
+    auto h = "\u{}"; // Error: `\u{...}` needs one to six hexadecimal digits.
+    auto i = "\u{0001f600}"; // Error: `\u{...}` needs one to six hexadecimal digits.
+    auto j = "\u{110000}"; // Error: `110000` is above `10FFFF`, so it isn't a Unicode scalar value.
+    auto k = "\u{d800}"; // Error: A surrogate isn't a Unicode scalar value.
+    auto l = "\012"; // OK: `U+0000` followed by `1` and `2`. There are no octal escapes.
+    auto m = "\a\b\f\v\?"; // Error: Unknown escapes. Write `\x07` and so on instead.
+    u16[2] n = "\x41\x42"; // Error: `\x` writes a byte, so it can only be used in a literal encoded in UTF-8.
+    u16[2] o = "\u{41}\u{42}"; // OK
+    auto p = r"\n"; // OK: Two characters, a backslash and `n`.
+    auto q = "first
+second"; // Error: A line break must be written as an escape, or use a raw string.
+}
+
+void rawStrings() {
+    auto plain = r"plain raw"; // OK
+    auto quotes = r#"contains "quotes""#; // OK
+    auto fragment = r##"contains "# fragment"##; // OK: `"#` is narrower than the closing fence, so it doesn't end the string.
+    auto lines = r#"非"ASCII"
+
+#字符"#; // OK: The string holds "\n\n" between the lines, because this file uses LF.
+}
+
+void formattedStrings<type T>(u32 x, u32 y, Point p) {
+    print(f"x={x}, y={y}"); // OK: The pieces "x=", ", y=" and "".
+    print(f"plain"); // OK: One piece and no interpolations.
+    print(f"{x}{y}"); // OK: Three empty pieces.
+    print(f"{{x}} = {x}"); // OK: The pieces "{x} = " and "".
+    print(f"tab\t{x}"); // OK: Escapes are processed in the pieces.
+    print(fr"C:\{x}.txt"); // OK: The pieces `C:\` and `.txt`.
+    print(fr#"say "{x}""#); // OK: A raw formatted string can be widened with `#` fences.
+    print(f"{Point {x = 1, y = 2}.x}"); // OK: The braces of the initializer list are counted.
+    print(f"{p.name == "origin"}"); // OK: The quotes of a string literal in an interpolation don't end the formatted string.
+    print(f"{T:type:name}"); // OK: `:` belongs to the expression.
+    print(f"{}"); // Error: An interpolation can't be empty.
+    print(f"a } b"); // Error: A `}` that doesn't close an interpolation must be written `}}`.
+    print(f"{x /* note */}"); // Error: Comments can't be written in an interpolation.
+    print(f"{x +
+        y}"); // Error: A line break can be written in an interpolation only in a raw formatted string.
+    print(fr"{x +
+        y}"); // OK
+}
+
+void characters() {
+    u8 a = 'a'; // OK
+    auto b = 'b'; // OK: `u8` without an expected type.
+    u8 newline = '\n'; // OK
+    u8 byte = '\xff'; // OK
+    u32 middle = '中'; // OK: One UTF-32 code unit.
+    u16 middle16 = '中'; // OK: One UTF-16 code unit.
+    u8 middle8 = '中'; // Error: `中` takes 3 UTF-8 code units.
+    u16 smile = '😀'; // Error: `😀` takes 2 UTF-16 code units.
+    u32 smile32 = '\u{1f600}'; // OK
+    u16 byte16 = '\x41'; // Error: `\x` can only be used in a character literal of type `u8`.
+    u8 empty = ''; // Error: A character literal holds exactly one character.
+    u8 two = 'ab'; // Error: A character literal holds exactly one character.
+    u8 prefixed = c'a'; // Error: A character literal can't have prefixes.
+}

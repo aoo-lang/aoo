@@ -1,0 +1,46 @@
+trait HasBuffer {
+    u8!* buffer;
+    usize length;
+
+    u8[] bytes(self) => self.buffer[..self.length]; // OK: A default implementation.
+    void clear(self!); // OK: Required.
+}
+
+type Packet {
+    u8!* buffer;
+    usize length;
+
+    trait HasBuffer {
+        void clear(self!) => self.length = 0; // OK
+    }
+}
+
+type Frame {
+    u8!* buffer;
+    usize length;
+
+    trait HasBuffer {
+        u8[] bytes(self) => self.buffer[..1]; // OK: Replaces the default implementation.
+        void clear(self!) {}
+    }
+}
+
+type Incomplete {
+    u8!* buffer;
+    usize length;
+
+    trait HasBuffer {} // Error: `Incomplete` doesn't define the required function `clear`.
+}
+
+trait Counter {
+    u64 count(self);
+    u64 twice(self) => self.count() * 2; // OK: Uses another member of the trait.
+    u64 size(self) => self.length; // Error: `Counter` doesn't declare `length`.
+    type Inner {...} // Error: A trait body can't contain a type.
+}
+
+void use(Packet! packet, Frame frame) {
+    u8[] a = packet.bytes(); // OK: From the default implementation.
+    packet.clear(); // OK
+    u8[] b = frame.bytes(); // OK: From the definition in `Frame`.
+}

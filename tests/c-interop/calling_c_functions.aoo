@@ -1,0 +1,70 @@
+// The build gives this module the headers <stdio.h>, <stdlib.h> and <string.h>, and this header:
+//
+//     typedef struct { float x; float y; } Vector2;
+//     void draw(Vector2 center, float radius);
+//     void fill(char* buffer, size_t size);
+//     _Noreturn void stop(int code);
+
+import "C":{strlen, strtol, getenv, qsort, printf, memcpy, Vector2, draw, fill, stop};
+
+i32 compare(~void*? a, ~void*? b) {...}
+i32 compareViews(void*? a, void*? b) {...}
+i32 compareNonNull(~void* a, ~void* b) {...}
+
+void arguments(u8[] text, u8![] buffer, i32![] numbers) {
+    strlen(text.ptr()); // OK: `u8*` matches `u8*?`.
+    strlen(c"abc"); // OK: The literal has the expected type `u8*?`.
+    strlen(void); // OK: Not checked. Passing null is up to the program.
+    fill(buffer.ptr(), buffer.len()); // OK: `u8!*` matches `u8!*?`.
+    fill(text.ptr(), text.len()); // Error: `char*` points to a non-const object, so the pointee must be mutable.
+    fill(text.ptr() as u8!*, text.len()); // OK: The program asserts that `fill` doesn't modify `text`.
+    memcpy(buffer.ptr(), text.ptr(), text.len()); // Error: `u8!*` doesn't match `void*?`. Write `as void*`.
+    memcpy(buffer.ptr() as void*, text.ptr() as void*, text.len()); // OK: `void*` doesn't record the mutability of its pointee.
+    strlen(numbers.ptr()); // Error: `i32!*` doesn't match `u8*?`. Write `as u8*`.
+}
+
+void pointersToPointers() {
+    u8*?! end = void;
+    strtol(c"12x", &end!, 10); // OK: `u8*?!*` matches `u8!*?!*?`.
+    strtol(c"12x", &end, 10); // Error: `char**` points to a non-const object. Write `&end!`.
+    u8*! sure = c"x";
+    strtol(c"12x", &sure!, 10); // OK: Not checked. `strtol` may store null into `sure`, which is undefined behavior.
+}
+
+void namedArguments() {
+    strtol(s := c"12x", end := void, base := 10); // Error: A C function takes positional arguments only.
+}
+
+void byValue() {
+    Vector2 center = {x = 1, y = 2};
+    draw(center, 2); // OK: `Vector2` has implicit `dup`, so `center` is duplicated.
+    draw(center, 3); // OK
+    draw(~center, 4); // OK: `center` is voided.
+}
+
+void callbacks(i32![] numbers) {
+    qsort(numbers.ptr() as void*, numbers.len(), i32:type:size, compare); // OK
+    qsort(numbers.ptr() as void*, numbers.len(), i32:type:size, compareNonNull); // OK: Not checked. C may pass null to `compareNonNull`.
+    qsort(numbers.ptr() as void*, numbers.len(), i32:type:size, compareViews); // Error: `compareViews` takes views, not `~void*?`.
+    qsort(numbers.ptr() as void*, numbers.len(), i32:type:size, void); // OK: Not checked.
+}
+
+void returns() {
+    u8* home = getenv(c"HOME") else return; // OK: `else` gives `u8!*`, which converts to `u8*` implicitly.
+    u8!*? raw = getenv(c"HOME"); // OK
+    u8* sure = getenv(c"HOME"); // Error: `u8!*?` is nullable. Unwrap it with `else` or write `??`.
+}
+
+i32 fail() {
+    stop(1); // OK: `stop` is `_Noreturn`, so it returns `^`.
+}
+
+void variadic(f32 ratio, u8 small, bool flag) {
+    printf(c"%d %f\n", 42, ratio as f64); // OK: `42` is a `"C":int`.
+    printf(c"%f\n", 1.5); // OK: `1.5` is an `f64`.
+    printf(c"%f\n", ratio); // Error: An `f32` is promoted by C. Write `ratio as f64`.
+    printf(c"%d\n", small); // Error: A `u8` is promoted by C. Write `small as i32`.
+    printf(c"%d\n", flag); // Error: A `bool` is promoted by C. Write `if (flag) 1i32 else 0i32`.
+    printf(c"%s\n", c"text"); // OK
+    auto print = printf; // Error: A variadic C function can't be used as a value.
+}

@@ -1,0 +1,228 @@
+enum E as u8 {
+    A,
+    B,
+    C
+}
+
+type ETag = E:enum:TagType; // u8
+
+enum E2 as u64 {
+    A = 0xFFFF,
+    B = 0x10000,
+    C = 0
+}
+
+usize E2Size = E2:enum:TagType:type:size; // 8
+
+enum ExceedsByExplicitAssignment as u8 {
+    A = 256, // Error: `256` is greater than the maximum value of `u8`, which is `255`.
+}
+
+enum ExceedsByExplicitAssignmentAndAutoIncrement as u8 {
+    A = 255,
+    B, // Error: The value of `B` would be `256`, which is greater than the maximum value of `u8`, which is `255`.
+}
+
+enum ExceedsByAutoIncrement as u8 {
+    V0  , V1  , V2  , V3  , V4  , V5  , V6  , V7  , V8  , V9  , V10 , V11 , V12 , V13 , V14 , V15 ,
+    V16 , V17 , V18 , V19 , V20 , V21 , V22 , V23 , V24 , V25 , V26 , V27 , V28 , V29 , V30 , V31 ,
+    V32 , V33 , V34 , V35 , V36 , V37 , V38 , V39 , V40 , V41 , V42 , V43 , V44 , V45 , V46 , V47 ,
+    V48 , V49 , V50 , V51 , V52 , V53 , V54 , V55 , V56 , V57 , V58 , V59 , V60 , V61 , V62 , V63 ,
+    V64 , V65 , V66 , V67 , V68 , V69 , V70 , V71 , V72 , V73 , V74 , V75 , V76 , V77 , V78 , V79 ,
+    V80 , V81 , V82 , V83 , V84 , V85 , V86 , V87 , V88 , V89 , V90 , V91 , V92 , V93 , V94 , V95 ,
+    V96 , V97 , V98 , V99 , V100, V101, V102, V103, V104, V105, V106, V107, V108, V109, V110, V111,
+    V112, V113, V114, V115, V116, V117, V118, V119, V120, V121, V122, V123, V124, V125, V126, V127,
+    V128, V129, V130, V131, V132, V133, V134, V135, V136, V137, V138, V139, V140, V141, V142, V143,
+    V144, V145, V146, V147, V148, V149, V150, V151, V152, V153, V154, V155, V156, V157, V158, V159,
+    V160, V161, V162, V163, V164, V165, V166, V167, V168, V169, V170, V171, V172, V173, V174, V175,
+    V176, V177, V178, V179, V180, V181, V182, V183, V184, V185, V186, V187, V188, V189, V190, V191,
+    V192, V193, V194, V195, V196, V197, V198, V199, V200, V201, V202, V203, V204, V205, V206, V207,
+    V208, V209, V210, V211, V212, V213, V214, V215, V216, V217, V218, V219, V220, V221, V222, V223,
+    V224, V225, V226, V227, V228, V229, V230, V231, V232, V233, V234, V235, V236, V237, V238, V239,
+    V240, V241, V242, V243, V244, V245, V246, V247, V248, V249, V250, V251, V252, V253, V254, V255,
+    V256 // Error: The value of `V256` would be `256`, which is greater than the maximum value of `u8`, which is `255`.
+}
+
+enum AutoU16 {
+    V0  , V1  , V2  , V3  , V4  , V5  , V6  , V7  , V8  , V9  , V10 , V11 , V12 , V13 , V14 , V15 ,
+    V16 , V17 , V18 , V19 , V20 , V21 , V22 , V23 , V24 , V25 , V26 , V27 , V28 , V29 , V30 , V31 ,
+    V32 , V33 , V34 , V35 , V36 , V37 , V38 , V39 , V40 , V41 , V42 , V43 , V44 , V45 , V46 , V47 ,
+    V48 , V49 , V50 , V51 , V52 , V53 , V54 , V55 , V56 , V57 , V58 , V59 , V60 , V61 , V62 , V63 ,
+    V64 , V65 , V66 , V67 , V68 , V69 , V70 , V71 , V72 , V73 , V74 , V75 , V76 , V77 , V78 , V79 ,
+    V80 , V81 , V82 , V83 , V84 , V85 , V86 , V87 , V88 , V89 , V90 , V91 , V92 , V93 , V94 , V95 ,
+    V96 , V97 , V98 , V99 , V100, V101, V102, V103, V104, V105, V106, V107, V108, V109, V110, V111,
+    V112, V113, V114, V115, V116, V117, V118, V119, V120, V121, V122, V123, V124, V125, V126, V127,
+    V128, V129, V130, V131, V132, V133, V134, V135, V136, V137, V138, V139, V140, V141, V142, V143,
+    V144, V145, V146, V147, V148, V149, V150, V151, V152, V153, V154, V155, V156, V157, V158, V159,
+    V160, V161, V162, V163, V164, V165, V166, V167, V168, V169, V170, V171, V172, V173, V174, V175,
+    V176, V177, V178, V179, V180, V181, V182, V183, V184, V185, V186, V187, V188, V189, V190, V191,
+    V192, V193, V194, V195, V196, V197, V198, V199, V200, V201, V202, V203, V204, V205, V206, V207,
+    V208, V209, V210, V211, V212, V213, V214, V215, V216, V217, V218, V219, V220, V221, V222, V223,
+    V224, V225, V226, V227, V228, V229, V230, V231, V232, V233, V234, V235, V236, V237, V238, V239,
+    V240, V241, V242, V243, V244, V245, V246, V247, V248, V249, V250, V251, V252, V253, V254, V255,
+    V256
+}
+
+type AutoU16Tag = AutoU16:enum:TagType; // u16
+
+enum AutoIncrement {
+    A = 10,
+    B, // 11
+    C = 0,
+    D, // 1
+    E  // 2
+}
+
+enum Clash1 {
+    A = 2,
+    B,
+    C = 3 // Error: The value of `C` would be `3` which is the same as the value of `B`.
+}
+
+enum Clash2 {
+    A = 2, B = 2 // Error: The value of `B` would be `2` which is the same as the value of `A`.
+}
+
+enum Clash3 {
+    A = 3,
+    B = 2,
+    C // Error: The value of `C` would be `3` which is the same as the value of `A`.
+}
+
+enum OutOfRange1 as u8 {
+    A = 255,
+    B // Error: The value of `B` would be `256` which is greater than the maximum value of `u8`, which is `255`.
+}
+
+enum OutOfRange2 {
+    A = 0xFFFFFFFFFFFFFFFF,
+    B // Error: The value of `B` would be `0x10000000000000000` which is greater than the maximum value of `u64`, which is `0xFFFFFFFFFFFFFFFF`.
+}
+
+type A {}
+
+type B {}
+
+enum WithPayloads {
+    A(A),
+    B(B),
+    C
+}
+
+enum VoidPayload {
+    A(A),
+    B(B),
+    C(void) // Error: `void` cannot be used as payload type for enum variants. If you want a variant with no data, just omit the parentheses.
+}
+
+enum NoSuccess {
+else: // Error: An enum with an `else:` section must have exactly one success variant.
+    Failed,
+}
+
+enum TwoSuccesses {
+    First,
+    Second, // Error: An enum with an `else:` section must have exactly one success variant.
+else:
+    Failed,
+}
+
+enum Shape as u8 {
+    Circle(f64),
+    Square(f64) = 4,
+    Empty // OK: The last `,` is optional.
+
+    public f64 area(self) => match self {
+        Circle(r) => 3.14 * r * r;
+        Square(a) => a * a;
+        Empty => 0.0;
+    };
+}
+
+enum Shape as u8 {
+    Triangle, // Error: All variants of `Shape` must be in one declaration block.
+}
+
+enum Shape { // Error: Every declaration block of `Shape` must write `as u8`.
+    public bool isRound(self) => match self { Circle(r) => true; else => false; };
+}
+
+trait Named {
+    u8 initial(self);
+}
+
+enum Letter for Named {
+    A,
+    B,
+}
+
+enum Letter { // Error: Every declaration block of `Letter` must write `for Named`.
+    public bool isA(self) => match self { A => true; else => false; };
+}
+
+enum Trailing {
+    A,
+    B, // OK: A `,` after the last variant is optional.
+}
+
+enum Outcome<type T, type E> {
+    Ok(T),
+else:
+    Err(E),
+}
+
+Outcome<void, u8> succeed() => Ok; // OK: `T` is `void`, so `Ok` has no payload.
+Outcome<void, u8> wrongPayload() => Ok(); // Error: `Ok` has no payload in `Outcome<void, u8>`.
+
+enum Wide as usize {
+    First,
+    Last = 0xFFFF'FFFF, // OK: `usize` is a primitive unsigned integer type.
+}
+
+enum Signed as i8 { // Error: The tag type must be a primitive unsigned integer type or `void`.
+    A,
+}
+
+enum Bits as void {
+    whole(u32),
+    halves(u16[2]),
+}
+
+usize bitsSize = Bits:type:size; // 4: An enum without a tag holds only its payload storage.
+
+enum Mixed as void {
+    count(u32),
+    empty, // Error: A variant of an enum without a tag must have a payload.
+}
+
+enum Numbered as void {
+    a(u8) = 1, // Error: An enum without a tag has no discriminants.
+}
+
+enum Failing as void {
+    ok(u8),
+else:
+    failed(u8), // Error: An enum without a tag can't have an `else:` section.
+}
+
+type Owned {
+    ~self {}
+}
+
+enum Holding as void {
+    owned(Owned), // Error: Every payload of an enum without a tag must have implicit `dup`.
+}
+
+void bits(Shape shape) {
+    Bits! b = whole(0x0001'0002); // OK
+    u16[2] parts = b.halves; // OK: The bytes of `whole`, read as `u16[2]`.
+    b.halves = [1, 2]; // OK: Writes the bytes of `halves`.
+    Bits copy = b; // OK: An enum without a tag has implicit `dup`.
+    Bits zero = Bits {}; // OK: Every byte is zero.
+    Bits small = halves([1, 2]); // OK
+    match b { whole(w) {} halves(h) {} }; // Error: An enum without a tag can't be matched.
+    u32 w = b else 0; // Error: An enum without a tag can't be unwrapped with `else`.
+    auto tag = b:tag; // Error: An enum without a tag has no tag.
+    ~b.whole; // Error: A payload can't be voided on its own.
+    f64 radius = shape.Circle; // Error: `.` reaches a payload only in an enum without a tag. Use `match`.
+}

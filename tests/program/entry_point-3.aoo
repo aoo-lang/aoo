@@ -1,0 +1,3 @@
+i32 main(u8[][] args) { // Error: `main` takes no parameters. Get command-line arguments from the standard library.
+    return 0;
+}

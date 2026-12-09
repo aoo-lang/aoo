@@ -1,0 +1,3 @@
+i32 main() { // OK: A file without a module declaration declares the entry point of the executable.
+    return 0;
+}

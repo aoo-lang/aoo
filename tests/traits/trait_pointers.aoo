@@ -1,0 +1,95 @@
+trait Shape {
+    f64 area(self);
+    void scale(self!, f64 factor);
+}
+
+type Square {
+    public f64 side;
+
+    trait Shape {
+        f64 area(self) => self.side * self.side;
+        void scale(self!, f64 factor) {
+            self.side *= factor;
+        }
+    }
+}
+
+f64 measure(Shape* shape) => shape->area(); // Dispatched to the concrete type at runtime.
+
+void grow(Shape!* shape) {
+    shape->scale(2.0);
+}
+
+void tryScale(Shape* shape) {
+    shape->scale(2.0); // Error: `scale` takes `self!`, so it needs a `Shape!*`.
+}
+
+void traitPointers() {
+    Square! square {side = 3.0};
+
+    Shape* view = &square as Shape*;
+    measure(view); // 9.0
+
+    Shape!* editor = &square! as Shape!*;
+    grow(editor);
+    measure(editor); // Error: An argument isn't converted implicitly. Write `editor as Shape*`.
+    measure(editor as Shape*); // OK: Result: 36.0.
+    Shape* reader = editor; // OK: `Shape!*` converts implicitly to `Shape*` in an initialization.
+
+    Shape!* wrong = &square as Shape!*; // Error: The pointee mutability of `&square` differs from `Shape!*`. Use `&square!` to get a pointer with a mutable pointee.
+
+    Shape copy = *view; // Error: A trait pointer cannot be dereferenced as a whole. Only member function calls and field requirements with `->` are allowed.
+
+    void* raw = view as void*; // OK: The address of `square`. The dispatch table is dropped.
+    usize address = view as usize; // OK: The same address as `&square as usize`.
+    Shape* lost = raw as Shape*; // Error: A `void*` can't be converted to a trait pointer, because it has no dispatch table. Write `raw as Square* as Shape*`.
+    Shape* restored = raw as Square* as Shape*; // OK: `raw` is asserted to point to a `Square`, whose dispatch table is then used.
+}
+
+trait Factory {
+    type(self) make();
+}
+
+void useFactory(Factory* factory) {} // Error: `Factory` cannot be the pointee of a pointer, because `make` has no `self` receiver.
+
+trait Consumer {
+    void finish(~self);
+}
+
+void useConsumer(Consumer* consumer) {} // Error: `Consumer` cannot be the pointee of a pointer, because `finish` consumes `~self`.
+
+trait Converter {
+    T convert<type T>(self);
+}
+
+void useConverter(Converter* converter) {} // Error: `Converter` cannot be the pointee of a pointer, because `convert` has comptime parameters.
+
+trait Combinable {
+    type(self) combine(self, type(self) other);
+}
+
+void useCombinable(Combinable* combinable) {} // Error: `Combinable` cannot be the pointee of a pointer, because `combine` mentions `type(self)` outside of its receiver.
+
+trait Sized {
+    usize length;
+}
+
+type Bytes {
+    usize length;
+
+    trait Sized {}
+}
+
+usize lengthOf(Sized* s) => s->length; // OK: The dispatch table holds the offset of `length`.
+
+void resize(Sized!* s) {
+    s->length = 0; // OK
+}
+
+void tryResize(Sized* s) {
+    s->length = 0; // Error: `s` points to an immutable `Sized`. Use a `Sized!*`.
+}
+
+void tryVoid(Sized!* s) {
+    ~s->length; // Error: A place reached through a pointer can't be voided.
+}

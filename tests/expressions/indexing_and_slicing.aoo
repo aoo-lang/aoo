@@ -1,0 +1,102 @@
+type Buffer {
+    u8!* data;
+    usize count;
+
+    public u8* op[](self, usize index) => self.data + index; // OK
+    public u8!* op[]!(self!, usize index) => self.data + index; // OK
+    public u8[] op[..](self, usize..usize range) {...} // OK
+    public u8![] op[..]!(self!, usize..usize range) {...} // OK
+    public usize len(self) => self.count; // OK
+}
+
+type ReadOnly {
+    u8* data;
+
+    public u8* op[](self, usize index) => self.data + index; // OK
+}
+
+void bump(u8! value) {
+    value += 1;
+}
+
+usize next() {...}
+
+void indexing(Buffer! buffer, Buffer frozen, ReadOnly table) {
+    u8 first = buffer[0]; // OK: Calls `op[]`.
+    buffer[0] = 1; // OK: Calls `op[]!`.
+    buffer[1] += 2; // OK: Calls `op[]!`.
+    buffer[2]++; // OK: Calls `op[]!`.
+    buffer[next()] += 1; // OK: Calls `next()` once and `op[]!` once, so it reads and writes the same element.
+    bump(buffer[3]!); // OK: Calls `op[]!`.
+    u8!* pointer = &buffer[3]!; // OK: Calls `op[]!`.
+
+    u8 copy = frozen[0]; // OK: Calls `op[]`.
+    frozen[0] = 1; // Error: `op[]!` has a `self!` receiver, and `frozen` is immutable.
+
+    u8 read = table[0]; // OK: Calls `op[]`.
+    table[0] = 1; // Error: `ReadOnly` doesn't declare `op[]!`.
+}
+
+void slicing(Buffer! buffer, Buffer frozen) {
+    u8[] head = buffer[..2]; // OK: Calls `op[..]` with `0..2`.
+    u8![] part = buffer[1..3]; // OK: Calls `op[..]!`, because the expected type has mutable elements.
+    u8[] tail = buffer[2..]; // OK: Calls `op[..]` with `2..buffer.len()`.
+    u8[] closed = buffer[1..=2]; // OK: Calls `op[..]` with `1..3`.
+    auto deduced = buffer[0..2]; // OK: Calls `op[..]`, so it's a `u8[]`.
+    u8[] all = buffer[..]; // OK: Calls `op[..]` with `0..buffer.len()`.
+    auto whole = ..; // Error: `..` without either bound can only be the whole index of a slicing.
+
+    u8[] view = frozen[0..2]; // OK: Calls `op[..]`.
+    u8![] wrong = frozen[0..2]; // Error: `op[..]!` has a `self!` receiver, and `frozen` is immutable.
+}
+
+void builtInBounds(usize i) {
+    u8[4] a = u8[4] [1, 2, 3, 4];
+    u8 last = a[3]; // OK
+    u8 past = a[4]; // Error: The index `4` is out of bounds for `u8[4]`, whose length is `4`.
+    u8[] empty = a[4..4]; // OK: An empty slice at the end of `a`.
+    u8[] over = a[3..5]; // Error: The end `5` is greater than the length `4` of `u8[4]`.
+    u8[] reversed = a[3..1]; // Error: The start `3` is greater than the end `1`.
+    u8 any = a[i]; // OK: Checked when evaluated. Panics if `i` isn't smaller than `4`.
+    u8[] s = a[..];
+    u8 first = s[0]; // OK: Checked when evaluated, because the length of a slice isn't part of its type.
+}
+
+type NoLength {
+    u8* data;
+
+    public u8[] op[..](self, usize..usize range) {...} // OK
+}
+
+void noLength(NoLength values) {
+    u8[] some = values[1..3]; // OK
+    u8[] rest = values[1..]; // Error: `NoLength` has no `len()` member function to end the range.
+    u8[] every = values[..]; // Error: `NoLength` has no `len()` member function to end the range.
+}
+
+type BadIndexReturn {
+    public u8 op[](self, usize index) => 0; // Error: `op[]` must return a non-nullable pointer.
+}
+
+type BadIndexParameter {
+    public u8* op[](self, i32 index) {...} // Error: The index parameter of `op[]` must be a `usize`.
+}
+
+type BadMutableIndex {
+    public u8* op[]!(self!, usize index) {...} // Error: `op[]!` must return a pointer with a mutable pointee.
+}
+
+type MismatchedIndex {
+    u8!* data;
+
+    public u8* op[](self, usize index) => self.data + index; // OK
+    public u16!* op[]!(self!, usize index) {...} // Error: The pointee types of `op[]` and `op[]!` must be the same apart from `!`.
+}
+
+type BadSliceParameter {
+    public u8[] op[..](self, usize.. range) {...} // Error: The range parameter of `op[..]` must be a `usize..usize`.
+}
+
+type OldSliceOperator {
+    public u8[] op[](self, usize..usize range) {...} // Error: The index parameter of `op[]` must be a `usize`. Slicing is declared with `op[..]`.
+}

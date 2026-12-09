@@ -1,0 +1,15 @@
+// The build gives this file instead of the `std:iterator` module of the standard library that comes with the compiler.
+module std:iterator;
+
+export enum Step<type Y, type R> {
+    Item(Y),
+else:
+    Done(R),
+}
+
+u32~>void countdown(~u32 from) {...}
+
+void resume() {
+    auto it = countdown(3);
+    it(); // Error: `std:iterator:Step` must have the variants `Yielded(Y)` and `Returned(R)`.
+}

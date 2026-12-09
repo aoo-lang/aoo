@@ -1,0 +1,15 @@
+// The build gives this file instead of the `std:iterator` module of the standard library that comes with the compiler.
+module std:iterator; // OK: Nothing reserves the name `std`.
+
+export enum Step<type Y, type R> { // OK: The form that resuming an iterator needs.
+    Yielded(Y),
+else:
+    Returned(R),
+}
+
+u32~>void countdown(~u32 from) {...}
+
+void resume() {
+    auto it = countdown(3);
+    if (auto n = it()) {} // OK: `it()` gives a `Step<u32, void>`.
+}

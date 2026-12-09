@@ -1,0 +1,18 @@
+enum Shape as u8 {
+    Empty,
+    Circle(f64) = 4,
+    Square(f64)
+}
+
+type Point {
+    public i32 x, y;
+}
+
+usize shapes = Shape:enum:variants:len; // 3
+usize oldCount = Shape:enum:count; // Error: There is no item `count`. Use `Shape:enum:variants:len`.
+type Tag = Shape:enum:TagType; // u8
+type OldTag = Shape:enum:Tag; // Error: There is no item `Tag`. Use `Shape:enum:TagType`.
+
+u8 tagOf(Shape shape) => shape:tag; // OK: Read at runtime without voiding `shape`.
+u8 oldTagOf(Shape shape) => shape:enum:tag; // Error: There is no item `tag` in `enum`. Write `shape:tag`.
+u8 pointTag(Point point) => point:tag; // Error: `point` isn't an enum value, so it has no `tag`.

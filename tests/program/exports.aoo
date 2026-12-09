@@ -1,0 +1,37 @@
+module app;
+
+export std:container:String; // OK
+export std:io:{print, read}; // OK
+export std:io:*; // OK
+export std:container:**; // Error: A re-export can't be recursive.
+export std:container:Array as Arr; // Error: A re-export keeps the name of its declaration.
+import std:container:String; // Error: `String` is already a top-level declaration of `app`.
+export import std:io:write; // Error: An import can't be exported.
+
+bool same = String == std:container:String; // true: A re-export names the original declaration.
+
+export type Point {
+public:
+    f64 x;
+    f64 y;
+}
+
+export type Alias = Point; // OK
+export trait Shape {...} // OK
+export trait Numbers = u8 | u16; // OK
+export bool isSmall<type T> = T:type:size <= 2; // OK: A parametric constant.
+export u64 limit = 1000; // OK
+export void run() {} // OK
+export trait Shape in Point {...} // Error: A trait implementation isn't exported.
+
+export type Circle {
+    f64 radius;
+}
+
+type Circle { // Error: Either all declaration blocks of `Circle` are written with `export` or none of them.
+    public f64 area(self) => 3.14 * self.radius * self.radius;
+}
+
+type Line {
+    export u64 length; // Error: A member can't be exported. Use `public`.
+}

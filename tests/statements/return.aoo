@@ -1,0 +1,56 @@
+module test;
+
+u8 a = 1;
+
+u8 b() {
+    return a; // OK: `u8` has implicit `dup`, so the global variable `a` is duplicated.
+}
+
+u8 c(u8 d) {
+    return d; // OK: The view `d` is duplicated.
+}
+
+u8 e() {
+    return a + 1; // OK: prvalue
+}
+
+type Token {
+    public u8 id;
+}
+
+Token token {id = 1};
+
+Token t() {
+    return token; // Error: Trying to void `token` without a void contract. Global variables cannot be void contracted. Use `dup token` or `&token`.
+}
+
+Token u(Token v) {
+    return v; // Error: Trying to void `v` without a void contract. Parameters not marked with void contract. Use `~Token v` or `dup v`.
+}
+
+std:Pair<u8(u8), u8(u8)> f() {
+    u8 start = 1;
+    return std:Pair<u8(u8), u8(u8)> {
+        first = [u8! i = start] u8 (u8 j) {
+            i += j;
+            return i; // OK: The captured variable `i` is duplicated.
+        } as u8(u8),
+        second = [u8! i = start] u8 (u8 j) {
+            i += j + 1;
+            return dup i; // OK: `dup` can still be written explicitly.
+        } as u8(u8)
+    };
+}
+
+std:Pair<u8(u8), u8(u8)> g() {
+    u8! i = 1;
+    return std:Pair<u8(u8), u8(u8)> {
+        first = [u8!* p = &i!] u8 (u8 j) {
+            *p += j;
+            return *p;
+        } as u8(u8), // Error: A pointer to the local variable `i` is stored in a capture of a returned function value.
+        second = [u8* p = &i] u8 (u8 j) {
+            return *p + j;
+        } as u8(u8) // Error: A pointer to the local variable `i` is stored in a capture of a returned function value.
+    };
+}

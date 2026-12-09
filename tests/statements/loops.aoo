@@ -1,0 +1,193 @@
+import std:container:Array;
+
+void loops() {
+    u8 a = 10;
+
+    for (u8! i = 0; i < a; i++) {
+        a;
+    }
+
+    for (u8! i = 0; i < a; i++) a;
+
+    for u8! i = 0; i < a; i++ { // Error: A C-style loop needs parentheses around `u8! i = 0; i < a; i++`.
+        a;
+    }
+
+    for u8! i = 0; i < a; i++ a; // Error: A C-style loop needs parentheses around `u8! i = 0; i < a; i++`.
+
+    for (auto i in 0..a) {
+        a;
+    }
+
+    for auto i in 0..a {
+        a;
+    }
+
+    for (auto i in 0..a) a;
+
+    for auto i in 0..a a; // Error: Expected `{`.
+
+    for u8 i in 0..a {
+        a;
+    }
+
+    for auto! i in 0..a {
+        i += 2; // OK: A prvalue iterable grants mutable access without `!`. The loop still runs `a` times.
+    }
+
+    for auto! i in (0..a)! {} // Error: `!` can't be written on a prvalue.
+
+    for auto i! in 0..a { // Error: `!` is never written after a declared name. Use `auto! i`.
+        a;
+    }
+
+    for i in 0..a { // Error: The loop variable needs a type. Use `auto i`.
+        a;
+    }
+
+    for (0..a) {
+        a;
+    }
+
+    for a-1..a+10 {
+        a;
+    }
+
+    for (0..a) a;
+
+    for a-1..a+10 a; // Error: Expected `{`.
+
+    for { a; }
+
+    for a; // Error: Expected `{`.
+
+    Array<u8>! items = Array<u8>:new();
+
+    for auto item in items {
+        item++; // Error: `item` is an immutable view.
+    }
+
+    for auto! item in items {} // Error: A mutable view needs `in items!`.
+
+    for auto! item in items! {
+        item++; // OK: Changes the element in `items`.
+    }
+
+    Array<u8> frozen = Array<u8>:new();
+
+    for auto! item in frozen! {} // Error: `frozen` is immutable.
+
+    for ~auto item in items {} // Error: A loop variable can't be declared with `~`.
+
+    for auto item in ~items {} // Error: A loop never voids what it iterates.
+
+    for auto item in items {
+        u8 kept = dup item; // OK
+    }
+}
+
+void literalRanges(u8 n) {
+    for usize i in 0..10 {} // OK: `usize` is the expected type of `0` and `10`.
+    for auto i in 0..10 {} // Error: Nothing gives `0` and `10` a type. Declare the loop variable with a type, like `for usize i in 0..10`.
+    for auto i in 0..n {} // OK: `0` is a `u8` from `n`.
+    for 0..10 {} // OK: The counter can't be observed, so the implementation chooses its type.
+}
+
+type Bag<type T> {
+    T!* data;
+    usize count;
+
+    public T*~>void op in(self) {
+        for usize i in 0..self.count {
+            yield self.data + i;
+        }
+    }
+
+    public T!*~>void op in!(self!) {
+        for usize i in 0..self.count {
+            yield self.data + i;
+        }
+    }
+
+    public void clear(self!) {...}
+}
+
+type ReadOnlyBag {
+    u32* data;
+    usize count;
+
+    public u32*~>void op in(self) {...}
+}
+
+type BadIterable {
+    public u32~>void op in(self) {...} // Error: The yield type of `op in` must be a non-nullable pointer.
+}
+
+type BadMutableIterable {
+    public u32*~>void op in!(self!) {...} // Error: The yield type of `op in!` must be a pointer with a mutable pointee.
+}
+
+type MismatchedIterable {
+    public u32*~>void op in(self) {...}
+    public u16!*~>void op in!(self!) {...} // Error: The pointee types of `op in` and `op in!` must be the same apart from `!`.
+}
+
+u32*~>void countdown(~u32 from) {
+    for (u32! current = from; current > 0; current--) {
+        u32 item = current;
+        yield &item;
+    }
+}
+
+void iterators(Bag<u32>! bag, Bag<u32> frozen, ReadOnlyBag table, u32*~>void numbers, u32![] slice) {
+    for auto n in bag {} // OK: Calls `op in`.
+    for auto! n in bag! {
+        n += 1; // OK: Calls `op in!`, so `n` is a mutable view.
+    }
+    for auto! n in bag {} // Error: `op in` yields `u32*`, so the loop variable can't be mutable. Use `in bag!`.
+    for auto! n in frozen! {} // Error: `frozen` is immutable.
+    for auto! n in table! {} // Error: `ReadOnlyBag` doesn't declare `op in!`.
+    for u16 n in bag {} // Error: The items are `u32`, not `u16`.
+    for auto n in bag {
+        bag.clear(); // Error: `bag` is held by the loop.
+    }
+
+    for auto n in numbers { break; } // OK: Resumes `numbers` itself.
+    for auto n in numbers {} // OK: Continues where the previous loop stopped.
+    for auto n in numbers {
+        numbers(); // Error: `numbers` is held by the loop, and resuming it is a mutable access.
+    }
+    for auto n in countdown(3) {} // OK
+
+    u32[3] array = u32[3] [1, 2, 3];
+    for auto n in array {} // OK: Arrays have built-in iteration operators.
+    for auto! n in array! {} // Error: `array` is immutable.
+    for auto! n in slice {} // OK: A slice of mutable elements yields `u32!*` from `op in`.
+}
+
+Bag<u32> makeBag() {...}
+
+void inExpressions(Bag<u32>! bag, Bag<u32> left, Bag<u32> right, u32*~>void numbers) {
+    auto a = in left; // OK: `a` is the iterator returned by `op in`.
+    u32*~>void b = in right; // OK
+    u32 wrong = in right; // Error: `in right` gives `u32*~>void`, not `u32`.
+    if (auto x = a()) {} // OK
+    auto moved = a; // OK: The iterator holds a pointer to `left`, not a view.
+
+    u32!*~>void m = in bag!; // OK: Calls `op in!`.
+    bag.clear(); // OK: `m` holds a pointer to `bag`, which isn't checked.
+
+    auto rest = in numbers; // OK: The same as `auto rest = numbers;`, so `numbers` is moved.
+    numbers(); // Error: `numbers` has been voided.
+
+    auto owned = in countdown(3); // OK: `owned` owns the iterator.
+    u32!*~>void counter = in (0u32..10); // OK: A prvalue grants mutable access, so the expected type selects `op in!`.
+    auto range = in 0u32..10; // OK: The operand of `in` is the whole range.
+    auto c = in countdown(3)!; // Error: `!` can't be written on a prvalue.
+    auto dangling = in makeBag(); // Error: The iterator keeps the address of a temporary that is destroyed at the end of the statement.
+    for auto n in makeBag() {} // OK: The temporary is destroyed when the loop ends.
+}
+
+void inDeclarations(Bag<u32> left) {
+    auto a in left; // Error: A variable declaration needs `=` before its initial value. Write `auto a = in left;`.
+}

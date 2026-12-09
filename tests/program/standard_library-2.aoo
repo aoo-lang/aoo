@@ -1,0 +1,10 @@
+// The build gives a standard library without the module `std:iterator`.
+u32~>void countdown(~u32 from) {...}
+
+i32 main() {
+    for u32 n in countdown(3) {} // OK: A loop doesn't produce a `Step`.
+    auto it = countdown(3);
+    it(); // Error: Resuming an iterator needs `std:iterator:Step`, which the standard library doesn't declare.
+    for u8 i in 0..10 {} // OK: Range types are built into the language.
+    return 0;
+}

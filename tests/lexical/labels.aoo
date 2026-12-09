@@ -1,0 +1,24 @@
+u8 a = 'a'; // OK
+u8 underscore = '_'; // OK
+u32 middle = '中'; // OK
+u8 colon = ':'; // OK: A `'` followed by punctuation begins a character literal.
+u8 semicolon = ';'; // OK
+u8 space = ' '; // OK
+u8 two = 'ab'; // Error: A character literal holds one character.
+
+void scan() {
+    'outer: for u8 i in 0..10 { // OK
+        'inner : for u8 j in 0..10 { // Error: A label is declared with `:` directly after its name.
+            break 'outer ; // OK: Trivia can follow a label name.
+        }
+        continue 'outer; // OK
+    }
+}
+
+u8 pick(u8 x) {
+    return 'found: if (x > 0) {
+        break 'found 'y'; // OK: A label name followed by a character literal.
+    } else {
+        break 'found ':'; // OK
+    };
+}

@@ -1,0 +1,37 @@
+void inspectAttributeCombination(u8*?[]! nullable_pointer_elements) {
+    u8*?* pointer = nullable_pointer_elements.ptr(); // OK
+    usize count = nullable_pointer_elements.len(); // OK
+}
+
+void slices() {
+    u8[4] a = "abcd";
+
+    u8 first = a[0]; // 'a'
+    u8[] middle = a[1..3]; // "bc", using `usize..usize`.
+    u8[] prefix = a[..2]; // "ab", using `..usize`.
+    u8[] suffix = a[2..]; // "cd", using `usize..`.
+
+    u8* middle_start = middle.ptr(); // Points to `a[1]`.
+    usize middle_count = middle.len(); // 2
+
+    u8[] none = a[2..2]; // Empty.
+    u8* none_start = none.ptr(); // OK: Not null, but must not be dereferenced.
+
+    a[1.5]; // Error: Type `u8[4]` does not define `op[]` for an index of type `f64`.
+
+    u8! mutable_element = 1;
+    u8![] mutable_elements = (&mutable_element!)[..1]; // OK: Slicing a `u8!*` gives a `u8![]` (specs/types.md#pointer-arithmetic).
+
+    u8!* mutable_elements_pointer = mutable_elements.ptr(); // OK
+    mutable_elements[0] = 2;
+
+    u8[]! mutable_slice = a[0..4];
+
+    u8* mutable_slice_pointer = mutable_slice.ptr(); // OK: Slice mutability does not make its elements mutable.
+    u8!* wrong_pointer = mutable_slice.ptr(); // Error: `ptr()` of a `u8[]` returns `u8*`, whose pointee is immutable.
+    mutable_slice[0] = 3; // Error: Cannot assign to an immutable `u8` element.
+
+    u8[] whole = a[0..4];
+    ~whole; // Destroys only the slice. Slices don't own their elements, so `a` is untouched.
+    u8 still_there = a[0]; // 'a'
+}

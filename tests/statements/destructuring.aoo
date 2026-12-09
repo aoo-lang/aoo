@@ -1,0 +1,46 @@
+type Pair {
+public:
+    String name;
+    u64 count;
+}
+
+type Guard {
+public:
+    u64 id;
+    String label;
+
+    ~self {}
+}
+
+Pair makePair() {...}
+
+void positional(~Pair pair) {
+    auto [name, count] = pair; // OK: `pair.name` is moved out, and `pair.count` is duplicated.
+    u64 again = pair.count; // OK
+    String other = pair.name; // Error: `pair.name` is voided.
+}
+
+void named(~Pair pair) {
+    auto! {count} = pair; // OK: `count` is duplicated, so `pair` isn't voided.
+    count += 1; // OK
+    auto {name} = pair; // OK: `pair` is now partially voided.
+    String other = pair.name; // Error: `pair.name` is voided.
+}
+
+void prvalue() {
+    auto {count} = makePair(); // OK: The prvalue is voided, and its `name` is destroyed at the end of the statement.
+}
+
+void immutable(~Pair pair) {
+    auto [name, count] = pair;
+    count += 1; // Error: `count` is immutable. Declare the variables with `auto!`.
+}
+
+void fromView(Pair pair) {
+    auto {name} = pair; // Error: `pair` is a view parameter, so `name` can't be moved out of it.
+}
+
+void guarded(~Guard guard) {
+    auto {id} = guard; // OK: `id` has implicit `dup`, so no field is voided.
+    auto {label} = guard; // Error: `Guard` has a destructor, so its fields can't be voided outside of it.
+}

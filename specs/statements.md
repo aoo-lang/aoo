@@ -1,0 +1,371 @@
+# Statements and control flow
+
+This chapter defines declarations and blocks, and the statements that choose, repeat or leave code: `if`, `match`, loops, `break`, `continue`, `return` and unwrapping with `else`.
+
+## Variable declarations
+
+A variable is declared with `Type name = initialValue;`. The initial value is mandatory. Several variables of the same type can be declared together, as in `Type name1 = initialValue1, name2 = initialValue2;`. `Type` applies to every variable with all of its attributes, so in `u8* a = p, b = q;`, both `a` and `b` are `u8*`. `Type!` declares mutable variables ([Mutability](ownership.md#mutability)), and a declaration initialized with a value construction can be shortened to `Type name {...};` ([Value construction](expressions.md#value-construction)).
+
+A variable can also be declared with a transfer, as in `Type name := *p;`, which moves the value out of a pointee and leaves the pointee holding no value ([Transfers](ownership.md#transfers)). The initializer must be a place reached through a dereference.
+
+A variable declared at the top level of a file is a global variable ([Global variables](program.md#global-variables)).
+
+## Destructuring
+
+A destructuring declaration unpacks a value of a compound type into separate variables.
+
+Positional destructuring is written `auto [name1, name2, ...] = expr;`, where `expr` evaluates to a compound type with as many fields as there are names. The names correspond to the fields in their declaration order ([Compound types](types.md#compound-types)).
+
+Named destructuring is written `auto {field1, field2, ...} = expr;`, where each name is the name of a field of the type of `expr`. A field can't be renamed in named destructuring.
+
+Each variable is initialized from its field as by `auto name = expr.field;` ([Moving and voiding](ownership.md#moving-and-voiding)). So when `expr` is a named place, a field is moved out of it and voided in it, unless the type of the field has implicit `dup`, in which case it's duplicated ([`dup`](ownership.md#dup)), and no `~` is written, as for any other initialization with `=`. Named destructuring that leaves out some fields voids only the fields it names, so `expr` becomes partially voided. A prvalue is voided as a whole, and the fields that aren't named are destroyed at the end of the statement ([Destruction](ownership.md#destruction)).
+
+The fields of a type that has a destructor can't be voided outside of its destructor ([Destructors](ownership.md#destructors)), so destructuring a value of such a type is a compile error, unless every field it moves out has implicit `dup`.
+
+The variables are mutable if the declaration is written with `auto!`, as in `auto! [x, y] = point;`, and immutable otherwise. A variable that needs a different mutability is declared again with the one it needs ([Mutability](ownership.md#mutability)).
+
+```aoo
+type Pair {
+public:
+    String name;
+    u64 count;
+}
+
+void positional(~Pair pair) {
+    auto [name, count] = pair; // OK: `pair.name` is moved out, and `pair.count` is duplicated.
+    u64 again = pair.count; // OK
+    String other = pair.name; // Error: `pair.name` is voided.
+}
+
+void named(~Pair pair) {
+    auto! {count} = pair; // OK: `count` is duplicated, so `pair` isn't voided.
+    count += 1; // OK
+    auto {name} = pair; // OK: `pair` is now partially voided.
+    String other = pair.name; // Error: `pair.name` is voided.
+}
+```
+
+## Blocks
+
+A block `{ statements }` is a sequence of statements in a scope of its own, which can access the variables of the enclosing scopes. A block can be written as the body of a function, a lambda, a loop or a `match` arm, as a branch of an `if`, and as a statement. A block isn't an expression and has no value, so a `{` where only an expression can be written begins an initializer list ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)).
+
+## `if`
+
+An `if` runs its first branch if its condition is true, and its `else` branch otherwise, if there is one. The condition is a condition ([Conditions](expressions.md#conditions)), or a declaration ([Unwrapping declarations](#unwrapping-declarations)). An `if` is written in one of these forms:
+
+1. `if condition { statements }`, with the condition written without parentheses and a block as the branch.
+2. `if (condition) { statements }`, with the condition written in parentheses and a block as the branch.
+3. `if (condition) statement`, with the condition written in parentheses and a single statement without braces as the branch.
+
+`if condition statement`, with neither parentheses nor braces, isn't allowed. When `if` is immediately followed by `(`, the matching `)` ends the condition. So a condition that begins with a parenthesized expression and continues after it, like `(a + b) * c > d`, has to be wrapped in another pair of parentheses: `if ((a + b) * c > d) { ... }`.
+
+The `else` branch is written either as a block, `else { statements }`, or as a single statement without braces, `else statement`. `else if ...` is the second form, whose statement is another `if`. A statement containing `expr else handler` can't be a branch without braces ([Unwrapping with `else`](#unwrapping-with-else)).
+
+An `if` that stands alone as a statement is a statement `if`. Every other `if` is a value `if`, whose result is used, for example, as an initializer, an argument, an operand or a function's expression body, like a value match ([`match`](#match)). A value `if` must have an `else` branch, and each of its branches produces a value:
+
+1. A branch without braces is an expression, and its value is the result, as in `if (a > b) a else b`. `return`, `break` and `continue` are statements, so they can't be such a branch; write `else { return; }` instead.
+2. A branch with braces is a block that produces its value with `break value;` ([`break` and `continue`](#break-and-continue)). Every path through it must produce a value or leave the `if`.
+
+Whether a branch is a block, or a single statement or expression, is decided only by whether it's written with braces. Both kinds can be mixed in one `if`, as in `if (ready) cached else { refresh(); break load(); }`.
+
+Only the chosen branch is evaluated. The values of all branches must have the same type or be implicitly convertible to the same type ([Implicit conversions](expressions.md#implicit-conversions)). A branch that leaves the `if` on every path, with `return`, with a `break` or `continue` targeting something outside of the `if`, or with a call returning `^`, has type `^` ([NoReturn type](types.md#noreturn-type)). Value matches use the same rules for their arms ([`match`](#match)).
+
+A value `if` has the lowest precedence of the value expressions except assignment ([Operator precedence](expressions.md#operator-precedence)). Its `else` branch extends as far to the right as possible, so `if (c) a else b + 1` is `if (c) a else (b + 1)`, and `if (c) a else if (d) b else e` is a chain. An `else` inside a branch of a value `if` always belongs to an `if`, because `expr else handler` can't be a part of a larger expression ([Unwrapping with `else`](#unwrapping-with-else)).
+
+An `if` can be labeled like a loop, as in `'name: if (c) { ... }`, so that `break 'name value;` targets a labeled value `if`, and `break 'name;` ends a branch of a labeled statement `if` early ([`break` and `continue`](#break-and-continue)).
+
+An `if` whose condition is compile-time known is resolved at compile time ([Compile-time `if`](compile-time.md#compile-time-if)).
+
+```aoo
+u8 larger(u8 a, u8 b) => if (a > b) a else b;
+
+u8 parse(u8[] text) {
+    u8 digit = if (text.len() == 0) 0 else {
+        u8 c = text[0];
+        break c - '0';
+    };
+    if (digit > 9) return 0;
+    if digit == 0 {
+        return 1;
+    }
+    else return digit;
+}
+```
+
+### Unwrapping declarations
+
+The head of an `if` can be a declaration `Type name = expr` instead of a condition, written in any of the forms of an `if`, as in `if (auto node = parent) { ... }` or `if auto node = parent { ... }`. It unwraps `expr` like `expr else handler` ([Unwrapping with `else`](#unwrapping-with-else)), so `expr` must be a nullable pointer, a nullable closure value ([Nullable closure types](types.md#nullable-closure-types)) or a value of an enum with an `else:` section ([Failure variants](types.md#failure-variants)):
+
+1. If `expr` isn't null, or holds the success variant, `name` is bound to the non-nullable pointer or closure value, or to the payload of the success variant, and the first branch runs. `name` is visible only in the first branch.
+2. Otherwise the `else` branch runs, if there is one.
+
+The declaration follows the rules of variable declarations ([Variable declarations](#variable-declarations)). `Type` is the type of the success payload, a type that it converts to implicitly ([Conversions](expressions.md#conversions)), or `auto`, which stands for the type of the success payload, and `Type!` declares a mutable binding. If the success variant has no payload, there's nothing to bind, so the declaration is a compile error; use `match` ([`match`](#match)) or `expr else handler` instead.
+
+The declaration consumes `expr` like `expr else handler`. The success payload is moved into `name`, and the failed value is destroyed before the `else` branch runs, or before the `if` ends if it has no `else` branch. A named place is written without `~` and is voided whichever branch runs ([Moving and voiding](ownership.md#moving-and-voiding)). A nullable pointer has implicit `dup` ([`dup`](ownership.md#dup)), so a place holding one isn't voided. To use the payload of a failure variant, use `match` instead.
+
+A declaration head is neither a condition ([Conditions](expressions.md#conditions)) nor an expression. It has no value and can only be the whole head of an `if`, so `if (!(auto node = parent))`, `if ((auto node = parent) && ready)` and a declaration as the condition of a C-style `for` loop are compile errors. Its initializer can't be `expr else handler`. A head is a declaration if it begins with a complete type expression followed by a declaration name, and a condition otherwise ([Grouping and disambiguation](types.md#grouping-and-disambiguation)).
+
+A declaration head whose initializer is neither a nullable pointer, a nullable closure value nor a value of an enum with an `else:` section, such as `if (u8 count = next())`, is a compile error. This includes types with a condition block ([Condition blocks](expressions.md#condition-blocks)): a condition only tests a value, while a declaration head unwraps one.
+
+```aoo
+enum Lookup<type T> {
+    Found(T),
+else:
+    Missing,
+    Expired(u64),
+}
+
+u64 countOf(Node*? node) => if (auto found = node) found->count else 0;
+
+void refresh(Cache! cache, u8[] key) {
+    if (auto entry = cache.find(key)) {
+        use(entry); // `entry` owns the payload of `Found`.
+    }
+    else {
+        reload(key); // The failed `Lookup` has already been destroyed.
+    }
+}
+```
+
+## `match`
+
+A `match` runs the first of its arms whose pattern matches the value of an expression:
+
+```aoo
+match expr {
+    Pattern1 => expression;
+    Pattern2(payload) {
+        // Arm 2 body
+    }
+    else {
+        // Arm 3 body
+    }
+};
+```
+
+`expr` is the matched expression, which must evaluate to an enum value or an integer. An enum without a tag can't be matched, because its value doesn't record its variant ([Enums without a tag](types.md#enums-without-a-tag)). Its value can be known only at runtime. A `match` is always an expression, so a `match` written as a statement ends with `;` after its closing `}`.
+
+### Patterns
+
+If `expr` is an enum value, its tag is matched, and every pattern must be a variant of its enum. Plain integers and variants of other enums can't be patterns.
+
+If `expr` is an integer, every pattern must be a plain integer, a range `start..end` or a range `start..=end` ([Ranges](expressions.md#ranges)). Every pattern must be a compile-time known expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), so a plain integer must be compile-time known, and both ends of a range must be. Exhaustiveness is checked from these values at compile time. For example, `0..limit` is a valid pattern if `limit` is an immutable binding initialized with a literal, and a compile error if `limit` is a runtime parameter. A pattern `start..end` matches the values in the range, including its start and excluding its end, so `0..10` matches the values from `0` to `9`. A pattern `start..=end` also matches its end, so `0..=9` matches the same values.
+
+An `else` arm matches every value not matched by the previous arms. It must be the last arm and can't have a payload. Every `match` must be exhaustive: its arms must cover every possible value of `expr`. Use `else {}` to ignore the remaining values explicitly.
+
+A single arm can match several variants by combining them with `|`. The token is the bitwise-or `|`, not the logical `||`. All the alternatives route to the same arm body, and there's no implicit fall-through. If one alternative binds a payload, every alternative must bind the same names, a name must bind payloads of the same type in every alternative, and the arm body uses these bindings whichever alternative matched.
+
+In generic code, a variant handle `v` can be written as the pattern `(v)` or `(v)(name)`, which matches the variant that `v` stands for ([Variant handles](reflection.md#variant-handles)).
+
+### Arm bodies
+
+An arm body is either a block `{ ... }` or `=> expression;`, which is a block containing only that expression. An arm body is a scope of its own that can access all the local variables in the scope of the `match` ([Blocks](#blocks)).
+
+A `match` that stands alone as an expression statement, like `match expr { ... };`, is a statement match. Every other `match` is a value match, whose result is used, for example, as an initializer, an argument, or a function's expression body. The two kinds differ only in how an arm produces a value:
+
+1. In a value match, an arm produces its value with `break value;`, and `=> expression;` is short for `{ break expression; }`. Every path through an arm must produce a value or leave the `match`. The values of all arms must have the same type or be implicitly convertible to the same type, following the same rule as the branches of a value `if` ([`if`](#if)).
+2. In a statement match, arms don't produce values. An arm ends at the end of its block, and the value of `=> expression;` is discarded.
+
+`return` always returns from the enclosing function ([`return`](#return)), including inside a value match. `break;` and `continue;` without a value always target the nearest enclosing loop, and `break value;` always targets the nearest enclosing value match or value `if` ([`break` and `continue`](#break-and-continue)). A `match` can be labeled like a loop, as in `'name: match expr { ... }`, so that `break 'name;` or `break 'name value;` targets it. For example, `break 'name;` ends an arm of a labeled statement match early.
+
+An arm that leaves the `match` on every path, with `return` or with a `break` or `continue` targeting something outside of the `match`, has type `^` ([NoReturn type](types.md#noreturn-type)). When control leaves a value match this way, the rest of the enclosing expression isn't evaluated. Temporaries that were already created are destroyed, and calls that weren't made don't apply their void contracts. `=> expression;` can't be used for `return`, `break` or `continue`, because they're statements. Write `Pattern { break; }` instead.
+
+### Payload bindings
+
+If a pattern has a payload, it's bound with the syntax `Pattern(name)`. A binding has no written type; its type is the payload type of the variant. How the bindings bind their payloads is decided only by how the matched expression is written, and it applies to every binding of the `match`:
+
+1. `match value { ... }`: each binding is an immutable view of the payload, like a view parameter ([View parameters](functions.md#view-parameters)).
+2. `match value! { ... }`: each binding is a mutable view of the payload. `value!` grants mutable access like an argument for a mutable view parameter, so `value` must be a mutable place ([Mutability](ownership.md#mutability)).
+
+In both cases, a binding can be used in its arm only until the arm changes `value`, as defined in [Access overlap](ownership.md#access-overlap).
+
+3. `match ~value { ... }`: each binding owns the payload, like a void contract parameter ([Void contracts](functions.md#void-contracts)). `value` must be a named place that can be voided, written with the void marker ([Moving and voiding](ownership.md#moving-and-voiding)). This is a consuming `match`.
+4. `match readFile(path) { ... }`: a prvalue is owned by the `match` and can't be written with the void marker, so each binding owns the payload as in rule 3 ([Places and prvalues](expressions.md#places-and-prvalues)). This is also a consuming `match`.
+
+A consuming `match ~value` voids the whole of `value` whichever arm runs: an arm with a binding moves the payload into it, and in the other arms the payload is destroyed at the end of the `match`. The tag has nothing to destroy and can't be voided on its own, so binding the payload voids the whole enum value, and an enum value is never partially voided.
+
+The bindings of a consuming `match` are immutable. `!` can't be written after the matched expression of a consuming `match`, as in `match ~value! { ... }` or `match readFile(path)! { ... }`, because nothing is left to grant mutable access to. To modify an owned payload, move it into a mutable binding, as in `Text(text) { String! edited = text; ... }` ([Mutability](ownership.md#mutability)).
+
+If a variant has no payload, its pattern must not be followed by parentheses. A pattern with a payload can be written without parentheses when the arm doesn't use the payload, and then no binding is created. Writing `!` after the matched expression when no arm creates a binding is a compile error.
+
+```aoo
+enum Token { Number(u8), Skip, End }
+
+u8 sum(Token[] tokens) {
+    u8! total = 0;
+    for auto token in tokens {
+        u8 n = match token {
+            Number(value) => value; // `value` is an immutable view of the payload.
+            Skip { continue; } // Targets the `for` loop.
+            End { break; } // Targets the `for` loop.
+        };
+        total += n;
+    }
+    return total;
+}
+```
+
+## Loops
+
+A loop is written with `for` in one of these forms:
+
+1. A C-style loop, `for (init-decl; condition; post) { body }`. `init-decl` runs once before the loop. `condition` is a condition ([Conditions](expressions.md#conditions)) that is evaluated before every iteration, and the loop ends when it's false. `post` runs after every iteration. The parentheses around `init-decl; condition; post` are required.
+2. An iterator-based loop, `for Type item in iterable { body }`, which runs the body once for each item produced by the iterator that `in iterable` gives ([Iteration](#iteration)). `in iterable` is the same `in` expression as anywhere else. The loop also holds `iterable` while it runs, keeps the prvalues created while evaluating it until it ends ([Places and prvalues](expressions.md#places-and-prvalues)), and binds each item to `item`.
+3. An anonymous range loop, `for start..end { body }`, or `for start..=end { body }` for a range that includes its end, in which `start` and `end` are integer expressions ([Ranges](expressions.md#ranges)). To access the loop counter, use `for Type i in start..end { body }` instead. The counter of an anonymous range loop can't be observed, so if neither bound has a type, as in `for 0..10 { body }`, the implementation chooses an integer type that can hold every value of the range.
+4. An infinite loop, `for { body }`. It's the same as `for (; true; ) { body }`, and is useful when the condition to end the loop doesn't fit in the C-style form.
+
+In the C-style form, the body can be a single statement without braces. In the iterator-based and anonymous range forms, a pair of parentheses can be written around `Type item in iterable` or around the range, and then the body can be a single statement without braces. Otherwise the body must be a block.
+
+In an iterator-based loop, `item` is the loop variable, and `Type` is its type. It can be `auto`, but it can't be omitted. The loop variable is always a view of an item, never its owner ([View parameters](functions.md#view-parameters)): `for auto item in iterable` declares an immutable view, and `for auto! item in iterable! { body }` declares a mutable view, which needs an iterator that produces pointers with a mutable pointee ([Iteration](#iteration)). For most iterables, that means granting mutable access to the iterable: a place must be mutable and written with `!` ([Mutability](ownership.md#mutability)), and a prvalue grants it implicitly ([Places and prvalues](expressions.md#places-and-prvalues)). The loop variable can't be declared with `~` ([Void contracts](functions.md#void-contracts)), and the iterable can't be written with `~` ([Moving and voiding](ownership.md#moving-and-voiding)), because a loop never takes items out of what it iterates. To keep an item beyond its iteration, copy it with `dup`.
+
+While the loop runs, the iterable is held by the loop like an argument of a call, so the body can't access it in a conflicting way ([Access overlap](ownership.md#access-overlap)). The iterator itself isn't accessible in the loop body. A value pack of runtime parameters can also be iterated this way, which is unrolled at compile time ([Iterating a pack](compile-time.md#iterating-a-pack)).
+
+If `iterable` is a range expression and the loop variable is declared with an explicit type, that type is the expected type of the bounds of the range ([Expected type](expressions.md#expected-type)), so `for usize i in 0..10 { body }` is valid, while `for auto i in 0..10 { body }` is a compile error, because nothing gives `0` and `10` a type ([Types of numeric literals](lexical.md#types-of-numeric-literals)).
+
+### Iteration
+
+`in iterable` is a prefix expression that gives an iterator ([Iterator types](types.md#iterator-types)) for `iterable`, and an iterator-based loop resumes the iterator that it gives. Outside of a loop, it's an ordinary value expression, as in `auto it = in bag;`, so an iterator can be taken from an iterable and resumed by hand ([Iterator values](types.md#iterator-values)). A prefix `in` has no left operand, which tells it apart from the `in` of a trait query, such as `Clone in T` ([Trait queries](traits.md#trait-queries)), as with prefix and binary `-`. Its operand is a whole range expression ([Operator precedence](expressions.md#operator-precedence)), as in `auto it = in 0..n;`.
+
+If `iterable` is an iterator, `in iterable` gives that iterator itself. In a loop, a prvalue is used directly, and a place is used through a view of it, so an iterator can be consumed in several parts, each continuing where the previous one stopped. Outside of a loop, `in iterable` on an iterator is the same as `iterable`, so a named place is moved. Otherwise, the type of `iterable` must declare an iteration operator, and `in iterable` gives the iterator that the operator returns:
+
+```aoo
+T*~>R op in(self)
+T!*~>R op in!(self!)
+```
+
+The yield type of `op in` must be a non-nullable pointer, and the yield type of `op in!` must be a non-nullable pointer with a mutable pointee. If a type declares both, their pointee types must be the same apart from that `!`. Their return types can be any types. Making a type iterable is a language feature, so it's done with these operators rather than with member functions of special names ([Design principles](introduction.md#design-principles)).
+
+`op in!` is called if `iterable` is a place written with `!`, as in `in items!`, or if it's a prvalue and mutable access is needed, which is the case for a loop with a mutable loop variable and for an `in` expression whose expected type is the return type of `op in!` ([Expected type](expressions.md#expected-type)). `op in` is called otherwise. A use that calls an operator the type doesn't declare is a compile error. `op in!` has a `self!` receiver, so the call grants mutable access to `iterable` ([Access overlap](ownership.md#access-overlap)).
+
+An array `T[N]` has built-in iteration operators: `op in` yields `T*`, and `op in!` yields `T!*`. A slice `T[]` has a built-in `op in` that yields `T*`, and a slice `T![]` has one that yields `T!*`, because the mutability of its elements doesn't depend on the slice ([Slices](types.md#slices)). Range types have both built-in operators ([Range types](types.md#range-types)). A value pack of runtime parameters isn't iterated through an iterator, but unrolled at compile time ([Iterating a pack](compile-time.md#iterating-a-pack)), and it can't be the operand of an `in` expression outside of a loop.
+
+An iterator-based loop `for Type item in iterable { body }` runs like this block, in which `items` stands for a binding that the body can't name:
+
+```aoo
+{
+    auto items = in iterable;
+    for {
+        if (auto p = items()) {
+            // `item` is bound as a view of `*p`.
+            body
+        }
+        else break;
+    }
+}
+```
+
+The loop resumes the iterator directly, without producing the `std:iterator:Step` that `items()` gives in the block above, so it doesn't depend on the standard library ([Standard library](program.md#standard-library)). The iterator produces the address of each item rather than the item itself. The loop variable is bound as a view of the pointee, so it's checked like any other view even though the iterator works with unchecked pointers ([Pointer safety](ownership.md#pointer-safety)). `Type` must be the pointee type, apart from mutability, or `auto`, and a mutable loop variable needs a yield type with a mutable pointee. The loop ends when the iterator finishes, and the value it finishes with is discarded. `break` leaves the loop and `continue` resumes the iterator, and an iterator owned by the loop is destroyed when the loop ends ([Destroying an iterator](functions.md#destroying-an-iterator)).
+
+An iterator that computes its items instead of reading them from storage, such as the iterator of a range ([Ranges](expressions.md#ranges)), stores the current item in its frame and produces its address. Changing that stored item through a mutable loop variable doesn't change which items come next. For example, a range like `0..n` is a prvalue, so `for auto! i in 0..n` is valid ([Places and prvalues](expressions.md#places-and-prvalues)), and the iterator computes each next item from its own counter, so `for auto! i in 0..n { i += 2; }` still runs `n` times. An iterator that yields the address of its counter itself doesn't keep this, which isn't checked.
+
+```aoo
+type Bag<type T> {
+    T!* data;
+    usize count;
+
+    public T*~>void op in(self) {
+        for usize i in 0..self.count {
+            yield self.data + i;
+        }
+    }
+
+    public T!*~>void op in!(self!) {
+        for usize i in 0..self.count {
+            yield self.data + i;
+        }
+    }
+
+    public void clear(self!) {...}
+}
+
+void use(Bag<u32>! bag, u32*~>void numbers) {
+    for auto n in bag {} // OK: Calls `op in`.
+    for auto! n in bag! { n += 1; } // OK: Calls `op in!`.
+    for auto! n in bag {} // Error: `op in` yields `u32*`, so the loop variable can't be mutable. Use `in bag!`.
+    for auto n in numbers { break; } // OK: Resumes `numbers` itself.
+    for auto n in numbers {} // OK: Continues where the previous loop stopped.
+}
+```
+
+`in iterable` calls the iteration operator like any other member function, so the iterator usually holds the pointer `&iterable` ([Parameters of generator functions](functions.md#parameters-of-generator-functions)). Outside of a loop, nothing holds `iterable` after the expression, so mutating `bag` after `auto it = in bag;` isn't checked. Keeping the iterator where it outlives `iterable` is checked like keeping `&iterable` ([Pointer safety](ownership.md#pointer-safety)), so `auto it = in makeBag();` is a compile error, because the temporary is destroyed at the end of the statement.
+
+```aoo
+bool sameItems(Bag<u32> left, Bag<u32> right) {
+    auto a = in left; // OK: `a` is the iterator returned by `op in`.
+    auto b = in right;
+    for {
+        if (auto x = a()) {
+            if (auto y = b()) {
+                if (*x != *y) return false;
+            }
+            else return false;
+        }
+        else {
+            if (auto y = b()) return false;
+            return true;
+        }
+    }
+}
+
+void byHand(Bag<u32>! bag) {
+    u32*~>void it = in bag; // OK
+    u32 wrong = in bag; // Error: `in bag` gives `u32*~>void`, not `u32`.
+    u32!*~>void m = in bag!; // OK: Calls `op in!`.
+    bag.clear(); // OK: `it` and `m` hold pointers to `bag`, which aren't checked.
+}
+```
+
+## `break` and `continue`
+
+`break` exits a loop, a value match or a value `if`, and `continue` skips to the next iteration of a loop. They target:
+
+1. `break;` and `continue;`: the nearest enclosing loop. Using them outside of a loop is a compile error.
+2. `break value;`: the nearest enclosing value match or value `if`, which finishes with `value` as its result ([`match`](#match), [`if`](#if)). Using it outside of both is a compile error.
+3. `break 'label;` and `continue 'label;`: the loop, `match` or `if` with that label. `continue` can only target a loop.
+4. `break 'label value;`: the value match or value `if` with that label.
+
+The target is decided by the form of the statement alone: a `break` without a value never targets a `match` or an `if` unless it names its label, and a `break` with a value never targets a loop.
+
+A label is introduced with `'name:` before a loop, a `match` or an `if`, and `break` and `continue` name it with the `'` as well ([Labels](lexical.md#labels)). Any other identifier after `break` or `continue` is a compile error, which tells the user that it isn't a label and suggests adding `'` before it.
+
+## `return`
+
+`return expr;` exits the enclosing function with the value of `expr`, and `return;` exits it without a value. It always targets the function, even inside a `match` arm ([`match`](#match)) or a loop.
+
+`return expr;` moves `expr` out of the function, so it voids a named place, which the current scope must own ([Moving and voiding](ownership.md#moving-and-voiding)). If the type of `expr` has implicit `dup`, `expr` is duplicated instead and isn't voided, so it doesn't need to be owned ([`dup`](ownership.md#dup)).
+
+## Unwrapping with `else`
+
+For an expression `expr` of an enum with failure variants ([Failure variants](types.md#failure-variants)), `expr else handler` unwraps it. If `expr` holds the success variant, the result is its payload, or nothing if it has no payload. Otherwise `handler` runs. `expr else handler` can only be used as the initializer of a declaration, as the right-hand side of an assignment, or as an expression statement. It can't be a part of a larger expression. A statement containing `expr else handler` can't be the body of an `if`, `else` or loop without braces, because `if (cond) f() else return;` would read like an `if` with an `else` branch. Write `if (cond) { f() else return; }` instead.
+
+`handler` is either `match { ... }` or an expression of the success payload type, or of `void` if the success variant has no payload. The value of the expression becomes the result. An expression that leaves, such as `return`, `break` or `continue` ([`break` and `continue`](#break-and-continue)), or a call to a function returning `^` like `abort()`, has type `^` ([NoReturn type](types.md#noreturn-type)), so it can be used whatever the success payload type is. For example, `u16 port = getInt(table, key) else 8080;` falls back to `8080`, `u8 value = lookup(i) else continue;` goes on with the next iteration, and `u8 value = lookup(i) else print("missing");` is a compile error, because `print` returns `void`, not `u8`. The handler can't be an initializer list without a type name ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)), so that `else {` always reads as the start of a block: `Config c = load() else {};` is a compile error asking for the type name, as in `Config c = load() else Config {};`.
+
+In a function returning `void`, the handler `return;` returns normally. In a function returning an enum that has a failure variant with the same name as the failed one, whose payload type is the same or implicitly convertible ([Implicit conversions](expressions.md#implicit-conversions)), `return;` returns that variant with the failed payload moved into it. For example, `Err(e)` is returned as the function's own `Err(e)`. In any other function, `return;` is a compile error asking for the value to return.
+
+`match { ... }` matches the failed value with the rules of `match` ([`match`](#match)). It's a consuming `match`, so its bindings own the payloads and are immutable. It only covers the failure variants, and listing the success variant is a compile error. It's a value match whose result type is the success payload type, so each arm either leaves with `return`, `break`, `continue` or a call returning `^`, or produces a fallback value with `break value;` or `=> value;`.
+
+`expr else handler` consumes `expr` like a consuming `match`: the success payload is moved into the result, and the failed value is moved into the handler. A named place is written directly, like `result else return;`, because `else` itself voids it, as `=` does. Afterwards the place is voided whichever path was taken. Writing `~result else return;` is a compile error ([Moving and voiding](ownership.md#moving-and-voiding)).
+
+A nullable pointer can also be unwrapped with `expr else handler`, as if its type were an enum whose success variant holds the non-nullable pointer and whose only failure variant is null, with no payload. If `expr` isn't null, the result is `expr??` ([Nullable pointers](types.md#nullable-pointers)), for example, `T*` for an `expr` of type `T*?`. Otherwise `handler` runs, and a fallback is written as an expression, like `T* p = q else &fallback;`. In a function whose return type is a nullable pointer type, `return;` returns `void` ([Nullable pointers](types.md#nullable-pointers)). The `match` handler is a compile error for a nullable pointer, because null carries nothing to match. Pointers have implicit `dup` ([`dup`](ownership.md#dup)), so a named place isn't voided by `else`. A nullable closure value is unwrapped in the same way, and the result is the closure value ([Nullable closure types](types.md#nullable-closure-types)).
+
+An `if` can also unwrap a value with a declaration as its head, which runs one of two branches instead of a handler ([Unwrapping declarations](#unwrapping-declarations)).
+
+```aoo
+enum Option<type T> {
+    Some(T),
+else:
+    None,
+}
+
+Option<u8> lookup(u8 key) {...}
+
+void handlers() {
+    'scan: for u8 i in 0..10 {
+        u8 a = lookup(i) else continue; // OK
+        u8 b = lookup(i) else break 'scan; // OK
+        u8 c = lookup(i) else 0; // OK: Falls back to `0`.
+        u8 d = lookup(i) else print("missing"); // Error: The handler has type `void`, but `u8` is expected.
+        u8 e = 1 + (lookup(i) else return); // Error: `else` must be the whole initializer.
+    }
+}
+```

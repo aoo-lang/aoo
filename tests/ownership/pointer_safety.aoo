@@ -1,0 +1,64 @@
+type Text {
+    dup = void;
+    public u8[] bytes;
+
+    ~self {}
+}
+
+type TextPair {
+    public Text first;
+    public Text second;
+}
+
+Text makeText() {...}
+void consume(~Text text) {}
+void inspect(Text text) {}
+
+void voidingThroughPointer(Text!* p) {
+    Text moved = *p; // Error: Dereferencing `p` cannot void its pointee implicitly. Write `Text moved := *p;` to move it out.
+    u8[] bytes = p->bytes; // OK: Slices have implicit `dup`, so the pointee isn't partially voided.
+    consume(*p); // Error: Passing `*p` to the void contract parameter `text` voids it. Move it out with `:=` first.
+    p->bytes = bytes; // OK: The pointee is mutable.
+}
+
+void addressExposure() {
+    Text text = makeText();
+    Text* p = &text;
+    Text moved = text; // Error: `text` cannot be voided because its address has been taken.
+}
+
+void fieldExposure() {
+    TextPair pair {first = makeText(), second = makeText()};
+    Text* p = &pair.first;
+    Text second = pair.second; // OK: `pair.second` doesn't overlap `pair.first`.
+    Text first = pair.first; // Error: `pair.first` cannot be voided because its address has been taken.
+}
+
+void pointerForTemporaryAccess() {
+    Text text = makeText();
+    Text* p = &text;
+    inspect(*p);
+    consume(~text); // Error: `text` cannot be voided because its address has been taken. Pass `text` to `inspect` directly instead of taking its address.
+}
+
+void viewForTemporaryAccess() {
+    Text text = makeText();
+    inspect(text);
+    consume(~text); // OK
+}
+
+Text* returnsLocal() {
+    Text text = makeText();
+    return &text; // Error: Returning a pointer to local variable `text`.
+}
+
+Text*?! saved = void;
+
+void storesLocal() {
+    Text text = makeText();
+    saved = &text; // Error: A pointer to local variable `text` is stored in a global variable that outlives it.
+}
+
+void unchecked(Text* p) {
+    inspect(*p); // Not checked: Keeping the pointee of `p` alive is the caller's responsibility.
+}

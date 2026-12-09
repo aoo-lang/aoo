@@ -1,0 +1,24 @@
+module app:callbacks;
+
+type Point {
+public:
+    f64 x;
+    f64 y;
+}
+
+export "C" i32 compare(~void*? a, ~void*? b) {...} // OK
+export "C" void onQuit() {...} // OK
+export "C" f64 length(~Point* p) {...} // OK: A pointer to any type is C-compatible.
+export "C" i32 compareViews(void*? a, void*? b) {...} // Error: A function exported to C takes every parameter as `~T`.
+export "C" T first<type T>(~T* values) {...} // Error: A function exported to C can't have comptime parameters.
+export "C" usize total(~u8[] bytes) {...} // Error: A slice isn't C-compatible.
+export "C" f64 norm(~Point p) {...} // Error: `Point` isn't C-compatible. Pass a pointer.
+export "C" u32*~>void numbers(~u32 n) {...} // Error: A generator function can't be exported to C.
+export "C" u64 limit = 10; // Error: `export "C"` can only be written before a function.
+export "C" type Pair {...} // Error: `export "C"` can only be written before a function.
+
+type Counter {
+    export "C" void bump(self!) {...} // Error: A member can't be exported to C.
+}
+
+i32 useCompare() => compare(void, void); // OK: A function exported to C is called like any other function.

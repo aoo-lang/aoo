@@ -1,0 +1,73 @@
+import std:container:Array;
+
+u8 f(u8 a, u8! b) {
+    b = 20;
+    return a;
+}
+
+type Pair {
+    public u8 left;
+    public u8 right;
+}
+
+void bump(Pair! p, u8 value) {}
+
+void nested(Pair! p) {
+    bump(p!, 3); // OK: A mutable view can be granted again to a nested call.
+}
+
+void copyFrom(Array<usize>! dst, usize[] src) {}
+
+void both(u8!* p, u8!* q) {}
+
+void inspectAndDrop(Pair seen, ~Pair owned) {}
+
+type Labeled {
+    public Array<usize> items;
+    public u8 id;
+}
+
+void viewIdTakeItems(u8 id, Labeled labeled) ~labeled.items {}
+
+void viewItemsTakeItems(Array<usize> seen, Labeled labeled) ~labeled.items {}
+
+void overlaps() {
+    u8! x = 10;
+    u8 r1 = f(x, x!); // Error: `x` is passed as an immutable view while `x!` grants mutable access to it in the same call.
+    u8 r2 = f(dup x, x!); // OK: `dup x` is an independent value.
+
+    Pair! pair {left = 1, right = 2};
+    u8 r3 = f(pair.left, pair.right!); // OK: Distinct fields don't overlap.
+
+    bump(pair!, pair.left); // Error: `pair.left` overlaps `pair!` in the same call.
+    bump(pair!, dup pair.left); // OK
+
+    Array<usize>! v = Array<usize>:new();
+    v.push(v.len()); // OK: `v.len()` produces an independent value.
+
+    copyFrom(v!, v[0..1]); // Error: The slice `v[0..1]` refers to `v`, which is granted mutably in the same call.
+
+    u8!* px = &x!;
+    both(px, px); // Error: `px` grants mutable access to `x` twice in the same call.
+
+    for auto item in v {
+        v.push(item); // Error: `push` grants mutable access to `v`, which the loop holds as an immutable view.
+    }
+
+    for auto item in v {
+        usize n = v.len(); // OK: Reading doesn't overlap an immutable view.
+    }
+
+    for auto! item in v! {
+        usize n = v.len(); // Error: `v` is granted mutably to the loop. Use it only through `item`.
+    }
+
+    Pair dropped {left = 1, right = 2};
+    inspectAndDrop(dropped, ~dropped); // Error: `dropped` is passed as an immutable view while `~dropped` voids it in the same call.
+
+    Labeled labeled {items = Array<usize>:new(), id = 1};
+    viewIdTakeItems(labeled.id, ~labeled); // OK: The contract voids only `labeled.items`, which doesn't overlap `labeled.id`.
+
+    Labeled other {items = Array<usize>:new(), id = 2};
+    viewItemsTakeItems(other.items, ~other); // Error: `other.items` is passed as an immutable view while `~other` voids it in the same call.
+}

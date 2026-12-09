@@ -1,0 +1,36 @@
+enum Shape as u8 {
+    Empty,
+    Circle(f64) = 4,
+    Square(f64)
+}
+
+trait Draw {
+    void draw(self);
+}
+
+type Point {
+    public i32 x, y;
+}
+
+type Buffer<type T, usize N> {
+    T[N] items;
+}
+
+usize shapeSize = Shape:type:size; // OK: An enum also has `type` items.
+usize points = Point:enum:variants:len; // Error: `Point` isn't an enum, so it has no `enum` items.
+bool traitItem = Draw:type:is_pointer; // Error: `Draw` is a trait, so it has no `type` items.
+usize partial = Buffer<u8>:type:size; // Error: `Buffer<u8>` is still parametric. Reflection needs a concrete type.
+type Lower = u8[4]:type:element_type; // Error: There is no item `element_type`. Items that produce a type are written in PascalCase, like `ElementType`.
+usize wrongLen = Shape:enum:variants:type:len; // Error: A pack has no namespaces. Write `Shape:enum:variants:len`.
+
+type Map = std:container:HashMap<u8, u64>;
+bool fromContainer = Map:type:module == "std:container"; // true: Compared at compile time.
+
+usize sizeOf(Shape shape) => shape:type:size; // OK: Same as `Shape:type:size`. `shape` isn't evaluated.
+
+void packs<type T, type... Ts>(T value, Ts... args) {
+    usize count = Ts:len; // OK
+    usize same = args:len; // OK
+    bool many = Ts:type:is_pack; // Error: A pack has no namespaces.
+    usize size = Ts:size; // Error: A pack has no item `size`.
+}

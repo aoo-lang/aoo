@@ -1,0 +1,62 @@
+// The build gives this module the headers <stdio.h>, <stddef.h> and <sys/stat.h>, and this header:
+//
+//     typedef struct { float x; float y; } Vector2;
+//     union Value { int i; float f; unsigned char bytes[4]; };
+//     struct Flags { unsigned ready : 1; unsigned mode : 3; int count; };
+//     struct Tagged { int kind; union { int i; float f; }; };
+//     struct __attribute__((packed)) Packed { char c; int i; };
+//     enum Color { RED, GREEN = 4 };
+//     extern int counter;
+//     extern const int limit;
+//     long double precise(void);
+
+import "C":{FILE, fopen, struct_stat, size_t, ptrdiff_t, Vector2, union_Value, struct_Flags, struct_Tagged, struct_Packed};
+import "C":{enum_Color, RED, GREEN, counter, limit};
+import "C":precise; // Error: `long double` has no translation, so `precise` can't be imported.
+
+void primitives(usize size, isize offset) {
+    "C":int a = 1; // OK: `"C":int` is the signed integer type as wide as `int`.
+    "C":unsigned_long b = 2; // OK
+    "C":char c = 65; // OK: `"C":char` is `u8` on every target.
+    size_t s = size; // OK: `size_t` is `usize`.
+    ptrdiff_t d = offset; // OK: `ptrdiff_t` is `isize`.
+    "C":unsigned long e = 3; // Error: The words of a C keyword type are joined by `_`. Write `"C":unsigned_long`.
+}
+
+void structs() {
+    struct_stat! st = {}; // OK: Every byte is zero.
+    Vector2 v = {x = 1}; // OK: `y` takes its default value `0`.
+    Vector2 w = v; // OK: A translated struct has implicit `dup`.
+    struct_Flags flags = {count = 1}; // OK
+    u32 mode = (flags.bits0 >> 1) & 0b111; // OK: The run of bit-fields is one field `bits0`.
+    bool ready = flags.ready; // Error: A bit-field is reached through `bits0`.
+    struct_Tagged t = {}; // OK
+    i32 i = t.anonymous0.i; // OK: The anonymous union is the field `anonymous0`.
+    struct_Packed packed = {}; // Error: `struct_Packed` is an incomplete type, because its layout can't be expressed.
+}
+
+void unions() {
+    union_Value! value = {}; // OK: Every byte is zero.
+    value.f = 1.5; // OK
+    i32 bits = value.i; // OK: The bytes of `f`, read as an `i32`.
+    u8[4] bytes = value.bytes; // OK
+    union_Value copy = value; // OK: A translated union has implicit `dup`.
+}
+
+void pointers() {
+    FILE!* file = fopen(c"data.txt", c"r") else return; // OK: `fopen` returns `FILE!*?`.
+    FILE copy = *file; // Error: `FILE` is an incomplete type, which has no values.
+    usize size = FILE:type:size; // Error: An incomplete type has no size.
+    FILE!* next = file + 1; // Error: Pointer arithmetic needs a pointee with a known size.
+    void* raw = file as void*; // OK
+}
+
+void enums() {
+    enum_Color color = GREEN; // OK: `enum_Color` is an integer type, and `GREEN` is an immutable global variable of it.
+    enum_Color other = 7; // OK: A C enum doesn't restrict its values.
+}
+
+void globals() {
+    counter += 1; // OK: A C global variable without `const` is mutable.
+    limit = 10; // Error: `limit` is `const`, so it's immutable.
+}
