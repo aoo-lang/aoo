@@ -1,4 +1,6 @@
+import std:mem:SharedPtr;
+
 u8 a = 1;
 type(a) b = 2;          // b : u8
 type(a + a) c = 3;      // c : u8
-std:mem:SharedPtr <u8>*? d = void; // Error: No trivia is allowed before the `<` of a comptime argument list.
+SharedPtr <u8>*? d = void; // Error: No trivia is allowed before the `<` of a comptime argument list.

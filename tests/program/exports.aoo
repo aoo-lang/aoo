@@ -1,5 +1,7 @@
 module app;
 
+import module std:container;
+
 export std:container:String; // OK
 export std:io:{print, read}; // OK
 export std:io:*; // OK
@@ -8,7 +10,7 @@ export std:container:Array as Arr; // Error: A re-export keeps the name of its d
 import std:container:String; // Error: `String` is already a top-level declaration of `app`.
 export import std:io:write; // Error: An import can't be exported.
 
-bool same = String == std:container:String; // true: A re-export names the original declaration.
+bool same = String == container:String; // true: A re-export names the original declaration.
 
 export type Point {
 public:

@@ -16,7 +16,8 @@ import "C":match; // Error: `match` is a keyword. The function is imported as `m
 import "C":match_; // OK: Calls the symbol `match`.
 import "C":struct_Event; // OK
 
-usize measure() => "C":strlen(c"aoo"); // OK: A full path doesn't need an import.
+usize measure() => strlen(c"aoo"); // OK
+usize count() => "C":strlen(c"aoo"); // Error: A C declaration is only reached through an import. Write `strlen`.
 
 i32 kind(struct_Event e) => e.type_; // OK: The field `type` is translated to `type_`.
 i32 direction(struct_Event e) => e.in; // Error: `in` is a keyword. The field is translated to `in_`.

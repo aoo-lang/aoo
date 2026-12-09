@@ -34,8 +34,9 @@ An expression has an expected type when its context decides the type it must hav
 3. The right-hand side of an assignment ([Assignment](#assignment)).
 4. An argument for a parameter whose type is known after deduction ([Deduction order](compile-time.md#deduction-order)), including every parameter whose type has no comptime parameters to deduce.
 5. A field initializer of a value construction, whose expected type is the type of the field, and an element of an initializer list ([Value construction](#value-construction)).
-6. A bound of a range written directly in a slicing, whose expected type is `usize` ([Range bounds](#range-bounds)), and a bound of a range written directly as the iterable of a `for ... in` loop whose loop variable has an explicit type, whose expected type is that type ([Loops](statements.md#loops)).
-7. A `break value;` or `=> value;` of a value match ([`match`](statements.md#match)), or a branch of a value `if` ([`if`](statements.md#if)), whose result type is already known from one of the places above.
+6. The payload of an enum variant construction, whose expected type is the payload type of the variant once the comptime arguments of the enum are known, which may be after deduction ([Enum variant construction](#enum-variant-construction), [Deducing the parameters of a type](compile-time.md#deducing-the-parameters-of-a-type)).
+7. A bound of a range written directly in a slicing, whose expected type is `usize` ([Range bounds](#range-bounds)), and a bound of a range written directly as the iterable of a `for ... in` loop whose loop variable has an explicit type, whose expected type is that type ([Loops](statements.md#loops)).
+8. A `break value;` or `=> value;` of a value match ([`match`](statements.md#match)), or a branch of a value `if` ([`if`](statements.md#if)), whose result type is already known from one of the places above.
 
 The expected type decides these constructs:
 
@@ -484,6 +485,10 @@ In the positional syntax, as in `Type [value1, ...existingValue, value2]`, `...e
 ## Enum variant construction
 
 An enum value is constructed with `EnumName:Variant(payload)`, or `EnumName:Variant` for a variant without a payload, for example `Result<Config, Error>:Ok(config)`. The payload is moved into the new value, so a named place must be written with the void marker, like `Result<Config, Error>:Err(~error)` ([Moving and voiding](ownership.md#moving-and-voiding)). A prvalue payload doesn't need it ([Places and prvalues](#places-and-prvalues)).
+
+The payload has the payload type of the variant as its expected type ([Expected type](#expected-type)), so an initializer list in it can leave out its type name, and a numeric literal in it takes the payload type: `Person:Alice({age = 30})` is `Person:Alice(AliceData {age = 30})`, and in `Result<u8, Error>:Ok(1)`, `1` is a `u8`. This also holds for a variant name resolved through the expected type, as in `Person! a = Alice({age = 30});`, and for a variant handle, as in `(v)({age = 30})`.
+
+A variant of a parametric enum can be constructed without the comptime arguments of the enum, as in `Maybe:Some(5u8)`. It's then deduced like a call of a member function without a receiver, with the payload as the argument ([Deducing the parameters of a type](compile-time.md#deducing-the-parameters-of-a-type)): the comptime arguments come from the payload and from the expected type, so `Maybe:Some(5u8)` is a `Maybe<u8>`, and `Maybe<u8> m = Maybe:None;` gets `T` from the declaration. Until they are known, the payload has no expected type, so `auto m = Maybe:Some(5);` is a compile error, because nothing gives `T` a type.
 
 In generic code, a variant handle `v` constructs the variant it stands for with `(v)(payload)` or `(v)`, without an expected type ([Variant handles](reflection.md#variant-handles)).
 

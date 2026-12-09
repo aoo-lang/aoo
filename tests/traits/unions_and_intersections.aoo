@@ -4,6 +4,6 @@ trait Printable {
     void print(self);
 }
 
-enum E for PrimitiveNumbers & Printable {
+enum E for PrimitiveNumbers & Printable { // Error: A union can't be met with `for`.
     A
 }

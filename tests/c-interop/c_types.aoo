@@ -13,14 +13,15 @@
 import "C":{FILE, fopen, struct_stat, size_t, ptrdiff_t, Vector2, union_Value, struct_Flags, struct_Tagged, struct_Packed};
 import "C":{enum_Color, RED, GREEN, counter, limit};
 import "C":precise; // Error: `long double` has no translation, so `precise` can't be imported.
+import "C":{int, unsigned_long, char};
+import "C":unsigned long; // Error: The words of a C keyword type are joined by `_`. Write `"C":unsigned_long`.
 
 void primitives(usize size, isize offset) {
-    "C":int a = 1; // OK: `"C":int` is the signed integer type as wide as `int`.
-    "C":unsigned_long b = 2; // OK
-    "C":char c = 65; // OK: `"C":char` is `u8` on every target.
+    int a = 1; // OK: `"C":int` is the signed integer type as wide as `int`.
+    unsigned_long b = 2; // OK
+    char c = 65; // OK: `"C":char` is `u8` on every target.
     size_t s = size; // OK: `size_t` is `usize`.
     ptrdiff_t d = offset; // OK: `ptrdiff_t` is `isize`.
-    "C":unsigned long e = 3; // Error: The words of a C keyword type are joined by `_`. Write `"C":unsigned_long`.
 }
 
 void structs() {

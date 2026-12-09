@@ -1,3 +1,5 @@
+import std:iterator:Step;
+
 u32*~>void countdown(~u32 from) {
     for (u32! current = from; current > 0; current--) {
         u32 item = current;
@@ -24,7 +26,7 @@ void resuming() {
     u32*~>void numbers = countdown(3);
     if (auto first = numbers()) {} // OK: `numbers` is immutable, but it can be resumed.
     numbers(1); // Error: An iterator is resumed with an empty argument list.
-    std:iterator:Step<u32*, void> step = numbers(); // OK
+    Step<u32*, void> step = numbers(); // OK
 
     u32*~>bool parts = digits(42);
     match parts() {

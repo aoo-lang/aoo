@@ -1,0 +1,47 @@
+import std:io:print;
+
+u64 limit = 10;
+
+type Counter<type T> {
+    public u64 value;
+
+    public void add<type T>(self!, T amount) {...} // Error: `T` is already a comptime parameter of `Counter`.
+    public void set(self!, u64 value) => self.value = value; // OK: The field `value` isn't a name in scope.
+}
+
+enum Signal {
+    Stop,
+    Go(u64),
+}
+
+void run<type T>(u64 count, T item) {
+    u64! total = 0; // OK
+    for auto i in 0..count { total += i; } // OK
+    for auto i in 0..count { total -= i; } // OK: The first `i` isn't visible any more.
+    if count > limit {
+        u64 total = 1; // Error: `total` is already declared in an enclosing scope.
+    }
+    u64 count = 1; // Error: `count` is a parameter.
+    u64 item = 2; // Error: `item` is a parameter.
+    u8 T = 3; // Error: `T` is a comptime parameter of `run`.
+    u64 limit = 5; // Error: `limit` is a top-level declaration of the module.
+    u64 run = 6; // Error: `run` is a top-level declaration of the module.
+    u64 print = 0; // Error: `print` is imported. Import it with another name with `as`.
+    for auto total in 0..count {} // Error: `total` is already declared in an enclosing scope.
+}
+
+void bindings(Signal signal, u64*? maybe) {
+    u64 amount = 0;
+    match signal {
+        Go(amount) => print("go"); // Error: `amount` is already declared in an enclosing scope.
+        else => print("stop");
+    };
+    match signal {
+        Go(n) => print("go"); // OK
+        else => print("stop");
+    };
+    if (auto amount = maybe) {} // Error: `amount` is already declared in an enclosing scope.
+    if (auto found = maybe) {} // OK
+}
+
+void sibling(u64 count) {} // OK: Another function's parameter isn't visible here.

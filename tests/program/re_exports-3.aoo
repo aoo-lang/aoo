@@ -1,0 +1,4 @@
+module loop:user;
+
+import loop:a:right; // OK: `loop:a` re-exports `right` from `loop:b`.
+import loop:b:left; // OK: `loop:b` re-exports `left` from `loop:a`.

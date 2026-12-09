@@ -36,6 +36,13 @@ Result<u8, Error> fromTemporary() {
     return Err(Error {message = String:new("bad")}); // OK: A prvalue payload doesn't need `~`.
 }
 
+void payloads() {
+    Result<u8, Error> named = Result<u8, Error>:Err({message = String:new("bad")}); // OK: The payload type `Error` is the expected type of the payload.
+    Result<u8, Error> bare = Err({message = String:new("bad")}); // OK: The declaration gives the enum, and the variant gives the payload type.
+    auto small = Result<u8, Error>:Ok(255); // OK: `255` is a `u8`.
+    auto large = Result<u8, Error>:Ok(300); // Error: `300` doesn't fit in the payload type `u8`.
+}
+
 Light! light = Green; // OK: The declaration's type is the expected type.
 void assignLight() {
     light = Red; // OK: Assignment.

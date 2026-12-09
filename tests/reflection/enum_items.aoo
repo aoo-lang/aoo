@@ -13,6 +13,9 @@ usize oldCount = Shape:enum:count; // Error: There is no item `count`. Use `Shap
 type Tag = Shape:enum:TagType; // u8
 type OldTag = Shape:enum:Tag; // Error: There is no item `Tag`. Use `Shape:enum:TagType`.
 
-u8 tagOf(Shape shape) => shape:tag; // OK: Read at runtime without voiding `shape`.
-u8 oldTagOf(Shape shape) => shape:enum:tag; // Error: There is no item `tag` in `enum`. Write `shape:tag`.
-u8 pointTag(Point point) => point:tag; // Error: `point` isn't an enum value, so it has no `tag`.
+u8 tagOf(Shape shape) => Shape:enum:tag_of(shape); // OK: Read at runtime without voiding `shape`.
+u8 fromValue(Shape shape) => shape:enum:tag_of(shape); // OK: `shape:enum` is `Shape:enum`, and only the argument is read.
+u8 oldTagOf(Shape shape) => shape:tag; // Error: `shape:tag` is `Shape:tag`, and `Shape` has no member `tag`. Write `Shape:enum:tag_of(shape)`.
+u8 pointTag(Point point) => Point:enum:tag_of(point); // Error: `Point` isn't an enum, so it has no `enum` items.
+u8 emptyTag = Shape:enum:tag_of(Shape:Empty); // OK: Compile-time known, because the argument is.
+auto readTag = Shape:enum:tag_of; // OK: A function value.

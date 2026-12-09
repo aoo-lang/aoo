@@ -22,7 +22,7 @@ Each variable is initialized from its field as by `auto name = expr.field;` ([Mo
 
 The fields of a type that has a destructor can't be voided outside of its destructor ([Destructors](ownership.md#destructors)), so destructuring a value of such a type is a compile error, unless every field it moves out has implicit `dup`.
 
-The variables are mutable if the declaration is written with `auto!`, as in `auto! [x, y] = point;`, and immutable otherwise. A variable that needs a different mutability is declared again with the one it needs ([Mutability](ownership.md#mutability)).
+The variables are mutable if the declaration is written with `auto!`, as in `auto! [x, y] = point;`, and immutable otherwise. A variable that needs a different mutability is declared as another variable with the one it needs, as in `u64! total = count;`, because a name can't be declared again where it's visible ([Mutability](ownership.md#mutability), [Scopes](program.md#scopes)).
 
 ```aoo
 type Pair {

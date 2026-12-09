@@ -154,7 +154,7 @@ enum Shape { // Error: Every declaration block of `Shape` must write `as u8`.
 }
 
 trait Named {
-    u8 initial(self);
+    void announce(self);
 }
 
 enum Letter for Named {
@@ -164,6 +164,19 @@ enum Letter for Named {
 
 enum Letter { // Error: Every declaration block of `Letter` must write `for Named`.
     public bool isA(self) => match self { A => true; else => false; };
+}
+
+enum Coin {
+    Heads,
+    Tails
+
+    bool isHeads(self) => match self { Heads => true; else => false; }; // OK: Public by default in an enum.
+    private Coin flipped(self) => match self { Heads => Tails; Tails => Heads; };
+}
+
+void toss(Coin coin) {
+    bool heads = coin.isHeads(); // OK
+    Coin other = coin.flipped(); // Error: `flipped` is private.
 }
 
 enum Trailing {
@@ -228,7 +241,7 @@ void bits(Shape shape) {
     Bits small = halves([1, 2]); // OK
     match b { whole(w) {} halves(h) {} }; // Error: An enum without a tag can't be matched.
     u32 w = b else 0; // Error: An enum without a tag can't be unwrapped with `else`.
-    auto tag = b:tag; // Error: An enum without a tag has no tag.
+    auto tag = Bits:enum:tag_of(b); // Error: An enum without a tag has no `tag_of`.
     ~b.whole; // Error: A payload can't be voided on its own.
     f64 radius = shape.Circle; // Error: `.` reaches a payload only in an enum without a tag. Use `match`.
 }

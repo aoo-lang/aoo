@@ -131,8 +131,8 @@ See [Modules](program.md#modules), [Top-level declarations](program.md#top-level
 ### Imports and re-exports
 
 ```
-ImportDecl      = "import" "module" ImportRoot ( · ":" · IDENT )* ";"
-                | "import" ImportPath ";" ;
+ImportDecl      = "import" "module" IDENT ( "as" IDENT )? ";"
+                | "import" "module"? ImportPath ";" ;
 ReExport        = "export" ImportPath ";" ;
 ImportPath      = ImportRoot · ":" · ( IDENT · ":" · )* ImportTail ;
 ImportRoot      = IDENT | C_ROOT ;
@@ -144,7 +144,7 @@ ImportBranch    = IDENT ( "as" IDENT )?
                 | IDENT · ":" · ( IDENT · ":" · )* ImportTail ;
 ```
 
-See [Imports](program.md#imports) and [Re-exports](program.md#re-exports). Braces around a single item, `export path:**;` and an alias in a re-export are compile errors.
+See [Imports](program.md#imports) and [Re-exports](program.md#re-exports). With `module`, every name that an import binds is a module, and without it every name is an item. Braces around a single item, `export path:**;`, an alias in a re-export and `import module` with a `"C"` path are compile errors.
 
 ## Declarations
 

@@ -24,11 +24,11 @@ void fill<type T, type... Ts>(T! target, Ts... values) if Ts:len == 3 {...} // O
 
 u8 sum<type T>(T value) if T:type:is_array => value[0] + value[1]; // OK: The condition precedes the expression body.
 
-void conditions(u8! target, u8[2] pair, u8 single) {
+void conditions(u8! target, u8[2] pair, u8 one) {
     fill(target!, 1, 2, 3); // OK
     fill(target!, 1, 2); // Error: The condition `Ts:len == 3` of `fill` is `false`.
     u8 a = sum(pair); // OK
-    u8 b = sum(single); // Error: The condition `T:type:is_array` of `sum` is `false`. The body isn't checked for `u8`.
+    u8 b = sum(one); // Error: The condition `T:type:is_array` of `sum` is `false`. The body isn't checked for `u8`.
 }
 
 void initPages() if pageSize > 0 {} // OK: An assertion about a compile-time known value.

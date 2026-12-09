@@ -87,14 +87,16 @@ void deduce(u16 small, u32 large, u8! count, u8![] bytes, u16[2] wide, u8[] text
 
 A member function without a receiver ([Methods and receivers](functions.md#methods-and-receivers)) can be called through a parametric type written without its comptime arguments, as in `SharedPtr:adopt(5u32)`. The comptime parameters of the type are then deduced together with those of the function, as if the function declared them before its own: `SharedPtr<T> adopt(~T obj)` declared in `type SharedPtr<type T>` is deduced like `SharedPtr<T> adopt<type T>(~T obj)`. An enum variant constructed through a parametric enum written without its comptime arguments is deduced the same way, with its payload as the argument ([Enum variant construction](expressions.md#enum-variant-construction)).
 
-Inside the body of a type, a member is named without the type, and it's the member of the current instantiation, whose comptime arguments are already known.
+Inside the body of a type, a member is still named through a value or the path of the type ([Methods and receivers](functions.md#methods-and-receivers)). The comptime parameters of the type are visible there, so `Box<T>:wrap` in the body of `type Box<type T>` is the member of the current instantiation, whose comptime arguments are already known, and so is `self:wrap` in a member function with a receiver ([Paths](program.md#paths)), while `Box:wrap` deduces them as anywhere else.
 
 ```aoo
 type Box<type T> {
     T value;
 
     public Box<T> wrap(~T value) => {value};
-    public Box<T> copy(self) if Clone in T => wrap(self.value.clone()); // `wrap` is `Box<T>:wrap`.
+    public Box<T> copy(self) if Clone in T => Box<T>:wrap(self.value.clone()); // OK: The member of the current instantiation.
+    public Box<T> twin(self) if Clone in T => self:wrap(self.value.clone()); // OK: `self:wrap` is `Box<T>:wrap`.
+    public Box<T> again(self) if Clone in T => wrap(self.value.clone()); // Error: A member isn't a name in scope. Write `Box<T>:wrap`.
 }
 
 void boxes() {
@@ -190,7 +192,7 @@ The reflection item `Ts:len` is the number of elements of the comptime pack `Ts`
 
 A compile-time known expression is an expression whose value is determined at compile time by the following rules alone. The rules don't depend on what the compiler is able to optimize, so whether an expression is compile-time known never changes with the optimization level or with the implementation.
 
-1. Literals, comptime parameters ([Comptime parameters](#comptime-parameters)), type comparisons like `T == String`, trait checks like `T in Number` ([Trait queries](traits.md#trait-queries)), and reflection items like `T:type:is_array` or `Ts:len` ([Reflection items](reflection.md#reflection-items)) are compile-time known, except `value:tag` on a value that isn't compile-time known.
+1. Literals, comptime parameters ([Comptime parameters](#comptime-parameters)), type comparisons like `T == String`, trait checks like `T in Number` ([Trait queries](traits.md#trait-queries)), and reflection items like `T:type:is_array` or `Ts:len` ([Reflection items](reflection.md#reflection-items)) are compile-time known. A call of the reflection item `E:enum:tag_of` is compile-time known if its argument is ([`enum` items](reflection.md#enum-items)).
 2. An operator applied to operands of primitive types is compile-time known if all of its operands are: arithmetic, comparison, logical, bitwise and shift operators, and `as` between primitive types. This includes `==` and `!=` on arrays of primitive elements ([Built-in operators](expressions.md#built-in-operators)), so comparing names like `T:type:module != ""` is compile-time known. `&&`, `||` and prefix `!` are also compile-time known if all of their operands are compile-time known and each one is a `bool` or a value with a built-in condition block, such as a trait check ([Conditions](expressions.md#conditions)), as in `Clone in T && !(Copy in T)`. In the same way, a condition ([Conditions](expressions.md#conditions)) is compile-time known if it's a compile-time known expression that is a `bool` or a value with a built-in condition block. A value whose type declares its own condition block is tested by running that block, which is like a function call, so it's never a compile-time known condition, even if the value is compile-time known. A value `if` whose branches are written without braces ([`if`](statements.md#if)) is compile-time known if its condition and the chosen branch are. The other branches are only checked for syntax and aren't instantiated, like the untaken branch of a compile-time `if` ([Compile-time `if`](#compile-time-if)).
 3. A value construction ([Value construction](expressions.md#value-construction)) or an enum variant construction ([Enum variant construction](expressions.md#enum-variant-construction)) is compile-time known if all of its initializers or its payload are, and its type has no destructor ([Destruction](ownership.md#destruction)).
 4. A use of an immutable binding is compile-time known if the binding is initialized with a compile-time known expression and is never voided or address-exposed ([Pointer safety](ownership.md#pointer-safety)). A use of a mutable binding never is.
@@ -198,7 +200,7 @@ A compile-time known expression is an expression whose value is determined at co
 6. A closure value without captures is compile-time known, because it's only a code pointer ([Representation](types.md#representation)). This covers a lambda with an empty capture list ([Lambdas and captures](functions.md#lambdas-and-captures)), such as `[] u64 (u64 n) { return n * 2; }`, and a function declaration used as a value, such as `twice` in `[]usize(usize) f = twice;`. A lambda with captures never is, even if every initial value of its captures is compile-time known.
 7. A field access `value.field` ([Member access](expressions.md#member-access)) is compile-time known if `value` is compile-time known and `field` is a field of its type ([Fields](types.md#fields)), as in `gate.open` or `origin<1>.x`. `pointer->field` never is, because it reads the pointee through a pointer, and neither is `value.name` on an enum without a tag, which reads the payload storage as another type ([Enums without a tag](types.md#enums-without-a-tag)).
 
-A function call is never compile-time known. This includes member functions and the operator functions of non-primitive types. As a result, changing the body of a function never changes whether code that calls it compiles.
+Other than a call of `E:enum:tag_of`, a function call is never compile-time known. This includes member functions and the operator functions of non-primitive types. As a result, changing the body of a function never changes whether code that calls it compiles.
 
 If a checked operation ([Built-in operators](expressions.md#built-in-operators)) fails in a compile-time known expression, such as an overflow, a division by zero, an invalid shift amount or an out-of-range index, it's a compile error instead of a panic.
 

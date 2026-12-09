@@ -10,6 +10,8 @@ A file can have no module declaration, in which case it can only be used as the 
 
 The files of a program are the files that the build gives to the compiler. The build is either the command line of the compiler, which gives the files it lists, or a build program, which is an AOO program that uses the build interface of the standard library and decides which files are compiled. A build program is itself compiled with the standard library that comes with the compiler, because the standard library of the program it builds is one of the things it decides ([Standard library](#standard-library)). Which module a file belongs to is decided only by its module declaration, not by the name or the directory of the file, and a module is made of all the files that declare it. A module path such as `app:stats` is a name, and its parts don't have to correspond to directories.
 
+Every prefix of a module path is a module too, and the modules whose paths continue it by one name are its submodules. If the files of a program declare `std:io` and `std:container`, then `std` is a module whose submodules are `io` and `container`, even if no file declares `module std;`. Such a module has no declarations of its own, and it can be imported like any other module ([Imports](#imports)).
+
 Modules are the only way to group declarations under a name. A type or enum body can't contain nested types, enums or traits ([Compound types](types.md#compound-types)).
 
 ## Standard library
@@ -46,42 +48,109 @@ The top level of a file contains only declarations: the module declaration, impo
 
 A top-level declaration is visible in the whole module, whatever the order of declarations and whichever file of the module it's in. Other modules can import it only if it's declared with `export` ([Exports](#exports), [Imports](#imports)).
 
+## Scopes
+
+A name is visible in the scope it's declared in and in the scopes nested in it. The scopes of a file nest in this order:
+
+1. The scope of the file, which holds the top-level declarations of its module, from all of the module's files ([Top-level declarations](#top-level-declarations)), and the names that the imports of the file bind ([Imports](#imports)).
+2. The scope of a declaration, which holds its comptime parameters ([Comptime parameters](compile-time.md#comptime-parameters)) and, for a function, its receiver and runtime parameters. The comptime parameters of a type are visible in its member functions.
+3. The scopes in a function body: blocks ([Blocks](statements.md#blocks)), the heads of `if` and of loops, `match` arms and lambdas.
+
+A name can't be declared where the same name is already visible, so no declaration hides another one. A local variable, a parameter, a comptime parameter, a loop variable, a `match` binding or an unwrapping declaration that has the name of a visible local variable, parameter, imported name or top-level declaration is a compile error. An imported name that collides with another name is given a different one with `as` ([Imports](#imports)). Names declared in scopes that don't nest, such as the variables of two loops one after the other, can be the same.
+
+Fields, member functions and enum variants aren't names in any scope, so a local variable or a parameter can have the name of a field. They're reached through a value or a path ([Paths](#paths), [Methods and receivers](functions.md#methods-and-receivers)). Labels aren't names in these scopes either ([`break` and `continue`](statements.md#break-and-continue)).
+
+The body of a lambda doesn't see the local variables and parameters of the enclosing scopes ([Lambdas and captures](functions.md#lambdas-and-captures)), so they don't count in it: a capture, a parameter or a local variable of a lambda can have the name of a local variable or a parameter outside the lambda, as the capture `[x]` does. The captures, the parameters and the local variables of one lambda can't have the same name as each other, and none of them can have the name of an imported name or a top-level declaration.
+
+```aoo
+import std:io:print;
+
+u64 limit = 10;
+
+type Counter<type T> {
+    public u64 value;
+
+    public void add<type T>(self!, T amount) {...} // Error: `T` is already a comptime parameter of `Counter`.
+    public void set(self!, u64 value) => self.value = value; // OK: The field `value` isn't a name in scope.
+}
+
+void run(u64 count) {
+    u64! total = 0; // OK
+    for auto i in 0..count { total += i; } // OK
+    for auto i in 0..count { total -= i; } // OK: The first `i` isn't visible any more.
+    if count > limit {
+        u64 total = 1; // Error: `total` is already declared in an enclosing scope.
+    }
+    u64 count = 1; // Error: `count` is a parameter.
+    u64 limit = 5; // Error: `limit` is a top-level declaration of the module.
+    u64 print = 0; // Error: `print` is imported. Import it with another name with `as`.
+    auto add = [total] u64 (u64 v) => v + total; // OK: A capture can have the name of the variable it's initialized from.
+    auto twice = [total] u64 (u64 total) => total * 2; // Error: `total` is already a capture of the lambda.
+}
+```
+
 ## Paths
 
-A single colon `:` is the declaration traverser, while `.` is the member access operator. No trivia is allowed on either side of `:` in a path, so `std : io` isn't a path. A path such as `std:container:String` or `String:new` reaches a declaration through the modules and declarations that contain it, while `text.len()` calls a member function on a value.
+A single colon `:` is the declaration traverser, while `.` is the member access operator. No trivia is allowed on either side of `:` in a path, so `std : io` isn't a path. A path such as `container:String` or `String:new` reaches a declaration through the modules and declarations that contain it, while `text.len()` calls a member function on a value.
+
+A path in code starts from a name in scope ([Scopes](#scopes)): a local name, a top-level declaration of the module, an imported declaration, or a module imported with `import module`, from which the path continues through its submodules and their declarations ([Imports](#imports)). A full module path is written only in a module declaration, an import and a re-export, so nothing in another module can be reached without an import. After `import module std:container;`, the type `String` of `std:container` is written `container:String`, and `std:container:String` in code is a compile error, unless the file also imports the module `std`. Declarations of C headers are reached the same way, through an import ([Importing C declarations](c-interop.md#importing-c-declarations)).
+
+A path can also start from a value expression, which stands for its static type, as if `type(value)` were written ([Type expressions](types.md#type-expressions)): `value:name` is the same as `type(value):name`, and the value expression isn't evaluated. The type attributes of the outermost level of the type are dropped ([Postfix type constructs](types.md#postfix-type-constructs)), so in a member function of `SharedPtr<T>` with a `self!` receiver, `self:adopt` is `SharedPtr<T>:adopt`. A pointer isn't followed: for a value `p` of type `SharedPtr<T>*`, `p:adopt` looks for `adopt` in the pointer type, which has no such member, so it's a compile error, while `(*p):adopt` names it without reading through `p`. Because the value expression isn't evaluated, the compiler emits a warning when it contains a call, as in `makeBox():wrap(5)`, whose `makeBox()` never runs. This is also how a namespace of reflection items follows a value, as in `value:type:size` ([Reflection items](reflection.md#reflection-items)).
 
 A field, a member function or an enum variant has no members of its own. In a path like `T:x`, where `x` is a field, a member function or a variant of `T`, nothing declared in code can follow `x`.
+
+```aoo
+import module std:container;
+
+void greet() {
+    container:String name = container:String:new("AOO"); // OK: `container` is an imported module.
+    std:container:String other = name; // Error: `std` isn't a name in scope. Import the module or the declaration first.
+    container:String third = name:new("AOO"); // OK: `name:new` is `container:String:new`, and `name` isn't evaluated.
+}
+```
 
 ## Imports
 
 Only explicitly exported items and whole modules are visible to import. A module can't be written with `export`, because modules are always visible to import.
 
-An import names an item by its path, as in `import std:container:String;`. Importing a whole module requires the `module` keyword, as in `import module std:io;`. It only saves writing the full path of the module, and doesn't import the names declared in the module.
+An import binds names in the scope of its file ([Scopes](#scopes)), and it binds either items or modules, never both:
 
-`import path:*` imports every directly exported name from `path`. `import path:**`, whose two `*` are written without trivia between them, recursively imports every exported name from `path`, from all of its direct descendant modules, and so on. The recursion is unbounded and transitive.
+1. An import without the `module` keyword imports items, which are the declarations that a module exports, including its re-exports ([Re-exports](#re-exports)). After `import std:container:String;`, `String` names the type.
+2. An import with `module` written directly after `import` imports modules. After `import module std:io;`, `io` names the module, and `io:print` reaches the function `print` in it ([Paths](#paths)).
 
-> Note: The compiler has to detect cycles while it imports recursively. The lexer doesn't have to read `**` as one token; the parser can combine two `*` tokens into a recursive import.
+Every name before the last one in an import path is a module. The last one must be an item in an import without `module` and a module in an import with `module`, so `import std:io;` and `import module std:io:print;` are compile errors. A module and a declaration can have the same path, as the module `app:stats` and a declaration `stats` of the module `app`: `import app:stats;` imports the declaration and `import module app:stats;` the module.
 
-An import can give an imported name a local alias with `as`, as in `import std:container:Array as Arr;`. There is no separate alias keyword.
+`import path:*` imports what `path` contains directly, and `import path:**`, whose two `*` are written without trivia between them, imports what `path` and all of its descendant modules contain, at every depth. Without `module`, these are the items that the modules export, so `import std:io:*;` imports every item that `std:io` exports. With `module`, these are the modules, each named by the last name of its path, so `import module std:*;` imports every submodule of `std`, as `io`, `container` and so on, and `import module std:**;` imports every module whose path begins with `std:`. An import without `module` never binds a module and one with `module` never binds an item, so `import std:*;` doesn't make `io:print` a path.
 
-More than one item can be imported from the same path in a single import with curly braces, as in `import std:{io:print, container:String};`:
+> Note: The lexer doesn't have to read `**` as one token; the parser can combine two `*` tokens into a recursive import. The modules form a tree of paths, so `**` can't loop.
+
+An import can give an imported item or module a local alias with `as`, as in `import std:container:Array as Arr;` or `import module std:io as stdio;`. There is no separate alias keyword. `*` and `**` can't have an alias.
+
+More than one item or module can be imported from the same path in a single import with curly braces, as in `import std:{io:print, container:String};` or `import module std:{io, container as box};`:
 
 1. The braces can only appear in the last segment of an import path.
 2. They can be nested to import from submodules, as in `import path:{item1, module1:{item2, item3}};`.
-3. An item in the braces can have an alias with `as`.
-4. An item in the braces can't be `*` or `**`.
+3. An item or a module in the braces can have an alias with `as`.
+4. An item or a module in the braces can't be `*` or `**`, but a path in the braces can end with them, as in `import path:{item1, module1:*}`.
 5. Braces around a single item are a compile error, to keep the code style consistent.
+6. `module` is only written directly after `import`, never in the braces, so every name that the braces import is of the same kind.
 
-A path that starts with `"C"` names a declaration of C headers, and it's imported in the same way, as in `import "C":strlen;` ([Importing C declarations](c-interop.md#importing-c-declarations)).
+A path that starts with `"C"` names a declaration of C headers, and it's imported in the same way, as in `import "C":strlen;` ([Importing C declarations](c-interop.md#importing-c-declarations)). C declarations are items only.
 
 An import, including its aliases, only takes effect in the file it's written in. The other files of the same module don't see the names it imports and need their own imports. This differs from the top-level declarations of a module, which are visible in all of its files ([Top-level declarations](#top-level-declarations)). Importing a name that is the same as the name of a top-level declaration of the module is a compile error, in whichever file of the module that declaration is.
+
+A file binds each name once. When two imports of a file, or one import with braces, `*` or `**`, bind the same name to different declarations or different modules, the import that binds it the second time is a compile error. Binding the same declaration or module again under the same name isn't an error. A re-export names the original declaration ([Re-exports](#re-exports)), so `import std:**;` that reaches `std:container:String` both in `std:container` and through a re-export in `std` binds `String` once. An import with `*` or `**` binds every name it reaches, whether or not the file uses it.
 
 ```aoo
 import std:io:*; // OK
 import std:container:Array as Arr; // OK
 import module std:io; // OK
+import module std:container as box; // OK
 import std:io; // Error: `io` is a module. Use `import module std:io`.
+import module std:io:print; // Error: `print` isn't a module. Use `import std:io:print`.
 import path:{item1 as alias1, item2, module1:{item3, module2:*}}; // OK
+import module path:{module1, module2 as other, module3:*}; // OK
+import path:{module module1, item1}; // Error: `module` is only written directly after `import`.
 import path:{item1}; // Error: Only one item found in `{item1}`. Remove the curly braces.
 export module aa; // Error: Modules cannot be explicitly written to export.
 ```
@@ -101,6 +170,8 @@ A re-export makes a declaration of another module importable from the current mo
 A declaration of C headers can be re-exported in the same way, as in `export "C":strlen;`, so that other modules can import it from the current module ([Importing C declarations](c-interop.md#importing-c-declarations)). It's told apart from `export "C"` before a function by the `:` after `"C"` ([Exporting functions to C](c-interop.md#exporting-functions-to-c)). `export "C":*;` is a compile error, like `import "C":*;`.
 
 A re-export is a top-level declaration of the current module, so the name is visible in every file of the module, and importing the same name in one of its files is a compile error ([Imports](#imports)). It doesn't make a new declaration: the re-exported name refers to the original declaration, so `app:String == std:container:String`, and reflection gives the module of the original declaration ([`type` items](reflection.md#type-items)). The re-exported declaration must be visible to the current module.
+
+Re-exports can reach each other, as when the module `a` writes `export b:*;` and the module `b` writes `export a:*;`. That isn't an error: a re-export never makes a declaration, so each module exports every declaration that its own exported declarations and its re-exports reach, and here `a` and `b` both export the declarations of both. A re-export of a name that only reaches other re-exports and never a declaration, as `export b:x;` in `a` and `export a:x;` in `b` with no `x` declared in either, is a compile error at each of them. When the re-exports of a module give it one name for two different declarations, or a re-export gives it the name of one of its own declarations, the module has two top-level declarations with the same name, which is a compile error.
 
 ```aoo
 module app;

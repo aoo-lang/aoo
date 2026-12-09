@@ -1,6 +1,6 @@
-u32 a = 1'000'000; // OK
-u32 b = 1'000_000; // Error: Underscore isn't a digit separator, so this is `1'000` followed by the identifier `_000`. Use `'`.
-u32 c = 1_000_000; // Error: Underscore isn't a digit separator, so this is `1` followed by the identifier `_000_000`. Use `'`.
+u32 grouped = 1'000'000; // OK
+u32 mixed = 1'000_000; // Error: Underscore isn't a digit separator, so this is `1'000` followed by the identifier `_000`. Use `'`.
+u32 underscored = 1_000_000; // Error: Underscore isn't a digit separator, so this is `1` followed by the identifier `_000_000`. Use `'`.
 
 void literalTypes(u16 count, i32 offset) {
     u64 size = 4096; // OK

@@ -73,3 +73,15 @@ u64(u64)(u64) add3Moving() {
         } as auto;
     } as auto;
 }
+
+void captureNames(u64 base) {
+    u64 offset = 1;
+    auto add = [offset] u64 (u64 v) => v + offset; // OK: A capture can have the name of the variable it's initialized from.
+    auto scale = [] u64 (u64 base) => base * 2; // OK: The body doesn't see the parameter `base` of `captureNames`.
+    auto twice = [offset] u64 (u64 offset) => offset * 2; // Error: `offset` is already a capture of the lambda.
+    auto shift = [offset] u64 (u64 v) {
+        u64 offset = v; // Error: `offset` is already a capture of the lambda.
+        return offset;
+    };
+    auto capped = [] u64 (u64 limit) => limit; // Error: `limit` is a top-level declaration of the module.
+}

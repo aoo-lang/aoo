@@ -219,7 +219,7 @@ How a value of a compound type is constructed is defined in [Value construction]
 
 ## Visibility
 
-Every field and member function declared in a type has `private` visibility by default. Every field requirement and member function declared in a trait has `public` visibility by default.
+Every field and member function declared in a compound type has `private` visibility by default. Every member function declared in an enum, and every field requirement and member function declared in a trait, has `public` visibility by default. An enum has no fields to protect and its variants are always public, so its member functions are usually written for other code to call; a helper that shouldn't be called from outside is declared `private`.
 
 The `public` keyword and `private` keyword can be used to explicitly set the visibility of fields and member functions with two syntax forms:
 
@@ -241,7 +241,7 @@ Every field and member function with `private` visibility is only accessible wit
 
 An enum is declared with `enum Name { ... }`. Its comptime parameters, the traits it meets ([Trait implementations](traits.md#trait-implementations)), its tag type ([Tag type](#tag-type)) and its condition ([Conditional declarations](compile-time.md#conditional-declarations)) are written in this order before the body, as in `enum Name<type T> for Trait as u8 if T:type:size <= 8 { ... }`.
 
-The body starts with the variants, separated by `,`. A `,` after the last variant is optional. Each variant is a name, optionally followed by a payload ([Payloads](#payloads)) and then a discriminant ([Discriminants](#discriminants)), as in `Alice(AliceData) = 66`. The `else:` section begins between two variants, after the `,` of the earlier one ([Failure variants](#failure-variants)). The variants end at the `}` of the body or at the first member, and the members follow as in a type body ([Type bodies](#type-bodies)), except fields: an enum's data is held only in the payloads of its variants, so declaring a field in an enum body is a compile error.
+The body starts with the variants, separated by `,`. A `,` after the last variant is optional. Each variant is a name, optionally followed by a payload ([Payloads](#payloads)) and then a discriminant ([Discriminants](#discriminants)), as in `Alice(AliceData) = 66`. The `else:` section begins between two variants, after the `,` of the earlier one ([Failure variants](#failure-variants)). The variants end at the `}` of the body or at the first member, and the members follow as in a type body ([Type bodies](#type-bodies)), except that they're public by default ([Visibility](#visibility)) and that there are no fields: an enum's data is held only in the payloads of its variants, so declaring a field in an enum body is a compile error.
 
 An enum can be declared in several declaration blocks, which are merged like those of a compound type ([Declaration blocks](#declaration-blocks)). Every block must write the same `for` traits and the same tag type, so a block that leaves out `for Trait` or `as Type`, or writes a different one, is a compile error. All of its variants must be in one block, like the fields of a compound type, so declaring a variant in a second block is a compile error.
 
@@ -313,7 +313,7 @@ An enum whose tag type is `void`, as in `enum Bits as void { whole(u32), halves(
 
 Every variant of an enum without a tag must have a payload, and the type of every payload must have implicit `dup`. The enum has implicit `dup` too ([`dup`](ownership.md#dup)), so moving, duplicating and destroying a value never depend on which variant it holds.
 
-Every operation that reads the tag is a compile error on an enum without a tag: matching it with `match` ([`match`](statements.md#match)), unwrapping it with `else` ([Unwrapping with `else`](statements.md#unwrapping-with-else)) and reading its reflection item `value:tag` ([`enum` items](reflection.md#enum-items)). So are a discriminant and an `else:` section in its declaration ([Discriminants](#discriminants), [Failure variants](#failure-variants)).
+Every operation that reads the tag is a compile error on an enum without a tag: matching it with `match` ([`match`](statements.md#match)), unwrapping it with `else` ([Unwrapping with `else`](statements.md#unwrapping-with-else)) and reading it with the reflection item `E:enum:tag_of`, which such an enum doesn't have ([`enum` items](reflection.md#enum-items)). So are a discriminant and an `else:` section in its declaration ([Discriminants](#discriminants), [Failure variants](#failure-variants)).
 
 A value is constructed like a value of any enum, as in `Bits:whole(1)`, or `whole(1)` where `Bits` is the expected type ([Enum variant construction](expressions.md#enum-variant-construction)). The bytes of the payload storage that the payload doesn't cover are zero. `Bits {}` constructs a value whose payload storage is all zero bytes.
 
@@ -418,12 +418,14 @@ Closure values and function values have the following representations, and the r
 The parts have no names and are laid out in the order listed above, like fields ([Layout](#layout)). The code receives a pointer to the capture group in addition to the arguments, except the code of a C-compatible closure type, which follows the C calling convention ([C-compatible closure types](c-interop.md#c-compatible-closure-types)).
 
 ```aoo
+import std:mem:SharedPtr;
+
 u64 apply<type F>(F f, u64 x) if (u64(u64) in F) => f(x);
 
 u64(u64)(u64) add3From42() {
-    std:mem:SharedPtr<Resource> a = std:mem:SharedPtr<Resource>:adopt(Resource {value = 42});
+    SharedPtr<Resource> a = SharedPtr<Resource>:adopt(Resource {value = 42});
     return [a] (u64(u64)) (u64 b) {
-        return [std:mem:SharedPtr<Resource> a = a.share(), b] u64 (u64 c) {
+        return [SharedPtr<Resource> a = a.share(), b] u64 (u64 c) {
             return a.get()??->value + b + c;
         } as auto;
     } as auto;

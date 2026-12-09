@@ -1,3 +1,5 @@
+import std:mem:SharedPtr;
+
 type Resource {
     public u64 value;
 
@@ -68,9 +70,9 @@ void generics() {
 }
 
 u64(u64)(u64) add3From42() {
-    std:mem:SharedPtr<Resource> a = std:mem:SharedPtr<Resource>:adopt(Resource {value = 42});
+    SharedPtr<Resource> a = SharedPtr<Resource>:adopt(Resource {value = 42});
     return [a] (u64(u64)) (u64 b) {
-        return [std:mem:SharedPtr<Resource> a = a.share(), b] u64 (u64 c) {
+        return [SharedPtr<Resource> a = a.share(), b] u64 (u64 c) {
             return a.get()??->value + b + c;
         } as auto; // OK: Every function value returned by a call shares the resource.
     } as auto; // OK

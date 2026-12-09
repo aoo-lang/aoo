@@ -4,9 +4,9 @@ This chapter defines how an AOO program uses declarations of C headers and how C
 
 ## Importing C declarations
 
-A path that starts with the string literal `"C"` names a declaration of the C headers that the build gives for the module of the file ([Modules](program.md#modules)). Such a path is written like any other path, as in `"C":strlen(text)`, and imported like any other path, as in `import "C":strlen;`, `import "C":{malloc, free};` or `import "C":size_t as Size;` ([Imports](program.md#imports)). C declarations live in one flat namespace, so `import "C":*;`, `import "C":**;` and `import module "C";` are compile errors. A C declaration can be re-exported like any other declaration ([Re-exports](program.md#re-exports)). A name that the headers don't declare is a compile error.
+A path that starts with the string literal `"C"` names a declaration of the C headers that the build gives for the module of the file ([Modules](program.md#modules)). Such a path is written only in an import or a re-export, like the full path of a declaration of another module, as in `import "C":strlen;`, `import "C":{malloc, free};` or `import "C":size_t as Size;`, and code names the imported declaration by its name or its alias ([Imports](program.md#imports), [Paths](program.md#paths)). `"C":strlen(text)` in code is a compile error. C declarations live in one flat namespace and are items only, so `import "C":*;`, `import "C":**;` and `import module "C";` are compile errors. A C declaration can be re-exported like any other declaration ([Re-exports](program.md#re-exports)). A name that the headers don't declare is a compile error.
 
-The declarations that can be named this way are functions ([Calling C functions](#calling-c-functions)), global variables, types and the constants of enums ([C types](#c-types)). Preprocessor macros are never imported, whether they expand to a constant, an expression or anything else. A program that needs a value such as `EOF` declares it in AOO, and the standard library does so for the values it uses.
+The declarations that can be imported this way are functions ([Calling C functions](#calling-c-functions)), global variables, types and the constants of enums ([C types](#c-types)). Preprocessor macros are never imported, whether they expand to a constant, an expression or anything else. A program that needs a value such as `EOF` declares it in AOO, and the standard library does so for the values it uses.
 
 The names of C declarations are translated as follows:
 
@@ -20,7 +20,8 @@ import "C":{strlen, stat, struct_stat}; // OK
 import "C":*; // Error: C declarations can't be imported with `*`.
 import "C":EOF; // Error: `EOF` is a macro, and macros aren't imported.
 
-usize measure() => "C":strlen(c"aoo"); // OK: A full path doesn't need an import.
+usize measure() => strlen(c"aoo"); // OK
+usize count() => "C":strlen(c"aoo"); // Error: A C declaration is only reached through an import. Write `strlen`.
 ```
 
 ## C types
@@ -44,7 +45,7 @@ The alignment of each primitive type on a target is the alignment that the C com
 
 `char` is always `u8`, whether it's signed on the target or not. `size_t` and the other types in the last two rows are typedefs in C, but they're translated to `usize` and `isize` whatever type they're defined as, because they hold sizes, indexes and addresses. Every other typedef is a type alias of the translation of its type ([Type aliases](types.md#type-aliases)).
 
-The C keyword types are also available as type aliases through `"C"`, with the words of the name joined by `_`: `"C":char`, `"C":signed_char`, `"C":unsigned_char`, `"C":short`, `"C":unsigned_short`, `"C":int`, `"C":unsigned_int`, `"C":long`, `"C":unsigned_long`, `"C":long_long` and `"C":unsigned_long_long`. A type alias is the same type as its original type, so `"C":long` is `i64` on a target where `long` is 64 bits wide and `i32` on one where it's 32 bits wide, and code that names it compiles on both.
+The C keyword types are also available as type aliases through `"C"`, with the words of the name joined by `_`: `"C":char`, `"C":signed_char`, `"C":unsigned_char`, `"C":short`, `"C":unsigned_short`, `"C":int`, `"C":unsigned_int`, `"C":long`, `"C":unsigned_long`, `"C":long_long` and `"C":unsigned_long_long`. They're imported like other C declarations, as in `import "C":{int, unsigned_long};`, after which `int` and `unsigned_long` name them. A type alias is the same type as its original type, so `"C":long` is `i64` on a target where `long` is 64 bits wide and `i32` on one where it's 32 bits wide, and code that names it compiles on both.
 
 ### Pointers
 
@@ -143,7 +144,7 @@ A type is C-compatible if it is one of these:
 
 A C-compatible closure type is a closure type without captures whose parameters are all `~T` with a C-compatible `T`, and whose return type is C-compatible, `void` or `^`, as in `[]i32(~void*?, ~void*?)` ([Closure types](types.md#closure-types)). The code of its values follows the C calling convention of the target and receives no pointer to a capture group, unlike other closure types ([Representation](types.md#representation)). So a function declaration or a lambda whose closure type is C-compatible can be given to C code as a function pointer, and a C function pointer can be called as a closure value. A function that C code calls back declares its parameters with `~`, as in `i32 compare(~void*? a, ~void*? b)`; with view parameters its type isn't C-compatible.
 
-An imported C function used as a value is a value of a C-compatible closure type, as in `auto measure = "C":strlen;`.
+An imported C function used as a value is a value of a C-compatible closure type, as in `auto measure = strlen;` after `import "C":strlen;`.
 
 > Note: Converting a value of a C-compatible closure type to a function type ([Converting closure values to function values](types.md#converting-closure-values-to-function-values)) can need an adapter, because the code of a function value receives a pointer to a capture group.
 

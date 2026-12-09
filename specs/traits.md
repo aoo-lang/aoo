@@ -47,9 +47,58 @@ trait HasBuffer in Vec<type T> if T == u8 {...} // OK in the module of `HasBuffe
 trait Show in type T {...} // Error: A trait can't be implemented for every type at once.
 ```
 
-An enum can declare that it meets traits with the `for Trait` syntax, written before `as` if both are present, as in `enum Person for Greets & Ages as u8 { ... }` ([Tag type](types.md#tag-type)). The trait must be a concrete trait ([Comptime parameters](compile-time.md#comptime-parameters)). The compiler checks that every variant in the enum satisfies the trait's requirements.
+An enum can meet traits by forwarding to its payloads with the `for` syntax, written before `as` if both are present, as in `enum Person for Greets & Ages as u8 { ... }` ([Tag type](types.md#tag-type)). `for` takes one concrete trait ([Comptime parameters](compile-time.md#comptime-parameters)) or several joined with `&`, and meets each of them. A union, or a type written in place of a trait, can't be met this way, and writing one after `for` is a compile error ([Unions and intersections](#unions-and-intersections)).
 
-If not every variant satisfies the trait's requirements, a trait implementation, either inline or out of line, can be written for the enum with the conventional syntax `trait Trait in Enum {...}` to provide the missing cases. Otherwise it's a compile error. If such an implementation is present, the enum is always assumed to satisfy the trait's requirements, and calls dispatch to that implementation instead.
+`enum E for Trait` is a shorthand for an implementation `trait Trait in E { ... }` that the compiler writes. For each member function `f` of the trait, the implementation matches the receiver and calls `f` on the payload of the active variant, passing the other arguments unchanged: a `self` receiver is matched as `match self` and passes a view of the payload, a `self!` receiver as `match self!` and passes a mutable view, and a `~self` receiver as `match ~self` and moves the payload ([`match`](statements.md#match)). For a variant whose payload type is `P`, the call is `(Trait in P):f`, so a function with a default implementation runs whatever `P` runs, whether `P` replaces the default or not. The comptime arguments of `f` are passed on as they are. A variant without a payload has nothing to forward to, so the call does nothing for it, which is only possible for a function that returns `void`.
+
+The compiler checks that the implementation can be written this way. Otherwise, `for Trait` is a compile error that names the variant or the function that breaks one of these rules:
+
+1. The payload type of every variant with a payload implements the trait.
+2. Every member function of the trait has a receiver ([Methods and receivers](functions.md#methods-and-receivers)), because a function without one has no value whose variant it could follow.
+3. No member function of the trait mentions `type(self)` outside of its receiver, because the function of a payload takes and returns the type of the payload rather than `E`.
+4. If a variant has no payload, every member function of the trait returns `void`.
+
+For a parametric enum, such as `enum Maybe<type T> for Show`, these rules are checked for each instantiation, and an instantiation that breaks them is a compile error.
+
+An enum that writes `for Trait` can't also have an implementation of `Trait`, inline or out of line, because a type has at most one implementation of a trait. To choose what each variant does, the enum leaves out `for Trait`, and its implementation matches the receiver itself.
+
+```aoo
+trait Area {
+    f64 area(self);
+}
+
+trait Grow {
+    void grow(self!, f64 factor);
+}
+
+type Circle {...} // Implements `Area` and `Grow`.
+type Square {...} // Implements `Area` and `Grow`.
+
+enum Shape for Area & Grow {
+    Round(Circle),
+    Box(Square),
+}
+
+enum Figure for Area {
+    Round(Circle),
+    Nothing, // Error: `Nothing` has no payload, but `area` doesn't return `void`.
+}
+
+enum Resizable for Grow {
+    Round(Circle),
+    Nothing, // OK: `grow` returns `void`, so it does nothing for `Nothing`.
+}
+
+enum Plain for Area {
+    Round(Circle),
+
+    trait Area { // Error: `Plain` already meets `Area` through `for Area`.
+        f64 area(self) => 0.0;
+    }
+}
+```
+
+In `Shape`, `for Area` stands for an implementation whose `area` is `match self { Round(p) => (Area in Circle):area(p); Box(p) => (Area in Square):area(p); }`, and `for Grow` for one whose `grow` is `match self! { Round(p) => (Grow in Circle):grow(p!, factor); Box(p) => (Grow in Square):grow(p!, factor); }`.
 
 An enum can't meet a trait that has field requirements ([Field requirements](#field-requirements)), neither with `for Trait` nor with a trait implementation, because an enum has no fields: a payload's fields are reached only through a `match` ([`match`](statements.md#match)). Writing either is a compile error.
 

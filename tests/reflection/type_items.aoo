@@ -1,3 +1,5 @@
+import std:container:HashMap;
+
 enum Shape as u8 {
     Empty,
     Circle(f64) = 4,
@@ -38,7 +40,7 @@ auto byteModule = u8:type:module; // "": A built-in type isn't declared in a mod
 bool pointerNamed = u8*:type:is_named; // false
 auto pointerName = u8*:type:name; // Error: `u8*` has no name, so it has no `name`.
 
-type Map = std:container:HashMap<u8, u64>;
+type Map = HashMap<u8, u64>;
 auto mapName = Map:type:name; // "HashMap"
 auto mapModule = Map:type:module; // "std:container"
 usize mapArgs = Map:type:args:len; // 2

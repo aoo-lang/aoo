@@ -1,17 +1,25 @@
+import module std:container;
+
 type Point {
     public u8 x;
 }
 
 void access() {
-    std:container:String! a = std:container:String:new("Hello, World!"); // OK: `:` reaches `new` through the module path and the type.
+    container:String! a = container:String:new("Hello, World!"); // OK: `:` reaches `new` through the imported module and the type.
 
     a.toLowerCase(); // OK: `.` calls a member function on the value `a`.
     a.len(); // OK
-    std:container:String:toLowerCase(a!); // OK: The same member function, reached through its type.
-    std:container:String:len(a); // OK
+    container:String:toLowerCase(a!); // OK: The same member function, reached through its type.
+    container:String:len(a); // OK
 
-    std:container:String.new(""); // Error: `.` accesses a member of a value, but `std:container:String` is a type. Use `:`.
-    a:len(); // Error: `:` traverses declarations, but `a` is a value. Use `.`.
+    container:String.new(""); // Error: `.` accesses a member of a value, but `container:String` is a type. Use `:`.
+    a:len(); // Error: `a:len` is `container:String:len`, whose receiver must be passed as the first argument. Use `a.len()`.
+    a:len(a); // OK: `a:len` is `container:String:len`, and the `a` before `:` isn't evaluated.
+    container:String b = a:new(""); // OK: A static member function reached through the type of `a`, whose `!` is dropped.
+    container:String* p = &a;
+    p:new(""); // Error: `p:new` looks for `new` in `container:String*`, which has no members. Write `(*p):new`.
+    (*p):new(""); // OK: `*p` isn't evaluated.
+    std:container:String:new(""); // Error: `std` isn't a name in scope. A path in code starts from an imported module or declaration, as in `container:String`.
 }
 
 usize offset = Point:x:offset; // OK: A reflection item of the field handle `Point:x`.

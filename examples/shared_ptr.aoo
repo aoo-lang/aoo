@@ -23,7 +23,7 @@ export type SharedPtr<type T> {
     ControlBlock<T>!*? cb = void;
 
     public SharedPtr<T> adopt(~T obj) => SharedPtr<T> {
-        cb = alloc(ControlBlock<T> {value = obj, strongCount = 1});
+        cb = alloc(ControlBlock<T> {value = obj, strongCount = 1})
     };
 
 public:
@@ -52,6 +52,6 @@ public:
     }
 
     trait Clone if Clone in T {
-        SharedPtr<T> clone(self) => if (auto cb = self.cb) adopt(cb->value.clone()) else SharedPtr<T> {};
+        SharedPtr<T> clone(self) => if (auto cb = self.cb) self:adopt(cb->value.clone()) else SharedPtr<T> {};
     }
 }

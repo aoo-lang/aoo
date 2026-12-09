@@ -1,4 +1,4 @@
-import std:io:print;
+import std:{io:print, mem:swap};
 
 enum Shape as u8 {
     Empty,
@@ -12,8 +12,8 @@ type Point {
     public i32 x, y;
 }
 
-u8 circle = Shape:Circle:tag; // 4
-u8 square = Shape:Square:tag; // 5
+u8 circleTag = Shape:Circle:tag; // 4
+u8 squareTag = Shape:Square:tag; // 5
 type Radius = Shape:Circle:PayloadType; // f64
 type Nothing = Shape:Empty:PayloadType; // void
 auto circleName = Shape:Circle:name; // "Circle"
@@ -63,7 +63,7 @@ void members(Account account, Account* pointer, Point point) {
 void sortBy<type T, usize field>(T![] items) if T:type:is_compound && field < T:type:fields:len {
     for auto i in 1..items.len() {
         for (usize! j = i; j > 0 && items[j].(T:type:fields[field]) < items[j - 1].(T:type:fields[field]); j--) {
-            std:mem:swap(&items[j]!, &items[j - 1]!);
+            swap(&items[j]!, &items[j - 1]!);
         }
     }
 }
@@ -76,7 +76,7 @@ void sorting(Account![] accounts) {
 void debug<enum E>(E value) {
     for auto v in E:enum:variants {
         if v:PayloadType == void {
-            if (value:tag == v:tag) print(v:name);
+            if (E:enum:tag_of(value) == v:tag) print(v:name);
         }
         else {
             match value {

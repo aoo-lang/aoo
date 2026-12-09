@@ -100,6 +100,13 @@ enum Maybe<type T> {
     None,
 }
 
+enum Either<type L, type R> {
+    Left(L),
+    Right(R),
+}
+
+void keep<type T>(Maybe<T> value) {}
+
 void typeDeduction() {
     auto a = Box:wrap(5u32); // OK: `Box<u32>`.
     Box<u64> b = Box:wrap(5); // OK: `T` is `u64` from the expected type, so `5` is a `u64`.
@@ -108,4 +115,9 @@ void typeDeduction() {
     auto e = Maybe:Some(5u8); // OK: `Maybe<u8>`.
     auto f = Maybe:None; // Error: Nothing gives `T` a type.
     Maybe<u8> g = Maybe:None; // OK
+    auto h = Maybe:Some(5); // Error: Nothing gives `T` a type, so `5` has no expected type.
+    Maybe<u64> i = Maybe:Some(5); // OK: `T` is `u64` from the expected type, so `5` is a `u64`.
+    keep(Maybe:Some(5u8)); // OK: The payload gives `T` of `Maybe`, and then `T` of `keep`.
+    auto j = Either:Left(1u8); // Error: `L` is `u8`, but nothing gives `R` a type.
+    Either<u8, u16> k = Either:Left(1); // OK: Both come from the expected type.
 }

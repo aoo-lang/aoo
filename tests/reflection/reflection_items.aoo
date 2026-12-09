@@ -1,3 +1,5 @@
+import std:container:HashMap;
+
 enum Shape as u8 {
     Empty,
     Circle(f64) = 4,
@@ -23,7 +25,7 @@ usize partial = Buffer<u8>:type:size; // Error: `Buffer<u8>` is still parametric
 type Lower = u8[4]:type:element_type; // Error: There is no item `element_type`. Items that produce a type are written in PascalCase, like `ElementType`.
 usize wrongLen = Shape:enum:variants:type:len; // Error: A pack has no namespaces. Write `Shape:enum:variants:len`.
 
-type Map = std:container:HashMap<u8, u64>;
+type Map = HashMap<u8, u64>;
 bool fromContainer = Map:type:module == "std:container"; // true: Compared at compile time.
 
 usize sizeOf(Shape shape) => shape:type:size; // OK: Same as `Shape:type:size`. `shape` isn't evaluated.

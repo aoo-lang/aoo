@@ -1,0 +1,6 @@
+module loop:a;
+
+export loop:b:*; // OK: `loop:b` re-exports everything from `loop:a` too. Both modules export `left` and `right`.
+export loop:b:missing; // Error: `missing` is only re-exported by `loop:a` and `loop:b`, and never declared.
+
+export u8 left = 1;

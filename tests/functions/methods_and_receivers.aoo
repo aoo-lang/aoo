@@ -44,6 +44,12 @@ type Counter {
     public void add(self!, u64 amount) => self.value += amount; // OK
     public u64 scaled(u64 factor, self) => self.value * factor; // Error: The receiver must be the first parameter.
     public u64 both(self, self) => 0; // Error: A function has at most one receiver.
+    public Counter fresh() => Counter:zero(); // OK
+    public Counter cleared(self) => self:zero(); // OK: `self:zero` is `Counter:zero`.
+    public Counter again() => zero(); // Error: A member isn't a name in scope. Write `Counter:zero()`.
+    public u64 peek(self) => value; // Error: A member isn't a name in scope. Write `self.value`.
+    public void bump(self!) => add(1); // Error: A member isn't a name in scope. Write `self.add(1)`.
+    public void reset(self!, u64 value) => self.value = value; // OK: The field `value` isn't a name in scope, so a parameter can have its name.
 }
 
 void count() {
@@ -52,4 +58,5 @@ void count() {
     Counter:add(c!, 3); // OK: The first argument is the receiver.
     u64 v = Counter:get(c); // OK
     c.zero(); // Error: `zero` has no receiver.
+    Counter d = c:zero(); // OK: `c` isn't evaluated.
 }

@@ -14,11 +14,11 @@ There is one namespace for each kind of declaration:
 
 Reflection only applies to concrete types and traits ([Comptime parameters](compile-time.md#comptime-parameters)). A parametric type or trait that still has required comptime parameters, such as `StaticArray<u8>` for a type declared as `type StaticArray<type T, usize N>`, isn't a subject, and writing a namespace after it is a compile error. Reflection on the comptime parameters of a parametric declaration, such as `T:type:size` in its body, is evaluated for each instantiation, when they are concrete.
 
-A value expression followed by a namespace stands for its static type, as if `type(value)` were written ([Type expressions](types.md#type-expressions)), and the expression isn't evaluated: `value:type:size` is the same as `type(value):type:size`. An item written directly after a value expression, without a namespace, reads the value. The only such item is `value:tag` for an enum value ([`enum` items](#enum-items)).
+A value expression followed by a namespace stands for its static type, as it does at the start of any path ([Paths](program.md#paths)), and the expression isn't evaluated: `value:type:size` is the same as `type(value):type:size`. No item reads a value through `:`. The tag of an enum value is read by calling the item `E:enum:tag_of`, which takes the value as an argument ([`enum` items](#enum-items)).
 
 A pack ([Parameter packs](compile-time.md#parameter-packs)) has no namespaces, because nothing declared in code can follow it. Its items are written directly after it, as in `Ts:len`, `args:len` or `T:type:fields:len`.
 
-An item produces a value, a type, a trait or a pack. Items that produce a type or a trait are written in PascalCase, like `ElementType`, and can be used anywhere a type expression or a trait can. Items that produce a value or a pack are written in snake_case, like `size` and `fields`. A value item is compile-time known ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), except `value:tag` on a value that isn't compile-time known.
+An item produces a value, a type, a trait, a pack or a function. Items that produce a type or a trait are written in PascalCase, like `ElementType`, and can be used anywhere a type expression or a trait can. Items that produce a value, a pack or a function are written in snake_case, like `size`, `fields` and `tag_of`. An item that produces a value or a function is compile-time known ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)). Calling a function item runs at runtime like any other call, unless the rules for that item say otherwise.
 
 Some items exist only for some subjects. Each of them is guarded by a `bool` item whose name starts with `is_` and which exists for every subject of its namespace, so code can check the guard before using the item, usually in a compile-time resolved `if` ([Compile-time `if`](compile-time.md#compile-time-if)) or a declaration condition ([Conditional declarations](compile-time.md#conditional-declarations)). Using an item that doesn't exist for its subject is a compile error.
 
@@ -66,15 +66,15 @@ Callable types and trait pointers are taken apart the same way. `[u64!]u8*(~Text
 
 ## `enum` items
 
-The `enum` items, for an enum type `E`, and the item of a value `value` of type `E`, are:
+The `enum` items, for an enum type `E`, are:
 
 | Item | Produces | Meaning |
 |---|---|---|
 | `E:enum:TagType` | a type | The tag type ([Tag type](types.md#tag-type)), which is `void` for an enum without a tag. |
 | `E:enum:variants` | a pack of variant handles | Every variant of the enum, in declaration order. The number of variants is `E:enum:variants:len`. |
-| `value:tag` | `E:enum:TagType` | The discriminant value of the active variant of `value`. |
+| `E:enum:tag_of` | a function | Called as `E:enum:tag_of(value)`, it returns the discriminant value of the active variant of `value`. |
 
-`value:tag` reads the tag of `value` like a view of it ([View parameters](functions.md#view-parameters)): it doesn't move, void or duplicate `value`, so it can be used on any enum value, including one whose type has `dup` disabled. It's evaluated at runtime unless `value` is compile-time known. It's the only way to read a tag as an integer, because `as` doesn't convert enums to integers ([Conversions](expressions.md#conversions)). Writing it after a value that isn't an enum, or after a value of an enum without a tag, is a compile error ([Enums without a tag](types.md#enums-without-a-tag)).
+`E:enum:tag_of` is a function that behaves as if it were declared `E:enum:TagType tag_of(E value)` ([Function declarations](functions.md#function-declarations)). Its parameter is a view parameter ([View parameters](functions.md#view-parameters)), so a call doesn't move, void or duplicate its argument, and it can be used on any enum value, including one whose type has `dup` disabled. The path `E:enum:tag_of` is resolved at compile time like any other path; only the call reads the value, at runtime. Unlike other calls, a call of `E:enum:tag_of` is compile-time known if its argument is ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)). Like any function, it can be used as a value, as in `auto tagOf = Shape:enum:tag_of;`. The type can also come from the value, as in `value:enum:tag_of(value)` ([Paths](program.md#paths)). Calling it is the only way to read a tag as an integer, because `as` doesn't convert enums to integers ([Conversions](expressions.md#conversions)). An enum without a tag has no `tag_of` item, so writing it is a compile error ([Enums without a tag](types.md#enums-without-a-tag)).
 
 ## `trait` items
 
@@ -159,12 +159,12 @@ u8 circle = Shape:Circle:tag; // 4
 type Radius = Shape:Circle:PayloadType; // f64
 type Byte = u8![]:type:ElementType; // u8!
 
-u8 tagOf(Shape shape) => shape:tag; // Read at runtime.
+u8 tagOf(Shape shape) => Shape:enum:tag_of(shape); // Read at runtime.
 
 void debug<enum E>(E value) {
     for auto v in E:enum:variants {
         if v:PayloadType == void {
-            if (value:tag == v:tag) print(v:name);
+            if (E:enum:tag_of(value) == v:tag) print(v:name);
         }
         else {
             match value {

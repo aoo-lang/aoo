@@ -57,7 +57,7 @@ type CharlieData {
     }
 }
 
-enum Person for Greets & Ages as u8 {
+enum Person as u8 { // No `for`: `Dave` and `None` get behavior of their own, so the implementations match `self` themselves.
     Alice(AliceData) = 66,
     Bob(BobData), // defaults to 67
     Charlie(CharlieData),
@@ -101,8 +101,48 @@ void main() {
     };
 }
 
+enum Speaker for Greets & Ages { // OK: Every payload type implements both traits.
+    Alice(AliceData),
+    Bob(BobData),
+    Nobody, // OK: `greet` and `age` return `void`, so they do nothing for `Nobody`.
+}
+
+enum Loud for Greets {
+    Alice(AliceData),
+    Number(u8), // Error: `u8` doesn't implement `Greets`.
+}
+
+enum Doubled for Greets {
+    Alice(AliceData),
+
+    trait Greets { // Error: `Doubled` already meets `Greets` through `for Greets`.
+        void greet(self) {}
+    }
+}
+
+trait Twin {
+    type(self) twin(self);
+}
+
+enum Pair for Twin { // Error: `twin` mentions `type(self)` outside of its receiver.
+    Alice(AliceData),
+}
+
+trait Count {
+    usize count();
+}
+
+enum Many for Count { // Error: `count` has no receiver, so it can't follow a variant.
+    Alice(AliceData),
+}
+
 trait Identify {
     u64 id(self);
+}
+
+enum Labelled for Identify {
+    Wrapped(Plain),
+    Unknown, // Error: `Unknown` has no payload, but `id` doesn't return `void`.
 }
 
 type Wrapper<type T> {

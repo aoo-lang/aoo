@@ -1,5 +1,7 @@
 module test;
 
+import std:Pair;
+
 u8 a = 1;
 
 u8 b() {
@@ -28,9 +30,9 @@ Token u(Token v) {
     return v; // Error: Trying to void `v` without a void contract. Parameters not marked with void contract. Use `~Token v` or `dup v`.
 }
 
-std:Pair<u8(u8), u8(u8)> f() {
+Pair<u8(u8), u8(u8)> f() {
     u8 start = 1;
-    return std:Pair<u8(u8), u8(u8)> {
+    return Pair<u8(u8), u8(u8)> {
         first = [u8! i = start] u8 (u8 j) {
             i += j;
             return i; // OK: The captured variable `i` is duplicated.
@@ -42,9 +44,9 @@ std:Pair<u8(u8), u8(u8)> f() {
     };
 }
 
-std:Pair<u8(u8), u8(u8)> g() {
+Pair<u8(u8), u8(u8)> g() {
     u8! i = 1;
-    return std:Pair<u8(u8), u8(u8)> {
+    return Pair<u8(u8), u8(u8)> {
         first = [u8!* p = &i!] u8 (u8 j) {
             *p += j;
             return *p;
