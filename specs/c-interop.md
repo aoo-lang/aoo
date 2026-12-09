@@ -4,7 +4,7 @@ This chapter defines how an AOO program uses declarations of C headers and how C
 
 ## Importing C declarations
 
-A path that starts with the string literal `"C"` names a declaration of the C headers that the build gives for the module of the file ([Modules](program.md#modules)). Such a path is written like any other path, as in `"C":strlen(text)`, and imported like any other path, as in `import "C":strlen;`, `import "C":{malloc, free};` or `import "C":size_t as Size;` ([Imports](program.md#imports)). C declarations live in one flat namespace, so `import "C":*;`, `import "C":**;` and `import module "C";` are compile errors. A name that the headers don't declare is a compile error.
+A path that starts with the string literal `"C"` names a declaration of the C headers that the build gives for the module of the file ([Modules](program.md#modules)). Such a path is written like any other path, as in `"C":strlen(text)`, and imported like any other path, as in `import "C":strlen;`, `import "C":{malloc, free};` or `import "C":size_t as Size;` ([Imports](program.md#imports)). C declarations live in one flat namespace, so `import "C":*;`, `import "C":**;` and `import module "C";` are compile errors. A C declaration can be re-exported like any other declaration ([Re-exports](program.md#re-exports)). A name that the headers don't declare is a compile error.
 
 The declarations that can be named this way are functions ([Calling C functions](#calling-c-functions)), global variables, types and the constants of enums ([C types](#c-types)). Preprocessor macros are never imported, whether they expand to a constant, an expression or anything else. A program that needs a value such as `EOF` declares it in AOO, and the standard library does so for the values it uses.
 

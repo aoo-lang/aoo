@@ -22,6 +22,10 @@ void both(u8!* p, u8!* q) {}
 
 void inspectAndDrop(Pair seen, ~Pair owned) {}
 
+u8 release(~Pair owned) {...}
+
+void observe(Pair seen, u8 result) {}
+
 type Labeled {
     public Array<usize> items;
     public u8 id;
@@ -64,6 +68,9 @@ void overlaps() {
 
     Pair dropped {left = 1, right = 2};
     inspectAndDrop(dropped, ~dropped); // Error: `dropped` is passed as an immutable view while `~dropped` voids it in the same call.
+
+    Pair released {left = 3, right = 4};
+    observe(released, release(~released)); // Error: `released` is passed as an immutable view while evaluating the second argument voids it, so `seen` would refer to a destroyed value.
 
     Labeled labeled {items = Array<usize>:new(), id = 1};
     viewIdTakeItems(labeled.id, ~labeled); // OK: The contract voids only `labeled.items`, which doesn't overlap `labeled.id`.

@@ -76,6 +76,7 @@ type Unit {}
 usize unitSize = Unit:type:size; // 0: A type without fields occupies no storage.
 usize unitAlign = Unit:type:align; // 1
 usize emptyArraySize = u64[0]:type:size; // 0
+usize emptyArrayAlign = u64[0]:type:align; // 1: Not the alignment of `u64`, because an array of length `0` occupies no storage.
 
 void unitPointer(Unit* p) {
     Unit* next = p + 1; // Error: Pointer arithmetic needs a pointee type whose size isn't `0`.
@@ -108,3 +109,29 @@ type LocalBytes = Array<u8>;
 bool sameDeclaration = Array == std:container:Array; // false: Different declarations, even with the same name and comptime parameters.
 bool sameInstantiation = Array<u8> == std:container:Array<u8>; // false
 bool sameAlias = LocalBytes == Array<u8>; // true: An alias is the same type as its original type.
+
+type Extent {
+    public f32 width, height; // OK: Both fields are `public f32`.
+    public u8 low = 0, high = 255; // OK: Each field has its own default value.
+    public u8 first = 1, second; // OK: Only `first` has a default value.
+    private u8 hidden = 0, secret = 0; // OK
+}
+
+type DuplicateInOneDeclaration {
+    public u8 left, left; // Error: Duplicate field `left`.
+}
+
+type TrailingCommaInFields {
+    public u8 top, bottom,; // Error: A list of fields isn't between brackets, so it can't end with `,`.
+}
+
+type Span [
+    public u8 start, end; // OK: `start` is declared before `end`.
+]
+
+void multipleFields() {
+    Span span = Span [1, 9]; // OK: `start` is `1` and `end` is `9`, in declaration order.
+    Extent extent {width = 1.0, height = 2.0, second = 3}; // OK: `low`, `high` and `first` take their default values.
+    Extent missing {width = 1.0, height = 2.0}; // Error: The required field `second` has no value.
+    u8 s = extent.secret; // Error: `secret` is `private`, like every field of its declaration.
+}

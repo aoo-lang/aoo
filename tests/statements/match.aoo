@@ -309,3 +309,20 @@ void matches() {
 
     match v { A {} } // Error: Expected `;` after `match`.
 }
+
+u8 flagA = 1;
+u8 flagB = 2;
+
+void alternatives(u8 value, Shape shape) {
+    match value {
+        0 | 5..=9 { print("picked"); } // OK: `|` separates alternatives in an integer pattern too.
+        (flagA | flagB) { print("both flags"); } // OK: A bitwise or in a pattern is written in parentheses.
+        flagA | flagB { print("either flag"); } // OK: Two alternatives, `flagA` and `flagB`.
+        else {}
+    };
+    match shape {
+        Shape:Circle(r) => print(r); // OK: A variant can be written with the path of its enum.
+        Square(a) => print(a);
+        Rect | Empty {}
+    };
+}

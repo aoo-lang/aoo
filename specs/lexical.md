@@ -63,7 +63,15 @@ u32 if = 3; // Error: `if` is a keyword.
 
 ## Compiler identifiers
 
-An identifier that starts with `#` is a compiler identifier. Compiler identifiers are reserved for features that are specific to a compiler. A compiler doesn't have to provide any of them. When this specification defines what a compiler identifier does, a compiler that provides it must give it exactly that meaning.
+An identifier that starts with `#` is a compiler identifier. It names something that the compiler itself provides, not a declaration of a module.
+
+The compiler identifiers that this specification defines are written as paths whose first part starts with `#`, as in `#arith:wrapping` ([Paths](program.md#paths)). The first part names a compiler module, which groups related compiler identifiers, and the part after it names a member of that module. Each of them is either required or optional. A compiler must provide every required compiler identifier and may leave out an optional one, and a compiler that provides one of them must give it exactly the meaning that this specification defines.
+
+Every other compiler identifier is an extension of a compiler. A compiler doesn't have to provide any extension, and it decides what an extension means. Using a compiler identifier that the compiler doesn't provide is a compile error.
+
+| Compiler identifier | Kind | Definition |
+|---|---|---|
+| `#arith:wrapping` | Optional | [Wrappable operations](expressions.md#wrappable-operations) |
 
 ## Numeric literals
 
@@ -285,8 +293,10 @@ The following are tokens:
 | Operators | `+` `-` `*` `/` `%` `++` `--` `<<` `>>` `<` `<=` `>` `>=` `==` `!=` `&` `\|` `^` `&&` `\|\|` `!` `~` `~>` `=` `+=` `-=` `*=` `/=` `%=` `<<=` `>>=` `&=` `^=` `\|=` `??` `?` `->` `.` `..` `..=` `...` |
 | Punctuation | `(` `)` `[` `]` `{` `}` `,` `;` `:` `:=` `=>` |
 
-The lexer reads the longest token that the remaining text starts with, so `a+++b` is `a ++ + b`. The parser can split a `>>` or `>>=` token into its characters where `>` closes a comptime argument list ([The `<` token](expressions.md#the--token)), and it combines two `*` tokens into a recursive import ([Imports](program.md#imports)).
+The lexer reads the longest token that the remaining text starts with, so `a+++b` is `a ++ + b`. The parser can split a `>>` or `>>=` token into its characters where `>` closes a comptime parameter or argument list ([The `<` token](expressions.md#the--token-1)), and it combines two directly adjacent `*` tokens into a recursive import ([Imports](program.md#imports)).
 
 `#` and `'` aren't tokens on their own. `#` begins a compiler identifier ([Compiler identifiers](#compiler-identifiers)) or the fence of a raw string ([Raw strings](#raw-strings)), and `'` begins a label name ([Labels](#labels)) or a character literal, or separates digits ([Digit separators](#digit-separators)).
+
+A list of items separated by `,` between brackets can end with a `,` after its last item, as in `f(a, b,)`. This applies to argument lists, parameter lists, comptime parameter and argument lists, initializer lists, capture lists, the capture and parameter lists of callable types, the braces of an import, the names of a destructuring declaration and the variants of an enum. The extra `,` isn't an item, so `import path:{item1,};` still has one item ([Imports](program.md#imports)). A list that isn't between brackets, such as the variables of a declaration or a partial void contract, can't end with `,`.
 
 `@`, `$` and `` ` `` are reserved for macros. Until macros are specified, using them outside of comments and literals is a compile error. A `\` outside of a literal is a compile error.

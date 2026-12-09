@@ -8,7 +8,7 @@ The `module` keyword declares the module a file belongs to. A module declaration
 
 A file can have no module declaration, in which case it can only be used as the main entry point of an executable. Such a file belongs to the root module of the executable. The root module has no path, so nothing can import it, and an executable can have only one file without a module declaration. That file declares the entry point of the executable ([Entry point](#entry-point)).
 
-The files of a program are the files that the build gives to the compiler. The build is itself an AOO program that uses the build interface of the standard library, and it decides which files are compiled. Which module a file belongs to is decided only by its module declaration, not by the name or the directory of the file, and a module is made of all the files that declare it. A module path such as `app:stats` is a name, and its parts don't have to correspond to directories.
+The files of a program are the files that the build gives to the compiler. The build is either the command line of the compiler, which gives the files it lists, or a build program, which is an AOO program that uses the build interface of the standard library and decides which files are compiled. A build program is itself compiled with the standard library that comes with the compiler, because the standard library of the program it builds is one of the things it decides ([Standard library](#standard-library)). Which module a file belongs to is decided only by its module declaration, not by the name or the directory of the file, and a module is made of all the files that declare it. A module path such as `app:stats` is a name, and its parts don't have to correspond to directories.
 
 Modules are the only way to group declarations under a name. A type or enum body can't contain nested types, enums or traits ([Compound types](types.md#compound-types)).
 
@@ -48,7 +48,7 @@ A top-level declaration is visible in the whole module, whatever the order of de
 
 ## Paths
 
-A single colon `:` is the declaration traverser, while `.` is the member access operator. A path such as `std:container:String` or `String:new` reaches a declaration through the modules and declarations that contain it, while `text.len()` calls a member function on a value.
+A single colon `:` is the declaration traverser, while `.` is the member access operator. No trivia is allowed on either side of `:` in a path, so `std : io` isn't a path. A path such as `std:container:String` or `String:new` reaches a declaration through the modules and declarations that contain it, while `text.len()` calls a member function on a value.
 
 A field, a member function or an enum variant has no members of its own. In a path like `T:x`, where `x` is a field, a member function or a variant of `T`, nothing declared in code can follow `x`.
 
@@ -58,7 +58,7 @@ Only explicitly exported items and whole modules are visible to import. A module
 
 An import names an item by its path, as in `import std:container:String;`. Importing a whole module requires the `module` keyword, as in `import module std:io;`. It only saves writing the full path of the module, and doesn't import the names declared in the module.
 
-`import path:*` imports every directly exported name from `path`. `import path:**` recursively imports every exported name from `path`, from all of its direct descendant modules, and so on. The recursion is unbounded and transitive.
+`import path:*` imports every directly exported name from `path`. `import path:**`, whose two `*` are written without trivia between them, recursively imports every exported name from `path`, from all of its direct descendant modules, and so on. The recursion is unbounded and transitive.
 
 > Note: The compiler has to detect cycles while it imports recursively. The lexer doesn't have to read `**` as one token; the parser can combine two `*` tokens into a recursive import.
 
@@ -97,6 +97,8 @@ A type or an enum declared in several declaration blocks is exported if its bloc
 ### Re-exports
 
 A re-export makes a declaration of another module importable from the current module under the same name. It's written like an import with `export` instead of `import`, as in `export std:container:String;`, and then other modules can import it as `import app:String;`. More than one name can be re-exported with curly braces, following the rules of imports, as in `export std:container:{String, Array};`, and `export path:*;` re-exports every name that `path` exports directly. `export path:**;`, `export module` and an alias with `as` are compile errors.
+
+A declaration of C headers can be re-exported in the same way, as in `export "C":strlen;`, so that other modules can import it from the current module ([Importing C declarations](c-interop.md#importing-c-declarations)). It's told apart from `export "C"` before a function by the `:` after `"C"` ([Exporting functions to C](c-interop.md#exporting-functions-to-c)). `export "C":*;` is a compile error, like `import "C":*;`.
 
 A re-export is a top-level declaration of the current module, so the name is visible in every file of the module, and importing the same name in one of its files is a compile error ([Imports](#imports)). It doesn't make a new declaration: the re-exported name refers to the original declaration, so `app:String == std:container:String`, and reflection gives the module of the original declaration ([`type` items](reflection.md#type-items)). The re-exported declaration must be visible to the current module.
 

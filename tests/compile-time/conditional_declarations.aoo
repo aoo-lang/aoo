@@ -35,3 +35,31 @@ void initPages() if pageSize > 0 {} // OK: An assertion about a compile-time kno
 void initNothing() if pageSize == 0 {} // Error: The condition `pageSize == 0` of `initNothing` is `false`.
 void readCounter() if counter == 0 {} // Error: `counter` is mutable, so the condition isn't compile-time known.
 void runtimeCondition(u8 n) if n > 0 {} // Error: The condition can't use the runtime parameter `n`.
+
+type Gate {
+    public bool open;
+
+    if(self) => self.open;
+}
+
+Gate gate = Gate {open = true};
+
+void start() if gate {} // Error: `Gate` declares its own condition block, so `gate` isn't a compile-time known condition, even though `gate` is compile-time known.
+void startOpen() if gate.open {} // OK: `gate.open` is a field of a compile-time known value.
+
+trait Labeled {}
+
+enum Level<type T> for Labeled as u8 if T:type:size <= 8 { // OK: The condition follows the traits and the tag type, directly before the body.
+    Low,
+    High,
+}
+
+enum Mode<type T> if T:type:size <= 8 for Labeled { // Error: The condition is written after `for` and `as`, directly before the body.
+    On,
+    Off,
+}
+
+enum Kind<type T> if T:type:size <= 8 as u8 { // OK: `8 as u8` is a conversion in the condition, so `Kind` has the default tag type.
+    Plain,
+    Fancy,
+}

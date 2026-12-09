@@ -8,7 +8,7 @@ A type, trait, enum or function declaration can have compile time parameters. If
 
 Providing an argument for a comptime parameter is called "instantiating" the parametric item. If the receiver no longer has any required comptime parameters after instantiation, it's called a "concrete" item. Else, it's still called a parametric item, because there are still some comptime parameters left. For example, if a trait `Trait` has a comptime parameter `type T, u64 N`, then `Trait<type T, 42>` is a parametric trait, while `Trait<SomeType, 42>` is a concrete trait.
 
-Comptime parameters are compile-time values that can be used to control code generation. They are declared in the angle brackets `<>` after the type/trait/function/enum name in the declaration.
+Comptime parameters are compile-time values that can be used to control code generation. They are declared in the angle brackets `<>` after the type/trait/function/enum name in the declaration, with the `<` directly after the name, as in a comptime argument list ([The `<` token](expressions.md#the--token-1)). The first `>` outside of brackets closes the list, so a comparison, `&&` or `||` in a default value is written in parentheses, as in `bool Wide := (A > B)`.
 
 The syntax is `paramKind paramName`, where `paramKind` can be `trait` (meta-trait), `enum`, a trait or a type.
 
@@ -172,6 +172,8 @@ There are two forms of expansion:
 1. List expansion `pattern...`, written as an item of a comptime argument list, a runtime argument list or a positional initializer list ([Value construction](expressions.md#value-construction)). It expands to the instantiated patterns separated by commas: `f(args...)` becomes `f(a0, a1, a2)`, `g<Ts*...>()` becomes `g<T0*, T1*, T2*>()`, `Type [args...]` becomes `Type [a0, a1, a2]`, and an empty pack expands to no items. In an initializer list, each expanded item initializes a field like any other positional initializer, so it voids its element, and the field count and types are checked after the expansion. Call-site markers are part of the pattern: `f(~args...)` becomes `f(~a0, ~a1, ~a2)` ([Void contracts](functions.md#void-contracts)), and `f(args!...)` becomes `f(a0!, a1!, a2!)` ([Mutability](ownership.md#mutability)). Each expanded argument is checked as an ordinary argument, including the overlap rule of [Access overlap](ownership.md#access-overlap).
 2. Fold expansion `pattern op ...`, in which `...` is the right operand of the binary operator `op`. It expands to the instantiated patterns joined by `op`: `Ts | ...` becomes `T0 | T1 | T2`. Currently `op` can only be the union `|` or the intersection `&` of type expressions ([Unions and intersections](traits.md#unions-and-intersections)). Both are commutative and associative, so the order of the operands doesn't matter, and there is only this one form. The fold is an ordinary operand of the surrounding expression, so `T | Ts | ...` is the union of `T` and every element of `Ts`. Folding an empty pack is a compile error, because there is no union or intersection of no types. For example, with `trait OneOf<type... Ts> = Ts | ...;`, `OneOf<u8, u16>` is `u8 | u16`, and `OneOf<>` is a compile error.
 
+The `...` of a list expansion directly follows its pattern, as in `args...`, and so does the `...` of a pack declaration, as in `type... Ts` and `Ts... args`. The `...` of a spread directly precedes its operand, as in `...existingValue`. Trivia is allowed around the `...` of a fold expansion and of a hole ([Holes](program.md#holes)), so the trivia around a `...` shows which of these it is.
+
 A `...` in the right operand position of a binary operator is always a fold expansion. It doesn't conflict with list expansion, whose `...` follows a complete item, or with the spread `...existingValue` of an initializer ([Value construction](expressions.md#value-construction)), whose `...` precedes its operand.
 
 ### Iterating a pack
@@ -194,6 +196,7 @@ A compile-time known expression is an expression whose value is determined at co
 4. A use of an immutable binding is compile-time known if the binding is initialized with a compile-time known expression and is never voided or address-exposed ([Pointer safety](ownership.md#pointer-safety)). A use of a mutable binding never is.
 5. A use of a parametric constant with compile-time known arguments is compile-time known ([Parametric constants](#parametric-constants)).
 6. A closure value without captures is compile-time known, because it's only a code pointer ([Representation](types.md#representation)). This covers a lambda with an empty capture list ([Lambdas and captures](functions.md#lambdas-and-captures)), such as `[] u64 (u64 n) { return n * 2; }`, and a function declaration used as a value, such as `twice` in `[]usize(usize) f = twice;`. A lambda with captures never is, even if every initial value of its captures is compile-time known.
+7. A field access `value.field` ([Member access](expressions.md#member-access)) is compile-time known if `value` is compile-time known and `field` is a field of its type ([Fields](types.md#fields)), as in `gate.open` or `origin<1>.x`. `pointer->field` never is, because it reads the pointee through a pointer, and neither is `value.name` on an enum without a tag, which reads the payload storage as another type ([Enums without a tag](types.md#enums-without-a-tag)).
 
 A function call is never compile-time known. This includes member functions and the operator functions of non-primitive types. As a result, changing the body of a function never changes whether code that calls it compiles.
 
@@ -210,7 +213,7 @@ u64 factorial<u64 N> = if (N == 0) 1 else N * factorial<N - 1>;
 
 void store<type T>(T value) {
     if isSmall<T> { ... } // A compile-time `if`.
-    u8[larger<T:type:size, 8>] buffer;
+    u8[larger<T:type:size, 8>] buffer = [0; larger<T:type:size, 8>];
 }
 ```
 
@@ -226,7 +229,7 @@ In an `else if` chain, this applies to each condition in order until one of them
 
 ## Conditional declarations
 
-A function, type or enum declaration can have a condition, written as `if condition` after its parameters: `ReturnType name<comptimeParams>(runtimeParams) if condition { ... }` for a function, and `type Name<comptimeParams> if condition { ... }` or `enum Name<comptimeParams> if condition { ... }` for a type or an enum. For a function, the condition follows partial void contracts ([Void contracts](functions.md#void-contracts)) and precedes the body, including an expression body `=> expr;`. The `condition` is a condition ([Conditions](expressions.md#conditions)) that is a compile-time known expression ([Compile-time known expressions](#compile-time-known-expressions)), such as `(u64(u64) in F)`, and can use the comptime parameters of the declaration, but not its runtime parameters.
+A function, type or enum declaration can have a condition, written as `if condition` directly before its body: `ReturnType name<comptimeParams>(runtimeParams) if condition { ... }` for a function, and `type Name<comptimeParams> if condition { ... }` or `enum Name<comptimeParams> if condition { ... }` for a type or an enum. For a function, the condition follows partial void contracts ([Void contracts](functions.md#void-contracts)) and precedes the body, including an expression body `=> expr;`. For an enum, it follows the traits and the tag type, as in `enum Name<type T> for Trait as u8 if condition { ... }` ([Enum declarations](types.md#enum-declarations)), because an `as` after the condition would be read as a conversion in it ([`as`](expressions.md#as)). The `condition` is a compile-time known condition ([Compile-time known expressions](#compile-time-known-expressions)), such as `(u64(u64) in F)`, and can use the comptime parameters of the declaration, but not its runtime parameters.
 
 A trait implementation can have a condition in the same way, written as `trait Trait in Type if condition { ... }`. Its condition, such as `Clone in T`, can use the type and trait parameters of the implementation. If the condition evaluates to `true`, the implementation is included in the program, otherwise it's excluded.
 
@@ -236,7 +239,7 @@ A function, type or enum declaration only exists for comptime arguments for whic
 type Ring<type T, usize N> if N > 0 { ... }
 void fill<type T, type... Ts>(T! target, Ts... values) if Ts:len == 3 { ... }
 
-Ring<u8, 0> empty; // Error: The condition `N > 0` of `Ring` is `false`.
+Ring<u8, 0> empty = {}; // Error: The condition `N > 0` of `Ring` is `false`.
 ```
 
 A declaration without comptime parameters can have a condition too. If it's `false`, the declaration itself is a compile error, so the condition works as an assertion about compile-time known values, like `void initPages() if pageSize > 0 { ... }`.

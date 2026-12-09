@@ -132,3 +132,29 @@ Point bareInitializers(Point! p) {
     u8* pointer = {}; // Error: An initializer list can't construct a pointer.
     return {x = 6}; // OK
 }
+
+type Flag {
+    public bool on;
+
+    if(self) => self.on;
+}
+
+type Bag {
+    public u8[3] items;
+
+    public u8*~>void op in(self) {...}
+}
+
+void heads(Flag flag, Bag bag) {
+    if flag { print("on"); } // OK: The `{` ends the head and begins the branch.
+    if Flag {on = true} { print("on"); } // Error: The `{` after `Flag` ends the head, so the type `Flag` is the condition. Write `if (Flag {on = true}) { ... }`.
+    if (Flag {on = true}) { print("on"); } // OK
+    for auto x in bag { print(x); } // OK
+    for auto x in (Bag {items = [1, 2, 3]}) { print(x); } // OK: A value construction is written in parentheses in a head.
+}
+
+void positional() {
+    Triple a = Triple [1, 2, 3]; // OK
+    Triple b = Triple[1, 2, 3]; // Error: A `[` directly after `Triple` is indexing. A positional initializer list follows trivia, as in `Triple [1, 2, 3]`.
+    u8[4] c = u8[4] [1, 2, 3, 4]; // OK
+}

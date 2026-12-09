@@ -59,7 +59,7 @@ Value operators use the following precedence and associativity, from highest pre
 | Multiplicative | `*`, `/`, `%` | Left |
 | Additive | `+`, `-` | Left |
 | Shift | `<<`, `>>` | Left |
-| Relational | `<`, `<=`, `>`, `>=` | None |
+| Relational | `<`, `<=`, `>`, `>=`, trait query `in` ([Trait queries](traits.md#trait-queries)) | None |
 | Equality | `==`, `!=` | None |
 | Bitwise AND | `&` | Left |
 | Bitwise XOR | `^` | Left |
@@ -73,7 +73,13 @@ Value operators use the following precedence and associativity, from highest pre
 
 Prefix `in` has lower precedence than every binary operator except assignment, so its operand is a whole range expression: `in 0..n` is `in (0..n)`, and `in a + b` is `in (a + b)`. An `in` expression used as an operand of a higher-precedence operator is written in parentheses, as in `(in bag)()`.
 
+A trait query has a left operand, which tells it apart from a prefix `in`. It has the precedence of the relational operators, so `Clone in T && !(Copy in T)` needs no other parentheses, while a union or an intersection written as its trait is written in parentheses, as in `(Clone | Copy) in T` ([Unions and intersections](traits.md#unions-and-intersections)).
+
 In parameter declarations and named argument lists, `:=` is a delimiter ([Default values](functions.md#default-values), [Named arguments](functions.md#named-arguments)), which isn't a value operator and has no precedence. Elsewhere it's the transfer operator ([Transfers](ownership.md#transfers)).
+
+### Postfix operators
+
+The `(` of a call and the `[` of indexing or slicing directly follow the end of their operand, with no trivia between them, like the postfix `!` and `??`. So `f (x)` isn't a call and is a compile error, and a `[` that follows trivia after a type begins a positional initializer list, as in `u8[4] [1, 2, 3, 4]` ([Value construction](#value-construction)), so `items [0]` is a compile error unless `items` is a type. The postfix `++` and `--` directly follow their operand as well. Trivia is allowed before `.` and `->`, so a chain of member accesses can be split across lines.
 
 ### The `*` token
 
@@ -81,18 +87,19 @@ A `*` token is a pointer type constructor, the prefix dereference operator or bi
 
 After lexing, let the left token be the token immediately preceding `*` in the token stream, and let the right token be the token immediately following `*`. The left boundary contains trivia if the left token's trailing trivia or `*`'s leading trivia is nonempty, and the right boundary likewise ([Trivia](lexical.md#trivia)). A boundary is adjacent if it contains no trivia. The rules are applied in order, and the first matching rule determines how `*` is parsed:
 
-1. If an operand begins at `*`, which is the case after a prefix or binary operator, an opening bracket, `,`, `=`, `=>` or `return`, and at the start of a statement, `*` is the prefix dereference operator, as in `f(*p)`, `(*p).x`, `!*flag` and `*p = 5;`.
-2. Otherwise, if the left boundary is adjacent, `*` is a pointer type constructor. Its operand is the type expression candidate that begins at the start of the current syntactic position in which a type expression is permitted and ends at the left token. Parsing continues with the resulting type expression and its enclosing type-bearing construct. If the right token occurs at a declaration name position, it's the identifier naming the value initialized with that pointer type; this covers both `T*name` and `T* name`. If there's no valid type expression candidate, or the remaining tokens don't form a valid type-bearing construct, it's a compile error.
-3. Otherwise, if the right boundary is adjacent, `*` is the prefix dereference operator. Its operand is the prefix expression beginning at the right token. The token sequence ending at the left token must complete an independent construct accepted by the preceding grammar. If the enclosing grammar doesn't permit that construct followed by the dereference expression in their respective positions, it's a compile error, and `*` isn't reinterpreted as multiplication.
-4. Otherwise, both boundaries contain trivia, and `*` is binary multiplication. Its left operand is the value expression already parsed by the multiplicative expression grammar and ending at the left token. Its right operand is the next higher precedence expression beginning at the right token.
+1. If the left token is the keyword `op`, `*` is the name of the operator function `op*` ([Operator overloading](#operator-overloading)).
+2. If an operand begins at `*`, which is the case after a prefix or binary operator, including an assignment operator and `:=`, after an opening bracket, `,`, `;` or `=>`, after one of the keywords `return`, `yield`, `break`, `if`, `else`, `match` and `in`, and at the start of a statement, `*` is the prefix dereference operator, as in `f(*p)`, `(*p).x`, `!*flag`, `*p = 5;` and `yield *p;`.
+3. Otherwise, if the left boundary is adjacent, `*` is a pointer type constructor. Its operand is the type expression candidate that begins at the start of the current syntactic position in which a type expression is permitted and ends at the left token. Parsing continues with the resulting type expression and its enclosing type-bearing construct. If the right token occurs at a declaration name position, it's the identifier naming the value initialized with that pointer type; this covers both `T*name` and `T* name`. If there's no valid type expression candidate, or the remaining tokens don't form a valid type-bearing construct, it's a compile error.
+4. Otherwise, if the right boundary is adjacent, `*` is the prefix dereference operator. Its operand is the prefix expression beginning at the right token. The token sequence ending at the left token must complete an independent construct accepted by the preceding grammar. If the enclosing grammar doesn't permit that construct followed by the dereference expression in their respective positions, it's a compile error, and `*` isn't reinterpreted as multiplication.
+5. Otherwise, both boundaries contain trivia, and `*` is binary multiplication. Its left operand is the value expression already parsed by the multiplicative expression grammar and ending at the left token. Its right operand is the next higher precedence expression beginning at the right token.
 
 ### The `<` token
 
-A comptime argument list begins with a `<` directly after a name, with no trivia between them. In a type expression, `<` after a name always begins a comptime argument list, and trivia before it is a compile error, as in `Vec <u8>`. In a value expression, a `<` after trivia is always the relational operator, and a `<` directly after a name either begins a comptime argument list, as in `max<u16>(a, b)` or `obj.method<u64>(x)`, or is the relational operator. The parser decides this from the tokens alone, without knowing what the names refer to:
+A comptime argument list begins with a `<` directly after a name, with no trivia between them. In a type expression, `<` after a name always begins a comptime argument list, and trivia before it is a compile error, as in `Vec <u8>`. A type expression that is part of a value expression, such as the target type of `as` or an operand of `==`, follows the rule for value expressions instead, so `count as u64 < limit` is a comparison. A `<` after the keyword `op` is the name of the operator function `op<` ([Operator overloading](#operator-overloading)). In a value expression, a `<` after trivia is always the relational operator, and a `<` directly after a name either begins a comptime argument list, as in `max<u16>(a, b)` or `obj.method<u64>(x)`, or is the relational operator. The parser decides this from the tokens alone, without knowing what the names refer to:
 
 1. From the `<`, it reads ahead to the matching `>`, counting the nested `<` and `>` and skipping everything inside `()`, `[]` and `{}`. At depth 1, a `>` directly followed by another `>` with no trivia between them is the shift operator `>>`, not the matching `>`, so `a < b >> c` is `a < (b >> c)`, while `f<Vec<u8>>()` closes both lists.
 2. If it reaches `;`, `=`, `:=` or a compound assignment operator, `=>`, `&&`, `||`, a closing bracket without its opening bracket, or the end of the file before the matching `>`, the `<` is the relational operator.
-3. Otherwise, the `<` begins a comptime argument list if the matching `>` is directly followed by one of `(`, `)`, `[`, `]`, `{`, `}`, `.`, `:`, `->`, `;`, `,`, `!`, `?`, `??`, a binary operator, or one of the keywords `as` and `else`, and it's the relational operator if it's followed by anything else. The binary operators are the operators of the multiplicative to range categories in [Operator precedence](#operator-precedence): `*`, `/`, `%`, `+`, `-`, `<<`, `>>`, `<`, `<=`, `>`, `>=`, `==`, `!=`, `&`, `^`, `|`, `&&`, `||`, `..` and `..=`. So `factorial<3> + 1`, `factorial<3> == 6` and `factorial<3> as u8` all use the parametric constant `factorial<3>`.
+3. Otherwise, the `<` begins a comptime argument list if the matching `>` is directly followed by one of `(`, `)`, `[`, `]`, `{`, `}`, `.`, `:`, `->`, `;`, `,`, `!`, `?`, `??`, a binary operator, or one of the keywords `as`, `else` and `in`, and it's the relational operator if it's followed by anything else. The binary operators are the operators of the multiplicative to range categories in [Operator precedence](#operator-precedence): `*`, `/`, `%`, `+`, `-`, `<<`, `>>`, `<`, `<=`, `>`, `>=`, `==`, `!=`, `&`, `^`, `|`, `&&`, `||`, `..` and `..=`. So `factorial<3> + 1`, `factorial<3> == 6` and `factorial<3> as u8` all use the parametric constant `factorial<3>`, and `Into<u8> in T` is a trait query ([Trait queries](traits.md#trait-queries)).
 
 Relational operators don't associate, so `a < b > c` is never two comparisons, and neither is `a < b > - c` or `a < b > * c`. The only remaining case that looks like both is two comparisons separated by a comma and written without trivia before `<`, as in `f(a<b, c>(d))` or `f(a<b, c>-d)`, which are read as a call with the comptime arguments `b, c`, and that call minus `d`. Written with trivia, as in `f(a < b, c > (d))` or `f(a < b, c > -d)`, they're two comparisons. A comparison, `&&` or `||` inside a comptime argument list must be parenthesized, as in `f<(N < 3)>()`.
 
@@ -128,7 +135,7 @@ Enums have no built-in relational operators. Applying `<`, `<=`, `>` or `>=` to 
 
 The operands of a built-in operator are evaluated exactly once from left to right. `&&` evaluates its right operand only if its left operand is true as a condition; `||` evaluates its right operand only if its left operand is false as a condition. Mutation and assignment operators follow their own voiding rules ([Assignment](#assignment), [Moving and voiding](ownership.md#moving-and-voiding)).
 
-Primitive integer addition, subtraction, multiplication, negation, increment, decrement, division and remainder are checked operations. A checked operation fails if its mathematical result is outside the result type's range. Integer division and remainder also fail if the mathematical quotient is outside the result type's range. A failure determined while the operation is evaluated at compile time is a compile error, and an operation evaluated at runtime panics before producing a result. Built-in integer arithmetic never wraps implicitly.
+Primitive integer addition, subtraction, multiplication, negation, increment, decrement, division and remainder are checked operations. A checked operation fails if its mathematical result is outside the result type's range. Integer division and remainder also fail if the mathematical quotient is outside the result type's range. A failure determined while the operation is evaluated at compile time is a compile error, and an operation evaluated at runtime panics before producing a result. Built-in integer arithmetic never wraps while it's checked ([Wrappable operations](#wrappable-operations)).
 
 Integer division truncates toward zero. Integer remainder satisfies `a == (a / b) * b + a % b`, and a nonzero remainder has the same sign as `a`. Integer division or remainder by zero is a compile error when evaluated at compile time and panics when evaluated at runtime.
 
@@ -137,6 +144,30 @@ A shift amount must be smaller than the bit width of the left operand. An invali
 Primitive floating-point arithmetic and comparisons follow IEEE 754 semantics for the corresponding floating-point type, including its rules for infinities, signed zero and NaN.
 
 Pointer arithmetic follows [Pointer arithmetic](types.md#pointer-arithmetic). Operations on non-primitive types and operations without applicable built-in semantics are resolved with overloaded operators ([Operator overloading](#operator-overloading)). If neither a built-in operation nor a valid overloaded operator applies, the expression is a compile error.
+
+### Wrappable operations
+
+Primitive integer addition, subtraction, multiplication, negation, increment and decrement, and the shifts `<<` and `>>`, are wrappable operations. A wrappable operation is checked like any other checked operation, unless its check is turned off in one of the two ways below. Then it wraps instead of failing:
+
+1. Addition, subtraction, multiplication, negation, increment and decrement produce the mathematical result modulo 2 to the power of the bit width of the result type, read as two's complement for a signed type.
+2. A shift uses its amount modulo the bit width of the left operand.
+
+A wrapped result is defined, so it's never undefined behavior. Division and remainder aren't wrappable operations, including dividing the minimum value of a signed type by `-1`, and neither are indexing and slicing ([Indexing and slicing](#indexing-and-slicing)), so they're always checked.
+
+The check of a wrappable operation is turned off:
+
+1. Inside `#arith:wrapping(expr)`, an optional compiler identifier ([Compiler identifiers](lexical.md#compiler-identifiers)). It has the type and the value of `expr`, and every wrappable operation written in `expr` wraps, also when it's evaluated at compile time. An operation in the body of a function that `expr` calls, including an overloaded operator ([Operator overloading](#operator-overloading)) or a lambda written in `expr`, keeps its check. `#arith:wrapping(expr)` is compile-time known if `expr` is ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)).
+2. When the program is compiled without the checks of wrappable operations. A compiler doesn't have to offer this, and it decides how it's chosen. Then every wrappable operation evaluated at runtime wraps. An operation evaluated at compile time outside of `#arith:wrapping` is still checked, so its failure is still a compile error.
+
+```aoo
+u32 hash(u8[] bytes) {
+    u32! h = 2166136261;
+    for u8 b in bytes {
+        h = #arith:wrapping((h ^ b as u32) * 16777619); // OK: Wraps instead of panicking.
+    }
+    return h;
+}
+```
 
 ## Conditions
 
@@ -178,6 +209,8 @@ bool check<type T>(T value) if T:type:is_condition => if (value) true else false
 ## Operator overloading
 
 A type can overload some operators by declaring operator functions in its type body. Only the operators in the following table can be overloaded, and each operator function must have one of the forms shown. In the second column, `T` and `U` stand for any types: the return type and the type of the other operand can differ from each other and from the type that declares the operator.
+
+The operator after the keyword `op` is the name of the operator function, not an operator, so it's never read as one of the operators of an expression, as in `op*` and `op<` ([The `*` token](#the--token), [The `<` token](#the--token-1)).
 
 Each binary operator has two forms. In the left form, such as `T op+(self, U)`, the declaring type is the left operand, and in the right form, such as `T op+(U, self)`, it's the right operand. A type can declare either form or both.
 
@@ -397,7 +430,7 @@ Each field initializer moves its value into the field like an assignment, so it 
 
 In the named syntax, a field initializer consisting of a single identifier `name` is a shorthand for `name = name`: the field `name` is initialized from the variable `name` resolved in the enclosing scope, not from the type's fields. For example, `Config {port, host = h}` is the same as `Config {port = port, host = h}`, and it voids `port` or duplicates it in the same way. Only a bare identifier can be shortened; an initializer like `{self.port}` or `{other.port}` is a compile error, and an explicit copy is written in full as `{port = dup port}`. The shorthand can be mixed with full field initializers and with expansions ([Expanding a value](#expanding-a-value)), and it's also allowed in the reassigning form `instance = {port};`. Function calls have no such shorthand: `func(port)` is always a positional argument, and a named argument is always written in full as `func(port := port)` ([Named arguments](functions.md#named-arguments)).
 
-A positional type can also be initialized with the positional syntax `Type [value1, value2]`, which is a shorthand for `Type {field1 = value1, field2 = value2}` with the fields in declaration order. Its values are moved into the fields in the same way.
+A positional type can also be initialized with the positional syntax `Type [value1, value2]`, which is a shorthand for `Type {field1 = value1, field2 = value2}` with the fields in declaration order. Trivia separates the type from the `[`, because a `[` directly after a type is an array or slice type construct ([Postfix type constructs](types.md#postfix-type-constructs)) or indexing ([Postfix operators](#postfix-operators)). Its values are moved into the fields in the same way.
 
 If a positional type has several consecutive fields of exactly the same type in declaration order, and the type of these fields doesn't disable `dup`, they can be filled with the same value with the syntax `Type [value; count]`. It's a shorthand for `Type [dup value, dup value, ..., value]`. `count` must be a compile-time known unsigned integer expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), with a range not larger than `usize`, and must be greater than `0`. `value` can be `auto`.
 
@@ -412,6 +445,8 @@ It follows that a type with a private required field can only be constructed ins
 An initializer list can be written without its type name where the expression has an expected type ([Expected type](#expected-type)), as `{fieldName1 = value1, fieldName2 = value2}`, `[value1, value2]` or `[value; count]`. It's a shorthand for the same initializer list with the expected type as its type name, so `instance = {fieldName1 = newValue1};` is `instance = Type {fieldName1 = newValue1};`, and `return {};`, `Point origin = {x = 0, y = 0};` and `draw({x = 1, y = 2})` for a parameter of type `Point` are valid. If the expression has no expected type, or the expected type can't be initialized with that syntax, such as an enum or a pointer type, it's a compile error asking for the type name.
 
 A `{` where a block can be written always begins a block, never an initializer list. A block can be written as the body of a function, a lambda, a loop or a `match` arm, as a branch of an `if` ([`if`](statements.md#if)), and at the start of a statement. So an initializer list without a type name can only be written where only an expression can be: the value of `return`, the initializer of a declaration, the right-hand side of an assignment, an argument, a field initializer, an element of an initializer list, and the expression after `=>` of a function or a `match` arm. For example, the branch `else {}` of a value `if` is an empty block, not an empty initializer list; it's written `else Type {}`. A `{` where only an expression can be written is never a block, because there are no block expressions. In an expression, a `[` whose matching `]` is followed by a type begins a lambda ([Lambdas and captures](functions.md#lambdas-and-captures)), and any other `[` begins an initializer list.
+
+A head that is directly followed by a block ends at the `{` of the block. This applies to the head of an `if` written without parentheses and a declaration head ([`if`](statements.md#if), [Unwrapping declarations](statements.md#unwrapping-declarations)), the matched expression of a `match` ([`match`](statements.md#match)), the iterable of a `for ... in` loop and the range of an anonymous range loop ([Loops](statements.md#loops)), a pattern followed by a block arm body, and the condition of a declaration ([Conditional declarations](compile-time.md#conditional-declarations)). A `{` at the top level of such a head, outside of any brackets, never begins the initializer list of a value construction `Type {...}`, because the parser can't tell from the tokens whether `ready` in `if ready {` names a type. A value construction is written in parentheses there, as in `for auto x in (Bag {}) { ... }`. The matched expression of a `match`, a pattern and the condition of a declaration can never be a value construction anyway, because a value construction makes neither an integer nor a value of an enum with a tag ([Enums without a tag](types.md#enums-without-a-tag)), and a value whose type declares a condition block isn't a compile-time known condition ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)).
 
 ```aoo
 type Point { public i32 x; public i32 y; }

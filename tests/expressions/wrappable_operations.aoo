@@ -1,0 +1,33 @@
+u32 hash(u8[] bytes) {
+    u32! h = 2166136261;
+    for u8 b in bytes {
+        h = #arith:wrapping((h ^ b as u32) * 16777619); // OK: Wraps instead of panicking.
+    }
+    return h;
+}
+
+u8 twice(u8 x) => x * 2;
+
+void wrapping(u8 a, u8 b, i8 s, u32 n) {
+    u8 sum = #arith:wrapping(a + b); // OK: `200 + 100` gives `44`.
+    i8 negated = #arith:wrapping(-s); // OK: `-(-128)` gives `-128`.
+    u32 shifted = #arith:wrapping(1u32 << n); // OK: The amount is taken modulo 32, so `n == 33` gives `2`.
+    u8 called = #arith:wrapping(twice(a)); // OK: The multiplication in `twice` is still checked, so `twice(200)` panics.
+    u8 quotient = #arith:wrapping(a / b); // OK: Division isn't a wrappable operation, so `b == 0` still panics.
+    u8 checked = a + b; // OK: Panics if the sum is above 255.
+}
+
+void incrementing(u8! counter, i32! signed) {
+    #arith:wrapping(counter++); // OK: `255` becomes `0`.
+    signed = #arith:wrapping(signed * 2); // OK
+    i32 divided = #arith:wrapping(signed / -1); // OK: Still panics for the minimum value of `i32`.
+}
+
+u8 folded = #arith:wrapping(250u8 + 10); // OK: Compile-time known, `4`.
+u8 overflowing = 250u8 + 10; // Error: The addition overflows `u8`.
+u8 shiftedTooFar = #arith:wrapping(1u8 << 9u8); // OK: `2`.
+u8 dividedByZero = #arith:wrapping(1u8 / 0u8); // Error: Division by zero.
+
+void lambdas(u8 a) {
+    auto f = #arith:wrapping([] u8 () => 255u8 + 1); // Error: The addition in the lambda is still checked, and it overflows `u8`.
+}

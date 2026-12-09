@@ -47,6 +47,8 @@ void named(~Pair pair) {
 
 ## Blocks
 
+A `;` alone isn't a statement, so `if (ready);` and `f();;` are compile errors.
+
 A block `{ statements }` is a sequence of statements in a scope of its own, which can access the variables of the enclosing scopes. A block can be written as the body of a function, a lambda, a loop or a `match` arm, as a branch of an `if`, and as a statement. A block isn't an expression and has no value, so a `{` where only an expression can be written begins an initializer list ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)).
 
 ## `if`
@@ -59,7 +61,7 @@ An `if` runs its first branch if its condition is true, and its `else` branch ot
 
 `if condition statement`, with neither parentheses nor braces, isn't allowed. When `if` is immediately followed by `(`, the matching `)` ends the condition. So a condition that begins with a parenthesized expression and continues after it, like `(a + b) * c > d`, has to be wrapped in another pair of parentheses: `if ((a + b) * c > d) { ... }`.
 
-The `else` branch is written either as a block, `else { statements }`, or as a single statement without braces, `else statement`. `else if ...` is the second form, whose statement is another `if`. A statement containing `expr else handler` can't be a branch without braces ([Unwrapping with `else`](#unwrapping-with-else)).
+The `else` branch is written either as a block, `else { statements }`, or as a single statement without braces, `else statement`. `else if ...` is the second form, whose statement is another `if`. An `else` belongs to the nearest preceding `if` that doesn't have one yet, so in `if (a) if (b) f(); else g();` it belongs to `if (b)`. A statement containing `expr else handler` can't be a branch without braces ([Unwrapping with `else`](#unwrapping-with-else)).
 
 An `if` that stands alone as a statement is a statement `if`. Every other `if` is a value `if`, whose result is used, for example, as an initializer, an argument, an operand or a function's expression body, like a value match ([`match`](#match)). A value `if` must have an `else` branch, and each of its branches produces a value:
 
@@ -153,7 +155,9 @@ If `expr` is an integer, every pattern must be a plain integer, a range `start..
 
 An `else` arm matches every value not matched by the previous arms. It must be the last arm and can't have a payload. Every `match` must be exhaustive: its arms must cover every possible value of `expr`. Use `else {}` to ignore the remaining values explicitly.
 
-A single arm can match several variants by combining them with `|`. The token is the bitwise-or `|`, not the logical `||`. All the alternatives route to the same arm body, and there's no implicit fall-through. If one alternative binds a payload, every alternative must bind the same names, a name must bind payloads of the same type in every alternative, and the arm body uses these bindings whichever alternative matched.
+A single arm can match several variants by combining them with `|`. The token is the bitwise-or `|`, not the logical `||`. Integer patterns are combined in the same way, as in `0 | 5..=9 => ...;`, so a `|` at the top level of a pattern always separates alternatives, and a bitwise or in an integer pattern is written in parentheses, as in `(FLAG_A | FLAG_B) => ...;`. All the alternatives route to the same arm body, and there's no implicit fall-through. If one alternative binds a payload, every alternative must bind the same names, a name must bind payloads of the same type in every alternative, and the arm body uses these bindings whichever alternative matched.
+
+A variant can be written with the path of its enum, as in `Shape:Circle(r)`, which must be a variant of the type of the matched expression.
 
 In generic code, a variant handle `v` can be written as the pattern `(v)` or `(v)(name)`, which matches the variant that `v` stands for ([Variant handles](reflection.md#variant-handles)).
 
@@ -209,7 +213,7 @@ u8 sum(Token[] tokens) {
 
 A loop is written with `for` in one of these forms:
 
-1. A C-style loop, `for (init-decl; condition; post) { body }`. `init-decl` runs once before the loop. `condition` is a condition ([Conditions](expressions.md#conditions)) that is evaluated before every iteration, and the loop ends when it's false. `post` runs after every iteration. The parentheses around `init-decl; condition; post` are required.
+1. A C-style loop, `for (init; condition; post) { body }`. `init` is a variable declaration ([Variable declarations](#variable-declarations)) or an expression, which runs once before the loop. `condition` is a condition ([Conditions](expressions.md#conditions)) that is evaluated before every iteration, and the loop ends when it's false. `post` is an expression, which runs after every iteration. `init` and `post` can be left out, as in `for (; true; )`. The parentheses around `init; condition; post` are required.
 2. An iterator-based loop, `for Type item in iterable { body }`, which runs the body once for each item produced by the iterator that `in iterable` gives ([Iteration](#iteration)). `in iterable` is the same `in` expression as anywhere else. The loop also holds `iterable` while it runs, keeps the prvalues created while evaluating it until it ends ([Places and prvalues](expressions.md#places-and-prvalues)), and binds each item to `item`.
 3. An anonymous range loop, `for start..end { body }`, or `for start..=end { body }` for a range that includes its end, in which `start` and `end` are integer expressions ([Ranges](expressions.md#ranges)). To access the loop counter, use `for Type i in start..end { body }` instead. The counter of an anonymous range loop can't be observed, so if neither bound has a type, as in `for 0..10 { body }`, the implementation chooses an integer type that can hold every value of the range.
 4. An infinite loop, `for { body }`. It's the same as `for (; true; ) { body }`, and is useful when the condition to end the loop doesn't fit in the C-style form.
@@ -326,7 +330,7 @@ void byHand(Bag<u32>! bag) {
 
 The target is decided by the form of the statement alone: a `break` without a value never targets a `match` or an `if` unless it names its label, and a `break` with a value never targets a loop.
 
-A label is introduced with `'name:` before a loop, a `match` or an `if`, and `break` and `continue` name it with the `'` as well ([Labels](lexical.md#labels)). Any other identifier after `break` or `continue` is a compile error, which tells the user that it isn't a label and suggests adding `'` before it.
+A label is introduced with `'name:` before a loop, a `match` or an `if`, and `break` and `continue` name it with the `'` as well ([Labels](lexical.md#labels)). An identifier after `continue` is a compile error, which tells the user that it isn't a label and suggests adding `'` before it. After `break`, an identifier begins the value of `break value;`, as in `break c - '0';`, so the same suggestion is given when such a `break` has no value match or value `if` to target.
 
 ## `return`
 
@@ -338,7 +342,7 @@ A label is introduced with `'name:` before a loop, a `match` or an `if`, and `br
 
 For an expression `expr` of an enum with failure variants ([Failure variants](types.md#failure-variants)), `expr else handler` unwraps it. If `expr` holds the success variant, the result is its payload, or nothing if it has no payload. Otherwise `handler` runs. `expr else handler` can only be used as the initializer of a declaration, as the right-hand side of an assignment, or as an expression statement. It can't be a part of a larger expression. A statement containing `expr else handler` can't be the body of an `if`, `else` or loop without braces, because `if (cond) f() else return;` would read like an `if` with an `else` branch. Write `if (cond) { f() else return; }` instead.
 
-`handler` is either `match { ... }` or an expression of the success payload type, or of `void` if the success variant has no payload. The value of the expression becomes the result. An expression that leaves, such as `return`, `break` or `continue` ([`break` and `continue`](#break-and-continue)), or a call to a function returning `^` like `abort()`, has type `^` ([NoReturn type](types.md#noreturn-type)), so it can be used whatever the success payload type is. For example, `u16 port = getInt(table, key) else 8080;` falls back to `8080`, `u8 value = lookup(i) else continue;` goes on with the next iteration, and `u8 value = lookup(i) else print("missing");` is a compile error, because `print` returns `void`, not `u8`. The handler can't be an initializer list without a type name ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)), so that `else {` always reads as the start of a block: `Config c = load() else {};` is a compile error asking for the type name, as in `Config c = load() else Config {};`.
+`handler` is either `match { ... }` or an expression of the success payload type, or of `void` if the success variant has no payload. The value of the expression becomes the result. A handler that leaves, which is `return`, `break` or `continue` ([`break` and `continue`](#break-and-continue)) written as the handler, or a call to a function returning `^` like `abort()`, has type `^` ([NoReturn type](types.md#noreturn-type)), so it can be used whatever the success payload type is. For example, `u16 port = getInt(table, key) else 8080;` falls back to `8080`, `u8 value = lookup(i) else continue;` goes on with the next iteration, and `u8 value = lookup(i) else print("missing");` is a compile error, because `print` returns `void`, not `u8`. The handler can't be an initializer list without a type name ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)), so that `else {` always reads as the start of a block: `Config c = load() else {};` is a compile error asking for the type name, as in `Config c = load() else Config {};`.
 
 In a function returning `void`, the handler `return;` returns normally. In a function returning an enum that has a failure variant with the same name as the failed one, whose payload type is the same or implicitly convertible ([Implicit conversions](expressions.md#implicit-conversions)), `return;` returns that variant with the failed payload moved into it. For example, `Err(e)` is returned as the function's own `Err(e)`. In any other function, `return;` is a compile error asking for the value to return.
 

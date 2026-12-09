@@ -17,6 +17,8 @@ This directory is the specification of AOO. It defines the syntax and the meanin
 11. [Reflection](reflection.md)
 12. [C interoperability](c-interop.md)
 
+Appendix: [Grammar](grammar.md), a summary of the syntax that isn't normative.
+
 ## Conventions
 
 ### Structure

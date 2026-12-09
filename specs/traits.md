@@ -83,6 +83,8 @@ These rules also apply to operator overloads, which are just special methods wit
 
 ## Trait queries
 
+A trait query is written with the binary `in`, which has the precedence of the relational operators ([Operator precedence](expressions.md#operator-precedence)).
+
 The syntax for getting a declaration space trait implementation is `Trait in Type`, which evaluates to a trait-like compile time object that doesn't need to have a visible type and should usually be enclosed in parentheses.
 
 The syntax for getting a memory space trait implementation is `Trait in instance`, which evaluates to a compile time object that behaves like a view to the instance from the trait, doesn't need to have a visible type, and should usually be enclosed in parentheses. This syntax can be used for getting a field specification from a trait ([Field requirements](#field-requirements)), in addition to calling a trait method on the instance.

@@ -20,3 +20,6 @@ u64 a = #builtin:sizeof(T); // 8 if you are on x64 platform and your compiler ha
 #else
     u8 c = 3;
 #endif
+
+u32 wrapped = #arith:wrapping(4294967295u32 + 1); // OK if the compiler provides the optional `#arith:wrapping`: `0`.
+u32 unknown = #nothing:here(1); // Error: The compiler doesn't provide `#nothing:here`.

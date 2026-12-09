@@ -51,11 +51,11 @@ type Gate {
     if(self) => self.open;
 }
 
-Gate gate = Gate {open = true};
+Gate gate = Gate {open = false};
 
 void gated() {
     if gate { // Known only at runtime: `Gate` declares its own condition block, which runs like a function call.
-        gate.len(); // Error: Type `Gate` has no member function `len`. Both branches are checked, even though `gate` is compile-time known.
+        gate.len(); // Error: Type `Gate` has no member function `len`. This branch is checked even though `gate.open` is `false`, because the condition isn't compile-time known.
     }
 }
 

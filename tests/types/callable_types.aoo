@@ -134,6 +134,8 @@ void parameterMarkers() {
     viewer(local); // OK
     editor(local!); // OK
     editor(local); // Error: An argument for a `Text!` parameter must be written `local!`.
+    editor(makeText()); // OK: A prvalue grants mutable access without `!`.
+    editor(makeText()!); // Error: `!` can't be written on a prvalue.
     shared(~local); // OK
     viewer(local); // Error: `local` has been voided.
     Text other = makeText();

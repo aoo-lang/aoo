@@ -1,0 +1,473 @@
+# Grammar
+
+This appendix collects the syntax of AOO into one grammar. It isn't normative: the chapters define the language, and where this grammar and a chapter disagree, the chapter is right and the grammar is to be fixed. Each part links to the sections that define what its constructs mean.
+
+The grammar describes which sequences of tokens form a program. A program that it accepts can still be a compile error, for example because it uses a keyword as a name, writes `~` on a prvalue or puts a field into an enum body. Such rules restrict a construct without changing how it's parsed, so they're left to the chapters.
+
+## Notation
+
+```
+Rule = Definition ;     defines Rule
+"if"  "+="  "("         a token with this spelling
+IDENT                   a token of a class defined in Tokens
+A B                     A followed by B, with or without trivia between them
+A · B                   A directly followed by B, with no trivia between them
+A ␣ B                   A followed by B, with trivia between them
+A | B                   A or B
+A?   A*   A+            A optional, repeated zero or more times, repeated one or more times
+( A )                   grouping
+(* text *)              a comment
+```
+
+`List(A)` stands for `A ( "," A )* ","?`, a non-empty list of `A` separated by commas, which can end with a comma ([Operators and punctuation](lexical.md#operators-and-punctuation)). It's only used between brackets. Trivia is defined in [Trivia](lexical.md#trivia), and whether two tokens are directly adjacent depends only on the trivia between them.
+
+## Tokens
+
+### Token classes
+
+The lexer divides the source text into tokens by reading the longest token at each position ([Operators and punctuation](lexical.md#operators-and-punctuation)). The grammar uses these classes of tokens:
+
+| Class | Tokens | Defined in |
+|---|---|---|
+| `IDENT` | An identifier that isn't a keyword. Built-in names such as `u8` and `true` are identifiers. | [Identifiers](lexical.md#identifiers) |
+| `HASH_IDENT` | A compiler identifier, a `#` directly followed by an identifier, as in `#arith`. | [Compiler identifiers](lexical.md#compiler-identifiers) |
+| `INT` | An integer literal, with an optional integer suffix. | [Numeric literals](lexical.md#numeric-literals) |
+| `FLOAT` | A floating-point literal with an optional floating-point suffix, or a decimal integer literal with a floating-point suffix, as in `1f32`. | [Numeric literals](lexical.md#numeric-literals) |
+| `STRING` | A string literal without the prefix `f`: `"..."`, `c"..."`, `r"..."` and `cr"..."`. | [String and character literals](lexical.md#string-and-character-literals) |
+| `C_ROOT` | The `STRING` `"C"`, without prefixes, as the first part of a path. | [Importing C declarations](c-interop.md#importing-c-declarations) |
+| `FSTRING` | A formatted string, `f"..."` or `fr"..."`. | [Formatted strings](lexical.md#formatted-strings) |
+| `CHAR` | A character literal. | [Character literals](lexical.md#character-literals) |
+| `LABEL` | A label name, a `'` directly followed by an identifier, as in `'outer`. | [Labels](lexical.md#labels) |
+
+Keywords, operators and punctuation are written as their spellings. The keywords are listed in [Keywords](lexical.md#keywords), and the operators and punctuation in [Operators and punctuation](lexical.md#operators-and-punctuation). `**` isn't a token, and neither are `#` and `'` on their own.
+
+### Lexical grammar
+
+In this part, juxtaposed items are characters of one token, so nothing can be written between them.
+
+```
+Identifier   = ( "_" | XID_Start ) XID_Continue* ;
+HASH_IDENT   = "#" Identifier ;
+LABEL        = "'" Identifier ;                     (* not directly followed by "'" *)
+
+INT          = IntBody IntSuffix? ;
+FLOAT        = FloatBody FloatSuffix?
+             | DecInt FloatSuffix ;
+IntBody      = DecInt
+             | "0x" HexDigits
+             | "0b" BinDigits
+             | "0o" OctDigits ;
+FloatBody    = DecInt "." DecDigits DecExponent?
+             | DecInt DecExponent
+             | "0x" HexDigits ( "." HexDigits )? HexExponent ;
+DecInt       = "0" | NonZeroDigit ( "'"? DecDigit )* ;
+DecDigits    = DecDigit ( "'"? DecDigit )* ;
+HexDigits    = HexDigit ( "'"? HexDigit )* ;
+BinDigits    = BinDigit ( "'"? BinDigit )* ;
+OctDigits    = OctDigit ( "'"? OctDigit )* ;
+DecExponent  = "e" ( "+" | "-" )? DecDigits ;
+HexExponent  = "p" ( "+" | "-" )? DecDigits ;
+IntSuffix    = "u8" | "u16" | "u32" | "u64" | "usize"
+             | "i8" | "i16" | "i32" | "i64" | "isize" ;
+FloatSuffix  = "f32" | "f64" ;
+
+STRING       = ( "c" )? '"' StringChar* '"'
+             | ( "c" )? "r" RawString ;
+FSTRING      = "f" '"' ( FormatChar | Interpolation )* '"'
+             | "fr" RawFormatString ;
+CHAR         = "'" ( CharChar | Escape ) "'" ;
+Escape       = "\n" | "\r" | "\t" | "\\" | '\"' | "\'" | "\0"
+             | "\x" HexDigit HexDigit
+             | "\u{" HexDigit HexDigit? HexDigit? HexDigit? HexDigit? HexDigit? "}" ;
+RawString    = "#"^N '"' RawChar* '"' "#"^N ;       (* the same N on both sides, N >= 0 *)
+Interpolation = "{" Expr "}" ;                      (* tokens up to the matching "}" *)
+```
+
+A `StringChar` is any character other than `"`, `\` and a line break, or an `Escape`. A `FormatChar` is a `StringChar` other than `{` and `}`, or one of `{{` and `}}`. A raw formatted string follows `RawString` with the interpolations of `FSTRING`. A `CharChar` is one Unicode scalar value other than `'`, `\` and a line break.
+
+The chapters report some text that the lexical grammar reads as two tokens as a compile error, such as `1_000` ([Digit separators](lexical.md#digit-separators)), `1E5`, `0x1.8` and `1.5u8` ([Numeric literals](lexical.md#numeric-literals)). These diagnostics don't change which tokens are read.
+
+## Disambiguation
+
+The productions below are context-free, but some tokens can only be classified, and some productions only chosen, with the rules of the chapters. The grammar relies on these rules:
+
+1. A `*` token is classified as `PTR_STAR`, the pointer type constructor, `DEREF_STAR`, the prefix dereference operator, or `MUL_STAR`, binary multiplication, by the procedure of [The `*` token](expressions.md#the--token). In a type expression, `*` is always `PTR_STAR`. After `op`, every operator is the name of an operator function ([Operator overloading](expressions.md#operator-overloading)).
+2. A `<` directly after a name is classified as `ARGS_LT`, which begins a comptime argument list, or as the relational `<`, by the procedure of [The `<` token](expressions.md#the--token-1). In a type expression that isn't part of a value expression, a `<` after a name is always `ARGS_LT`. The `>` that matches an `ARGS_LT` is `ARGS_GT`, and a `>>` or `>>=` token is split where its first `>` is an `ARGS_GT` ([Operators and punctuation](lexical.md#operators-and-punctuation)).
+3. Where both a declaration and an expression can begin, such as at the start of a statement or in the head of an `if`, the tokens are a declaration if they begin with a complete type expression followed by a declaration name, and an expression otherwise ([Grouping and disambiguation](types.md#grouping-and-disambiguation), [Unwrapping declarations](statements.md#unwrapping-declarations)).
+4. A `{` where a block can be written always begins a block, and a `{` where only an expression can be written always begins an initializer list ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)). A head that is directly followed by a block, such as the head of `if ready {`, ends at the `{` of the block, so a `{` at its top level never begins the initializer list of a value construction.
+5. The `(` of a call and the `[` of indexing directly follow their operand, and a `[` after trivia that follows a type begins a positional initializer list ([Postfix operators](expressions.md#postfix-operators)).
+6. In an expression, a `[` whose matching `]` is followed by a token that can begin a type begins a lambda, and any other `[` begins an initializer list ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)).
+7. The parameter list of a closure type and of a lambda is the first `(` after the return type, so a return type that is a function type is written in grouping parentheses ([Closure type construct](types.md#closure-type-construct), [Lambdas and captures](functions.md#lambdas-and-captures)). Of a conversion operator, as in `op T(~self)`, the last parenthesized list before the body is the parameter list.
+8. When `if` is directly followed by `(`, the matching `)` ends the condition ([`if`](statements.md#if)).
+9. The `else` branch of a value `if` and the expression body of a lambda extend as far to the right as possible ([`if`](statements.md#if), [Converting closure values to function values](types.md#converting-closure-values-to-function-values)).
+10. A `...` that is the whole content of a body is a hole ([Holes](program.md#holes)). Otherwise a `...` before an operand is a spread, a `...` after a complete item of a list is a list expansion, and a `...` as the right operand of `|` or `&` is a fold ([Expansion](compile-time.md#expansion)).
+11. A prefix `in` has no left operand, and a trait query `Trait in Type` has one ([Iteration](statements.md#iteration), [Operator precedence](expressions.md#operator-precedence)).
+12. `:=` in a parameter declaration or after the parameter name of a named argument is a delimiter, and elsewhere it's the transfer operator ([Operator precedence](expressions.md#operator-precedence)).
+13. Some token sequences are both a type expression and a value expression, such as `a:b`, `a<b>`, `a[n]`, `a(b)` and `(a)`. Where both can be written, which is an operand of `==`, `!=` and a trait query and a comptime argument ([Type expressions](types.md#type-expressions)), the parser reads them once, and the declarations that the names refer to decide which one they are ([Type expressions](types.md#type-expressions)).
+
+## Program structure
+
+```
+File            = ModuleDecl? TopLevelItem* ;
+ModuleDecl      = "module" ModulePath ";" ;
+ModulePath      = IDENT ( · ":" · IDENT )* ;
+
+TopLevelItem    = ImportDecl
+                | ReExport
+                | "export"? Declaration
+                | "export" C_ROOT FunctionDecl
+                | TraitImpl ;
+Declaration     = TypeDecl
+                | EnumDecl
+                | TraitDecl
+                | TraitAlias
+                | TypeAlias
+                | FunctionDecl
+                | VariableDecl ;                        (* global variables and parametric constants *)
+```
+
+See [Modules](program.md#modules), [Top-level declarations](program.md#top-level-declarations), [Exports](program.md#exports) and [Exporting functions to C](c-interop.md#exporting-functions-to-c).
+
+### Imports and re-exports
+
+```
+ImportDecl      = "import" "module" ImportRoot ( · ":" · IDENT )* ";"
+                | "import" ImportPath ";" ;
+ReExport        = "export" ImportPath ";" ;
+ImportPath      = ImportRoot · ":" · ( IDENT · ":" · )* ImportTail ;
+ImportRoot      = IDENT | C_ROOT ;
+ImportTail      = IDENT ( "as" IDENT )?
+                | "*"
+                | "*" · "*"
+                | "{" List(ImportBranch) "}" ;
+ImportBranch    = IDENT ( "as" IDENT )?
+                | IDENT · ":" · ( IDENT · ":" · )* ImportTail ;
+```
+
+See [Imports](program.md#imports) and [Re-exports](program.md#re-exports). Braces around a single item, `export path:**;` and an alias in a re-export are compile errors.
+
+## Declarations
+
+### Types
+
+```
+TypeDecl        = "type" IDENT ComptimeParams? DeclCondition? TypeBody ;
+TypeBody        = "{" ( "..." | TypeMember* ) "}"
+                | "[" ( "..." | TypeMember* ) "]" ;     (* a positional type *)
+TypeMember      = Visibility ":"
+                | Visibility? FieldDecl
+                | Visibility? FunctionDecl
+                | Visibility? OperatorDecl
+                | InlineTraitImpl
+                | DupDecl
+                | Destructor
+                | ConditionBlock ;
+Visibility      = "public" | "private" ;
+FieldDecl       = Type FieldName ( "," FieldName )* ";" ;
+FieldName       = IDENT ( "=" Expr )? ;
+DupDecl         = "dup" "=" ( "auto" | "void" ) DeclCondition? ";" ;
+Destructor      = "~" · "self" ( · "!" )? Block ;
+ConditionBlock  = "if" "(" "self" ")" FunctionBody ;
+TypeAlias       = "type" IDENT ComptimeParams? "=" Type ";" ;
+```
+
+See [Compound types](types.md#compound-types), [Visibility](types.md#visibility), [`dup`](ownership.md#dup), [Destructors](ownership.md#destructors), [Condition blocks](expressions.md#condition-blocks) and [Type aliases](types.md#type-aliases).
+
+### Enums
+
+```
+EnumDecl        = "enum" IDENT ComptimeParams?
+                  ( "for" TraitExpr )? ( "as" Type )? DeclCondition? EnumBody ;
+EnumBody        = "{" "..." "}"
+                | "{" EnumVariants? TypeMember* "}" ;
+EnumVariants    = Variant ( "," ( "else" ":" )? Variant )* ","? ;
+Variant         = IDENT ( "(" Type ")" )? ( "=" Expr )? ;
+```
+
+The variants end at the `}` of the body or at the first token that can only begin a member ([Enum declarations](types.md#enum-declarations)). See also [Failure variants](types.md#failure-variants) and [Tag type](types.md#tag-type).
+
+### Traits
+
+```
+TraitDecl       = "trait" IDENT ComptimeParams? "{" ( "..." | TraitMember* ) "}" ;
+TraitMember     = Visibility ":"
+                | Visibility? FieldRequirement
+                | Visibility? FunctionDecl              (* a body of ";" makes it required *)
+                | Visibility? OperatorDecl ;
+FieldRequirement = Type IDENT ";" ;
+TraitAlias      = "trait" IDENT ComptimeParams? "=" TraitExpr ";" ;
+
+TraitImpl       = "trait" TraitRef "in" Type DeclCondition? ImplBody ;
+InlineTraitImpl = "trait" TraitRef DeclCondition? ImplBody ;
+TraitRef        = IDENT ( · ComptimeArgs )? ( · ":" · IDENT ( · ComptimeArgs )? )* ;
+ImplBody        = "{" ( "..." | ( FunctionDecl | OperatorDecl )* ) "}" ;
+```
+
+In the `Type` of a `TraitImpl`, a comptime argument can be a `ComptimeParam`, as in `trait Clone in Vec<type T> { ... }`. See [Trait declarations](traits.md#trait-declarations), [Trait implementations](traits.md#trait-implementations) and [Trait aliases](traits.md#trait-aliases).
+
+### Functions
+
+```
+FunctionDecl    = ReturnType IDENT ComptimeParams? "(" List(Param)? ")"
+                  VoidContracts? DeclCondition? FunctionBody ;
+OperatorDecl    = ReturnType? "op" OperatorName ComptimeParams? "(" List(Param)? ")"
+                  DeclCondition? FunctionBody ;         (* no return type only for a conversion operator *)
+ReturnType      = Type ;                                (* includes "^" *)
+FunctionBody    = Block
+                | "=>" Expr ";"
+                | ";" ;                                 (* only in a trait *)
+OperatorName    = "+" | "-" | "*" | "/" | "%" | "++" | "--" | "<<" | ">>"
+                | "|" | "&" | "^" | "!" | "==" | "<" | ">"
+                | "[" "]" "!"?
+                | "[" ".." "]" "!"?
+                | "in" "!"?
+                | Type ;                                (* a conversion operator *)
+VoidContracts   = PartialVoid ( "," PartialVoid )* ;
+PartialVoid     = "~" · ( IDENT | "self" ) ( "." IDENT )+ ;
+DeclCondition   = "if" Expr ;
+
+Param           = Receiver
+                | ( "~" · )? Type ( · "..." )? IDENT ( ":=" Expr )? ;
+Receiver        = ( "~" · )? "self" ( · "!" )? ;
+```
+
+See [Function declarations](functions.md#function-declarations), [View parameters](functions.md#view-parameters), [Void contracts](functions.md#void-contracts), [Default values](functions.md#default-values), [Methods and receivers](functions.md#methods-and-receivers), [Operator overloading](expressions.md#operator-overloading), [Index operators](expressions.md#index-operators), [Slice operators](expressions.md#slice-operators), [Iteration](statements.md#iteration) and [Conditional declarations](compile-time.md#conditional-declarations).
+
+### Comptime parameters and arguments
+
+```
+ComptimeParams  = · "<" List(ComptimeParam)? ">" ;
+ComptimeParam   = ParamKind ( · "..." )? IDENT ( ":=" ComptimeDefault )? ;
+ParamKind       = "type" | "trait" | "enum" | TraitExpr ;  (* a trait, or the type of a value *)
+ComptimeDefault = ComptimeArg ( ";" ComptimeArg )* ;     (* several values only for a pack *)
+
+ComptimeArgs    = ARGS_LT List(ComptimeArgItem)? ARGS_GT ;
+ComptimeArgItem = ( IDENT ":=" )? ( ComptimeArg | "auto" )
+                | ComptimeArg · "..." ;
+ComptimeArg     = TraitExpr | Expr ;
+```
+
+A comparison, `&&` or `||` in a comptime argument or in the default value of a comptime parameter is written in parentheses ([The `<` token](expressions.md#the--token-1)). See [Comptime parameters](compile-time.md#comptime-parameters), [Parameter packs](compile-time.md#parameter-packs) and [Distributing arguments](compile-time.md#distributing-arguments).
+
+## Type expressions
+
+```
+Type            = PostfixType
+                | PostfixType "~>" PostfixType
+                | PostfixType ( ".." | "..=" ) PostfixType
+                | PostfixType ".."
+                | ( ".." | "..=" ) PostfixType ;
+PostfixType     = TypeAtom TypeConstruct* ;
+TypeConstruct   = · PTR_STAR
+                | · "?"
+                | · "!"
+                | · "[" ( Expr | "auto" )? "]"
+                | · "(" List(CallableParam)? ")"
+                | · ":" · PathPart ( · ComptimeArgs )? ; (* reflection items, as in T:type:ElementType *)
+TypeAtom        = TypePathRoot ( · ComptimeArgs )?
+                | "void"
+                | "auto"
+                | "^"                                   (* only as a direct return type *)
+                | "type" "(" Expr ")"
+                | "(" Type ")"
+                | ClosureType ;
+TypePathRoot    = IDENT | C_ROOT ;
+PathPart        = IDENT | "type" | "enum" | "trait" ;
+ClosureType     = "[" List(Type)? "]" ClosureReturn · "(" List(CallableParam)? ")" ;
+ClosureReturn   = TypeAtom ReturnConstruct* ;           (* every TypeConstruct except · "(" ... ")" *)
+CallableParam   = ( "~" · )? Type ;
+
+TraitExpr       = TraitTerm ( "|" ( TraitTerm | "..." ) )* ;
+TraitTerm       = TraitAtom ( "&" ( TraitAtom | "..." ) )* ;
+TraitAtom       = Type | "(" TraitExpr ")" ;
+```
+
+`~>` and the range type constructs don't chain or combine, so their operands that are themselves such types are written in grouping parentheses. See [Postfix type constructs](types.md#postfix-type-constructs), [Closure type construct](types.md#closure-type-construct), [Grouping and disambiguation](types.md#grouping-and-disambiguation), [Iterator type construct](types.md#iterator-type-construct), [Range types](types.md#range-types), [NoReturn type](types.md#noreturn-type), [Unions and intersections](traits.md#unions-and-intersections) and [Expansion](compile-time.md#expansion).
+
+## Statements
+
+```
+Block           = "{" ( "..." | Statement* ) "}" ;
+Statement       = Block
+                | VariableDecl
+                | Destructuring
+                | TypeAlias
+                | TraitAlias
+                | IfStatement
+                | ForStatement
+                | "return" Expr? ";"
+                | "yield" Expr? ";"
+                | "break" LABEL? Expr? ";"
+                | "continue" LABEL? ";"
+                | UnwrapStatement
+                | Expr ";" ;
+```
+
+See [Blocks](statements.md#blocks), [`return`](statements.md#return), [Generator functions](functions.md#generator-functions) and [`break` and `continue`](statements.md#break-and-continue).
+
+### Declarations in blocks
+
+```
+VariableDecl    = Type Declarator ( "," Declarator )* ";" ;
+Declarator      = IDENT ComptimeParams? "=" ( IfLevel | UnwrapExpr )
+                | IDENT ":=" Expr
+                | IDENT "{" ( "..." | List(FieldInit) )? "}" ;
+Destructuring   = "auto" ( · "!" )? ␣ "[" List(IDENT) "]" "=" Expr ";"
+                | "auto" ( · "!" )? "{" List(IDENT) "}" "=" Expr ";" ;
+```
+
+A `[` directly after `auto` or `auto!` would be an array type construct, so the `[` of positional destructuring follows trivia. See [Variable declarations](statements.md#variable-declarations), [Destructuring](statements.md#destructuring), [Parametric constants](compile-time.md#parametric-constants) and [Transfers](ownership.md#transfers).
+
+### `if`
+
+```
+IfStatement     = ( LABEL · ":" )? "if" IfRest ( "else" Statement )? ;
+IfRest          = "(" IfHead ")" Statement
+                | IfHead Block ;                        (* the head doesn't begin with "(" *)
+IfHead          = DeclHead | Expr ;
+DeclHead        = Type IDENT "=" Expr ;
+```
+
+An `else` belongs to the nearest `if` without one. A statement that contains `expr else handler` can't be a branch written without braces. See [`if`](statements.md#if) and [Unwrapping declarations](statements.md#unwrapping-declarations).
+
+### Loops
+
+```
+ForStatement    = ( LABEL · ":" )? "for" ForRest ;
+ForRest         = "(" ForInit? ";" Expr ";" Expr? ")" Statement
+                | ForInHead Block
+                | "(" ForInHead ")" Statement
+                | AnonymousRange Block
+                | "(" AnonymousRange ")" Statement
+                | Block ;
+ForInit         = Type Declarator ( "," Declarator )*
+                | Expr ;
+ForInHead       = ( Type | "type" | "trait" | "enum" ) IDENT "in" InLevel ;
+AnonymousRange  = OrExpr ( ".." | "..=" ) OrExpr ;
+```
+
+The parenthesized forms are told apart by the `;` of the C-style form. See [Loops](statements.md#loops), [Iteration](statements.md#iteration) and [Iterating a pack](compile-time.md#iterating-a-pack).
+
+### Unwrapping with `else`
+
+```
+UnwrapStatement = ( IfLevel AssignOp )? UnwrapExpr ";" ;
+UnwrapExpr      = IfLevel "else" Handler ;
+Handler         = "match" MatchBody
+                | "return" IfLevel?
+                | "break" LABEL? IfLevel?
+                | "continue" LABEL?
+                | IfLevel ;
+```
+
+`expr else handler` is only written as the initializer of a declaration, as the right-hand side of an assignment and as an expression statement. See [Unwrapping with `else`](statements.md#unwrapping-with-else).
+
+## Expressions
+
+The productions follow [Operator precedence](expressions.md#operator-precedence), from the lowest precedence to the highest.
+
+```
+Expr            = IfLevel ( AssignOp IfLevel )? ;
+AssignOp        = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>="
+                | "&=" | "^=" | "|=" | ":=" ;
+
+IfLevel         = ValueIf
+                | LambdaHead "=>" Expr
+                | InLevel ;
+ValueIf         = ( LABEL · ":" )? "if"
+                  ( "(" IfHead ")" IfBranch | IfHead Block )
+                  "else" IfBranch ;
+IfBranch        = Block | IfLevel ;
+
+InLevel         = "in" InLevel | RangeExpr ;
+RangeExpr       = OrExpr ( ( ".." | "..=" ) OrExpr )?
+                | OrExpr ".."
+                | ( ".." | "..=" ) OrExpr ;
+OrExpr          = AndExpr ( "||" AndExpr )* ;
+AndExpr         = BitOrExpr ( "&&" BitOrExpr )* ;
+BitOrExpr       = BitXorExpr ( "|" BitXorExpr )* ;
+BitXorExpr      = BitAndExpr ( "^" BitAndExpr )* ;
+BitAndExpr      = EqExpr ( "&" EqExpr )* ;
+EqExpr          = EqOperand ( ( "==" | "!=" ) EqOperand )? ;
+EqOperand       = RelExpr | Type ;
+RelExpr         = ShiftExpr ( ( "<" | "<=" | ">" | ">=" ) ShiftExpr )?
+                | QueryOperand "in" QueryOperand ;      (* a trait query *)
+QueryOperand    = ShiftExpr | Type ;
+ShiftExpr       = AddExpr ( ( "<<" | ">>" ) AddExpr )* ;
+AddExpr         = MulExpr ( ( "+" | "-" ) MulExpr )* ;
+MulExpr         = AsExpr ( ( MUL_STAR | "/" | "%" ) AsExpr )* ;
+AsExpr          = PrefixExpr ( "as" Type )* ;
+PrefixExpr      = ( "+" | "-" | "!" | DEREF_STAR | "&" | "dup" ) PrefixExpr
+                | "~" · PrefixExpr
+                | PostfixExpr ;
+```
+
+A value `if`, a prefix `in` and a lambda with an expression body are written in parentheses when they're an operand of an operator with a higher precedence. See [`if`](statements.md#if), [Iteration](statements.md#iteration), [Ranges](expressions.md#ranges), [Range bounds](expressions.md#range-bounds), [Built-in operators](expressions.md#built-in-operators), [Trait queries](traits.md#trait-queries), [`as`](expressions.md#as), [Moving and voiding](ownership.md#moving-and-voiding) and [`dup`](ownership.md#dup).
+
+### Postfix and primary expressions
+
+```
+PostfixExpr     = PrimaryExpr PostfixOp* ;
+PostfixOp       = · "(" List(Argument)? ")"
+                | · "[" ( Expr | ".." ) "]"
+                | "." Member
+                | "->" Member
+                | · ":" · PathPart ( · ComptimeArgs )?
+                | · "!"
+                | · "??"
+                | · "++" | · "--"
+                | · PTR_STAR | · "?"                    (* only in a type read as an expression *)
+                | "{" ( "..." | List(FieldInit) )? "}"  (* a value construction *)
+                | ␣ "[" ( "..." | List(PositionalInit) )? "]" ; (* a value construction *)
+Member          = IDENT ( · ComptimeArgs )?
+                | "(" Expr ")" ;                        (* a field handle *)
+
+PrimaryExpr     = INT | FLOAT | STRING | CHAR
+                | PathRoot ( · ComptimeArgs )?
+                | "self"
+                | "void"
+                | "type" "(" Expr ")"
+                | "(" Expr ")"
+                | InitList
+                | LambdaHead Block
+                | MatchExpr ;
+PathRoot        = IDENT | C_ROOT | HASH_IDENT ;
+
+Argument        = ( IDENT ":=" )? ( IfLevel | "auto" )
+                | IfLevel · "..."
+                | FSTRING ;
+```
+
+See [Member access](expressions.md#member-access), [Indexing and slicing](expressions.md#indexing-and-slicing), [Paths](program.md#paths), [Reflection items](reflection.md#reflection-items), [Field handles](reflection.md#field-handles), [Mutability](ownership.md#mutability), [Nullable pointers](types.md#nullable-pointers), [Named arguments](functions.md#named-arguments), [Formatted string arguments](functions.md#formatted-string-arguments) and [Expansion](compile-time.md#expansion).
+
+### Initializer lists and lambdas
+
+```
+InitList        = "{" ( "..." | List(FieldInit) )? "}"
+                | "[" ( "..." | List(PositionalInit) )? "]" ;
+FieldInit       = IDENT "=" IfLevel
+                | IDENT
+                | "..." · IfLevel ;
+PositionalInit  = ( IfLevel | "auto" ) ( ";" IfLevel )?
+                | "..." · IfLevel
+                | IfLevel · "..." ;
+
+LambdaHead      = "[" List(Capture)? "]" ClosureReturn "(" List(Param)? ")" ;
+Capture         = Type IDENT "=" IfLevel
+                | IDENT ;
+```
+
+See [Value construction](expressions.md#value-construction), [Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name), [Expanding a value](expressions.md#expanding-a-value) and [Lambdas and captures](functions.md#lambdas-and-captures).
+
+### `match`
+
+```
+MatchExpr       = ( LABEL · ":" )? "match" Expr MatchBody ;
+MatchBody       = "{" MatchArm* "}" ;
+MatchArm        = Pattern ( "|" Pattern )* ArmBody
+                | "else" ArmBody ;
+Pattern         = BitXorExpr ( ( ".." | "..=" ) BitXorExpr )? ;
+ArmBody         = "=>" Expr ";" | Block ;
+```
+
+A pattern is read as an expression and must have one of the forms of [Patterns](statements.md#patterns): a variant name with an optional binding, as in `Number(value)`, a variant handle, as in `(v)(name)`, or a compile-time known integer or range. See [`match`](statements.md#match), [Payload bindings](statements.md#payload-bindings) and [Variant handles](reflection.md#variant-handles).

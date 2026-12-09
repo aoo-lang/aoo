@@ -27,3 +27,13 @@ void labels() {
         };
     }
 }
+
+u8 parse(u8 c) {
+    u8 digit = if (c >= '0') {
+        break c - '0'; // OK: `c` begins the value of the `break`.
+    } else 0;
+    for 0..3 {
+        continue c; // Error: `c` is not a label. Do you mean `'c`?
+    }
+    return digit;
+}

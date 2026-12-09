@@ -21,6 +21,15 @@ void store() {
     type Page = u8[bufferSize]; // OK: An immutable binding initialized with a compile-time known expression.
 }
 
+Point corner = Point {x = 2, y = 3};
+
+void fields(Point* p, Point runtimePoint) {
+    type Row = u8[corner.x]; // OK: A field of a compile-time known value is compile-time known.
+    type Column = u8[origin<4>.y]; // OK
+    type ThroughPointer = u8[p->x]; // Error: `->` reads through a pointer, so it's never compile-time known.
+    type FromParameter = u8[runtimePoint.x]; // Error: `runtimePoint` is a runtime parameter.
+}
+
 void bindings(usize n) {
     usize four = 4;
     type Four = u8[four]; // OK

@@ -6,6 +6,12 @@ enum E as u8 {
 
 type ETag = E:enum:TagType; // u8
 
+enum Tagged {
+    First,
+    Second
+    public u32 id; // Error: An enum body can't declare fields. Its data is held only in the payloads of its variants.
+}
+
 enum E2 as u64 {
     A = 0xFFFF,
     B = 0x10000,
