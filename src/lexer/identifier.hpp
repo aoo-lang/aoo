@@ -35,8 +35,7 @@ namespace AOO::Lexer::internal {
         else if (equals(str, "void")) return KW_VOID;
         else if (equals(str, "auto")) return KW_AUTO;
         else if (equals(str, "as")) return KW_AS;
-        else if (equals(str, "val")) return KW_VAL;
-        else if (equals(str, "ref")) return KW_REF;
+        else if (equals(str, "copied")) return KW_COPIED;
         //-----------------------------
         else if (equals(str, "in")) return KW_IN;
         else if (equals(str, "dup")) return KW_DUP;

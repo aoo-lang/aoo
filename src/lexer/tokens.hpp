@@ -36,8 +36,7 @@ namespace AOO::Lexer::internal {
         KW_VOID,
         KW_AUTO,
         KW_AS,
-        KW_VAL,
-        KW_REF,
+        KW_COPIED,
     //-----------------------------
         KW_IN,
         KW_DUP,
@@ -61,14 +60,10 @@ namespace AOO::Lexer::internal {
         OP_PERCENT_EQUAL,           // %=
 
         OP_LESS,                    // <
-        OP_DOUBLE_LESS,             // <<
         OP_LESS_EQUAL,              // <=
-        OP_DOUBLE_LESS_EQUAL,       // <<=
 
         OP_GREATER,                 // >
-        OP_DOUBLE_GREATER,          // >>
         OP_GREATER_EQUAL,           // >=
-        OP_DOUBLE_GREATER_EQUAL,    // >>=
 
         OP_BAR,                     // |
         OP_DOUBLE_BAR,              // ||
@@ -196,8 +191,7 @@ namespace AOO::Lexer::internal {
             case KW_VOID: return "KW_VOID";
             case KW_AUTO: return "KW_AUTO";
             case KW_AS: return "KW_AS";
-            case KW_VAL: return "KW_VAL";
-            case KW_REF: return "KW_REF";
+            case KW_COPIED: return "KW_COPIED";
             case KW_IN: return "KW_IN";
             case KW_DUP: return "KW_DUP";
             //Operators
@@ -214,13 +208,9 @@ namespace AOO::Lexer::internal {
             case OP_PERCENT: return "OP_PERCENT";
             case OP_PERCENT_EQUAL: return "OP_PERCENT_EQUAL";
             case OP_LESS: return "OP_LESS";
-            case OP_DOUBLE_LESS: return "OP_DOUBLE_LESS";
             case OP_LESS_EQUAL: return "OP_LESS_EQUAL";
-            case OP_DOUBLE_LESS_EQUAL: return "OP_DOUBLE_LESS_EQUAL";
             case OP_GREATER: return "OP_GREATER";
-            case OP_DOUBLE_GREATER: return "OP_DOUBLE_GREATER";
             case OP_GREATER_EQUAL: return "OP_GREATER_EQUAL";
-            case OP_DOUBLE_GREATER_EQUAL: return "OP_DOUBLE_GREATER_EQUAL";
             case OP_BAR: return "OP_BAR";
             case OP_DOUBLE_BAR: return "OP_DOUBLE_BAR";
             case OP_BAR_EQUAL: return "OP_BAR_EQUAL";

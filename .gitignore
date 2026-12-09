@@ -4,24 +4,14 @@ Thumbs.db
 [Dd]esktop.ini
 
 # Build system/IDE generated files/folders
-#.vscode/
 .vs/
-.vscode/
-.VSCodeCounter/
-*.suo
-*.user
-*.VC.db
-cpp.hint
 .idea/
-*.iws
-*.iml
-*.ipr
-.netrwhist
-.vimcache
-.cache
+.vimcache/
+.cache/
 /compile_commands.json
-build/
-!*/build/
 out/
 !*/out/
-cmake-build-*/
+.local/
+AGENTS.md
+CLAUDE.md
+.claude/
