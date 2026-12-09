@@ -2,7 +2,7 @@ import std:io:println;
 
 i32 main() {
     println("Hello world!");
-    for auto i in 0..10 {
+    for u8 i in 0..10 {
         println(f"{i} * {i} = {i * i}");
     }
     return 0;
