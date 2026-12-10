@@ -16,7 +16,8 @@ EXITS = {
     "minimal": 7, "calls": 42, "floating": 42, "layout": 42, "pointer": 42,
     "array": 15, "range": 13, "slice": 12, "tagged": 42, "untagged": 86, "literal": 100,
     "generic": 42, "evaluation": 21, "nullable": 42, "equality": 42, "empty_slice": 0, "mutable_view": 42,
-    "propagation": 42,
+    "propagation": 42, "destruction": 42, "transfers": 42, "ownership_views": 42, "partial_contract": 42, "dup_modes": 42,
+    "c_keyword_types": 42,
 }
 # Each marker begins at the source location of the operation that must panic.
 PANICS = {
@@ -97,13 +98,16 @@ def main() -> int:
         outputs(compiler, cwd)
         for name, expected in EXITS.items():
             run_case(compiler, cwd, name, expected)
+        optimized = ("destruction", "transfers")
+        for name in optimized:
+            run_case(compiler, cwd, name, EXITS[name], "-O2")
         for name, panic in PANICS.items():
             run_case(compiler, cwd, name, panic)
         run_case(compiler, cwd, "wrapping", 1, "--no-wrappable-checks", "-O2")
         run_case(compiler, cwd, "shift", 4, "--no-wrappable-checks")
         for name in ("division", "bounds", "slice_bounds", "div_overflow"):
             run_case(compiler, cwd, name, PANICS[name], "--no-wrappable-checks", "-O2")
-    print(f"Passed {len(EXITS) + len(PANICS) + 6} native runs and CLI output checks.")
+    print(f"Passed {len(EXITS) + len(optimized) + len(PANICS) + 6} native runs and CLI output checks.")
     return 0
 
 

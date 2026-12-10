@@ -30,6 +30,7 @@ namespace AOO {
         std::vector<bool> transfers{};
         std::optional<std::pair<FileID, std::size_t>> declaration{};
         std::optional<std::uint64_t> length{};
+        std::vector<SemanticTypeID> captures{};
         inline std::strong_ordering operator<=>(const SemanticType&) const = default;
     };
 
@@ -68,6 +69,14 @@ namespace AOO {
 
         inline std::string spelling(SemanticTypeID id) const {
             const auto& type = (*this)[id];
+            if (type.form == TypeForm::Nominal && !type.parts.empty()) {
+                auto result = type.name + "<";
+                for (std::size_t i = 0; i < type.parts.size(); ++i) {
+                    if (i) result += ", ";
+                    result += spelling(type.parts[i]);
+                }
+                return result + ">";
+            }
             if (!type.name.empty()) return type.name;
             const auto grouped = [&](SemanticTypeID part) {
                 const auto form = (*this)[part].form;
@@ -86,7 +95,16 @@ namespace AOO {
                 case TypeForm::Array: return base + "[" + (type.length ? std::to_string(*type.length) : "auto") + "]";
                 default: break;
             }
-            auto result = (type.form == TypeForm::Closure ? "[]" : "") + base + "(";
+            std::string result;
+            if (type.form == TypeForm::Closure) {
+                result = "[";
+                for (std::size_t i = 0; i < type.captures.size(); ++i) {
+                    if (i) result += ", ";
+                    result += spelling(type.captures[i]);
+                }
+                result += "]";
+            }
+            result += base + "(";
             for (std::size_t i = 1; i < type.parts.size(); ++i) {
                 if (i > 1) result += ", ";
                 if (type.transfers[i - 1]) result += "~";
@@ -216,6 +234,8 @@ namespace AOO {
         std::map<std::size_t, TypedStatement> statements{};
         std::vector<TypedBinding> declarations{};
 
+        std::optional<SemanticTypeID> owner{};
+
         inline bool contains(SourceRange at) const {
             return source.file == at.file && source.begin <= at.begin && at.end <= source.end;
         }
@@ -227,7 +247,12 @@ namespace AOO {
         std::map<std::pair<FileID, std::size_t>, SemanticTypeID> payloadTypes;
     };
 
+    enum struct DupMode { Explicit, Implicit, Disabled };
+
     struct ProgramTypes {
+        std::map<std::tuple<SemanticTypeID, FileID, std::size_t, std::size_t>, SemanticTypeID> fieldTypes;
+        std::map<SemanticTypeID, DupMode> duplication;
+        std::map<SemanticTypeID, std::size_t> destructorInstances;
         TypeTable table;
         std::map<FileID, FileTypes> files;
         std::map<SemanticTypeID, TypedEnum> enums;

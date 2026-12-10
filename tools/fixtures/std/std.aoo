@@ -1,4 +1,5 @@
 module std;
 
 export std:io:print;
+export type Pair<type T, type U> { public T first; public U second; }
 export ^ abort() { for {} }

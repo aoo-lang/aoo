@@ -82,6 +82,12 @@ class Dump(TypedDict):
 
 def check_cases(executable: Path) -> None:
     cases: list[tuple[str, str | None, str]] = [
+        ('import "C":long as WinLong; WinLong f() => 2147483648;', "type.literal-range", "2147483648"),
+        ('import "C":char; char f() => -1;', "type.literal-range", "-1"),
+        ('import "C":int as Count; i32 f() => (Count);', "type.name-category", "Count)"),
+        ('import "C":short; short<u8> f() => 1;', "type.argument-count", "<u8>"),
+        ('import "C":short; i32 f() => short<u8>;', "type.argument-count", "<u8>"),
+        ("int f() => 1;", "type.unknown-name", "int"),
         ("type A { public u16 owner; public bool count; } u16 f(A a) { auto {o = owner, count} = a; return o; }", None, ""),
         ("type A { public: u16 owner; bool count; } u8 f(A a) { auto! {o = owner, count} = a; return o; }",
          "type.mismatch", "o;"),
@@ -119,7 +125,7 @@ def check_cases(executable: Path) -> None:
         ("T!* make<type T>() { for {} } type Node {} Node*? n = make();", None, ""),
         ("T[2] f<type T>(T[2] x) => x; u16[2] g(u16[2] x) => f(x);", None, ""),
         ("U apply<type T, type U>(T x, []U(T) f) => f(x); auto n = apply(1u8, [] u16 (u8 v) => v);", None, ""),
-        ("T id<type T>(T x) => x; enum E { A, B(u8) } E e = id(B(255));", None, ""),
+        ("T id<type T>(T x) => dup x; enum E { A, B(u8) } E e = id(B(255));", None, ""),
         ("T id<type T>(T x) => x; u8[2] xs = id([1, 300]);", "type.literal-range", "300"),
         ("T shift<type T>(T x) => x << 8; auto a = shift(1u16); auto b = shift(1u8);", "type.literal-shift", "8;"),
         ("T id<type T>(T x) => x; T wrap<type T := u8>(T x) => x; auto a = wrap(id(1));", None, ""),
@@ -227,7 +233,7 @@ def check_cases(executable: Path) -> None:
         ("type Exit = i32; Exit main() => 0;", None, ""),
         ("type Exit = u8; Exit main() => 0;", "type.entry-result", "Exit main"),
         ("enum E { A } void f(E e) { match e { 0 {} }; }", "type.variant-pattern", "0 {}"),
-        ("void f(u8* p, i8 n, u8 k) { p += 1; p -= n; n <<= k; }", None, ""),
+        ("void f(u8*! p, i8! n, u8 k) { p += 1; p -= n; n <<= k; }", None, ""),
         ("void f(bool x, bool y) { x += y; }", "type.binary-operator", "x +="),
         ("void f(u8 x, u16 y) { x += y; }", "type.mismatch", "x +="),
         ("void f(u8 n) { n[0]; }", "type.index", "n[0]"),
@@ -399,6 +405,32 @@ def check_numeric_corpus(executable: Path) -> None:
     check(actual == expected, f"{path.name}: missing {expected - actual}, unexpected {actual - expected}")
 
 
+def check_c_keyword_types(executable: Path, root: Path) -> None:
+    aliases = {
+        "char": "u8", "signed_char": "i8", "unsigned_char": "u8",
+        "short": "i16", "unsigned_short": "u16", "int": "i32", "unsigned_int": "u32",
+        "long": "i32", "unsigned_long": "u32", "long_long": "i64", "unsigned_long_long": "u64",
+    }
+    api = write(root, "ctypes.aoo", 'module ctypes; export "C":{' + ", ".join(aliases) + "};")
+    facade = write(root, "facade.aoo", 'module facade; export ctypes:*; export "C":int;')
+    source = ("import module facade; import ctypes:int as CInt; "
+              "enum Tag as facade:unsigned_int { Item } enum Tag as u32 {} "
+              "bool same() => CInt == facade:long; ")
+    for alias in aliases:
+        source += f"facade:{alias} read_{alias}(facade:{alias} arg_{alias}) => arg_{alias}; "
+    caller = write(root, "caller.aoo", source)
+    for order in ((caller, facade, api), (api, facade, caller)):
+        result = run(executable, "--dump", "types", *order)
+        check(result.returncode == 0, result.stderr.decode())
+        caller_dump = next(file for file in (cast(Dump, json.loads(line)) for line in result.stdout.splitlines())
+                           if file["file"] == str(caller))
+        types = {entry["id"]: entry["spelling"] for entry in caller_dump["types"]}
+        values = {source[e["begin"]:e["end"]]: e for e in caller_dump["expressions"]}
+        for alias, primitive in aliases.items():
+            check(types[values[f"arg_{alias}"]["type"]] == primitive, f"wrong translation of C {alias}")
+        check(values["CInt == facade:long"].get("constantBits") == "0x1", "C aliases lost their type identity")
+
+
 def check_nominal_types(executable: Path, root: Path) -> None:
     left = write(root, "left.aoo", "module left; export type T {} export T id(T x) => x;")
     right = write(root, "right.aoo", "module right; export type T {}")
@@ -466,6 +498,7 @@ def main() -> None:
     check_numeric_corpus(executable)
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
+        check_c_keyword_types(executable, root)
         check_nominal_types(executable, root)
         check_generic_instances(executable, root)
         lib = write(root, "lib.aoo", "module lib; export type Byte = u8; export Byte id(Byte x) => x;")

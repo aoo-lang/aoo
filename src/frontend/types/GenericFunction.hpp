@@ -20,11 +20,15 @@ namespace AOO {
             const auto found = std::ranges::find(parameters, pattern);
             if (found != parameters.end()) return arguments[found - parameters.begin()];
             const auto& original = table[pattern];
-            if (original.parts.empty()) return pattern;
+            if (original.parts.empty() && original.captures.empty()) return pattern;
             auto shape = original;
             for (auto& part : shape.parts) {
                 part = substitute(table, part, arguments);
                 if (part == TypeTable::deferred || part == TypeTable::error) return part;
+            }
+            for (auto& capture : shape.captures) {
+                capture = substitute(table, capture, arguments);
+                if (capture == TypeTable::deferred || capture == TypeTable::error) return capture;
             }
             return shape == original ? pattern : table.intern(std::move(shape));
         }
@@ -45,7 +49,7 @@ namespace AOO {
                 return match(table, from.parts.front(), actual, arguments, fixed, returnContext);
             if (returnContext && to.form == TypeForm::Nullable && from.form != TypeForm::Nullable)
                 return match(table, pattern, to.parts.front(), arguments, fixed, true);
-            if (from.form != to.form || from.parts.size() != to.parts.size() || from.transfers != to.transfers
+            if (from.form != to.form || from.declaration != to.declaration || from.parts.size() != to.parts.size() || from.transfers != to.transfers
                 || (from.form == TypeForm::Array && from.length && from.length != to.length))
                 return Match::ShapeMismatch;
             if (from.parts.empty()) return pattern == actual ? Match::Success : Match::ShapeMismatch;

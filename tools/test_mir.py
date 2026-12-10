@@ -145,8 +145,29 @@ def focused(exe: Path) -> None:
     probe(exe, prefix + "void f(~Box[4] a) { Box[4] v = [Box {n = 1}, ...a, Box {n = 2}]; auto left = a[0]; auto right = a[3]; auto middle = a[2]; }", ("own.use-void",))
     probe(exe, prefix + "void f(Box!* p) { ~*p; *p := Box {n = 1}; }")
 
+    view = "type Pair { public Box first, second; } "
+    probe(exe, prefix + view + "void f(Pair p) { auto {first} = p; }", ("own.not-owned",))
+    probe(exe, prefix + view + "void f(~Pair p) { auto {first} = p; auto x = p.first; }", ("own.use-void",))
+    probe(exe, prefix + "type Guard { public Box x; ~self {} } void f(~Guard g) { auto {x} = g; }", ("own.destructor-field",))
+    probe(exe, prefix + "Box item {n = 2}; type Holder {public Box item;} Holder f() => Holder {item};", ("own.not-owned",))
+    probe(exe, "void f(~u32*~>void numbers) { auto rest = in numbers; numbers(); }", ("own.use-void",))
+    probe(exe, "void f(u32[4]! items) { for auto n in items { u32!* p = &n!; } }", ("own.immutable",))
+    probe(exe, "type Inner { public u8* p; } type Outer { public Inner inner; } "
+          "Outer clean(u8* external) { u8 n = 1; Outer! value {inner = {p = &n}}; value.inner.p = external; return value; }")
+    probe(exe, "void f() { u8*?! target = void; { u8 n = 1; auto p = &target!; *p = &n; } }", ("own.pointer-escape",))
+    probe(exe, "u8* f(u8* external) { u8 n = 1; u8*! value = &n; auto p = &value!; *p = external; return value; }")
+    for field in ("first", "second"):
+        probe(exe, f"type Pair {{ public u8* first, second; }} Pair f(u8* p) {{ u8 n = 1; "
+              f"return Pair {{first = {'&n' if field == 'first' else 'p'}, second = {'&n' if field == 'second' else 'p'}}}; }}",
+              ("own.pointer-escape",))
+        capture = "[u8* p = &n] u8 (u8 z) { return *p; } as u8(u8)"
+        plain = "[] u8 (u8 z) { return z; } as u8(u8)"
+        first, second = (capture, plain) if field == "first" else (plain, capture)
+        probe(exe, "type Callbacks { public u8(u8) first, second; } Callbacks make() { u8 n = 1; "
+              f"return Callbacks {{first = {first}, second = {second}}}; }}", ("own.pointer-escape",))
+
     f = probe(exe, prefix + "void f(bool b, ~Box a, ~Box c) { if b { ~a; return; } }")[-1]
-    drops = [[f["locals"][op["place"]["local"]]["name"] for op in block["instructions"] if op["kind"] == "destroy"]
+    drops = [[f["locals"][op["place"]["local"]]["name"] for op in block["instructions"] if op["kind"] == "destroy" and op["op"] == "remaining"]
              for block in f["blocks"] if block["exit"]["kind"] == "return"]
     check(["c"] in drops and ["c", "a"] in drops, "return cleanup destroyed the wrong bindings or used the wrong order")
     f = probe(exe, prefix + "bool inspect(Box x) => true; void use(bool c) { bool v = c && inspect(Box {n = 2}); }")[-1]
@@ -174,7 +195,7 @@ def corpus(exe: Path, fixtures: Path) -> None:
         check(mir.returncode in {0, 1} and b"[mir." not in mir.stderr, f"{file}: {mir.stderr.decode()}")
         rows = [f for f in functions(mir.stdout) if Path(f["file"]) == file]
         bodies = {s["index"] for s in sem["statements"]}
-        expected = {i for i, node in enumerate(tree["decls"]) if node["kind"] in {"FunctionDecl", "ConditionDecl"}
+        expected = {i for i, node in enumerate(tree["decls"]) if node["kind"] in {"FunctionDecl", "ConditionDecl", "DestructorDecl"}
                     and (body := node["fields"].get("body")) and body["index"] in bodies}
         actual = {f["decl"] for f in rows if "instance" not in f and "lambda" not in f and "initializer" not in f}
         check(actual == expected, f"{file}: missing or extra checked bodies {expected ^ actual}")

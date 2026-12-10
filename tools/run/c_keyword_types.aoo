@@ -1,0 +1,13 @@
+import "C":{char as Byte, signed_char as SignedByte, int, long, unsigned_long, unsigned_long_long};
+
+T pass<type T>(T value) => value;
+
+int main() {
+    if (int != long || Byte == SignedByte) return 1;
+    Byte high = 255;
+    SignedByte negative = -1;
+    unsigned_long mask = 4294967295;
+    unsigned_long_long wide = pass<unsigned_long_long>(4294967296);
+    if (wide <= (mask as unsigned_long_long)) return 2;
+    return (high as int) + (negative as int) - 212;
+}

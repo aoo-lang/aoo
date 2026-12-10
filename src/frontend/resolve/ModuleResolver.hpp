@@ -185,7 +185,7 @@ namespace AOO {
                     error(at, "resolve.c-path", "A C import must name one declaration in the flat C namespace.");
                     return;
                 }
-                useName(path.back(), CDeclaration{file.module, path.back().symbol});
+                useName(path.back(), cImportBinding(file.module, path.back().symbol, interner));
                 rules.push_back({at.file, file.module, Selection::CItem,
                     path.back().symbol, bound, use.reexport, at, {}});
                 return;
@@ -255,7 +255,7 @@ namespace AOO {
                 const auto& rule = rules[i];
                 if (!rule.reexport) continue;
                 const auto owner = graph.files.at(rule.file).module;
-                if (rule.selection == Selection::CItem) publish(owner, *rule.name, CDeclaration{owner, *rule.name});
+                if (rule.selection == Selection::CItem) publish(owner, *rule.name, cImportBinding(owner, *rule.name, interner));
                 else {
                     dependents[rule.target.index].push_back(i);
                     reexports[owner.index].push_back(i);
@@ -316,7 +316,7 @@ namespace AOO {
                 }
             };
             switch (rule.selection) {
-                case Selection::CItem: insert(*rule.name, CDeclaration{scope.module, *rule.name}); break;
+                case Selection::CItem: insert(*rule.name, cImportBinding(scope.module, *rule.name, interner)); break;
                 case Selection::Module: insert(*rule.name, rule.target); break;
                 case Selection::Modules:
                     for (const auto& [name, child] : target.children) insert(name, child);

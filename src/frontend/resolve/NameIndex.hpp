@@ -22,6 +22,8 @@ namespace AOO {
             std::vector<SourceRange> typeBodies;
             std::vector<DeclarationRef> fields;
             std::vector<DeclarationRef> conditions;
+            std::vector<DeclarationRef> destructors;
+            std::vector<DeclarationRef> duplications;
             std::vector<DeclarationRef> blocks;
             bool enumeration = false;
             bool positional = false;
@@ -76,6 +78,7 @@ namespace AOO {
                 kind = std::visit([](const auto& decl) { return decl.kind; }, node.syntax);
             }
             else if (std::holds_alternative<CDeclaration>(binding)) kind = "C";
+            else if (std::holds_alternative<CKeywordType>(binding)) kind = "CKeywordType";
             return {status, kind, binding, at};
         }
 
@@ -107,6 +110,8 @@ namespace AOO {
                     add(table.names, method->name, {ast.file, id}, "method");
                     if (method->name && visibility) table.fieldVisibility.emplace(method->name->symbol, *visibility);
                 }
+                else if (std::holds_alternative<DestructorDecl>(syntax)) table.destructors.push_back({ast.file, id});
+                else if (std::holds_alternative<DupDecl>(syntax)) table.duplications.push_back({ast.file, id});
                 else if (std::holds_alternative<ConditionDecl>(syntax)) table.conditions.push_back({ast.file, id});
             }
         }

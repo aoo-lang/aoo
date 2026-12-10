@@ -33,6 +33,7 @@ namespace AOO::Backend {
         llvm::Function* panicFunction{};
         std::vector<llvm::BasicBlock*> blocks;
         std::vector<V*> slots;
+        std::map<MIR::LocalID, V*> liveFlags;
         std::map<MIR::LocalID, ID> iterationSources;
         std::map<MIR::LocalID, std::pair<bool, bool>> rangeEnds;
         std::size_t parameter = 0;
@@ -219,7 +220,7 @@ namespace AOO::Backend {
                 return ir.CreateAnd(ir.CreateICmpEQ(ir.CreateExtractValue(a, 0), ir.CreateExtractValue(b, 0)),
                                     ir.CreateICmpEQ(ir.CreateExtractValue(a, 1), ir.CreateExtractValue(b, 1)));
             }
-            auto block = [&](const char* name) { return llvm::BasicBlock::Create(mod.getContext(), name, function); };
+
             auto start = ir.GetInsertBlock();
             auto done = block("equal.done");
             auto result = llvm::PHINode::Create(ir.getInt1Ty(), 2, "equal", done);
@@ -468,8 +469,118 @@ namespace AOO::Backend {
                 }
             ir.SetInsertPoint(done);
         }
+        inline llvm::BasicBlock* block(const char* name) { return llvm::BasicBlock::Create(mod.getContext(), name, function); }
+        using DropParts = decltype(MIR::Instruction::destructionParts);
+        inline bool needsDrop(ID id) const {
+            if (shape(id).form == TypeForm::Array) return needsDrop(shape(id).parts.front());
+            auto it = mir.records.find(types.valueType(id));
+            if (it == mir.records.end()) return false;
+            const auto& r = it->second;
+            return r.destructor || std::ranges::any_of(r.fields, [&](const auto& f) { return needsDrop(f.type); })
+                || std::ranges::any_of(r.variants, [&](const auto& v) { return needsDrop(v.payload); });
+        }
+        // Static exceptions to a parent's liveness descend with the field or element they describe.
+        static inline DropParts childParts(const DropParts& parts, const std::string& step, bool& live) {
+            DropParts child;
+            for (const auto& [path, state] : parts) if (!path.empty() && path.front() == step) {
+                if (path.size() == 1) live = state;
+                else child.emplace_back(std::vector<std::string>(path.begin() + 1, path.end()), state);
+            }
+            return child;
+        }
+        inline void drop(ID id, V* addr, bool live, const DropParts& parts, bool fieldsOnly = false) {
+            if ((!live && parts.empty()) || !needsDrop(id)) return;
+            if (shape(id).form == TypeForm::Array) {
+                const auto count = *shape(id).length;
+                const auto item = shape(id).parts.front();
+                std::map<std::uint64_t, std::string> spans{{0, {}}, {count, {}}};
+                for (const auto& [path, state] : parts) {
+                    const auto& step = path.front();
+                    auto end = step.find(']');
+                    const auto start = number(std::string_view(step).substr(1, end - 1));
+                    const auto width = end + 1 < step.size() ? number(std::string_view(step).substr(end + 2)) : 1;
+                    spans[start] = step;
+                    spans.try_emplace(start + width);
+                }
+                for (auto high = spans.rbegin(); high != spans.rend(); ++high) {
+                    const auto low = std::next(high);
+                    if (low == spans.rend()) break;
+                    bool active = live;
+                    auto nested = childParts(parts, low->second, active);
+                    if (!active && nested.empty()) continue;
+                    if (high->first - low->first == 1) {
+                        drop(item, element(addr, item, ir.getInt64(low->first)), active, nested);
+                        continue;
+                    }
+                    auto entry = ir.GetInsertBlock(), loop = block("drop.element"), done = block("drop.done");
+                    ir.CreateBr(loop);
+                    ir.SetInsertPoint(loop);
+                    auto index = ir.CreatePHI(ir.getInt64Ty(), 2);
+                    index->addIncoming(ir.getInt64(high->first), entry);
+                    auto next = ir.CreateSub(index, ir.getInt64(1));
+                    drop(item, element(addr, item, next), active, nested);
+                    index->addIncoming(next, ir.GetInsertBlock());
+                    ir.CreateCondBr(ir.CreateICmpEQ(next, ir.getInt64(low->first)), done, loop);
+                    ir.SetInsertPoint(done);
+                }
+                return;
+            }
+            const auto& record = mir.records.at(types.valueType(id));
+            if (record.destructor && !fieldsOnly) {
+                ir.CreateCall(targets.at(key(*record.destructor, record.destructorInstance)), {addr});
+                return;
+            }
+            if (record.tag) {
+                bool active = live;
+                auto nested = childParts(parts, ".", active);
+                if (!active || unit(*record.tag)) return;
+                auto done = block("drop.enum.done");
+                auto tag = read(type(*record.tag), addr);
+                auto dispatch = ir.CreateSwitch(tag, done);
+                for (const auto& variant : record.variants) if (needsDrop(variant.payload)) {
+                    auto arm = block("drop.payload");
+                    dispatch->addCase(llvm::cast<llvm::ConstantInt>(bits(type(*record.tag), variant.tag)), arm);
+                    ir.SetInsertPoint(arm);
+                    drop(variant.payload, offset(addr, layout.get(id).offsets[1]), true, nested);
+                    ir.CreateBr(done);
+                }
+                ir.SetInsertPoint(done);
+                return;
+            }
+            for (auto i = record.fields.size(); i-- > 0;) {
+                const auto& field = record.fields[i];
+                bool active = live;
+                auto nested = childParts(parts, "." + field.name, active);
+                drop(field.type, offset(addr, layout.get(id).offsets[i]), active, nested);
+            }
+        }
+        inline void setLive(const MIR::Place& p, bool live) {
+            if (p.path.empty() && liveFlags.contains(p.local)) write(ir.getInt1(live), liveFlags.at(p.local));
+        }
+        inline void moved(const std::vector<MIR::Operand>& inputs) {
+            for (const auto& arg : inputs) if (arg.access == MIR::Access::Move) {
+                auto moved = arg.place;
+                if (!moved.path.empty() && moved.path.back().kind == MIR::ProjectionKind::Payload) moved.path.pop_back();
+                setLive(moved, false);
+            }
+        }
         inline void instruction(const MIR::Instruction& ins) {
+            if (ins.kind == MIR::InstructionKind::Destroy && needsDrop(ins.place.type)) {
+                llvm::BasicBlock* done{};
+                if (ins.ifLive) {
+                    auto active = block("drop.live");
+                    done = block("drop.skip");
+                    ir.CreateCondBr(read(ir.getInt1Ty(), liveFlags.at(ins.place.local)), active, done);
+                    ir.SetInsertPoint(active);
+                }
+                bool self = body->destructorSelf == ins.place.local && ins.place.path.empty();
+                drop(ins.place.type, address(ins.place), ins.destroyRoot, ins.destructionParts, self);
+                if (done) { ir.CreateBr(done); ir.SetInsertPoint(done); }
+            }
+            if (ins.kind == MIR::InstructionKind::Void || ins.kind == MIR::InstructionKind::Dead) setLive(ins.place, false);
             if (ins.kind != MIR::InstructionKind::Assign) return;
+            moved(ins.inputs);
+            setLive(ins.place, true);
             site = ins.at;
             const auto& dst = ins.place;
             const auto& op = ins.operation;
@@ -493,7 +604,7 @@ namespace AOO::Backend {
             }
             if (op == "parameter") {
                 auto incoming = function->getArg(parameter++);
-                if (!body->locals[dst.local].owned) {
+                if (!body->locals[dst.local].owned || body->destructorSelf == dst.local) {
                     write(incoming, slots[dst.local]);
                     return;
                 }
@@ -757,12 +868,19 @@ namespace AOO::Backend {
             parameter = 0;
             blocks.clear();
             slots.clear();
+            liveFlags.clear();
             rangeEnds.clear();
             iterationSources.clear();
             site = body->locals.front().at;
             if (!body->complete) fail("MIR for '" + body->name + "' requires a later language phase");
             auto entry = llvm::BasicBlock::Create(mod.getContext(), "entry", function);
             ir.SetInsertPoint(entry);
+            for (const auto& b : body->blocks) for (const auto& op : b.instructions)
+                if (op.ifLive && needsDrop(op.place.type) && !liveFlags.contains(op.place.local)) {
+                    auto flag = ir.CreateAlloca(ir.getInt1Ty());
+                    write(ir.getFalse(), flag);
+                    liveFlags[op.place.local] = flag;
+                }
             for (const auto& local : body->locals) {
                 site = local.at;
                 auto storage = ir.CreateAlloca(type(local.type), nullptr, local.name);
@@ -776,7 +894,10 @@ namespace AOO::Backend {
             for (std::size_t n = 0; n < blocks.size(); ++n) {
                 ir.SetInsertPoint(blocks[n]);
                 for (const auto& op : body->blocks[n].instructions) instruction(op);
-                exit(*body->blocks[n].exit);
+                const auto& term = *body->blocks[n].exit;
+                moved(term.inputs);
+                if (term.result) setLive(*term.result, true);
+                exit(term);
             }
         }
 

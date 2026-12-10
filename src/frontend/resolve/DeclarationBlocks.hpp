@@ -56,12 +56,12 @@ namespace AOO {
             }
         }
 
-        using HeaderAtom = std::variant<Symbol, ModuleBinding>;
+        using HeaderAtom = std::variant<std::string_view, ModuleBinding>;
         using HeaderType = std::vector<HeaderAtom>;
 
         inline std::optional<HeaderType> headerType(FileID file, TypeID id, std::vector<DeclarationRef>& aliases) const {
             const auto& syntax = files.at(file)->ast.types[id.index].syntax;
-            if (const auto* builtin = std::get_if<BuiltinType>(&syntax)) return HeaderType{builtin->spelling};
+            if (const auto* builtin = std::get_if<BuiltinType>(&syntax)) return HeaderType{interner.text(builtin->spelling)};
             if (const auto* combination = std::get_if<TraitCombinationType>(&syntax)) {
                 if (interner.text(combination->operation) != "&") return {};
                 auto left = headerType(file, combination->left, aliases);
@@ -77,7 +77,7 @@ namespace AOO {
             if (const auto* named = std::get_if<NamedType>(&syntax)) {
                 if (!named->name || named->arguments) return {};
                 const Symbol key = named->name->symbol;
-                if (detail::isPrimitiveTypeName(interner.text(key))) return HeaderType{key};
+                if (detail::isPrimitiveTypeName(interner.text(key))) return HeaderType{interner.text(key)};
                 const auto& scope = graph.files.at(file);
                 const auto& module = graph.modules[scope.module.index];
                 if (const auto it = scope.imports.find(key); it != scope.imports.end()) binding = it->second;
@@ -94,6 +94,7 @@ namespace AOO {
                 if (const auto* found = std::get_if<ModuleBinding>(&step)) binding = *found;
             }
             if (!binding) return {};
+            if (const auto* keyword = std::get_if<CKeywordType>(&*binding)) return HeaderType{keyword->primitive};
             if (const auto* ref = std::get_if<DeclarationRef>(&*binding)) {
                 if (const auto* alias = std::get_if<AliasDecl>(&declaration(*ref))) {
                     if (alias->parameters || std::ranges::any_of(aliases, [&](DeclarationRef seen) { return seen == *ref; })) return {};

@@ -1,0 +1,22 @@
+type Plain { public i32 n; }
+type Disabled { dup = void; public i32 n; }
+type Pair<type T, type U> {
+    dup = auto if T:type:dup_auto && U:type:dup_auto;
+    public T first;
+    public U second;
+}
+type Select<type T> { dup = void if T == i32; public T value; }
+type Copy<type T> { dup = auto; public T value; }
+type Outer<type T> { public Copy<T> inner; }
+
+i32 main() {
+    Outer<i32> nested {inner = {value = 42}};
+    if nested.inner.value != 42 { return 4; }
+    Pair<i32, i32> original {first = 20, second = 22};
+    auto copy = original;
+    if !Pair<i32, i32>:type:dup_auto { return 1; }
+    if Pair<Plain, i32>:type:dup_auto { return 2; }
+    if !Disabled:type:dup_void { return 3; }
+    if !Select<i32>:type:dup_void || Select<u8>:type:dup_void { return 5; }
+    return copy.first + original.second;
+}

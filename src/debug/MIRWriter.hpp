@@ -29,7 +29,7 @@ namespace AOO::Debug {
             out << ",\"inputs\":[";
             for (std::size_t i = 0; i < args.size(); ++i) {
                 if (i) out << ',';
-                static constexpr const char* modes[]{"read", "move", "address"};
+                static constexpr const char* modes[]{"read", "move", "address", "transfer"};
                 out << "{\"access\":\"" << modes[static_cast<unsigned>(args[i].access)] << "\",\"place\":";
                 place(args[i].place);
                 out << '}';

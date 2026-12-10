@@ -5,5 +5,11 @@ export type String {
     public String clone(self) => String {};
     public usize len(self) => 0;
     public void toLowerCase(self!) {}
+    public void clear(self!) {}
 }
-export type Array<type T> {}
+export type Array<type T> {
+    public void push(self!, T item) {}
+    public usize len(self) => 0;
+    public T*~>void op in(self) { return; }
+    public T!*~>void op in!(self!) { return; }
+}

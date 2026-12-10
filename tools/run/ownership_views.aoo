@@ -1,0 +1,3 @@
+i32! global = 1;
+i32 observe(i32 seen) { global = 42; return seen; }
+i32 main() => observe(global);

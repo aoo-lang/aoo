@@ -79,5 +79,9 @@ namespace AOO::Debug {
             output << ",\"moduleID\":" << item.module.index << ",\"cName\":";
             writeJSONString(output, interner.text(item.name));
         }
+        inline void writeIdentity(CKeywordType keyword, const Interner&) {
+            output << ",\"cName\":";
+            writeJSONString(output, keyword.name);
+        }
     };
 } // namespace AOO

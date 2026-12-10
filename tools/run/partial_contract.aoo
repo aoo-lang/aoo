@@ -1,0 +1,16 @@
+i32! trace = 0;
+type Item {
+    public i32 n;
+    ~self { trace = trace * 10 + self.n; }
+}
+type Pair { public Item first, second; }
+void takeFirst(Pair pair) ~pair.first {}
+i32 main() {
+    {
+        Pair pair {first = Item {n = 1}, second = Item {n = 2}};
+        takeFirst(~pair);
+        pair.first = Item {n = 3};
+    }
+    if trace != 123 { return 1; }
+    return 42;
+}

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -25,7 +26,10 @@ namespace AOO::MIR {
         SemanticTypeID type;
         std::vector<Projection> path{};
     };
-    enum struct Access { Read, Move, Address };
+    inline bool indirect(const Place& p) {
+        return std::ranges::any_of(p.path, [](const Projection& s) { return s.kind == ProjectionKind::Dereference; });
+    }
+    enum struct Access { Read, Move, Address, Transfer };
     struct Operand {
         Place place;
         Access access = Access::Read;
@@ -36,6 +40,12 @@ namespace AOO::MIR {
         SourceRange at;
         bool owned;
         bool temporary;
+        std::size_t depth{};
+        bool writable{};
+        bool parameter{};
+        bool iterationView{};
+        std::optional<DeclarationRef> global{};
+        std::vector<Place> contract{};
     };
     enum struct InstructionKind { Live, Dead, Destroy, Assign, Void, Observe };
     struct Instruction {
@@ -53,6 +63,7 @@ namespace AOO::MIR {
         std::map<std::size_t, std::uint64_t> repeatCounts{};
         std::vector<std::uint32_t> stringUnits{};
         std::optional<std::pair<FileID, ExprID>> constant{};
+        std::optional<std::size_t> region{};
     };
     enum struct ExitKind { Jump, Branch, Switch, Call, Check, Return, Panic, Unreachable, Yield };
     struct Exit {
@@ -84,6 +95,7 @@ namespace AOO::MIR {
         std::optional<ExprID> lambda{};
         std::optional<ExprID> initializer{};
         bool entry = false;
+        std::optional<LocalID> destructorSelf{};
     };
     struct Field {
         std::string name;
@@ -100,6 +112,8 @@ namespace AOO::MIR {
         std::vector<Field> fields;
         std::vector<VariantLayout> variants;
         std::optional<SemanticTypeID> tag;
+        std::optional<DeclarationRef> destructor{};
+        std::optional<std::size_t> destructorInstance{};
     };
     struct Program {
         std::vector<Function> functions;

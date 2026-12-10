@@ -1,0 +1,88 @@
+i32! trace = 0;
+
+type Digit {
+    public i32 n;
+    ~self { trace = trace * 10 + self.n; }
+}
+
+type Pair { public Digit first, second; }
+type Guard {
+    public Digit field;
+    ~self {
+        trace = trace * 10 + 9;
+        Digit moved = self.field;
+    }
+}
+
+type Box<type T> {
+    public T value;
+    ~self { trace = trace * 10 + 9; }
+}
+
+type Store<type T> {
+    public T value;
+    ~self { trace = self.value; }
+}
+type Container<type T> { public Store<T> stored; }
+
+enum Slot { Empty, Full(Digit) }
+Digit digit(i32 n) => Digit {n = n};
+bool inspect(Digit left, Digit right) => true;
+bool maybe(bool run) => run && inspect(digit(7), digit(8));
+void unpack(~Slot slot) {
+    match ~slot {
+        Full(item) { ~item; }
+        Empty {}
+    };
+}
+
+void early(~Digit first, ~Digit second) {
+    Pair pair {first = digit(3), second = digit(4)};
+    Digit moved = pair.first;
+    return;
+}
+
+i32 main() {
+    early(digit(1), digit(2));
+    if trace != 3421 { return 1; }
+    trace = 0;
+    {
+        Digit[3] digits = [digit(1), digit(2), digit(3)];
+        ~digits[1];
+        digits[1] = digit(4);
+    }
+    if trace != 2341 { return 2; }
+    trace = 0;
+    {
+        Guard guard {field = digit(5)};
+        Slot slot = Full(digit(6));
+    }
+    if trace != 695 { return 3; }
+    trace = 0;
+    inspect(digit(1), digit(2));
+    if trace != 21 { return 4; }
+    trace = 0;
+    maybe(false);
+    if trace != 0 { return 5; }
+    maybe(true);
+    if trace != 87 { return 6; }
+    trace = 0;
+    unpack(Full(digit(7)));
+    if trace != 7 { return 7; }
+    trace = 0;
+    {
+        Box<Digit> box {value = digit(3)};
+    }
+    if trace != 93 { return 8; }
+    trace = 0;
+    for auto i in 0i32..3 {
+        Digit item = digit(i + 1);
+        if i == 0 { continue; }
+        break;
+    }
+    if trace != 12 { return 9; }
+    {
+        Container<i32> nested {stored = {value = 42}};
+    }
+    return trace;
+}
