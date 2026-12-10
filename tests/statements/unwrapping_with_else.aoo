@@ -1,4 +1,4 @@
-import std:{abort, print, container:String};
+import std:{abort, io:print, container:String};
 
 type Error {
     public String message;

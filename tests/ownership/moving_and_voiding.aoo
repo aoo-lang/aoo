@@ -1,4 +1,4 @@
-import std:{print, container:String, mem:{alloc, free}};
+import std:{io:print, container:String, mem:{alloc, free}};
 
 type Logger {
     public String name;
@@ -35,6 +35,29 @@ void destroyField() {
     Pair pair {first = Logger {name = String:new("first")}, label = String:new("pair")};
     ~pair.first; // OK: Prints "first closed". `pair` is partially voided.
     ~pair.label;
+}
+
+void destroyElements(usize i) {
+    Logger[3]! loggers = [Logger {name = String:new("a")}, Logger {name = String:new("b")}, Logger {name = String:new("c")}];
+    ~loggers[1]; // OK: Prints "b closed". The index is compile-time known, so only `loggers[1]` is voided.
+    print(loggers[0].name); // OK: `loggers[0]` still holds a value.
+    print(loggers[1].name); // Error: `loggers[1]` is voided.
+    print(loggers[i].name); // Error: `loggers` is partially voided, and `loggers[i]` might be the voided element.
+    loggers[1] = Logger {name = String:new("d")}; // OK: The element is initialized again.
+    print(loggers[i].name); // OK: Every element holds a value again. The index is checked when evaluated.
+    ~loggers[i]; // Error: The index isn't compile-time known, so the compiler can't tell which element is voided. Void it through a slice.
+    Logger taken = loggers[i]; // Error: Moving `loggers[i]` out would void an element that the compiler can't tell. Move it out through a slice with `:=`.
+    consume(~loggers[i]); // Error: An element whose index isn't compile-time known can't be voided by the void marker.
+    loggers[i] = Logger {name = String:new("e")}; // OK: The previous value is destroyed, and the element still holds a value.
+}
+
+void destroyChosenElement(usize i) {
+    Logger[2]! loggers = [Logger {name = String:new("a")}, Logger {name = String:new("b")}];
+    Logger![] view = loggers[..];
+    ~view[i]; // OK: Not checked. Destroys the element through the slice.
+    view[i] := Logger {name = String:new("c")}; // OK: Not checked. The element holds a value again before `loggers` is destroyed.
+    Logger taken := view[i]; // OK: Not checked. Moves the element out through the slice.
+    view[i] := Logger {name = String:new("d")}; // OK: Not checked. Refilled with a transfer, which doesn't destroy anything.
 }
 
 Logger forward(~Logger logger) {

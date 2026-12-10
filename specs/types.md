@@ -168,7 +168,7 @@ The parts have no names. The member function `ptr()` returns the pointer and `le
 
 `[]` is a type constructor ([Postfix type constructs](#postfix-type-constructs)) like `*`, and it can be combined with other postfix type constructs, like `Type![]` for a slice of mutable elements (whose `ptr()` returns `Type!*`), `Type*?[]!` for a slice of nullable pointer elements that is mutable itself (whose `ptr()` returns `Type*?*`), and so on.
 
-A slice is created by slicing an array, another slice or a pointer with a range, as in `array[1..3]` or `p[..n]` ([Pointer arithmetic](#pointer-arithmetic), [Indexing and slicing](expressions.md#indexing-and-slicing)).
+A slice is created by slicing an array, another slice or a pointer with a range, as in `array[1..3]` or `p[..n]` ([Pointer arithmetic](#pointer-arithmetic), [Indexing and slicing](expressions.md#indexing-and-slicing)), or by a string literal whose expected type is a slice, as in `u8[] name = "AOO";` ([Encoding](lexical.md#encoding)).
 
 Contrary to ordinary compound types, the mutability of a slice doesn't affect the mutability of its elements. You can also think of it as the slice type constructor having two slots for controlling mutability: one for the slice itself and one for the elements, so the slice's mutability doesn't affect the elements' mutability. It's also consistent with pointer types and function types, whose mutability of pointee and parameters are also independent from the mutability of the pointer and function value itself.
 

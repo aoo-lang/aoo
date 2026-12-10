@@ -1,3 +1,5 @@
+import std:io:print;
+
 void prefixes() {
     auto a = c"text"; // OK
     auto b = cr"C:\path"; // OK: Raw, so `\p` isn't an escape.
@@ -22,6 +24,19 @@ void encodings() {
     u16[auto] counted = "😀"; // OK: `u16[2]`.
     i16[5] signed = "hello"; // Error: A string literal can only be encoded as `u8`, `u16` or `u32` elements.
     bool same = "abc" == wide; // Error: Can't compare `u8[3]` with `u16[5]`.
+}
+
+void takeText(u8[] text) {}
+void takeWide(u16[] text) {}
+
+void sliceLiterals() {
+    takeText("hello"); // OK: The expected type `u8[]` makes the literal a slice of 5 code units.
+    takeWide("hello"); // OK: A `u16[]` of 5 UTF-16 code units.
+    u8[] name = "AOO"; // OK: The code units are stored for the whole run of the program.
+    u8![] buffer = "abc"; // Error: The code units of a literal can't be changed, so the slice can't have mutable elements.
+    i16[] signed = "abc"; // Error: A string literal can only be encoded as `u8`, `u16` or `u32` elements.
+    u8[5] bytes = "hello"; // OK
+    u8[] view = bytes; // Error: Only a literal becomes a slice. An array doesn't convert to a slice, so write `bytes[..]`.
 }
 
 void openWide(u16* path) {}
@@ -68,6 +83,11 @@ void rawStrings() {
     auto lines = r#"非"ASCII"
 
 #字符"#; // OK: The string holds "\n\n" between the lines, because this file uses LF.
+}
+
+type Point {
+    public u32 x, y;
+    public u8[6] name = "origin";
 }
 
 void formattedStrings<type T>(u32 x, u32 y, Point p) {

@@ -6,6 +6,7 @@ u64! requests = 0; // OK
 export u64 limit = 1000; // OK: Other modules can import `limit`.
 u64 doubledLimit = limit * 2; // OK: `limit` is a compile-time known immutable binding.
 u8[4] magic = u8[4] [1, 2, 3, 4]; // OK
+u8[] motto = "less is more"; // OK: A string literal of a slice type is stored like an address constant.
 
 type Config {
     public u16 port;

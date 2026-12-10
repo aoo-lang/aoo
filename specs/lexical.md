@@ -181,13 +181,15 @@ When the literal has an expected type, the element type of the expected type cho
 
 | Expected type | Encoding | Terminator of `c"..."` |
 |---|---|---|
-| `u8[N]`, or `u8*` for `c"..."` | UTF-8 | one `u8` of value `0` |
-| `u16[N]`, or `u16*` for `c"..."` | UTF-16 | one `u16` of value `0` |
-| `u32[N]`, or `u32*` for `c"..."` | UTF-32 | one `u32` of value `0` |
+| `u8[N]` or `u8[]`, or `u8*` for `c"..."` | UTF-8 | one `u8` of value `0` |
+| `u16[N]` or `u16[]`, or `u16*` for `c"..."` | UTF-16 | one `u16` of value `0` |
+| `u32[N]` or `u32[]`, or `u32*` for `c"..."` | UTF-32 | one `u32` of value `0` |
 
 The elements can carry type attributes, as in `u16![N]`, and the expected pointer type of `c"..."` can be nullable, as in `u8*?` for a parameter of a C function ([Calling C functions](c-interop.md#calling-c-functions)), in which case the literal has that type. Any other expected element type, such as `i16` or `u64`, is a compile error. `N` is the number of code units, that is the number of elements, and it must be equal to the length of the expected type. A character outside the Basic Multilingual Plane takes two code units in UTF-16, a surrogate pair, so `u16[2] smile = "😀";` is valid and `u16[1] smile = "😀";` is a compile error. The length can be left to the literal with `auto`, as in `u16[auto] smile = "😀";` ([Arrays](types.md#arrays)). The code units are ordinary integers in the byte order of the target platform, and no byte order mark is added.
 
-The operands of `==` and `!=` have no expected type, so a literal there is always `u8[N]`. An argument for a parameter whose type is deduced from other arguments or from the expected type of the call is encoded for that type, and one whose parameter type can only be deduced from the literal itself is `u8[N]` ([Deduction order](compile-time.md#deduction-order)). The names produced by reflection are always `u8[N]` ([Reflection](reflection.md)). The pieces of a formatted string are encoded for the comptime parameter that receives them ([Formatted strings](#formatted-strings)).
+When the expected type is a slice, as for a parameter `u8[] path` in `open("a.txt")`, the literal has that slice type, and its length is the number of code units. Its code units are stored once for the whole run of the program, like a global variable ([Global variables](program.md#global-variables)), so the slice stays valid wherever it's passed or stored. Every use of the literal sees the same code units, so they can't be changed: an expected slice with mutable elements, as in `u8![] buffer = "abc";`, is a compile error. This applies only to a literal: an array value never converts to a slice ([Implicit conversions](expressions.md#implicit-conversions)), so `u8[] s = bytes;` for a `u8[5] bytes` is a compile error, and `bytes[..]` is written instead.
+
+The operands of `==` and `!=` have no expected type, so a literal there is always `u8[N]`. An argument for a parameter whose type is deduced from other arguments or from the expected type of the call is encoded for that type, and one whose parameter type can only be deduced from the literal itself is `u8[N]` ([Deduction order](compile-time.md#deduction-order)), even if the parameter type is a slice such as `T[]` ([Comptime argument deduction](compile-time.md#comptime-argument-deduction)). The names produced by reflection are always `u8[N]` ([Reflection](reflection.md)). The pieces of a formatted string are encoded for the comptime parameter that receives them ([Formatted strings](#formatted-strings)).
 
 ### Escapes
 

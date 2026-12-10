@@ -50,7 +50,7 @@ A void contract on a parameter whose type has implicit `dup` ([`dup`](ownership.
 
 A partial void contract on a field whose type has implicit `dup` is redundant, because the function can already duplicate the field through the view, and the compiler emits a warning unless the field's type comes from a comptime parameter.
 
-For non-primitive types, there is a third state where it's partially voided. It happens when some of the fields of the type are completely or partially voided, but not all of them. In this state the variable behaves exactly like a fully voided variable, except that the not-voided fields can still be accessed and used. An enum value is never partially voided: consuming its payload voids it as a whole ([`match`](statements.md#match)).
+For non-primitive types, there is a third state where it's partially voided. It happens when some of the fields of the type, or some of the elements of an array ([Moving and voiding](ownership.md#moving-and-voiding)), are completely or partially voided, but not all of them. In this state the variable behaves exactly like a fully voided variable, except that the not-voided fields and elements can still be accessed and used. An enum value is never partially voided: consuming its payload voids it as a whole ([`match`](statements.md#match)).
 
 A partial void contract can be declared with the syntax `functionName(Type paramName) ~paramName.field1, ~paramName.field2.nested <functionBody>`. The parameter doesn't need to be mutable, because voiding requires ownership rather than mutability ([Mutability](ownership.md#mutability)); it can be declared as `Type!` if the function also mutates the remaining fields. Only public fields can be included in the void contract for functions that are neither member functions of the type nor trait implementations for the type. Fields of a type that has a destructor can't be included ([Destruction](ownership.md#destruction)).
 
@@ -63,6 +63,8 @@ Functions can have default parameter values. The syntax is `Type paramName := de
 Parameters with default values don't have to appear after parameters without default values. For example, `void func(Type1 param1 := defaultValue1, Type2 param2)` is valid.
 
 When calling a function, an argument that should use the default value is written as `auto` in the argument list. For example, `func(auto, arg2)` uses the default value for `param1` and provides `arg2` for `param2`.
+
+In a call with positional arguments, the arguments for a run of parameters with default values at the end of the parameter list can be left out, and those parameters use their default values. For example, for `void connect(u16 port := 80, u8 retries := 3)`, `connect(8080)` uses the default value for `retries`, and `connect()` uses both default values. Only that final run can be left out: an earlier parameter that should use its default value is written `auto`, because the arguments after it are matched by position. This way, adding a parameter with a default value at the end of a function keeps the existing calls valid.
 
 ## Named arguments
 

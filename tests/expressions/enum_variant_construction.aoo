@@ -43,9 +43,9 @@ void payloads() {
     auto large = Result<u8, Error>:Ok(300); // Error: `300` doesn't fit in the payload type `u8`.
 }
 
-Light! light = Green; // OK: The declaration's type is the expected type.
+Light! shown = Green; // OK: The declaration's type is the expected type.
 void assignLight() {
-    light = Red; // OK: Assignment.
+    shown = Red; // OK: Assignment.
 }
 
 void paint(Light light) {}
@@ -55,9 +55,10 @@ void paintRed() {
 
 auto unknown = Red; // Error: `Red` is not declared. The expected type is unknown, so enum variants must be written with their full path, like `Light:Red`.
 
-u8 Green() => 0;
-
-Light clash = Green; // Error: `Green` is both a variant of `Light` and a function in this scope. Write `Light:Green` or call `Green()`.
+void clash() {
+    u8 Green = 0;
+    Light chosen = Green; // Error: `Green` is both a variant of `Light` and a local variable in this scope. Write `Light:Green`.
+}
 
 Light next(Light current) {
     Light chosen = match current {

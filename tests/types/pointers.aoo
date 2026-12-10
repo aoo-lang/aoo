@@ -1,4 +1,4 @@
-import std:print;
+import std:io:print;
 
 void nullable() {
     u8 a = 10;

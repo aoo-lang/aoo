@@ -1,6 +1,6 @@
 // This example demonstrates runtime polymorphism using traits in AOO. We define two traits, `Greets` and `Ages`, and implement them for different data types representing different people. The `Person` enum can hold any of these data types and allows us to call the trait methods on them without knowing their specific types at compile time.
 
-import std:{print, container:String};
+import std:{io:print, container:String};
 
 trait Greets {
     void greet(self);

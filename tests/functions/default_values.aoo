@@ -1,4 +1,4 @@
-import std:print;
+import std:io:print;
 
 void fn1(u8 a := 10, u8! b) {
     b = a + 1;
@@ -19,6 +19,15 @@ void consumeDefault(~u8 value := 10) {}
 void consumeDefaults() {
     consumeDefault(auto);
     consumeDefault(auto); // OK: The constant default can be used again after a consuming call.
+}
+
+void connect(u16 port := 80, u8 retries := 3) {}
+
+void trailingDefaults() {
+    connect(8080); // OK: `retries` uses its default value.
+    connect(); // OK: Both parameters use their default values.
+    u8! count = 0;
+    fn1(count!); // Error: `count!` is matched to `a` by position, and `b` has no default value. Write `fn1(auto, count!)`.
 }
 
 void legacyDefault(u8 value = 10) {} // Error: Default parameter values use `:=`.

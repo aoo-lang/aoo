@@ -75,6 +75,7 @@ void deduction(u16 small, u32 large, u8! counter, u8![] bytes, u8[4] array, u16[
     u8!* fromText = first(text); // Error: `T` is `u8`, so `first` returns a `u8*`, which doesn't convert to `u8!*`.
     first(array); // Error: `T[]` doesn't match `u8[4]`. Write `first(array[..])`.
     first(array[..]); // OK
+    first("abc"); // Error: Only the literal decides `T`, so it's a `u8[3]`, which doesn't match `T[]`.
     u8*? found = find(cursor); // Error: `T*?` doesn't match the non-nullable `u8!*`. Write `find(cursor as u8!*?)`.
     u8*? located = find(cursor as u8!*?); // OK: `T` is `u8!`.
     same(wide, "ab"); // OK: `C` is `u16` and `N` is `2` from `wide`, so `"ab"` is encoded in UTF-16.
