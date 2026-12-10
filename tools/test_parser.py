@@ -1,0 +1,535 @@
+"""Check the concrete syntax tree and parser stages through the aooc CLI."""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import tempfile
+from typing import TYPE_CHECKING
+
+from test_frontend import (
+    DEFERRED,
+    FIXTURES,
+    ROOT,
+    JsonObject,
+    Token,
+    check,
+    diagnostics,
+    parse_token,
+    run,
+    source_markers,
+)
+
+if TYPE_CHECKING:
+    from typing import TypeAlias, TypeGuard
+
+
+Span: TypeAlias = "tuple[int, int]"
+
+
+@dataclass
+class Leaf:
+    token: int
+    span: Span
+    leading: Span
+    trailing: Span
+
+
+@dataclass
+class Node:
+    kind: str
+    children: tuple[int, ...] = ()
+    leaf: Leaf | None = None
+    missing: int | None = None
+
+
+@dataclass
+class Tree:
+    root: int
+    nodes: list[Node]
+
+
+class Options(argparse.Namespace):
+    executable: Path
+    probes_only: bool
+    details: bool
+
+
+def is_array(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
+
+
+def object_fields(value: object) -> Mapping[str, object]:
+    if not isinstance(value, JsonObject):
+        raise ValueError("expected an object in CST JSON")
+    return value.fields
+
+
+def int_field(value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError("expected an integer in CST JSON")
+    return value
+
+
+def string_field(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("expected a string in CST JSON")
+    return value
+
+
+def array_field(value: object) -> list[object]:
+    if not is_array(value):
+        raise ValueError("expected an array in CST JSON")
+    return value
+
+
+def read_trees(dump: bytes) -> dict[str, Tree]:
+    trees: dict[str, Tree] = {}
+    for row in dump.decode("utf-8").splitlines():
+        decoded: object = json.loads(row, object_pairs_hook=JsonObject)
+        fields = object_fields(decoded)
+        path = string_field(fields.get("file"))
+        check(path not in trees, f"{path}: duplicate CST")
+        nodes: list[Node] = []
+        for value in array_field(fields.get("nodes")):
+            entry = object_fields(value)
+            kind = string_field(entry.get("kind"))
+            if kind == "Token":
+                numbers = [
+                    int_field(entry.get(key))
+                    for key in ("token", "begin", "end", "leadingBegin", "leadingEnd", "trailingBegin", "trailingEnd")
+                ]
+                token, begin, end, leading_begin, leading_end, trailing_begin, trailing_end = numbers
+                check("children" not in entry, f"{path}: token leaf has children")
+                nodes.append(Node(kind, leaf=Leaf(token, (begin, end), (leading_begin, leading_end),
+                                                  (trailing_begin, trailing_end))))
+            else:
+                children = tuple(int_field(child) for child in array_field(entry.get("children")))
+                check("token" not in entry, f"{path}: internal node refers to a token index")
+                missing = None
+                if kind == "Missing":
+                    missing = int_field(entry.get("begin"))
+                    check(not children and missing == int_field(entry.get("end")),
+                          f"{path}: Missing node is not zero-width")
+                nodes.append(Node(kind, children, missing=missing))
+        trees[path] = Tree(int_field(fields.get("root")), nodes)
+    return trees
+
+
+def read_tokens(dump: bytes) -> dict[str, list[Token]]:
+    tokens: defaultdict[str, list[Token]] = defaultdict(list)
+    for row in dump.decode("utf-8").splitlines():
+        token = parse_token(row)
+        tokens[token["file"]].append(token)
+    return dict(tokens)
+
+
+def inspect_tree(path: str, source: bytes, tree: Tree, tokens: list[Token]) -> list[Leaf]:
+    check(bool(tree.nodes) and tree.root == len(tree.nodes) - 1, f"{path}: invalid arena root")
+    check(tree.nodes[tree.root].kind == "File", f"{path}: root is not File")
+    pending = [tree.root]
+    visited: set[int] = set()
+    leaves: list[Leaf] = []
+    while pending:
+        index = pending.pop()
+        check(index not in visited, f"{path}: arena node {index} belongs to multiple parents")
+        visited.add(index)
+        node = tree.nodes[index]
+        check(all(0 <= child < index for child in node.children), f"{path}: node {index} is not postorder")
+        pending.extend(reversed(node.children))
+        if node.leaf is not None:
+            leaves.append(node.leaf)
+        if node.missing is not None:
+            check(0 <= node.missing <= len(source), f"{path}: Missing location is outside source")
+    check(len(visited) == len(tree.nodes), f"{path}: arena contains orphaned nodes")
+    check(bool(tokens) and tokens[-1]["kind"] == "End", f"{path}: lexer output has no EOF")
+    check(bool(leaves) and leaves[-1].token == len(tokens) - 1, f"{path}: CST has no EOF leaf")
+
+    cursor = 0
+    reconstructed = bytearray()
+    next_token = 0
+    active = False
+    for leaf in leaves:
+        check(leaf.token == next_token and next_token < len(tokens), f"{path}: skipped or reordered lexer token")
+        original = tokens[next_token]
+        begin, end = leaf.span
+        leading_begin, leading_end = leaf.leading
+        trailing_begin, trailing_end = leaf.trailing
+        first = not active
+        last = end == original["end"]
+        check(cursor == leading_begin <= leading_end == begin <= end == trailing_begin <= trailing_end <= len(source),
+              f"{path}: leaf is not contiguous at byte {cursor}: {leaf}")
+        check(original["begin"] <= begin <= end <= original["end"], f"{path}: leaf outside lexer token")
+        if first:
+            check(begin == original["begin"] and leaf.leading == (original["leadingBegin"], original["leadingEnd"]),
+                  f"{path}: first piece lost original leading trivia")
+        else:
+            check(leading_begin == leading_end, f"{path}: split token duplicated leading trivia")
+        if last:
+            check(leaf.trailing == (original["trailingBegin"], original["trailingEnd"]),
+                  f"{path}: last piece lost original trailing trivia")
+            next_token += 1
+            active = False
+        else:
+            check(begin < end and trailing_begin == trailing_end, f"{path}: invalid intermediate piece")
+            active = True
+        reconstructed.extend(source[leading_begin:trailing_end])
+        cursor = trailing_end
+
+    check(not active and next_token == len(tokens), f"{path}: unconsumed lexer tokens")
+    check(bytes(reconstructed) == source, f"{path}: CST does not reconstruct the raw input")
+    return leaves
+
+
+def descendants(tree: Tree, start: int) -> set[str]:
+    kinds: set[str] = set()
+    pending = [start]
+    while pending:
+        node = tree.nodes[pending.pop()]
+        kinds.add(node.kind)
+        pending.extend(node.children)
+    return kinds
+
+
+def child_of_kind(tree: Tree, parent: int, kind: str) -> int:
+    for child in tree.nodes[parent].children:
+        if tree.nodes[child].kind == kind:
+            return child
+    raise ValueError(f"{tree.nodes[parent].kind} has no direct {kind} child")
+
+
+def literal(executable: Path, source: str) -> tuple[Tree, list[str], list[Leaf]]:
+    lexed = run(executable, "--dump", "token", "--literal-code", source)
+    diagnostics(lexed)
+    parsed = run(executable, "--dump", "cst", "--literal-code", source)
+    codes = [diagnostic[-1] for diagnostic in diagnostics(parsed)]
+    path = "<literal-code>"
+    tree = read_trees(parsed.stdout)[path]
+    leaves = inspect_tree(path, source.encode(), tree, read_tokens(lexed.stdout)[path])
+    return tree, codes, leaves
+
+
+def check_precedence(executable: Path) -> None:
+    source = "i32 main() { return 1 + 2 * 3; }"
+    tree, codes, _ = literal(executable, source)
+    check(not codes, f"the basic function reported {codes}")
+    function = child_of_kind(tree, tree.root, "FunctionDecl")
+    block = child_of_kind(tree, function, "Block")
+    returned = child_of_kind(tree, block, "ReturnStmt")
+    additive = child_of_kind(tree, returned, "BinaryExpression")
+    multiplicative = child_of_kind(tree, additive, "BinaryExpression")
+    for parent, operator in ((additive, b"+"), (multiplicative, b"*")):
+        leaf = tree.nodes[child_of_kind(tree, parent, "Token")].leaf
+        if leaf is None:
+            raise ValueError("operator is not a token")
+        check(source.encode()[slice(*leaf.span)] == operator, f"incorrect grouping for {operator!r}")
+
+
+def check_cli(executable: Path) -> None:
+    for source in ("", " /* comment */\r\n// final trivia"):
+        tree, codes, leaves = literal(executable, source)
+        check(not codes and len(leaves) == 1 and tree.nodes[tree.root].children == (0,),
+              "empty/trivia file did not produce only the EOF leaf")
+
+    invalid_syntax = "i32 broken() { return (1 + ); }\ni32 good() { return 7; }"
+    tree, codes, _ = literal(executable, invalid_syntax)
+    check(any(code.startswith("parse.") for code in codes), "bad nested expression did not fail")
+    check(sum(tree.nodes[node].kind == "FunctionDecl" for node in tree.nodes[tree.root].children) == 2,
+          "recovery lost the following declaration")
+
+    source = "type T {\n    i32 a\n    i32 b;\n}"
+    tree, codes, _ = literal(executable, source)
+    check(codes == ["parse.expected-token"], f"missing member separator produced unexpected errors: {codes}")
+    type_declaration = child_of_kind(tree, tree.root, "TypeDecl")
+    body = child_of_kind(tree, type_declaration, "MemberBody")
+    fields = [child_of_kind(tree, member, "FieldDecl")
+              for member in tree.nodes[body].children if tree.nodes[member].kind == "Member"]
+    check(len(fields) == 2, "missing member separator lost the following field")
+    missing = tree.nodes[child_of_kind(tree, fields[0], "Missing")]
+    check(missing.missing == source.index("\n", source.index("i32 a")), "misplaced missing separator")
+    parsed = run(executable, "--dump", "cst", "--literal-code", source)
+    check([last for _, _, _, last, _, _ in diagnostics(parsed)] == [2],
+          "missing separator diagnostic moved to the valid field on the next line")
+
+    unwrap, codes, _ = literal(executable, "void f() { x = source() else return; }")
+    check(not codes, f"unexpected assignment/unwrap diagnostics: {codes}")
+    function = child_of_kind(unwrap, unwrap.root, "FunctionDecl")
+    block = child_of_kind(unwrap, function, "Block")
+    statement = child_of_kind(unwrap, block, "ExprStmt")
+    assignment = child_of_kind(unwrap, statement, "AssignmentExpression")
+    right = child_of_kind(unwrap, assignment, "UnwrapExpression")
+    child_of_kind(unwrap, right, "CallExpression")
+    child_of_kind(unwrap, right, "UnwrapHandler")
+
+    result = run(executable, "--literal-code", "i32 main() { return 0; }")
+    check(result.returncode == 0 and not result.stdout and not result.stderr, "normal parse failed")
+    result = run(executable, "--literal-code", invalid_syntax)
+    check(not result.stdout and bool(diagnostics(result)), "normal invocation did not parse")
+    result = run(executable, "--dump", "token", "--literal-code", invalid_syntax)
+    check(not diagnostics(result) and bool(result.stdout), "token dump unexpectedly parsed")
+
+    _, codes, _ = literal(executable, "i32 main() {...}")
+    check(codes == ["parse.hole"], f"body hole did not produce a distinct failure: {codes}")
+
+    with tempfile.TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        invalid_file = folder / "invalid.aoo"
+        good_file = folder / "good.aoo"
+        destination = folder / "trees.jsonl"
+        invalid_bytes = b"i32 bad = \xff;\r\n"
+        good_bytes = b"i32 good = 42;\r\n"
+        invalid_file.write_bytes(invalid_bytes)
+        good_file.write_bytes(good_bytes)
+        lexed = run(executable, "--dump", "token", invalid_file, "-I", good_file)
+        diagnostics(lexed)
+        parsed = run(executable, "--dump", "cst", "--dump-to", destination, invalid_file, "-I", good_file)
+        errors = diagnostics(parsed)
+        check(not parsed.stdout and any(error[-1] == "lex.invalid-utf8" for error in errors),
+              "invalid bytes or dump destination lost their CLI behavior")
+        trees = read_trees(destination.read_bytes())
+        names = [str(invalid_file), str(good_file)]
+        check(list(trees) == names, "multi-file CST order changed")
+        tokens = read_tokens(lexed.stdout)
+        for name, data in zip(names, [invalid_bytes, good_bytes]):
+            inspect_tree(name, data, trees[name], tokens[name])
+
+
+def check_disambiguation(executable: Path) -> None:
+    rules = [
+        ("i32 f(i32* p) { return 2 * *p; }", {"PointerType", "BinaryExpression", "PrefixExpression"}),
+        ("void f() { f<A<B>>(x); a >= b; a >> b; }", {"ComptimeArguments", "CallExpression",
+                                                    "ComparisonExpression", "BinaryExpression"}),
+        ("void f() { T value = init; value; }", {"VariableDecl", "ExprStmt"}),
+        ("i32 f() { if ready { return Point {x = 1}; } return 0; }", {"IfStmt", "Block", "ConstructionExpression"}),
+        ("void f() { f(x); x[0]; T [1, 2]; }", {"CallExpression", "IndexExpression", "ConstructionExpression"}),
+        ("void f() { auto a = [1, 2]; auto b = [] i32 () => 42; }", {"PositionalInitializerList", "LambdaExpression"}),
+        ("[]i32(i32) callback = f; type T { op i32(i32)(~self) => f; }", {"ClosureType", "OperatorDecl", "FunctionType"}),
+        ("i32 f() => if (ready) 1 else 2;", {"IfExpression", "IfHead"}),
+        ("i32 f() => if (ready) 1 else 2 + 3;", {"IfExpression", "BinaryExpression"}),
+        ("void f() { auto a = [...xs, ys...]; } trait OneOf<type... Ts> = Ts | ...;", {"Spread", "PackExpansion", "FoldExpansion"}),
+        ("void f() { in iterator; bool a = Trait in Type; }", {"IterationExpression", "TraitQueryExpression"}),
+        ("void f(i32 x := 1) { f(x := 2); x := 3; }", {"NamedArgument", "AssignmentExpression", "Parameter"}),
+        ("bool b = A<B> == C<D>;", {"ComparisonExpression", "ComptimeArguments"}),
+    ]
+    for number, (source, expected) in enumerate(rules, 1):
+        tree, codes, leaves = literal(executable, source)
+        check(not codes, f"disambiguation rule {number} reported {codes}: {source}")
+        kinds = descendants(tree, tree.root)
+        check(expected <= kinds, f"disambiguation rule {number} lacks {sorted(expected - kinds)}")
+        if number == 2:
+            splits = [(left, right) for left, right in zip(leaves, leaves[1:]) if left.token == right.token]
+            check(len(splits) == 1 and all(source.encode()[slice(*piece.span)] == b">" for piece in splits[0]),
+                  "nested comptime close did not split the original shift token")
+            malformed = "type A = B<C<D>>=x; i32 y = 4;"
+            _, errors, recovery = literal(executable, malformed)
+            check(bool(errors), "a type alias with a following assignment was accepted")
+            groups: defaultdict[int, list[bytes]] = defaultdict(list)
+            for piece in recovery:
+                groups[piece.token].append(malformed.encode()[slice(*piece.span)])
+            check([pieces for pieces in groups.values() if len(pieces) > 1] == [[b">", b">", b"="]],
+                  "recovered >>= did not preserve the two greater slices and assignment remainder")
+        if number == 9:
+            value_if = next(index for index, node in enumerate(tree.nodes) if node.kind == "IfExpression")
+            child_of_kind(tree, value_if, "BinaryExpression")
+
+
+def check_prior_deferrals(executable: Path) -> None:
+    now_syntax = {
+        b"as i32;", b"u32 1st =", b"u32 yield =", b"type u8 {", b"type usize =",
+        b"bool true)", b"u32 i64;", b"u64 f32 =", b"'inner :", b"f64 i = 1.;",
+        b"f64 j = .5;", b"a +++ b;",
+    }
+    expected_seen: set[bytes] = set()
+    semantic = 0
+    for filename, deferred in DEFERRED.items():
+        annotations = source_markers((FIXTURES / filename).read_bytes())
+        for snippet, reason in deferred.items():
+            matching = [code.decode().strip() for tag, code in annotations.values()
+                        if tag == b"Error" and snippet in code]
+            check(len(matching) == 1, f"{filename}: missing deferred case for {reason}")
+            source = matching[0]
+            if snippet == b"u32 i64;":
+                source = f"type T {{ {source} }}"
+            elif snippet == b"'inner :":
+                source = f"void test() {{ {source} }} }}"
+            elif snippet in (b"u64 f32 =", b"a +++ b;"):
+                source = f"void test() {{ {source} }}"
+            _, codes, _ = literal(executable, source)
+            real_errors = [code for code in codes if code != "parse.hole"]
+            if snippet in now_syntax:
+                expected_seen.add(snippet)
+                check(bool(real_errors) and all(code.startswith("parse.") for code in real_errors),
+                      f"{filename}: parser did not own {reason}: {real_errors}")
+            else:
+                semantic += 1
+                check(not real_errors, f"{filename}: semantic deferral {reason} reported {real_errors}")
+    check(expected_seen == now_syntax and semantic == 24, "former deferrals were not fully classified")
+    # The unchanged fixture contains a spaced postfix ++. With adjacency
+    # fixed, the remaining complaint is about the type of the result.
+    _, codes, _ = literal(executable, "void f() { auto e = a+++ b; }")
+    check(not codes, f"adjacent ++ with a deferred result-type error reported {codes}")
+    print(f"Round-one deferrals: {len(expected_seen)} now checked by the parser, {semantic} remain semantic")
+
+
+def check_module_imports_and_enum_members(executable: Path) -> None:
+    source = (
+        "import module geo as earth;\n"
+        "import module geo:flat as plane;\n"
+        "import module geo:*;\n"
+        "import module geo:**;\n"
+        "import module geo:{flat, solid as space, extra:**};\n"
+    )
+    tree, codes, _ = literal(executable, source)
+    check(not codes, f"module imports reported {codes}")
+    imports = [child for child in tree.nodes[tree.root].children if tree.nodes[child].kind == "ImportDecl"]
+    check(len(imports) == 5, "expected one declaration for each module import")
+    spelling = source.encode()
+    for node_id in imports:
+        words = [spelling[slice(*leaf.span)] for child in tree.nodes[node_id].children
+                 if (leaf := tree.nodes[child].leaf) is not None]
+        check(words[:2] == [b"import", b"module"], "module import lost the module keyword")
+    branch = child_of_kind(tree, imports[1], "ImportBranch")
+    names = [spelling[slice(*leaf.span)] for child in tree.nodes[branch].children
+             if (leaf := tree.nodes[child].leaf) is not None]
+    check(names == [b"flat", b"as", b"plane"], "module alias is outside its import branch")
+    for count, decl in enumerate(imports[2:4], 1):
+        wildcard = child_of_kind(tree, decl, "ImportWildcard")
+        check(len(tree.nodes[wildcard].children) == count, "wildcard did not preserve its star tokens")
+    group = child_of_kind(tree, imports[4], "ImportList")
+    check(sum(tree.nodes[node].kind == "ImportBranch" for node in tree.nodes[group].children) == 3,
+          "module import list lost a branch")
+
+    tree, codes, _ = literal(executable, "import module geo:* as shapes; u8 following = 1;")
+    check(codes == ["parse.wildcard-alias"], f"wildcard alias reported {codes}")
+    child_of_kind(tree, tree.root, "VariableDecl")
+
+    tree, codes, _ = literal(executable, "enum E { X, Y(T) f(self) => y; }")
+    check(not codes, f"function return type after enum variant reported {codes}")
+    body = child_of_kind(tree, child_of_kind(tree, tree.root, "EnumDecl"), "EnumBody")
+    kinds = [tree.nodes[child].kind for child in tree.nodes[body].children]
+    check(kinds == ["Token", "VariantDecl", "Token", "Member", "Token"], "Y(T) belongs to the method")
+    member = child_of_kind(tree, body, "Member")
+    child_of_kind(tree, child_of_kind(tree, member, "FunctionDecl"), "FunctionType")
+
+    for signature in ("bool f(self)", "Some<Z> f(self)", "T(u8) f(self)", "T f<type U>(self)", "(T) f(self)"):
+        tree, codes, _ = literal(executable, f"enum A {{ X(u8), Y\n {signature} => y; }}")
+        check(not codes, f"enum member {signature} after a variant without a comma reported {codes}")
+        enum_decl = child_of_kind(tree, tree.root, "EnumDecl")
+        body = child_of_kind(tree, enum_decl, "EnumBody")
+        body_children = [tree.nodes[node].kind for node in tree.nodes[body].children]
+        check(body_children == ["Token", "VariantDecl", "Token", "VariantDecl", "Member", "Token"],
+              "enum variants and the following member were grouped incorrectly")
+        member = child_of_kind(tree, body, "Member")
+        child_of_kind(tree, member, "FunctionDecl")
+
+    for tail in ("}", ", Z }", " bool f(self) => true; }"):
+        tree, codes, _ = literal(executable, f"enum A {{ X, Y (T){tail}")
+        check(not codes, f"separated enum payload reported {codes}")
+        payloads = [node for node in tree.nodes if node.kind == "VariantDecl"
+                    and any(tree.nodes[child].kind == "NamedType" for child in node.children)]
+        check(len(payloads) == 1 and len(payloads[0].children) == 4,
+              "separated enum payload lost a delimiter or its type")
+
+
+def check_revised_syntax(executable: Path) -> None:
+    for source in (
+        "void f() { a[..]; a[1..]; a[..3]; a[..=3]; a[1..=3]; a[b[..].len()..]; }",
+        "type R = T..=U; type S = T..U; type I = T~>^; type F = ^();",
+        "^() callback = abort; void f([]^() stop) { auto g = [] ^() => stop(); }",
+        "void f() { auto! [void, x, void] = a; }",
+        "void f() { auto! {o = owner, count,} = account; }",
+        "trait Convert<T*> in Wrapper<type T> { T* f(self) => &self.value; }",
+        "trait Trait in Buffer<usize N> {}",
+        "type V { V op+(self, u8!* out) => self; void op++(self!) {} op u8(~self) => 0; }",
+        "enum E {} enum E { A } type Unit {}",
+    ):
+        _, codes, _ = literal(executable, source)
+        check(not codes, f"valid syntax reported {codes}: {source}")
+    for source, expected in (
+        ("auto r = ..;", "parse.range-bounds"), ("auto r = 2..;", "parse.range-bounds"),
+        ("void f() { a[(..n)]; }", "parse.range-bounds"), ("void f() { a[g(..2)]; }", "parse.range-bounds"),
+        ("void f() { a[n..=]; }", "parse.range-inclusive-end"), ("void f() { for ..3 {} }", "parse.range-bounds"),
+        ("type R = ..T;", "parse.range-type-bounds"), ("type R = T..;", "parse.range-type-bounds"),
+        ("void f() { auto [void, void] = a; }", "parse.empty-destructuring"),
+        ("void f() { auto {void} = a; }", "parse.named-destructuring-void"),
+        ("void f() { auto {o = other.owner, count} = a; }", "parse.destructuring-field"),
+        ("void f() { auto {o = call(a, b), count} = a; }", "parse.destructuring-field"),
+        ("void f() { auto {o =, count} = a; }", "parse.destructuring-field"),
+        ("void f() { auto {o = void} = a; }", "parse.destructuring-field"),
+        ("trait Convert<type U> in Plain {}", "parse.trait-argument-parameter"),
+        ("void f(Holder<^> x) {}", "parse.noreturn-context"), ("type T = ^;", "parse.noreturn-context"),
+        ("void f() { void x = g(); }", "parse.void-storage"), ("type T { void[2] x; }", "parse.void-storage"),
+        ("type V { V op+(~self, V x) => x; }", "parse.operator-transfer"),
+        ("type V { V op+(self, V! x) => x; }", "parse.operator-mutability"),
+    ):
+        tree, codes, _ = literal(executable, source + " u8 after() => 1;")
+        check(codes == [expected], f"{source}: expected {expected}, received {codes}")
+        check(tree.nodes[tree.nodes[tree.root].children[-2]].kind == "FunctionDecl", "lost declaration after recovery")
+
+
+def check_corpus(executable: Path, details: bool) -> None:
+    paths = sorted((*ROOT.glob("tests/**/*.aoo"), *ROOT.glob("examples/**/*.aoo")))
+    check(bool(paths), "design corpus is missing")
+    lexed = run(executable, "--dump", "token", *paths)
+    diagnostics(lexed)
+    parsed = run(executable, "--dump", "cst", *paths)
+    diagnosed = diagnostics(parsed)
+    tokens = read_tokens(lexed.stdout)
+    trees = read_trees(parsed.stdout)
+    check(list(trees) == [str(path) for path in paths], "CST corpus paths are missing or reordered")
+    annotations: dict[str, set[int]] = {}
+    design_root = ROOT / "tests"
+    for path in paths:
+        name = str(path)
+        data = path.read_bytes()
+        inspect_tree(name, data, trees[name], tokens[name])
+        if design_root in path.parents:
+            annotations[name] = {line for line, (tag, _) in source_markers(data).items() if tag == b"OK"}
+    unexpected = [
+        f"{Path(path).relative_to(ROOT).as_posix()}:{last}: {code}"
+        for path, _, _, last, _, code in diagnosed
+        if code.startswith("parse.") and code != "parse.hole" and last in annotations.get(path, set())
+    ]
+
+    lexical = sum(code.startswith("lex.") for _, _, _, _, _, code in diagnosed)
+    holes = sum(code == "parse.hole" for _, _, _, _, _, code in diagnosed)
+    syntax = sum(code.startswith("parse.") and code != "parse.hole" for _, _, _, _, _, code in diagnosed)
+    check(lexical + holes + syntax == len(diagnosed), "unexpected diagnostic phase in CST corpus")
+    print(f"Reconstructed {len(paths)} design and example files from their CSTs")
+    print(f"Corpus diagnostics: {lexical} lexical, {syntax} syntax, {holes} holes")
+    if details:
+        print(parsed.stderr.decode("utf-8"), end="")
+    check(not unexpected, "unexpected syntax diagnostics on design lines marked OK:\n" + "\n".join(unexpected))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("--probes-only", action="store_true", help="Skip corpus traversal.")
+    parser.add_argument("--details", action="store_true", help="Print corpus diagnostics.")
+    options = parser.parse_args(namespace=Options())
+    executable = options.executable.resolve()
+    if not executable.is_file():
+        parser.error(f"executable not found: {executable}")
+    try:
+        check_precedence(executable)
+        check_cli(executable)
+        check_disambiguation(executable)
+        check_prior_deferrals(executable)
+        check_module_imports_and_enum_members(executable)
+        check_revised_syntax(executable)
+        if not options.probes_only:
+            check_corpus(executable, options.details)
+    except (OSError, ValueError) as error:
+        print(f"FAIL parser checks: {error}")
+        return 1
+    print("Parser probes passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

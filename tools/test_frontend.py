@@ -1,0 +1,547 @@
+"""Check the round-one lexer through the aooc command-line executable."""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from collections.abc import Mapping
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+from typing import TYPE_CHECKING, TypedDict
+
+if TYPE_CHECKING:
+    from typing import TypeAlias
+
+
+class Token(TypedDict):
+    file: str
+    kind: str
+    begin: int
+    end: int
+    leadingBegin: int
+    leadingEnd: int
+    trailingBegin: int
+    trailingEnd: int
+    spelling: str
+
+
+class JsonObject:
+    def __init__(self, pairs: list[tuple[str, object]]) -> None:
+        self.fields = dict(pairs)
+
+
+class RunnerOptions(argparse.Namespace):
+    executable: Path
+    fixture: list[str] | None
+    skip_probes: bool
+
+
+Annotation: TypeAlias = "tuple[bytes, bytes]"
+Annotations: TypeAlias = "dict[int, Annotation]"
+Diagnostic: TypeAlias = "tuple[str, int, int, int, str | None, str]"
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests" / "lexical"
+
+# Each snippet must still appear on a real Error marker's line.
+DEFERRED: dict[str, dict[bytes, str]] = {
+    "compiler_identifiers.aoo": {
+        b"#nothing:here(1)": "compiler extension lookup",
+    },
+    "identifiers.aoo": {
+        b"as i32;": "reserved import alias",
+        b"u32 1st =": "declaration name syntax",
+        b"u32 yield =": "keyword declaration name",
+        b"type u8 {": "reserved type name",
+        b"type usize =": "reserved type name",
+        b"bool true)": "reserved parameter name",
+        b"u32 i64;": "reserved member name",
+        b"u64 f32 =": "reserved variable name",
+    },
+    "labels.aoo": {
+        b"'inner :": "label declaration adjacency",
+    },
+    "numeric_literals.aoo": {
+        b"overflow = 300;": "integer range",
+        b"sum = 200 + 100;": "constant result range",
+        b"auto zero = 0;": "integer type inference",
+        b"auto! counter = 0;": "integer type inference",
+        b"auto half = 0.5;": "float type inference",
+        b"f64 i = 1.;": "integer and trailing dot syntax",
+        b"f64 j = .5;": "leading dot and integer syntax",
+        b"1e39f32;": "float range",
+        b"256u8;": "integer suffix range",
+        b"u8 j = 1.5;": "expected integer type",
+        b"1e-50f32;": "floating-point underflow",
+        b"a[0 - 1];": "negative array index",
+        b"auto sum = 1 + 2;": "literal type retained by auto",
+        b"u8 truncated = 7 / 2;": "fractional result in integer context",
+        b"0.5 * 2;": "floating literal expression in integer context",
+        b"7 / 2 % 2;": "non-integral remainder operand",
+        b"u8 flipped = !0;": "width of bitwise complement",
+        b"f64 infinite = 1 / 0;": "constant division by zero",
+    },
+    "operators_and_punctuation.aoo": {
+        b"a +++ b;": "increment result type",
+    },
+    "string_and_character_literals.aoo": {
+        b"u16[1] tooShort": "encoded length",
+        b'i16[5] signed = "hello"': "element type",
+        b'bool same = "abc" == wide': "comparison operand types",
+        rb'u16[2] n = "\x41\x42"': "escape versus encoding",
+        "u8 middle8 = '中';".encode(): "character encoding length",
+        "u16 smile = '😀';".encode(): "character encoding length",
+        rb"u16 byte16 = '\x41';": "escape versus character type",
+    },
+}
+TOKEN_KINDS = set(
+    "Identifier Keyword CompilerIdentifier Label Integer Float String Character "
+    "Operator Punctuation FormatStart FormatText InterpolationStart InterpolationEnd "
+    "FormatEnd Invalid End".split()
+)
+MARKER = re.compile(rb"//[ \t]*(OK|Error)\b")
+TRIVIA = re.compile(rb"\A\xef\xbb\xbf|[ \t\r\n]+|//[^\n]*|/\*.*?(?:\*/|\Z)", re.DOTALL)
+DIAGNOSTIC = re.compile(
+    r"^(.+?):([1-9][0-9]*):([1-9][0-9]*)(?:-([1-9][0-9]*):([1-9][0-9]*))?"
+    r": error\[([a-z][a-z0-9.-]*)\]: (.+)$"
+)
+
+
+def check(condition: object, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def run(executable: Path, *arguments: str | Path) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        [str(executable), *map(str, arguments)], capture_output=True, timeout=20, check=False
+    )
+
+
+def diagnostics(result: subprocess.CompletedProcess[bytes]) -> list[Diagnostic]:
+    errors: list[Diagnostic] = []
+    for line in result.stderr.decode("utf-8").splitlines():
+        match = DIAGNOSTIC.fullmatch(line)
+        if match is None:
+            raise ValueError(f"unexpected stderr: {line}")
+        path, first, column, last, end_column, code, _ = match.groups("")
+        errors.append((path, int(first), int(column), int(last or first), end_column or None, code))
+    check(result.returncode == int(bool(errors)), f"unexpected exit status {result.returncode}")
+    return errors
+
+
+def spelling(data: bytes) -> str:
+    # Each malformed source byte is one replacement scalar in the JSON display.
+    return re.sub(r"[\udc80-\udcff]", "\ufffd", data.decode("utf-8", "surrogateescape"))
+
+
+# Only delimiters that can affect annotation visibility are recognized here.
+SOURCE_DELIMITER = re.compile(
+    rb"//|/\*|(?<![\w\x80-\xff])([cfr]+)(#*)\x22|[\x22'{}]"
+    # Skip numeric runs so that their digit separators are never quote delimiters.
+    rb"|(?<![\w\x80-\xff])(?:0[xX][0-9A-Fa-f']*(?:\.[0-9A-Fa-f']*)?(?:[pP][+-]?[0-9']*)?"
+    rb"|0[bBoO][0-9']*|[0-9][0-9']*(?:\.[0-9']*)?(?:[eE][+-]?[0-9']*)?)"
+)
+STRING_DELIMITER = re.compile(rb"\\(?:u\{[0-9A-Fa-f]*\}|[^\r\n])|\x22#*|[{}\n]")
+CONTINUED_QUOTE = re.compile(rb'(?:\\[^\r\n]|[^"\\\n])*"[ \t]*(?=[,;:)\]}\r\n]|$)')
+
+
+CHARACTER_END = re.compile(rb"(?:\\[^\n]|[^'\\\n])*'")
+RAW_DELIMITER = re.compile(rb'"#*|[{}]')
+
+
+def source_markers(data: bytes) -> Annotations:
+    """Find annotation comments without using the executable's token boundaries."""
+    markers: Annotations = {}
+
+    def scan_code(offset: int, interpolation: bool = False) -> int:
+        braces = 0
+        while match := SOURCE_DELIMITER.search(data, offset):
+            start, offset = match.span()
+            delimiter = match[0]
+            if delimiter == b"//":
+                if marker := MARKER.match(data, start):
+                    line = data.count(b"\n", 0, start) + 1
+                    markers[line] = (marker[1], data[data.rfind(b"\n", 0, start) + 1:start])
+                newline = data.find(b"\n", offset)
+                offset = len(data) if newline < 0 else newline + 1
+            elif delimiter == b"/*":
+                close = data.find(b"*/", offset)
+                offset = len(data) if close < 0 else close + 2
+            elif delimiter == b"'":
+                line_end = data.find(b"\n", offset)
+                word = data[offset:None if line_end < 0 else line_end].decode("utf-8", "surrogateescape")
+                if word and word[0].isidentifier():
+                    label_end = 1
+                    while label_end < len(word) and ("a" + word[label_end]).isidentifier():
+                        label_end += 1
+                    if word[label_end:label_end + 1] != "'":
+                        continue
+                if close := CHARACTER_END.match(data, offset):
+                    offset = close.end()
+            elif delimiter.endswith(b'"'):
+                prefix, fence = match.groups(b"")
+                offset = scan_string(offset, prefix, fence)
+            elif interpolation and delimiter == b"{":
+                braces += 1
+            elif interpolation and delimiter == b"}":
+                if braces == 0:
+                    return offset
+                braces -= 1
+        return len(data)
+
+    def scan_string(offset: int, prefix: bytes, fence: bytes) -> int:
+        raw = b"r" in prefix or bool(fence)
+        formatted = b"f" in prefix
+        events = RAW_DELIMITER if raw else STRING_DELIMITER
+        while match := events.search(data, offset):
+            delimiter = match[0]
+            offset = match.end()
+            if delimiter.startswith(b'"') and (not raw or delimiter[1:] == fence):
+                return offset if raw else match.start() + 1
+            if delimiter == b"\n" and not CONTINUED_QUOTE.match(data, offset):
+                return offset
+            if formatted and delimiter in (b"{", b"}"):
+                if data[offset:offset + 1] == delimiter:
+                    offset += 1
+                elif delimiter == b"{":
+                    offset = scan_code(offset, interpolation=True)
+        return len(data)
+
+    scan_code(0)
+    return markers
+
+
+def parse_token(row: str) -> Token:
+    value: object = json.loads(row, object_pairs_hook=JsonObject)
+    if not isinstance(value, JsonObject):
+        raise ValueError("expected a JSON object for a token")
+    fields = value.fields
+
+    def text_field(name: str) -> str:
+        value = fields.get(name)
+        if not isinstance(value, str):
+            raise ValueError(f"token field {name!r} must be a string")
+        return value
+
+    def offset_field(name: str) -> int:
+        value = fields.get(name)
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError(f"token field {name!r} must be an integer")
+        return value
+
+    return {
+        "file": text_field("file"),
+        "kind": text_field("kind"),
+        "begin": offset_field("begin"),
+        "end": offset_field("end"),
+        "leadingBegin": offset_field("leadingBegin"),
+        "leadingEnd": offset_field("leadingEnd"),
+        "trailingBegin": offset_field("trailingBegin"),
+        "trailingEnd": offset_field("trailingEnd"),
+        "spelling": text_field("spelling"),
+    }
+
+
+def inspect_tokens(
+    dump: bytes, files: Mapping[str, bytes],
+) -> tuple[dict[str, list[Token]], dict[str, Annotations]]:
+    tokens: defaultdict[str, list[Token]] = defaultdict(list)
+    order: list[str] = []
+    for row in dump.decode("utf-8").split("\n"):
+        if not row:
+            continue
+        token = parse_token(row)
+        path = token["file"]
+        check(path in files, f"unexpected token path {path!r}")
+        if not tokens[path]:
+            order.append(path)
+        check(not tokens[path] or order[-1] == path, f"{path}: tokens are not grouped by file")
+        tokens[path].append(token)
+    check(order == list(files), f"expected token files {list(files)!r}, got {order!r}")
+
+    markers: dict[str, Annotations] = {}
+    for path, data in files.items():
+        cursor = 0
+        markers[path] = {}
+        reconstructed = bytearray()
+        for index, token in enumerate(tokens[path]):
+            kind = token["kind"]
+            begin, end = token["begin"], token["end"]
+            leading_begin, leading_end = token["leadingBegin"], token["leadingEnd"]
+            trailing_begin, trailing_end = token["trailingBegin"], token["trailingEnd"]
+            check(kind in TOKEN_KINDS, f"{path}: unknown kind {kind!r}")
+            check(
+                cursor == leading_begin <= leading_end == begin <= end <= len(data)
+                and trailing_begin == trailing_end == end,
+                f"{path}: incorrect source or trivia ownership in {token}",
+            )
+            eof = index == len(tokens[path]) - 1
+            check((kind == "End") == eof, f"{path}: missing or misplaced EOF")
+            if eof:
+                check(begin == end == len(data), f"{path}: incorrect EOF offset")
+            elif begin == end:
+                check(kind == "FormatText", f"{path}: empty {kind} token")
+            check(token["spelling"] == spelling(data[begin:end]), f"{path}: incorrect spelling in {token}")
+
+            trivia_cursor = leading_begin
+            while trivia_cursor < leading_end:
+                trivia = TRIVIA.match(data, trivia_cursor, leading_end)
+                if trivia is None:
+                    raise ValueError(f"{path}: non-trivia bytes at offset {trivia_cursor}")
+                if marker := MARKER.match(trivia[0]):
+                    line = data.count(b"\n", 0, trivia.start()) + 1
+                    markers[path][line] = (marker[1], data[data.rfind(b"\n", 0, trivia.start()) + 1:trivia.start()])
+                trivia_cursor = trivia.end()
+            reconstructed.extend(data[leading_begin:leading_end])
+            reconstructed.extend(data[begin:end])
+            cursor = end
+        check(bytes(reconstructed) == data, f"{path}: tokens and trivia do not reconstruct the source")
+        expected = source_markers(data)
+        missing = expected.keys() - markers[path].keys()
+        unexpected = markers[path].keys() - expected.keys()
+        changed = [line for line in expected.keys() & markers[path].keys() if expected[line] != markers[path][line]]
+        check(markers[path] == expected,
+              f"{path}: annotation mismatch (missing {sorted(missing)}, unexpected {sorted(unexpected)}, "
+              f"changed {sorted(changed)})")
+    return tokens, markers
+
+
+def check_fixture(executable: Path, path: Path) -> tuple[int, int, int]:
+    name = str(path)
+    result = run(executable, "--dump", "token", path)
+    source = path.read_bytes()
+    _, marker_files = inspect_tokens(result.stdout, {name: source})
+    markers = marker_files[name]
+    check(markers, f"{path.name}: no test annotations found")
+    deferred = DEFERRED.get(path.name, {})
+    deferred_lines: set[int] = set()
+    for snippet, reason in deferred.items():
+        lines = [line for line, (kind, text) in markers.items() if kind == b"Error" and snippet in text]
+        check(len(lines) == 1, f"{path.name}: expected one deferred Error for {reason} ({snippet!r})")
+        deferred_lines.add(lines[0])
+    expected = {line for line, (kind, _) in markers.items() if kind == b"Error"} - deferred_lines
+
+    actual: set[int] = set()
+    for diagnostic_path, first, _, last, _, code in diagnostics(result):
+        check(diagnostic_path == name, f"{path.name}: unexpected diagnostic path {diagnostic_path!r}")
+        check(last in expected, f"{path.name}:{last}: unexpected {code}")
+        check(all(line not in markers for line in range(first, last)),
+              f"{path.name}:{first}-{last}: {code} spans a separate marked case")
+        actual.add(last)
+    check(expected == actual, f"{path.name}: missing lexical diagnostics on lines {sorted(expected - actual)}")
+    return sum(kind == b"OK" for kind, _ in markers.values()), len(expected), len(deferred_lines)
+
+
+def check_probes(executable: Path) -> None:
+    def literal(
+        source: str, wanted: list[tuple[str, str]], expected_errors: tuple[str, ...] | list[str] = (),
+    ) -> list[Token]:
+        result = run(executable, "--dump", "token", "--literal-code", source)
+        tokens, _ = inspect_tokens(result.stdout, {"<literal-code>": source.encode()})
+        cases = [(token["kind"], token["spelling"]) for token in tokens["<literal-code>"]]
+        check(cases == wanted + [("End", "")], f"{source!r}: unexpected tokens {cases!r}")
+        codes = [entry[-1] for entry in diagnostics(result)]
+        check(codes == list(expected_errors), f"{source!r}: unexpected diagnostic codes {codes!r}")
+        return tokens["<literal-code>"]
+
+    annotation_source = b"\n".join((
+        rb"u8 a = '//'; // Error",
+        rb"u8 b = '/*'; // Error",
+        rb"u8 c = '\''; // OK",
+        rb"u8 d = '\"'; // OK",
+        rb"'outer: break 'outer 'y'; // OK: 'y' is the break value",
+        rb"u32 n = 1'000; // OK: ' is a separator",
+        rb"u32 n = 0xFF'FF; // OK: ' is a separator",
+    ))
+    check([kind for kind, _ in source_markers(annotation_source).values()]
+          == [b"Error", b"Error", b"OK", b"OK", b"OK", b"OK", b"OK"],
+          "character, label or digit separator obscured a real annotation")
+
+    literal("", [])
+    literal(
+        "if (true) 1else 2 0break",
+        [
+            ("Keyword", "if"), ("Punctuation", "("), ("Identifier", "true"), ("Punctuation", ")"),
+            ("Integer", "1"), ("Keyword", "else"), ("Integer", "2"),
+            ("Integer", "0"), ("Keyword", "break"),
+        ],
+    )
+    literal(
+        "0xG 0oQ 0XFFp4",
+        [
+            ("Integer", "0"), ("Identifier", "xG"),
+            ("Integer", "0"), ("Identifier", "oQ"),
+            ("Integer", "0"), ("Identifier", "XFFp4"),
+        ],
+        ["lex.missing-base-digits", "lex.missing-base-digits", "lex.base-prefix-case"],
+    )
+    literal(" \t\r// comment\n/* multiline\r\ncomment */", [])
+    tokens = literal(
+        "u8 ** x>>=1..5 +++true 'outer: .5 1. 1st 1_000",
+        [
+            ("Identifier", "u8"), ("Operator", "*"), ("Operator", "*"), ("Identifier", "x"),
+            ("Operator", ">>="), ("Integer", "1"), ("Operator", ".."), ("Integer", "5"),
+            ("Operator", "++"), ("Operator", "+"), ("Identifier", "true"), ("Label", "'outer"),
+            ("Punctuation", ":"), ("Operator", "."), ("Integer", "5"), ("Integer", "1"),
+            ("Operator", "."), ("Integer", "1"), ("Identifier", "st"),
+            ("Integer", "1"), ("Identifier", "_000"),
+        ],
+        ["lex.underscore-separator"],
+    )
+    check(tokens[0]["end"] < tokens[1]["begin"]
+          and tokens[1]["end"] == tokens[2]["begin"], "incorrect star adjacency")
+
+    literal(
+        'f"{f"{x}"}{Point {name = "origin"}}"',
+        [
+            ("FormatStart", 'f"'), ("FormatText", ""), ("InterpolationStart", "{"),
+            ("FormatStart", 'f"'), ("FormatText", ""), ("InterpolationStart", "{"),
+            ("Identifier", "x"), ("InterpolationEnd", "}"), ("FormatText", ""), ("FormatEnd", '"'),
+            ("InterpolationEnd", "}"), ("FormatText", ""), ("InterpolationStart", "{"),
+            ("Identifier", "Point"), ("Punctuation", "{"), ("Identifier", "name"),
+            ("Operator", "="), ("String", '"origin"'), ("Punctuation", "}"),
+            ("InterpolationEnd", "}"), ("FormatText", ""), ("FormatEnd", '"'),
+        ],
+    )
+
+    annotation_probe = b'x "// Error: quoted" // OK\n? // Error: real case\ny // OK'
+    result = run(executable, "--dump", "token", "--literal-code", annotation_probe.decode())
+    check(not diagnostics(result), "annotation probe unexpectedly emitted diagnostics")
+    tokens, markers = inspect_tokens(result.stdout, {"<literal-code>": annotation_probe})
+    check(set(markers["<literal-code>"]) == {1, 2, 3}, "quote content mistaken for annotation")
+    rows = tokens["<literal-code>"]
+    token_index = next(index for index, row in enumerate(rows) if row["spelling"] == "?")
+    swallowed_end = annotation_probe.index(b"\n", rows[token_index]["begin"])
+    row = rows[token_index]
+    row.update({
+        "kind": "String",
+        "end": swallowed_end,
+        "trailingBegin": swallowed_end,
+        "trailingEnd": swallowed_end,
+        "spelling": spelling(annotation_probe[row["begin"]:swallowed_end]),
+    })
+    rows[token_index + 1]["leadingBegin"] = swallowed_end
+    corrupt_dump = "\n".join(json.dumps(row) for row in rows).encode()
+    try:
+        inspect_tokens(corrupt_dump, {"<literal-code>": annotation_probe})
+    except ValueError as error:
+        check("annotation mismatch (missing [2], unexpected [], changed [])" in str(error),
+              f"the corrupted dump failed for the wrong reason: {error}")
+    else:
+        check(False, "a token swallowing one of several annotations went undetected")
+
+    with tempfile.TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        raw_file = folder / "原文.aoo"
+        raw = b'r#"x\r\n// Error: inside string\r"# fr"{{{x+\r\ny}}}"\r\n/* // Error: inside comment */\r// OK'
+        raw_file.write_bytes(raw)
+        invalid_file = folder / "invalid.aoo"
+        invalid = 'café cafe\u0301\r\n名前 \t'.encode() + b'\xff tail // \xfe\r\nr"\xfc" after'
+        invalid_file.write_bytes(invalid)
+        bom = b"\xef\xbb\xbf"
+        bom_file = folder / "bom.aoo"
+        for raw_bom in (bom, bom + b"u8 x = 0;"):
+            bom_file.write_bytes(raw_bom)
+            clean = run(executable, "--dump", "token", bom_file)
+            check(not diagnostics(clean), "an initial BOM must be skipped")
+            rows, _ = inspect_tokens(clean.stdout, {str(bom_file): raw_bom})
+            check(rows[str(bom_file)][0]["leadingEnd"] == len(bom), "CST lost the initial BOM trivia")
+        misplaced = bom + b"@" + bom + b' // ' + bom + b'\n"' + bom + b'"'
+        bom_file.write_bytes(misplaced)
+        bad_bom = run(executable, "--dump", "token", bom_file)
+        check([(row[1], row[2], row[-1]) for row in sorted(diagnostics(bad_bom))]
+              == [(1, 1, "lex.reserved-character"), (1, 2, "lex.misplaced-bom"),
+                  (1, 7, "lex.misplaced-bom"), (2, 2, "lex.misplaced-bom")],
+              "misplaced BOM or first-line display column is incorrect")
+        dump = folder / "tokens.jsonl"
+        result = run(executable, "--dump", "token", "--dump-to", dump, raw_file, "-I", invalid_file)
+        check(not result.stdout, "--dump-to also emitted tokens on stdout")
+        errors = diagnostics(result)
+        check(
+            sorted((path, line, column, code) for path, line, column, _, _, code in errors)
+            == [
+                (str(invalid_file), 1, 6, "lex.identifier-nfc"),
+                (str(invalid_file), 2, 5, "lex.invalid-utf8"),
+                (str(invalid_file), 2, 15, "lex.invalid-utf8"),
+                (str(invalid_file), 3, 3, "lex.invalid-utf8"),
+            ],
+            f"incorrect mixed-file Unicode diagnostics: {errors}",
+        )
+        for offset in (invalid.index(b"\xff"), invalid.index(b"\xfe"), invalid.index(b"\xfc")):
+            check(f"byte offset {offset}.".encode() in result.stderr, "invalid UTF-8 diagnostic lost its raw byte offset")
+        tokens, markers = inspect_tokens(dump.read_bytes(), {str(raw_file): raw, str(invalid_file): invalid})
+        raw_tokens = tokens[str(raw_file)]
+        check(raw_tokens[0]["spelling"] == 'r#"x\r\n// Error: inside string\r"#',
+              "raw string normalized its line breaks")
+        check(any(token["kind"] == "FormatText" and token["spelling"] == "{{" for token in raw_tokens),
+              "raw formatted string lost doubled brace spelling")
+        check(set(markers[str(raw_file)]) == {4}, "literal or block comment mistaken for annotation")
+        check(tokens[str(invalid_file)][-2]["spelling"] == "after", "lexer failed to recover from invalid UTF-8")
+
+        result = run(executable, "--dump", "token", raw_file, raw_file.with_name("absent.aoo"))
+        check(result.returncode == 1 and b"could not read source file" in result.stderr,
+              "missing positional file did not fail")
+        inspect_tokens(result.stdout, {str(raw_file): raw})
+        subdirectory = folder / "subdirectory"
+        subdirectory.mkdir()
+        alias = subdirectory / ".." / raw_file.name
+        for destination in (raw_file, alias):
+            result = run(executable, "--dump", "token", "--dump-to", destination, raw_file)
+            check(result.returncode == 1 and not result.stdout and b"also a source input" in result.stderr,
+                  "dump destination aliasing the input did not fail")
+            check(raw_file.read_bytes() == raw, "source contents changed")
+        result = run(executable, "--dump", "token", "--dump-to", folder, raw_file)
+        check(result.returncode and not result.stdout and b"could not open dump file" in result.stderr,
+              "an invalid dump destination did not fail")
+
+    for mode in ("ir", "asm"):
+        result = run(executable, "--dump", mode, "--literal-code", "x")
+        check(result.returncode == 1 and not result.stdout and b"unavailable" in result.stderr,
+              f"unavailable {mode} mode unexpectedly succeeded")
+    result = run(executable, "--literal-code", "i32 x = 0;")
+    check(result.returncode == 0 and not result.stdout and not result.stderr, "normal compiler invocation failed")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path, help="Path to the built aooc executable")
+    parser.add_argument("--fixture", action="append", help="Lexical fixture filename or path. Repeat to select multiple.")
+    parser.add_argument("--skip-probes", action="store_true", help="Only run the selected design fixtures.")
+    options = parser.parse_args(namespace=RunnerOptions())
+    executable = options.executable.resolve()
+    if not executable.is_file():
+        parser.error(f"executable not found: {executable}")
+    fixtures = (
+        [Path(name) if Path(name).is_file() else FIXTURES / name for name in options.fixture]
+        if options.fixture else sorted(FIXTURES.glob("*.aoo"))
+    )
+    names = ", ".join(path.name for path in fixtures)
+    total = [0, 0, 0]
+    failed = False
+    for path in fixtures:
+        try:
+            counts = check_fixture(executable, path)
+            print(f"{path.name}: {counts[0]} OK, {counts[1]} lexical errors, {counts[2]} deferred")
+            for i, count in enumerate(counts):
+                total[i] += count
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"FAIL {path.name}: {error}")
+            failed = True
+    if not options.skip_probes:
+        try:
+            check_probes(executable)
+            print("Focused CLI and token probes passed")
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"FAIL focused probes: {error}")
+            failed = True
+    print(f"Verified {total[0]} OK, {total[1]} lexical errors, {total[2]} deferred across {names}")
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,35 @@
+#pragma once
+
+#include <map>
+#include <span>
+
+#include "resolve/ModuleResolver.hpp"
+#include "resolve/NameResolver.hpp"
+#include "source.hpp"
+#include "syntax/ASTLowerer.hpp"
+#include "syntax/Parser.hpp"
+#include "syntax/ast.hpp"
+#include "syntax/cst.hpp"
+#include "syntax/lexer.hpp"
+#include "types/TypeChecker.hpp"
+
+namespace AOO {
+    [[nodiscard]] inline LexResult lex(const SourceFile& source) {
+        return detail::Scanner(source).scan();
+    }
+    [[nodiscard]] inline ParseResult parse(const SourceFile& source, const LexResult& lexed) {
+        return detail::Parser(source, lexed).parseFile();
+    }
+    [[nodiscard]] inline AST lowerAST(const SourceFile& source, const LexResult& lexed, const ParseResult& parsed, Interner& interner) {
+        return detail::ASTLowerer(source, lexed, parsed, interner).lower();
+    }
+    [[nodiscard]] inline ModuleGraph resolveModules(std::span<const ProgramFile> inputs, const Interner& interner) {
+        return ModuleResolver(inputs, interner).resolve();
+    }
+    [[nodiscard]] inline FileNames resolveNames(const ProgramFile& file, const NameIndex& index, const Interner& interner) {
+        return NameResolver(file, index, interner).resolve();
+    }
+    [[nodiscard]] inline ProgramTypes checkTypes(const NameIndex& index, const std::map<FileID, FileNames>& names, const Interner& interner) {
+        return TypeChecker(index, names, interner).check();
+    }
+} // namespace AOO

@@ -1,0 +1,142 @@
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "cst.hpp"
+#include "source.hpp"
+
+namespace AOO::detail {
+    struct SyntaxChecks {
+        const SourceFile& source;
+        ParseResult& tree;
+
+        inline void run() {
+            for (const auto& parent : tree.nodes) {
+                if (parent.kind == K::OperatorDecl) checkOperator(parent);
+                for (std::size_t i = 0; i < parent.children.size(); ++i) {
+                    const auto& node = tree.nodes[parent.children[i]];
+                    if (node.kind == K::RangeExpression || node.kind == K::RangeType) checkRange(node, parent, i);
+                    if (parent.kind != K::GroupedType && parent.kind != K::GroupedExpression) checkBuiltin(node, parent, i);
+                }
+            }
+        }
+
+    private:
+        using K = CSTKind;
+
+        inline std::string_view spelling(const CSTNode& node) const {
+            if (!node.leaf) return {};
+            const auto range = node.leaf->range;
+            return source.bytes().substr(range.begin, range.end - range.begin);
+        }
+
+        inline void report(const CSTNode& token, std::string code, std::string message) {
+            tree.diagnostics.push_back({std::move(code), std::move(message), token.leaf->range});
+        }
+
+        inline const CSTNode& ungroup(const CSTNode& node) const {
+            auto current = &node;
+            while ((current->kind == K::GroupedType || current->kind == K::GroupedExpression) && current->children.size() == 3) {
+                current = &tree.nodes[current->children[1]];
+            }
+            return *current;
+        }
+
+        inline void checkRange(const CSTNode& node, const CSTNode& parent, std::size_t index) {
+            for (std::size_t i = 0; i < node.children.size(); ++i) {
+                const auto& op = tree.nodes[node.children[i]];
+                const auto word = spelling(op);
+                if (word != ".." && word != "..=") continue;
+                const bool start = i != 0 && tree.nodes[node.children[i - 1]].kind != K::Missing;
+                const bool end = i + 1 < node.children.size() && tree.nodes[node.children[i + 1]].kind != K::Missing;
+                if (start && end) return;
+                if (node.kind == K::RangeType) {
+                    report(op, "parse.range-type-bounds", "Write both bound types of a range.");
+                }
+                else if (word == "..=" && !end) {
+                    report(op, "parse.range-inclusive-end", "An inclusive range needs an end. For an open-ended slice, use '..'.");
+                }
+                else if (parent.kind != K::SliceExpression || index != 2) {
+                    report(op, "parse.range-bounds", "Write both range bounds. A bound may be omitted only in the whole index of a slice.");
+                }
+                return;
+            }
+        }
+
+        inline void checkBuiltin(const CSTNode& child, const CSTNode& parent, std::size_t index) {
+            const auto& type = ungroup(child);
+            if (type.kind != K::BuiltinType || type.children.empty()) return;
+            const auto& token = tree.nodes[type.children.front()];
+            const auto kind = parent.kind;
+            if (spelling(token) == "^") {
+                const bool result = ((kind == K::FunctionDecl || kind == K::OperatorDecl || kind == K::FunctionType) && index == 0)
+                    || (kind == K::LambdaExpression && index == 1)
+                    || (kind == K::IteratorType && index == 2)
+                    || (kind == K::ClosureType && index + 1 < parent.children.size() && tree.nodes[parent.children[index + 1]].kind == K::CallableParameters);
+                if (result) return;
+                if (index == 0 && (kind == K::MutableType || kind == K::PointerType || kind == K::NullableType
+                    || kind == K::SliceType || kind == K::ArrayType || kind == K::QualifiedType)) {
+                    report(token, "parse.noreturn-postfix", "A postfix type construct cannot be applied to NoReturn.");
+                }
+                else report(token, "parse.noreturn-context", "Use NoReturn only as a direct return type of a function, closure or iterator.");
+            }
+            else if (spelling(token) == "void") {
+                if (kind == K::VariableDecl || kind == K::Parameter || kind == K::CallableParameter || kind == K::FieldDecl
+                    || kind == K::FieldRequirement || kind == K::VariantDecl || (kind == K::ArrayType && index == 0)) {
+                    report(token, "parse.void-storage", "A variable, field, parameter, array element or variant payload cannot be declared with the type 'void'.");
+                }
+            }
+        }
+
+        inline void checkOperator(const CSTNode& op) {
+            std::string name;
+            bool afterKeyword = false;
+            for (const auto child : op.children) {
+                const auto& node = tree.nodes[child];
+                if (!afterKeyword) {
+                    afterKeyword = spelling(node) == "op";
+                }
+                else if (node.kind == K::Token) name += spelling(node);
+                else if (node.kind == K::Parameters) {
+                    checkOperands(node, name);
+                    return;
+                }
+            }
+        }
+
+        inline void checkOperands(const CSTNode& params, std::string_view name) {
+            const bool conversion = name.empty();
+            const bool mutableReceiver = name == "++" || name == "--" || name == "[]!" || name == "[..]!" || name == "in!";
+            for (const auto child : params.children) {
+                const auto& param = tree.nodes[child];
+                if (param.kind != K::Parameter && param.kind != K::Receiver) continue;
+                const bool receiver = param.kind == K::Receiver;
+                const CSTNode* self = nullptr;
+                bool transfer = false;
+                bool mutableView = false;
+                for (const auto part : param.children) {
+                    const auto& node = ungroup(tree.nodes[part]);
+                    const auto word = spelling(node);
+                    if (word == "self") self = &node;
+                    else if (word == "~") {
+                        transfer = true;
+                        if (!(receiver && conversion)) report(node, "parse.operator-transfer", "This operator operand must be an immutable view.");
+                    }
+                    else if (word == "!") {
+                        mutableView = true;
+                        if (!(receiver && mutableReceiver)) report(node, "parse.operator-mutability", "This operator requires an immutable receiver.");
+                    }
+                    else if (node.kind == K::MutableType && !node.children.empty()) {
+                        const auto& marker = tree.nodes[node.children.back()];
+                        if (spelling(marker) == "!") report(marker, "parse.operator-mutability", "This operator requires an immutable operand.");
+                    }
+                }
+                if (self && conversion && !transfer) report(*self, "parse.operator-receiver", "A conversion operator requires a '~self' receiver.");
+                if (self && mutableReceiver && !mutableView) report(*self, "parse.operator-receiver", "This operator requires a 'self!' receiver.");
+            }
+        }
+    };
+} // namespace AOO::detail

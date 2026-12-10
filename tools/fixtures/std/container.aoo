@@ -1,0 +1,8 @@
+module std:container;
+
+export type String {
+    public String new(u8[] text) => String {};
+    public usize len(self) => 0;
+    public void toLowerCase(self!) {}
+}
+export type Array<type T> {}

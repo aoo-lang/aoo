@@ -56,4 +56,14 @@ Whether a program compiles doesn't depend on how clever the compiler is: what is
 
 ## Status
 
-AOO is in the late initial design stage. The specification lives in [specs/](specs/README.md). The code in `src/` follows a much older design, is kept only for reference, and will be replaced with a new implementation soon.
+The frontend is a header-only C++23 library under `src/frontend/`, entered through `frontend.hpp`. `syntax/` lexes, parses and lowers to an AST, `resolve/` resolves modules, imports and names across files, and `types/` runs type checking for signatures, initializers, calls and returns. Free functions with ordinary `type` parameters accept explicit type arguments and deduce omitted ones from runtime arguments and the expected return type. Each concrete signature and checked body appears in `--dump types` under the defining file’s `instances`. Unsuffixed numeric literals are evaluated exactly and converted once their context supplies a type. Comptime value parameters, trait constraints, ownership analysis and code generation come later. The specification lives in [specs/](specs/README.md).
+
+Exact arithmetic uses imath from the LLVM submodule, which CMake builds into `aooc`. Unicode identifiers and NFC validation use ICU: the Windows SDK's copy on Windows, the `uc` development package elsewhere.
+
+`aooc` checks all given files as one program. Pass files positionally or with `-I FILE`, and add every `.aoo` file under a directory with `-L DIR`; each file's module name comes from its `module` declaration. `--literal-code CODE` checks inline source, and `--dump token|cst|ast|names|types` writes that stage as JSON. Each `tools/test_*.py` takes the `aooc` path as its argument.
+
+```powershell
+.\aooc.exe main.aoo -L libraries
+.\aooc.exe --dump types --literal-code 'T id<type T>(T x) => x; u8 a = id(255); u16 b = id<u16>(300);'
+python -B tools/test_types.py out/windows-x64-debug/aooc.exe
+```

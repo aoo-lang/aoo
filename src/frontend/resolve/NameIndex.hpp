@@ -1,0 +1,101 @@
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <map>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "names.hpp"
+
+namespace AOO {
+    struct NameIndex {
+        const ModuleGraph& graph;
+        std::map<FileID, const ProgramFile*> files;
+        struct TypeMembers {
+            SymbolTable<NameTarget> names;
+            SymbolTable<Symbol> fieldVisibility;
+            std::vector<SourceRange> typeBodies;
+            bool complete = true;
+
+            inline bool fieldVisible(Symbol field, SourceRange use, const Interner& interner) const {
+                const auto visibility = fieldVisibility.find(field);
+                if (visibility != fieldVisibility.end() && interner.text(visibility->second) == "public") return true;
+                return std::ranges::any_of(typeBodies, [&](SourceRange body) {
+                    return body.file == use.file && body.begin <= use.begin && use.end <= body.end;
+                });
+            }
+        };
+        std::map<std::pair<FileID, std::size_t>, TypeMembers> members;
+
+        inline NameIndex(const ModuleGraph& modules, std::span<const ProgramFile> inputs) : graph(modules) {
+            for (const auto& input : inputs) files.emplace(input.ast.file, &input);
+            for (const auto& module : graph.modules) {
+                for (const auto& [name, blocks] : module.blocks) {
+                    auto& table = members[{blocks.front().file, blocks.front().declaration.index}];
+                    for (const auto ref : blocks) {
+                        const auto& ast = files.at(ref.file)->ast;
+                        const auto& syntax = ast.decls[ref.declaration.index].syntax;
+                        const auto& file = *files.at(ref.file);
+                        table.complete &= !file.hasError(ast.decls[ref.declaration.index].source);
+                        if (const auto* type = std::get_if<TypeDecl>(&syntax)) {
+                            table.complete &= !type->body.hole && type->body.errors.empty() && !type->parameters;
+                            table.typeBodies.push_back(type->body.at.source);
+                            addMembers(table, ast, type->body.members);
+                        }
+                        if (const auto* enumeration = std::get_if<EnumDecl>(&syntax)) {
+                            table.complete &= !enumeration->body.hole && enumeration->body.errors.empty() && !enumeration->parameters && !enumeration->trait;
+                            addMembers(table, ast, enumeration->body.members);
+                            for (std::size_t i = 0; i < enumeration->body.variants.size(); ++i) {
+                                const auto* item = std::get_if<Variant>(&enumeration->body.variants[i]);
+                                if (item) add(table.names, item->name, {ast.file, ref.declaration, i}, "variant");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        inline NameTarget describe(ModuleBinding binding, SourceRange at, NameStatus status) const {
+            std::string_view kind = "module";
+            if (const auto* ref = std::get_if<DeclarationRef>(&binding)) {
+                const auto& node = files.at(ref->file)->ast.decls[ref->declaration.index];
+                kind = std::visit([](const auto& decl) { return decl.kind; }, node.syntax);
+            }
+            else if (std::holds_alternative<CDeclaration>(binding)) kind = "C";
+            return {status, kind, binding, at};
+        }
+
+    private:
+        static inline void add(SymbolTable<NameTarget>& table, const std::optional<SpelledName>& name,
+            DeclarationRef ref, std::string_view kind) {
+            if (name) table.emplace(name->symbol, NameTarget{NameStatus::Declaration, kind, ref, name->at.source});
+        }
+
+        static inline void addMembers(TypeMembers& table, const AST& ast, const std::vector<DeclID>& ids) {
+            std::optional<Symbol> section;
+            for (auto id : ids) {
+                auto visibility = section;
+                if (const auto* wrapper = std::get_if<MemberDecl>(&ast.decls[id.index].syntax)) {
+                    if (wrapper->visibility) visibility = wrapper->visibility;
+                    id = wrapper->declaration;
+                }
+                const auto& syntax = ast.decls[id.index].syntax;
+                if (const auto* specifier = std::get_if<VisibilityDecl>(&syntax)) section = specifier->visibility;
+                else if (const auto* fields = std::get_if<FieldDecl>(&syntax)) {
+                    for (std::size_t i = 0; i < fields->fields.size(); ++i) {
+                        const auto& name = fields->fields[i].name;
+                        add(table.names, name, {ast.file, id, i}, "field");
+                        if (name && visibility) table.fieldVisibility.emplace(name->symbol, *visibility);
+                    }
+                }
+                else if (const auto* method = std::get_if<FunctionDecl>(&syntax))
+                    add(table.names, method->name, {ast.file, id}, "method");
+            }
+        }
+    };
+} // namespace AOO

@@ -15,3 +15,4 @@ out/
 AGENTS.md
 CLAUDE.md
 .claude/
+__pycache__

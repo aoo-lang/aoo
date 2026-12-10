@@ -1,0 +1,5 @@
+module std:io;
+
+export void print() {}
+export void read() {}
+export void write() {}

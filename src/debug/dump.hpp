@@ -1,48 +1,87 @@
 #pragma once
-#include <fstream>
-#include <iostream>
 
-#include "../boot/Arguments.hpp"
-#include "../lexer/Lexer.hpp"
+#include <ostream>
+
+#include "source.hpp"
+#include "syntax/cst.hpp"
 
 namespace AOO::Debug {
-    typedef uint32_t u32;
-    using std::ofstream, std::ostream, std::cout, std::cerr;
-
-    namespace detail {
-        inline void dumpLexerToken(const AOO::Arguments& args) noexcept {
-            if (!args.debug.dump_to.empty()) {
-                ofstream out(args.debug.dump_to);
-                if (!out) {
-                    cerr << "Error: Failed to open file \"" << args.debug.dump_to << "\" for writing\n";
-                    exit(1001);
-                }
-                for (const auto& token : AOO::Lexer::getTokenStorage()) out << token << '\n';
-                out.close();
+    inline void writeJSONString(std::ostream& output, std::string_view bytes) {
+        constexpr auto hex = "0123456789abcdef";
+        output.put('"');
+        for (std::size_t offset = 0; offset < bytes.size();) {
+            const auto byte = static_cast<unsigned char>(bytes[offset]);
+            if (byte == '"' || byte == '\\') {
+                output.put('\\');
+                output.put(static_cast<char>(byte));
+                ++offset;
             }
-            else for (const auto& token : AOO::Lexer::getTokenStorage()) cout << token << '\n';
+            else if (byte < 0x20) {
+                output << "\\u00" << hex[byte >> 4] << hex[byte & 0x0f];
+                ++offset;
+            }
+            else if (const auto length = AOO::utf8ScalarLength(bytes, offset)) {
+                output << bytes.substr(offset, length);
+                offset += length;
+            }
+            else {
+                output << "\\ufffd";
+                ++offset;
+            }
         }
+        output.put('"');
     }
 
-    inline void dump(const AOO::Arguments& args) noexcept {
-        switch (args.debug.dump_kind) {
-            using enum Arguments::Debug::DumpKind;
-            case None: break;
-            case Token:
-                detail::dumpLexerToken(args);
-                break;
-            case CST:
-                cerr << "Dumping CST is not implemented yet.\n";
-                break;
-            case AST:
-                cerr << "Dumping AST is not implemented yet.\n";
-                break;
-            case IR:
-                cerr << "Dumping IR is not implemented yet.\n";
-                break;
-            case ASM:
-                cerr << "Dumping ASM is not implemented yet.\n";
-                break;
-        }
+    inline void writeToken(std::ostream& output, const AOO::SourceFile& source, const AOO::Token& token) {
+        output << "{\"file\":";
+        writeJSONString(output, source.path());
+        output << ",\"kind\":";
+        writeJSONString(output, AOO::tokenKindName(token.kind));
+        output << ",\"begin\":" << token.range.begin
+               << ",\"end\":" << token.range.end
+               << ",\"leadingBegin\":" << token.leadingTrivia.begin
+               << ",\"leadingEnd\":" << token.leadingTrivia.end
+               << ",\"trailingBegin\":" << token.trailingTrivia.begin
+               << ",\"trailingEnd\":" << token.trailingTrivia.end
+               << ",\"spelling\":";
+        writeJSONString(output, source.bytes().substr(token.range.begin, token.range.end - token.range.begin));
+        output << "}\n";
     }
-}
+
+    inline void writeCST(std::ostream& output, const SourceFile& source, const ParseResult& result) {
+        output << "{\"file\":";
+        writeJSONString(output, source.path());
+        output << ",\"root\":" << result.root << ",\"nodes\":[";
+        bool firstNode = true;
+        for (const auto& node : result.nodes) {
+            if (!firstNode) output.put(',');
+            firstNode = false;
+            output << "{\"kind\":";
+            writeJSONString(output, cstKindName(node.kind));
+            if (const auto& leaf = node.leaf) {
+                output << ",\"token\":" << leaf->token
+                       << ",\"begin\":" << leaf->range.begin
+                       << ",\"end\":" << leaf->range.end
+                       << ",\"leadingBegin\":" << leaf->leadingTrivia.begin
+                       << ",\"leadingEnd\":" << leaf->leadingTrivia.end
+                       << ",\"trailingBegin\":" << leaf->trailingTrivia.begin
+                       << ",\"trailingEnd\":" << leaf->trailingTrivia.end;
+            }
+            else {
+                output << ",\"children\":[";
+                bool firstChild = true;
+                for (const auto child : node.children) {
+                    if (!firstChild) output.put(',');
+                    firstChild = false;
+                    output << child;
+                }
+                output.put(']');
+                if (node.missingOffset) {
+                    output << ",\"begin\":" << *node.missingOffset << ",\"end\":" << *node.missingOffset;
+                }
+            }
+            output.put('}');
+        }
+        output << "]}\n";
+    }
+} // namespace AOO::Debug

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION "4.0")
 
-project("aoo")
+project("AOO")
 
 #------------Basic-----------------
 set(CMAKE_CXX_STANDARD 23)
@@ -73,93 +73,26 @@ endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE INTERNAL "")
 #----------------------------------
 
-#------------Files-----------------
-file(GLOB_RECURSE AOO_SOURCES CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.cpp")
-#----------------------------------
-
-#------------Dep:3rdparty----------
-set(ZLIB_BUILD_TESTING OFF CACHE BOOL "")
-set(ZLIB_BUILD_SHARED  OFF CACHE BOOL "")
-set(ZLIB_BUILD_STATIC  ON  CACHE BOOL "")
-set(ZLIB_INSTALL       OFF CACHE BOOL "")
-set(ZLIB_PREFIX        OFF CACHE BOOL "")
-add_subdirectory("libs/zlib" EXCLUDE_FROM_ALL)
-set(ZLIB_INCLUDE_DIR 
-    "${CMAKE_SOURCE_DIR}/libs/zlib" 
-    "${CMAKE_BINARY_DIR}/libs/zlib" 
-    CACHE PATH "" FORCE
+set(imathIncludeDir libs/llvm/polly/lib/External/isl)
+add_library(aoo_imath STATIC
+    ${imathIncludeDir}/imath/imath.c
+    ${imathIncludeDir}/imath/imrat.c
 )
-set(ZLIB_LIBRARY zlibstatic CACHE STRING "" FORCE)
-target_include_directories(zlibstatic PUBLIC
-    "${PROJECT_SOURCE_DIR}/libs/zlib"
-    "${PROJECT_BINARY_DIR}/libs/zlib"
-)
+target_include_directories(aoo_imath SYSTEM INTERFACE ${imathIncludeDir})
 
-include_directories(BEFORE "${CMAKE_SOURCE_DIR}/src/llvm-patch")
+add_library(aoo_frontend INTERFACE)
+target_include_directories(aoo_frontend INTERFACE src/frontend)
+target_compile_features(aoo_frontend INTERFACE cxx_std_23)
+target_compile_definitions(aoo_frontend INTERFACE $<IF:$<CONFIG:Debug>,AOO_DEBUG,AOO_RELEASE>)
+target_link_libraries(aoo_frontend INTERFACE ScopedFlags aoo_imath)
 
-#todo:fixme: Gemini suggested arguments. DYOR.
-set(LLVM_ENABLE_DIA_SDK             OFF CACHE BOOL "" FORCE)
-set(LLVM_TARGETS_TO_BUILD "X86;AArch64" CACHE STRING "Restrict build to target architectures")
-set(LLVM_ENABLE_PROJECTS             "" CACHE STRING "" FORCE)
-set(LLVM_INCLUDE_TESTS              OFF CACHE BOOL "" FORCE)
-set(LLVM_INCLUDE_EXAMPLES           OFF CACHE BOOL "" FORCE)
-set(LLVM_INCLUDE_BENCHMARKS         OFF CACHE BOOL "" FORCE)
-set(LLVM_ENABLE_BINDINGS            OFF CACHE BOOL "" FORCE)
-set(LLVM_ENABLE_RTTI                ON  CACHE BOOL "" FORCE)
-set(LLVM_ENABLE_EH                  ON  CACHE BOOL "" FORCE)
-add_subdirectory("libs/llvm/llvm" EXCLUDE_FROM_ALL)
-#----------------------------------
-
-#---------------AOO----------------
-add_executable(${PROJECT_NAME} ${AOO_SOURCES})
-#----------------------------------
-
-#------------Build:Macro-----------
-target_compile_definitions(${PROJECT_NAME} PRIVATE
-    #Actual debug flag for AOO
-    $<IF:$<CONFIG:Debug>,AOO_DEBUG,AOO_RELEASE>
-)
-#----------------------------------
-
-#------------Inclusions------------
-target_include_directories(${PROJECT_NAME} PRIVATE
-    "libs/boost/assert/include"
-    "libs/boost/config/include"
-    "libs/boost/container_hash/include"
-    "libs/boost/core/include"
-    "libs/boost/describe/include"
-    "libs/boost/mp11/include"
-    "libs/boost/predef/include"
-    "libs/boost/static_assert/include"
-    "libs/boost/throw_exception/include"
-    "libs/boost/unordered/include"
-
-    "libs/cli11/include"
-
-    "libs/llvm/llvm/include"
-)
-#----------------------------------
-
-#---------------Link---------------
-target_link_libraries(${PROJECT_NAME} PRIVATE
-    ScopedFlags
-
-    zlibstatic
-
-    LLVMCore
-    LLVMSupport
-    LLVMX86CodeGen
-    LLVMX86Desc
-    LLVMX86Info
-)
-#----------------------------------
-
-#------------Link:System-----------
 if(WIN32)
-
-elseif(UNIX AND NOT APPLE)
-
-elseif(APPLE)
-
+    target_link_libraries(aoo_frontend INTERFACE icu)
+else()
+    find_package(ICU REQUIRED COMPONENTS uc)
+    target_link_libraries(aoo_frontend INTERFACE ICU::uc)
 endif()
-#----------------------------------
+
+add_executable(aooc src/main.cpp)
+target_include_directories(aooc PRIVATE src libs/cli11/include)
+target_link_libraries(aooc PRIVATE aoo_frontend)
