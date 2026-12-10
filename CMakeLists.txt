@@ -104,9 +104,11 @@ block()
         set(CMAKE_CROSSCOMPILING FALSE)
     endif()
     set(LLVM_TARGETS_TO_BUILD "X86;AArch64" CACHE STRING "AOO backend targets")
-    set(LLVM_ENABLE_PROJECTS "lld" CACHE STRING "LLVM subprojects used by aooc")
+    set(LLVM_ENABLE_PROJECTS "clang;lld" CACHE STRING "LLVM subprojects used by aooc")
     foreach(option IN ITEMS LLVM_INCLUDE_TESTS LLVM_INCLUDE_EXAMPLES LLVM_INCLUDE_BENCHMARKS
-            LLVM_ENABLE_BINDINGS LLVM_ENABLE_DIA_SDK LLVM_INCLUDE_DOCS)
+            LLVM_ENABLE_BINDINGS LLVM_ENABLE_DIA_SDK LLVM_INCLUDE_DOCS
+            CLANG_INCLUDE_TESTS CLANG_INCLUDE_DOCS CLANG_ENABLE_STATIC_ANALYZER
+            CLANG_ENABLE_OBJC_REWRITER)
         set(${option} OFF CACHE BOOL "")
     endforeach()
     add_subdirectory(libs/llvm/llvm EXCLUDE_FROM_ALL)
@@ -118,5 +120,7 @@ target_include_directories(aooc SYSTEM PRIVATE
     libs/llvm/llvm/include
     ${CMAKE_CURRENT_BINARY_DIR}/libs/llvm/llvm/include
     libs/llvm/lld/include
+    libs/llvm/clang/include
+    ${CMAKE_CURRENT_BINARY_DIR}/libs/llvm/llvm/tools/clang/include
 )
-target_link_libraries(aooc PRIVATE aoo_frontend lldCOFF LLVMX86CodeGen LLVMX86AsmParser LLVMPasses)
+target_link_libraries(aooc PRIVATE aoo_frontend lldCOFF LLVMX86CodeGen LLVMX86AsmParser LLVMPasses clangFrontend clangCodeGen)

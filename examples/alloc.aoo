@@ -9,4 +9,4 @@ T!*? alloc<type T>(~T value) {
     return obj;
 }
 
-void*? alloc_raw(usize size) => malloc(size);
+void*? allocRaw(usize size) => malloc(size);
