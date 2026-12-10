@@ -1,0 +1,2 @@
+void bump(i32! x) { x++; }
+i32 main() { i32! x = 41; bump(x!); return x; }

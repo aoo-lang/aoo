@@ -1,0 +1,114 @@
+#pragma once
+
+#include <optional>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include "types/semanticTypes.hpp"
+
+namespace AOO::MIR {
+    using LocalID = std::size_t;
+    using BlockID = std::size_t;
+
+    enum struct ProjectionKind { Field, Element, Dereference, Payload };
+    struct Projection {
+        ProjectionKind kind;
+        SemanticTypeID type;
+        std::string member{};
+        std::optional<LocalID> index{};
+        std::optional<std::uint64_t> constantIndex{};
+        std::optional<std::uint64_t> endIndex{}; // Exclusive end of a positional expansion.
+    };
+    struct Place {
+        LocalID local;
+        SemanticTypeID type;
+        std::vector<Projection> path{};
+    };
+    enum struct Access { Read, Move, Address };
+    struct Operand {
+        Place place;
+        Access access = Access::Read;
+    };
+    struct Local {
+        SemanticTypeID type;
+        std::string name;
+        SourceRange at;
+        bool owned;
+        bool temporary;
+    };
+    enum struct InstructionKind { Live, Dead, Destroy, Assign, Void, Observe };
+    struct Instruction {
+        InstructionKind kind;
+        Place place;
+        SourceRange at;
+        std::string operation{};
+        std::vector<Operand> inputs{};
+        std::optional<DeclarationRef> target{};
+        // At a destruction point these paths describe statically known exceptions to the root state.
+        std::vector<std::pair<std::vector<std::string>, bool>> destructionParts{};
+        bool destroyRoot = true;
+        bool ifLive = false;
+        std::optional<std::size_t> instance{};
+        std::map<std::size_t, std::uint64_t> repeatCounts{};
+        std::vector<std::uint32_t> stringUnits{};
+        std::optional<std::pair<FileID, ExprID>> constant{};
+    };
+    enum struct ExitKind { Jump, Branch, Switch, Call, Check, Return, Panic, Unreachable, Yield };
+    struct Exit {
+        ExitKind kind;
+        SourceRange at;
+        std::vector<BlockID> edges{};
+        std::vector<Operand> inputs{};
+        std::string operation{};
+        std::optional<Place> result{};
+        SemanticTypeID signature{};
+        std::optional<DeclarationRef> target{};
+        std::optional<std::size_t> instance{};
+        // Switch labels are parallel to edges. An empty label denotes the fallback.
+        std::vector<std::string> labels{};
+        std::optional<SemanticTypeID> checkedType{};
+    };
+    struct Block {
+        std::vector<Instruction> instructions{};
+        std::optional<Exit> exit{};
+    };
+    struct Function {
+        DeclarationRef source;
+        std::string name;
+        std::optional<std::size_t> instance;
+        SemanticTypeID result;
+        std::vector<Local> locals{};
+        std::vector<Block> blocks{1};
+        bool complete = true;
+        std::optional<ExprID> lambda{};
+        std::optional<ExprID> initializer{};
+        bool entry = false;
+    };
+    struct Field {
+        std::string name;
+        SemanticTypeID type;
+    };
+    struct VariantLayout {
+        DeclarationRef declaration;
+        std::string name;
+        SemanticTypeID payload;
+        std::uint64_t tag;
+        bool failure;
+    };
+    struct Record {
+        std::vector<Field> fields;
+        std::vector<VariantLayout> variants;
+        std::optional<SemanticTypeID> tag;
+    };
+    struct Program {
+        std::vector<Function> functions;
+        std::vector<Diagnostic> diagnostics;
+        std::map<SemanticTypeID, std::uint64_t> aggregateSizes;
+        std::map<SemanticTypeID, Record> records;
+        std::map<std::tuple<FileID, std::size_t, std::size_t>, std::uint64_t> scalarGlobals;
+    };
+    struct Options {
+        bool checkWrappable = true;
+    };
+} // namespace AOO::MIR

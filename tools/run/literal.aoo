@@ -1,0 +1,4 @@
+i32 main() {
+    u16[] text = "A\u{1F600}Z";
+    return (text[3] as i32) + ('\n' as i32);
+}

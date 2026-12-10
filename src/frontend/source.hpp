@@ -130,11 +130,14 @@ namespace AOO {
         SourceRange trailingTrivia;
     };
 
+    enum struct DiagnosticSeverity { Error, Warning };
+
     struct Diagnostic {
         std::string code;
         std::string message;
         SourceRange range;
         std::optional<SourceRange> previous = {};
+        DiagnosticSeverity severity = DiagnosticSeverity::Error;
     };
 
     struct LexResult {

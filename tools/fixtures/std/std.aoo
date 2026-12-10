@@ -1,0 +1,4 @@
+module std;
+
+export std:io:print;
+export ^ abort() { for {} }

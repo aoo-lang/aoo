@@ -1,0 +1,2 @@
+T twice<type T>(T a) => a + a;
+i32 main() => (twice(20u8) as i32) + twice(1i32);

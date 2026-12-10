@@ -1,0 +1,820 @@
+#pragma once
+
+#include <charconv>
+#include <tuple>
+
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/Intrinsics.h>
+#include <llvm/IR/Module.h>
+
+#include "layouts.hpp"
+
+namespace AOO::Backend {
+    struct Emitter {
+    private:
+        using V = llvm::Value;
+        using T = llvm::Type;
+        using ID = SemanticTypeID;
+        using Ref = std::tuple<FileID, std::size_t, std::optional<std::size_t>>;
+        const MIR::Program& mir;
+        const TypeTable& types;
+        const SourceManager& sources;
+        llvm::Module& mod;
+        llvm::IRBuilder<> ir;
+        Layouts layout;
+        std::map<ID, T*> representations;
+        std::vector<llvm::Function*> functions;
+        std::map<Ref, llvm::Function*> targets;
+        std::map<std::tuple<FileID, std::size_t, std::size_t>, llvm::GlobalVariable*> globals;
+        std::map<std::pair<FileID, std::size_t>, llvm::Function*> constants;
+        std::map<std::pair<FileID, std::size_t>, llvm::Function*> lambdas;
+        const MIR::Function* body{};
+        llvm::Function* function{};
+        llvm::Function* panicFunction{};
+        std::vector<llvm::BasicBlock*> blocks;
+        std::vector<V*> slots;
+        std::map<MIR::LocalID, ID> iterationSources;
+        std::map<MIR::LocalID, std::pair<bool, bool>> rangeEnds;
+        std::size_t parameter = 0;
+        SourceRange site{};
+
+        [[noreturn]] inline void fail(std::string message) const {
+            const auto& f = sources.file(site.file);
+            auto loc = f.location(site.begin);
+            throw std::runtime_error(std::string(f.path()) + ":" + std::to_string(loc.line) + ":" + std::to_string(loc.column) + ": " + message);
+        }
+        static inline Ref key(DeclarationRef ref, std::optional<std::size_t> instance = {}) { return {ref.file, ref.declaration.index, instance}; }
+        inline const SemanticType& shape(ID id) const { return types[types.valueType(id)]; }
+        inline bool signedType(ID id) const { return shape(id).name.starts_with("i") || shape(id).name == "untyped integer"; }
+        static inline std::uint64_t number(std::string_view s) {
+            std::uint64_t n{};
+            auto [end, error] = std::from_chars(s.data(), s.data() + s.size(), n);
+            if (error != std::errc{} || end != s.data() + s.size()) throw std::runtime_error("invalid MIR integer: " + std::string(s));
+            return n;
+        }
+        inline T* bytes(std::uint64_t n) { return llvm::ArrayType::get(ir.getInt8Ty(), n); }
+        inline T* type(ID id) {
+            id = types.valueType(id);
+            if (auto it = representations.find(id); it != representations.end()) return it->second;
+            const auto& t = types[id];
+            T* result{};
+            if (t.form == TypeForm::Primitive) {
+                if (t.name == "bool") result = ir.getInt1Ty();
+                else if (t.name == "f32") result = ir.getFloatTy();
+                else if (t.name == "f64") result = ir.getDoubleTy();
+                else if (auto w = TypeTable::width(t.name)) result = ir.getIntNTy(w);
+                else if (t.name == "void" || t.name == "^") result = bytes(0);
+            }
+            else if (t.form == TypeForm::Literal) result = t.name.find("float") != std::string::npos ? ir.getDoubleTy() : ir.getInt64Ty();
+            else if (t.form == TypeForm::Pointer || t.form == TypeForm::Closure || t.form == TypeForm::Nullable) result = ir.getPtrTy();
+            else if (t.form == TypeForm::Slice) result = llvm::StructType::get(ir.getPtrTy(), ir.getInt64Ty());
+            else if (t.form == TypeForm::Function) result = llvm::StructType::get(ir.getPtrTy(), ir.getPtrTy());
+            else if (t.form == TypeForm::Iterator) result = llvm::StructType::get(ir.getPtrTy(), ir.getInt64Ty(), ir.getInt64Ty(), ir.getInt64Ty());
+            else if (t.form == TypeForm::Range || t.form == TypeForm::InclusiveRange) result = llvm::StructType::get(type(t.parts.front()), type(t.parts.front()));
+            else if (t.form == TypeForm::Array && t.length) result = llvm::ArrayType::get(type(t.parts.front()), *t.length);
+            else if (t.form == TypeForm::Nominal) {
+                const auto& spec = layout.get(id);
+                const auto& rec = mir.records.at(id);
+                std::vector<T*> members;
+                std::uint64_t offset = 0;
+                auto place = [&](T* field, std::uint64_t at, std::uint64_t size) {
+                    if (offset < at) members.push_back(bytes(at - offset));
+                    members.push_back(field);
+                    offset = at + size;
+                };
+                if (rec.tag) {
+                    place(type(*rec.tag), 0, layout.get(*rec.tag).size);
+                    place(bytes(spec.size - spec.offsets[1]), spec.offsets[1], spec.size - spec.offsets[1]);
+                }
+                else
+                    for (std::size_t i = 0; i < rec.fields.size(); ++i)
+                        place(type(rec.fields[i].type), spec.offsets[i], layout.get(rec.fields[i].type).size);
+                if (offset < spec.size) members.push_back(bytes(spec.size - offset));
+                result = llvm::StructType::create(mod.getContext(), members, "aoo." + std::to_string(id.index) + "." + t.name, true);
+            }
+            if (!result) fail("unsupported type in native code: " + types.spelling(id));
+            if (mod.getDataLayout().getTypeAllocSize(result) != layout.get(id).size) fail("native representation disagrees with the AOO layout of " + types.spelling(id));
+            representations.emplace(id, result);
+            return result;
+        }
+        inline bool unit(ID id) const { return shape(id).name == "void" || shape(id).name == "^"; }
+        inline llvm::FunctionType* signature(ID result, std::size_t count) {
+            return llvm::FunctionType::get(unit(result) ? ir.getVoidTy() : type(result), std::vector<T*>(count, ir.getPtrTy()), false);
+        }
+        inline V* read(T* t, V* addr) { return ir.CreateAlignedLoad(t, addr, llvm::Align(1)); }
+        inline void write(V* v, V* addr) { ir.CreateAlignedStore(v, addr, llvm::Align(1)); }
+        inline V* offset(V* addr, std::uint64_t n) { return n ? ir.CreateConstGEP1_64(ir.getInt8Ty(), addr, n) : addr; }
+        inline V* slot(std::size_t n) { return ir.CreateLoad(ir.getPtrTy(), slots.at(n)); }
+        inline V* element(V* addr, ID typeID, V* index) { return ir.CreateGEP(type(typeID), addr, index); }
+        inline std::size_t fieldIndex(ID id, std::string_view name) {
+            const auto& fields = mir.records.at(types.valueType(id)).fields;
+            auto f = std::ranges::find(fields, name, &MIR::Field::name);
+            if (f == fields.end()) fail("unknown MIR field " + std::string(name));
+            return f - fields.begin();
+        }
+        inline V* address(const MIR::Place& p) {
+            auto addr = slot(p.local);
+            auto id = body->locals[p.local].type;
+            for (const auto& part : p.path) {
+                const auto& t = shape(id);
+                if (part.kind == MIR::ProjectionKind::Field) {
+                    const auto idx = t.form == TypeForm::Range || t.form == TypeForm::InclusiveRange ? std::size_t(part.member == "end") : fieldIndex(id, part.member);
+                    addr = offset(addr, layout.get(id).offsets.at(idx));
+                }
+                else if (part.kind == MIR::ProjectionKind::Payload) addr = offset(addr, layout.get(id).offsets.at(1));
+                else if (part.kind == MIR::ProjectionKind::Dereference) addr = read(ir.getPtrTy(), addr);
+                else {
+                    const auto indexType = part.index ? body->locals.at(*part.index).type : ID{};
+                    auto idx = part.index ? ir.CreateIntCast(read(type(indexType), slot(*part.index)), ir.getInt64Ty(), signedType(indexType))
+                                          : static_cast<V*>(ir.getInt64(part.constantIndex.value()));
+                    addr = element(addr, part.type, idx);
+                }
+                id = part.type;
+            }
+            return addr;
+        }
+        inline V* load(const MIR::Place& p) { return read(type(p.type), address(p)); }
+        inline V* truth(V* v) {
+            if (v->getType()->isIntegerTy(1)) return v;
+            if (v->getType()->isPointerTy() || v->getType()->isIntegerTy()) return ir.CreateIsNotNull(v);
+            fail("unsupported condition type");
+        }
+        inline V* cast(V* v, ID from, ID to) {
+            auto a = v->getType(), b = type(to);
+            if (a == b) return v;
+            if (shape(from).form == TypeForm::Closure && shape(to).form == TypeForm::Function) {
+                auto empty = llvm::Constant::getNullValue(b);
+                return ir.CreateInsertValue(empty, v, 0);
+            }
+            if (a->isIntegerTy() && b->isIntegerTy()) return ir.CreateIntCast(v, b, signedType(from));
+            if (a->isFloatingPointTy() && b->isFloatingPointTy()) return ir.CreateFPCast(v, b);
+            if (a->isIntegerTy() && b->isFloatingPointTy()) return signedType(from) ? ir.CreateSIToFP(v, b) : ir.CreateUIToFP(v, b);
+            if (a->isFloatingPointTy() && b->isIntegerTy()) return signedType(to) ? ir.CreateFPToSI(v, b) : ir.CreateFPToUI(v, b);
+            if (a->isPointerTy() && b->isIntegerTy()) return ir.CreatePtrToInt(v, b);
+            if (a->isIntegerTy() && b->isPointerTy()) return ir.CreateIntToPtr(v, b);
+            fail("unsupported conversion from " + types.spelling(from) + " to " + types.spelling(to));
+        }
+        inline const MIR::VariantLayout& variant(ID id, DeclarationRef ref) {
+            const auto& vs = mir.records.at(types.valueType(id)).variants;
+            auto it = std::ranges::find(vs, ref, &MIR::VariantLayout::declaration);
+            if (it == vs.end()) fail("missing variant identity");
+            return *it;
+        }
+        inline V* length(const MIR::Place& p) {
+            auto& t = shape(p.type);
+            if (t.form == TypeForm::Array && t.length) return ir.getInt64(*t.length);
+            if (t.form == TypeForm::Slice) return ir.CreateExtractValue(load(p), 1);
+            fail("missing container length");
+        }
+        inline V* data(const MIR::Place& p) {
+            auto& t = shape(p.type);
+            if (t.form == TypeForm::Array) return address(p);
+            if (t.form == TypeForm::Slice) return ir.CreateExtractValue(load(p), 0);
+            if (t.form == TypeForm::Pointer) return load(p);
+            fail("missing container address");
+        }
+        inline std::pair<V*, V*> bounds(const MIR::Place& range, const MIR::Place& container) {
+            auto v = load(range);
+            auto [openStart, openEnd] = rangeEnds[range.local];
+            bool sign = signedType(shape(range.type).parts.front());
+            V* start = openStart ? static_cast<V*>(ir.getInt64(0)) : ir.CreateIntCast(ir.CreateExtractValue(v, 0), ir.getInt64Ty(), sign);
+            V* end = openEnd ? length(container) : ir.CreateIntCast(ir.CreateExtractValue(v, 1), ir.getInt64Ty(), sign);
+            return {start, end};
+        }
+        inline llvm::Function* panic() {
+            if (panicFunction) return panicFunction;
+            llvm::IRBuilderBase::InsertPointGuard guard(ir);
+            auto sig = llvm::FunctionType::get(ir.getVoidTy(), {ir.getPtrTy()}, false);
+            panicFunction = llvm::Function::Create(sig, llvm::GlobalValue::InternalLinkage, "aoo.panic", mod);
+            panicFunction->addFnAttr(llvm::Attribute::NoReturn);
+            ir.SetInsertPoint(llvm::BasicBlock::Create(mod.getContext(), "entry", panicFunction));
+            auto stderrFn = mod.getOrInsertFunction("__acrt_iob_func", llvm::FunctionType::get(ir.getPtrTy(), {ir.getInt32Ty()}, false));
+            auto puts = mod.getOrInsertFunction("fputs", llvm::FunctionType::get(ir.getInt32Ty(), {ir.getPtrTy(), ir.getPtrTy()}, false));
+            auto stream = ir.CreateCall(stderrFn, {ir.getInt32(2)});
+            ir.CreateCall(puts, {panicFunction->getArg(0), stream});
+            auto flush = mod.getOrInsertFunction("fflush", llvm::FunctionType::get(ir.getInt32Ty(), {ir.getPtrTy()}, false));
+            ir.CreateCall(flush, {stream});
+            auto behavior = mod.getOrInsertFunction("_set_abort_behavior", llvm::FunctionType::get(ir.getInt32Ty(), {ir.getInt32Ty(), ir.getInt32Ty()}, false));
+            ir.CreateCall(behavior, {ir.getInt32(0), ir.getInt32(3)});
+            ir.CreateCall(mod.getOrInsertFunction("abort", llvm::FunctionType::get(ir.getVoidTy(), false)));
+            ir.CreateUnreachable();
+            return panicFunction;
+        }
+        inline void abortAt(std::string reason) {
+            auto& src = sources.file(site.file);
+            auto loc = src.location(site.begin);
+            auto msg = "panic: " + reason + "\nat " + std::string(src.path()) + ":" + std::to_string(loc.line) + ":" + std::to_string(loc.column) + "\n";
+            ir.CreateCall(panic(), {ir.CreateGlobalString(msg)});
+            ir.CreateUnreachable();
+        }
+        // Compare typed values. Padding and inactive payload bytes never participate.
+        inline V* equal(ID id, V* left, V* right) {
+            const auto& t = shape(id);
+            auto repr = type(id);
+            if (unit(id)) return ir.getTrue();
+            if (repr->isIntegerTy() || repr->isPointerTy()) return ir.CreateICmpEQ(read(repr, left), read(repr, right));
+            if (repr->isFloatingPointTy()) return ir.CreateFCmpOEQ(read(repr, left), read(repr, right));
+            if (t.form == TypeForm::Function) {
+                auto a = read(repr, left), b = read(repr, right);
+                return ir.CreateAnd(ir.CreateICmpEQ(ir.CreateExtractValue(a, 0), ir.CreateExtractValue(b, 0)),
+                                    ir.CreateICmpEQ(ir.CreateExtractValue(a, 1), ir.CreateExtractValue(b, 1)));
+            }
+            auto block = [&](const char* name) { return llvm::BasicBlock::Create(mod.getContext(), name, function); };
+            auto start = ir.GetInsertBlock();
+            auto done = block("equal.done");
+            auto result = llvm::PHINode::Create(ir.getInt1Ty(), 2, "equal", done);
+            if (t.form == TypeForm::Array) {
+                auto head = block("equal.element"), body = block("equal.compare");
+                ir.CreateBr(head);
+                ir.SetInsertPoint(head);
+                auto i = ir.CreatePHI(ir.getInt64Ty(), 2);
+                i->addIncoming(ir.getInt64(0), start);
+                ir.CreateCondBr(ir.CreateICmpEQ(i, ir.getInt64(*t.length)), done, body);
+                result->addIncoming(ir.getTrue(), head);
+                ir.SetInsertPoint(body);
+                auto item = t.parts.front();
+                auto same = equal(item, element(left, item, i), element(right, item, i));
+                i->addIncoming(ir.CreateAdd(i, ir.getInt64(1)), ir.GetInsertBlock());
+                result->addIncoming(ir.getFalse(), ir.GetInsertBlock());
+                ir.CreateCondBr(same, head, done);
+            }
+            else if (t.form == TypeForm::Nominal) {
+                const auto& rec = mir.records.at(types.valueType(id));
+                auto tagType = type(rec.tag.value());
+                auto tag = read(tagType, left);
+                auto tagged = block("equal.tag");
+                ir.CreateCondBr(ir.CreateICmpEQ(tag, read(tagType, right)), tagged, done);
+                result->addIncoming(ir.getFalse(), start);
+                ir.SetInsertPoint(tagged);
+                auto sw = ir.CreateSwitch(tag, done);
+                result->addIncoming(ir.getTrue(), tagged);
+                auto payload = layout.get(id).offsets[1];
+                for (const auto& variant : rec.variants)
+                    if (variant.payload != TypeTable::deferred) {
+                        auto test = block("equal.payload");
+                        sw->addCase(llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(tagType), variant.tag), test);
+                        ir.SetInsertPoint(test);
+                        auto same = equal(variant.payload, offset(left, payload), offset(right, payload));
+                        result->addIncoming(same, ir.GetInsertBlock());
+                        ir.CreateBr(done);
+                    }
+            }
+            else fail("unsupported equality for " + types.spelling(id));
+            ir.SetInsertPoint(done);
+            return result;
+        }
+        inline V* operation(std::string_view op, ID dst, const std::vector<MIR::Operand>& in) {
+            if (in.empty()) fail("missing operand for " + std::string(op));
+            ID leftID = in[0].place.type;
+            if ((op == "==" || op == "!=") && type(leftID)->isAggregateType()) {
+                auto same = shape(leftID).form == TypeForm::Array && shape(leftID).length != shape(in[1].place.type).length
+                                ? static_cast<V*>(ir.getFalse())
+                                : equal(leftID, address(in[0].place), address(in[1].place));
+                return op == "!=" ? ir.CreateNot(same) : same;
+            }
+            V* a = load(in[0].place);
+            V* b = in.size() > 1 ? load(in[1].place) : nullptr;
+            bool compare = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
+            if (a->getType()->isPointerTy() && b && b->getType()->isIntegerTy() && (op == "+" || op == "-"))
+                return element(a, shape(leftID).parts.front(), op == "-" ? ir.CreateNeg(b) : b);
+            if (a->getType()->isPointerTy() && b && b->getType()->isPointerTy() && op == "-")
+                return ir.CreatePtrDiff(type(shape(leftID).parts.front()), a, b);
+            if (!compare && op != "!") {
+                a = cast(a, leftID, dst);
+                if (b) b = cast(b, in[1].place.type, dst);
+            }
+            else if (b && a->getType() != b->getType()) {
+                if (a->getType()->isIntegerTy() && b->getType()->isIntegerTy() && a->getType()->getIntegerBitWidth() < b->getType()->getIntegerBitWidth())
+                    a = cast(a, leftID, in[1].place.type);
+                else b = cast(b, in[1].place.type, leftID);
+            }
+            bool fp = a->getType()->isFloatingPointTy(), sign = signedType(compare ? leftID : dst);
+            if (op == "!") return a->getType()->isPointerTy() ? ir.CreateIsNull(a) : ir.CreateNot(a);
+            if (op == "++" || op == "--") {
+                V* one = fp ? static_cast<V*>(llvm::ConstantFP::get(a->getType(), 1)) : llvm::ConstantInt::get(a->getType(), 1);
+                if (op == "++") return fp ? ir.CreateFAdd(a, one) : ir.CreateAdd(a, one);
+                return fp ? ir.CreateFSub(a, one) : ir.CreateSub(a, one);
+            }
+            if (!b && op == "+") return a;
+            if (!b && op == "-") return fp ? ir.CreateFNeg(a) : ir.CreateNeg(a);
+            if (!b) fail("missing binary operand");
+            if (op == "+") return fp ? ir.CreateFAdd(a, b) : ir.CreateAdd(a, b);
+            if (op == "-") return fp ? ir.CreateFSub(a, b) : ir.CreateSub(a, b);
+            if (op == "*") return fp ? ir.CreateFMul(a, b) : ir.CreateMul(a, b);
+            if (op == "/") return fp ? ir.CreateFDiv(a, b) : sign ? ir.CreateSDiv(a, b)
+                                                                  : ir.CreateUDiv(a, b);
+            if (op == "%") return fp ? ir.CreateFRem(a, b) : sign ? ir.CreateSRem(a, b)
+                                                                  : ir.CreateURem(a, b);
+            if (op == "&") return ir.CreateAnd(a, b);
+            if (op == "|") return ir.CreateOr(a, b);
+            if (op == "^") return ir.CreateXor(a, b);
+            if (op == "<<" || op == ">>") {
+                auto amount = ir.CreateAnd(b, a->getType()->getIntegerBitWidth() - 1);
+                return op == "<<" ? ir.CreateShl(a, amount) : sign ? ir.CreateAShr(a, amount)
+                                                                   : ir.CreateLShr(a, amount);
+            }
+            if (!a->getType()->isIntegerTy() && !a->getType()->isPointerTy() && !fp) fail("unsupported aggregate operator " + std::string(op));
+            if (op == "==") return fp ? ir.CreateFCmpOEQ(a, b) : ir.CreateICmpEQ(a, b);
+            if (op == "!=") return fp ? ir.CreateFCmpUNE(a, b) : ir.CreateICmpNE(a, b);
+            if (op == "<") return fp ? ir.CreateFCmpOLT(a, b) : sign ? ir.CreateICmpSLT(a, b)
+                                                                     : ir.CreateICmpULT(a, b);
+            if (op == "<=") return fp ? ir.CreateFCmpOLE(a, b) : sign ? ir.CreateICmpSLE(a, b)
+                                                                      : ir.CreateICmpULE(a, b);
+            if (op == ">") return fp ? ir.CreateFCmpOGT(a, b) : sign ? ir.CreateICmpSGT(a, b)
+                                                                     : ir.CreateICmpUGT(a, b);
+            if (op == ">=") return fp ? ir.CreateFCmpOGE(a, b) : sign ? ir.CreateICmpSGE(a, b)
+                                                                      : ir.CreateICmpUGE(a, b);
+            fail("unsupported MIR operation " + std::string(op));
+        }
+        inline V* check(const MIR::Exit& e) {
+            const auto& p = e.inputs[0].place;
+            const auto& op = e.operation;
+            if (op == "index-bounds") return ir.CreateICmpULT(ir.CreateIntCast(load(e.inputs[1].place), ir.getInt64Ty(), signedType(e.inputs[1].place.type)), length(p));
+            if (op == "slice-bounds") {
+                const auto& r = e.inputs[1].place;
+                auto [a, b] = bounds(r, p);
+                if (shape(r.type).form == TypeForm::InclusiveRange && !rangeEnds[r.local].second)
+                    return ir.CreateAnd(ir.CreateICmpULE(a, ir.CreateAdd(b, ir.getInt64(1))), ir.CreateICmpULT(b, length(p)));
+                return ir.CreateAnd(ir.CreateICmpULE(a, b), ir.CreateICmpULE(b, length(p)));
+            }
+            const auto id = e.checkedType.value_or(p.type);
+            auto a = cast(load(p), p.type, id);
+            auto t = llvm::cast<llvm::IntegerType>(a->getType());
+            auto b = e.inputs.size() > 1 ? cast(load(e.inputs[1].place), e.inputs[1].place.type, id) : llvm::ConstantInt::get(t, 1);
+            if (op == "<<" || op == ">>") {
+                auto count = load(e.inputs[1].place);
+                return ir.CreateICmpULT(count, llvm::ConstantInt::get(count->getType(), t->getBitWidth()));
+            }
+            const bool sign = signedType(id);
+            if (op == "/" || op == "%") {
+                if (sign) {
+                    auto min = llvm::ConstantInt::get(mod.getContext(), llvm::APInt::getSignedMinValue(t->getBitWidth()));
+                    auto overflow = ir.CreateAnd(ir.CreateICmpEQ(a, min), ir.CreateICmpEQ(b, llvm::ConstantInt::getSigned(t, -1)));
+                    auto next = llvm::BasicBlock::Create(mod.getContext(), "divide.check", function);
+                    auto bad = llvm::BasicBlock::Create(mod.getContext(), "divide.overflow", function);
+                    ir.CreateCondBr(overflow, bad, next);
+                    ir.SetInsertPoint(bad);
+                    abortAt("integer overflow");
+                    ir.SetInsertPoint(next);
+                }
+                return ir.CreateIsNotNull(b);
+            }
+            llvm::Intrinsic::ID intrinsic;
+            if (op == "+" || op == "++") intrinsic = sign ? llvm::Intrinsic::sadd_with_overflow : llvm::Intrinsic::uadd_with_overflow;
+            else if (op == "-" || op == "--") {
+                intrinsic = sign ? llvm::Intrinsic::ssub_with_overflow : llvm::Intrinsic::usub_with_overflow;
+                if (op == "-" && e.inputs.size() == 1) {
+                    b = a;
+                    a = llvm::ConstantInt::get(t, 0);
+                }
+            }
+            else if (op == "*") intrinsic = sign ? llvm::Intrinsic::smul_with_overflow : llvm::Intrinsic::umul_with_overflow;
+            else fail("unknown arithmetic check");
+            return ir.CreateNot(ir.CreateExtractValue(ir.CreateBinaryIntrinsic(intrinsic, a, b), 1));
+        }
+        inline V* bits(T* t, std::uint64_t raw) {
+            if (t->isPointerTy()) return llvm::ConstantExpr::getIntToPtr(ir.getInt64(raw), t);
+            if (t->isFloatingPointTy()) return llvm::ConstantExpr::getBitCast(llvm::ConstantInt::get(ir.getIntNTy(t->getPrimitiveSizeInBits().getFixedValue()), raw), t);
+            if (!t->isIntegerTy()) fail("invalid scalar constant");
+            return llvm::ConstantInt::get(t, raw);
+        }
+        inline void aggregate(const MIR::Instruction& ins) {
+            auto id = ins.place.type;
+            auto dst = address(ins.place);
+            write(llvm::Constant::getNullValue(type(id)), dst);
+            const auto& t = shape(id);
+            std::string_view spec = ins.operation;
+            spec.remove_prefix(std::string_view("aggregate").size());
+            std::uint64_t position = 0;
+            for (std::size_t i = 0; i < ins.inputs.size(); ++i) {
+                if (!spec.starts_with('.')) fail("missing aggregate field");
+                spec.remove_prefix(1);
+                auto next = spec.find('.');
+                auto label = spec.substr(0, next);
+                spec = next == spec.npos ? std::string_view{} : spec.substr(next);
+                const auto& p = ins.inputs[i].place;
+                if (label.starts_with("spread-")) {
+                    auto span = label.substr(7);
+                    auto dash = span.find('-');
+                    auto start = number(span.substr(0, dash)), end = number(span.substr(dash + 1));
+                    auto size = layout.get(t.parts.front()).size;
+                    ir.CreateMemCpy(offset(dst, start * size), llvm::MaybeAlign(1), offset(address(p), start * size), llvm::MaybeAlign(1), (end - start) * size);
+                    position = end;
+                    continue;
+                }
+                const bool repeated = label.ends_with("-repeat");
+                if (repeated) label.remove_suffix(7);
+                auto v = load(p);
+                V* first{};
+                if (t.form == TypeForm::Array) first = element(dst, t.parts.front(), ir.getInt64(position));
+                else {
+                    if (label != "item") position = fieldIndex(id, label);
+                    first = offset(dst, layout.get(id).offsets.at(position));
+                }
+                if (repeated) {
+                    ++i;
+                    // The type checker records the compile-time count on the instruction.
+                    if (!ins.repeatCounts.contains(i)) fail("missing initializer repeat count");
+                    auto times = ins.repeatCounts.at(i);
+                    if (!times) continue;
+                    auto prev = ir.GetInsertBlock();
+                    auto loop = llvm::BasicBlock::Create(mod.getContext(), "repeat", function);
+                    auto done = llvm::BasicBlock::Create(mod.getContext(), "repeat.done", function);
+                    ir.CreateBr(loop);
+                    ir.SetInsertPoint(loop);
+                    auto counter = ir.CreatePHI(ir.getInt64Ty(), 2);
+                    counter->addIncoming(ir.getInt64(0), prev);
+                    write(v, element(first, p.type, counter));
+                    auto following = ir.CreateAdd(counter, ir.getInt64(1));
+                    counter->addIncoming(following, loop);
+                    ir.CreateCondBr(ir.CreateICmpULT(following, ir.getInt64(times)), loop, done);
+                    ir.SetInsertPoint(done);
+                    position += times;
+                }
+                else {
+                    write(v, first);
+                    ++position;
+                }
+            }
+        }
+        inline void propagate(const MIR::Place& src, const MIR::Place& dst) {
+            if (types.valueType(src.type) == types.valueType(dst.type)) {
+                write(load(src), address(dst));
+                return;
+            }
+            const auto& from = mir.records.at(types.valueType(src.type));
+            const auto& to = mir.records.at(types.valueType(dst.type));
+            auto input = address(src), output = address(dst);
+            auto tag = read(type(from.tag.value()), input);
+            auto invalid = llvm::BasicBlock::Create(mod.getContext(), "propagate.invalid", function);
+            auto done = llvm::BasicBlock::Create(mod.getContext(), "propagate.done", function);
+            auto select = ir.CreateSwitch(tag, invalid);
+            ir.SetInsertPoint(invalid);
+            ir.CreateUnreachable();
+            for (const auto& variant : from.variants)
+                if (variant.failure) {
+                    auto target = std::ranges::find(to.variants, variant.name, &MIR::VariantLayout::name);
+                    if (target == to.variants.end() || !target->failure) fail("missing failure variant " + variant.name);
+                    auto block = llvm::BasicBlock::Create(mod.getContext(), "propagate." + variant.name, function);
+                    select->addCase(llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(tag->getType()), variant.tag), block);
+                    ir.SetInsertPoint(block);
+                    write(llvm::Constant::getNullValue(type(dst.type)), output);
+                    write(bits(type(to.tag.value()), target->tag), output);
+                    if (variant.payload != TypeTable::deferred) {
+                        auto payload = read(type(variant.payload), offset(input, layout.get(src.type).offsets[1]));
+                        write(cast(payload, variant.payload, target->payload), offset(output, layout.get(dst.type).offsets[1]));
+                    }
+                    ir.CreateBr(done);
+                }
+            ir.SetInsertPoint(done);
+        }
+        inline void instruction(const MIR::Instruction& ins) {
+            if (ins.kind != MIR::InstructionKind::Assign) return;
+            site = ins.at;
+            const auto& dst = ins.place;
+            const auto& op = ins.operation;
+            const auto& args = ins.inputs;
+            const auto id = dst.type;
+            const auto& t = shape(id);
+            auto T = type(id);
+            V* v{};
+            if (op == "global-place" && ins.target) {
+                const auto ref = *ins.target;
+                auto key = std::tuple{ref.file, ref.declaration.index, ref.declarator};
+                auto& global = globals[key];
+                if (!global) {
+                    auto init = mir.scalarGlobals.find(key);
+                    if (init == mir.scalarGlobals.end()) fail("global initializer requires compile-time evaluation");
+                    global = new llvm::GlobalVariable(mod, T, false, llvm::GlobalValue::InternalLinkage, llvm::cast<llvm::Constant>(bits(T, init->second)), "aoo.global");
+                    global->setAlignment(llvm::Align(layout.get(id).alignment));
+                }
+                write(global, slots.at(dst.local));
+                return;
+            }
+            if (op == "parameter") {
+                auto incoming = function->getArg(parameter++);
+                if (!body->locals[dst.local].owned) {
+                    write(incoming, slots[dst.local]);
+                    return;
+                }
+                v = read(T, incoming);
+            }
+            else if (op == "unit" || op == "void" || op == "symbol.void") v = llvm::Constant::getNullValue(T);
+            else if (op == "true" || op == "symbol.true") v = ir.getTrue();
+            else if (op == "false" || op == "symbol.false") v = ir.getFalse();
+            else if (op == "string-literal") {
+                auto container = t.form == TypeForm::Nullable ? shape(t.parts.front()) : t;
+                auto unitType = type(container.parts.front());
+                std::vector<llvm::Constant*> units;
+                for (auto unit : ins.stringUnits) units.push_back(llvm::ConstantInt::get(unitType, unit));
+                if (container.form == TypeForm::Pointer) units.push_back(llvm::ConstantInt::get(unitType, 0));
+                auto chars = llvm::ConstantArray::get(llvm::ArrayType::get(unitType, units.size()), units);
+                if (container.form == TypeForm::Array) v = chars;
+                else {
+                    auto data = new llvm::GlobalVariable(mod, chars->getType(), true, llvm::GlobalValue::PrivateLinkage, chars, "literal");
+                    if (container.form == TypeForm::Slice) {
+                        v = ir.CreateInsertValue(llvm::PoisonValue::get(T), data, 0);
+                        v = ir.CreateInsertValue(v, ir.getInt64(units.size()), 1);
+                    }
+                    else v = data;
+                }
+            }
+            else if (op.starts_with("bits.")) v = bits(T, number(std::string_view(op).substr(5)));
+            else if (!op.empty() && op.front() >= '0' && op.front() <= '9') v = bits(T, number(op));
+            else if (op == "copy" || op == "read" || op == "move" || op == "capture-value" || op == "as" || op == "widen" || op == "removeMutability" || op == "nullable" || op == "??" || op == "dup") {
+                const auto& p = args.at(0).place;
+                if (rangeEnds.contains(p.local)) rangeEnds[dst.local] = rangeEnds.at(p.local);
+                if (iterationSources.contains(p.local)) iterationSources[dst.local] = iterationSources.at(p.local);
+                v = cast(load(p), p.type, id);
+            }
+            else if (op == "success") {
+                const auto& source = args.at(0).place;
+                v = shape(source.type).form == TypeForm::Nullable ? load(source)
+                                                                  : read(T, offset(address(source), layout.get(source.type).offsets[1]));
+            }
+            else if (op == "propagate-failure") {
+                propagate(args.at(0).place, dst);
+                return;
+            }
+            else if (op == "&") v = address(args.at(0).place);
+            else if (op == "condition") v = truth(load(args.at(0).place));
+            else if (op.starts_with("aggregate")) {
+                aggregate(ins);
+                return;
+            }
+            else if (op.starts_with("lambda.")) v = lambdas.at({body->source.file, number(std::string_view(op).substr(7))});
+            else if (op == "constant" && ins.constant) v = ir.CreateCall(constants.at({ins.constant->first, ins.constant->second.index}));
+            else if (op.starts_with("range")) {
+                bool start = op.find("open-start") != op.npos, end = op.find("open-end") != op.npos;
+                rangeEnds[dst.local] = {start, end};
+                v = llvm::Constant::getNullValue(T);
+                if (!start) v = ir.CreateInsertValue(v, cast(load(args[0].place), args[0].place.type, t.parts.front()), 0);
+                if (!end) {
+                    const auto& p = args[start ? 0 : 1].place;
+                    v = ir.CreateInsertValue(v, cast(load(p), p.type, t.parts.front()), 1);
+                }
+            }
+            else if (op == "slice") {
+                const auto& base = args.at(0).place;
+                const auto& r = args.at(1).place;
+                auto [first, last] = bounds(r, base);
+                if (shape(r.type).form == TypeForm::InclusiveRange && !rangeEnds[r.local].second) last = ir.CreateAdd(last, ir.getInt64(1));
+                v = ir.CreateInsertValue(llvm::PoisonValue::get(T), element(data(base), t.parts.front(), first), 0);
+                v = ir.CreateInsertValue(v, ir.CreateSub(last, first), 1);
+            }
+            else if (op == "array-expansion") {
+                auto& part = args[0].place.path.back();
+                auto stride = layout.get(part.type).size;
+                ir.CreateMemCpy(offset(address(dst), *part.constantIndex * stride), llvm::MaybeAlign(1), address(args[0].place), llvm::MaybeAlign(1), (*part.endIndex - *part.constantIndex) * stride);
+                return;
+            }
+            else if (op == "variant" || (op.starts_with("symbol.") && t.form == TypeForm::Nominal && ins.target)) {
+                auto& member = variant(id, *ins.target);
+                const auto& rec = mir.records.at(types.valueType(id));
+                auto ptr = address(dst);
+                write(llvm::Constant::getNullValue(T), ptr);
+                if (!unit(*rec.tag)) write(bits(type(*rec.tag), member.tag), ptr);
+                if (!args.empty()) write(load(args[0].place), offset(ptr, layout.get(id).offsets[1]));
+                return;
+            }
+            else if (op == "payload-binding" || op == "iteration-binding") {
+                if (!body->locals[dst.local].owned) {
+                    write(address(args[0].place), slots[dst.local]);
+                    return;
+                }
+                v = load(args[0].place);
+            }
+            else if (op == "iterator") {
+                const auto& p = args.at(0).place;
+                auto form = shape(p.type).form;
+                iterationSources[dst.local] = p.type;
+                v = llvm::Constant::getNullValue(T);
+                if (form == TypeForm::Range || form == TypeForm::InclusiveRange) {
+                    auto range = load(p);
+                    bool sign = signedType(shape(p.type).parts.front());
+                    v = ir.CreateInsertValue(v, ir.CreateIntCast(ir.CreateExtractValue(range, 0), ir.getInt64Ty(), sign), 1);
+                    v = ir.CreateInsertValue(v, ir.CreateIntCast(ir.CreateExtractValue(range, 1), ir.getInt64Ty(), sign), 2);
+                }
+                else {
+                    v = ir.CreateInsertValue(v, data(p), 0);
+                    v = ir.CreateInsertValue(v, length(p), 2);
+                }
+            }
+            else if (op.starts_with("symbol.") && ins.target) {
+                if (auto it = targets.find(key(*ins.target)); it != targets.end()) v = it->second;
+                else if (ins.instance) v = targets.at(key(*ins.target, ins.instance));
+                else fail("missing function " + op);
+            }
+            else v = operation(op, id, args);
+            if (!v || v->getType() != T) fail("inconsistent MIR result for " + op);
+            write(v, address(dst));
+        }
+        inline void iteratorNext(const MIR::Exit& e) {
+            auto p = e.inputs.at(0).place;
+            auto it = load(p);
+            const auto& src = shape(iterationSources.at(p.local));
+            bool range = src.form == TypeForm::Range || src.form == TypeForm::InclusiveRange;
+            bool sign = range && signedType(src.parts.front());
+            auto index = ir.CreateExtractValue(it, 1);
+            auto limit = ir.CreateExtractValue(it, 2);
+            V* inside = sign ? ir.CreateICmpSLT(index, limit) : ir.CreateICmpULT(index, limit);
+            if (src.form == TypeForm::InclusiveRange)
+                inside = ir.CreateAnd(sign ? ir.CreateICmpSLE(index, limit) : ir.CreateICmpULE(index, limit), ir.CreateIsNull(ir.CreateExtractValue(it, 3)));
+            auto yield = llvm::BasicBlock::Create(mod.getContext(), "iterator.yield", function);
+            ir.CreateCondBr(inside, yield, blocks.at(e.edges.at(1)));
+            ir.SetInsertPoint(yield);
+            if (e.result) {
+                if (range) write(ir.CreateIntCast(index, type(e.result->type), sign), address(*e.result));
+                else write(element(ir.CreateExtractValue(it, 0), src.parts.front(), index), slots.at(e.result->local));
+            }
+            it = ir.CreateInsertValue(it, ir.CreateAdd(index, ir.getInt64(1)), 1);
+            if (src.form == TypeForm::InclusiveRange) it = ir.CreateInsertValue(it, ir.CreateZExt(ir.CreateICmpEQ(index, limit), ir.getInt64Ty()), 3);
+            write(it, address(p));
+            ir.CreateBr(blocks.at(e.edges.at(0)));
+        }
+        inline void dispatch(const MIR::Exit& e) {
+            if (e.operation == "iterator-next") {
+                iteratorNext(e);
+                return;
+            }
+            auto& p = e.inputs.at(0).place;
+            auto form = shape(p.type).form;
+            auto addr = address(p);
+            auto rec = mir.records.find(types.valueType(p.type));
+            auto tag = rec != mir.records.end() && rec->second.tag ? read(type(*rec->second.tag), addr) : load(p);
+            if (e.operation == "unwrap") {
+                V* valid{};
+                if (form == TypeForm::Nullable) valid = ir.CreateIsNotNull(tag);
+                else if (rec != mir.records.end()) {
+                    valid = ir.getFalse();
+                    for (const auto& variant : rec->second.variants)
+                        if (!variant.failure)
+                            valid = ir.CreateOr(valid, ir.CreateICmpEQ(tag, llvm::ConstantInt::get(tag->getType(), variant.tag)));
+                }
+                else fail("invalid unwrap type");
+                ir.CreateCondBr(valid, blocks[e.edges[0]], blocks[e.edges[1]]);
+                return;
+            }
+            auto fallback = llvm::BasicBlock::Create(mod.getContext(), "match.default", function);
+            auto test = ir.GetInsertBlock();
+            ir.SetInsertPoint(fallback);
+            ir.CreateUnreachable();
+            ir.SetInsertPoint(test);
+            for (std::size_t i = 0; i < e.edges.size(); ++i) {
+                std::string_view label = e.labels.at(i);
+                if (label.empty()) {
+                    fallback = blocks[e.edges[i]];
+                    continue;
+                }
+                auto target = blocks[e.edges[i]];
+                V* isMatch{};
+                auto constant = [&](std::uint64_t n) { return llvm::ConstantInt::get(tag->getType(), n); };
+                if (label.starts_with("variant.")) {
+                    if (rec == mir.records.end()) fail("variant switch has no tag");
+                    auto v = std::ranges::find_if(rec->second.variants, [&](const auto& member) {
+                        const auto ref = member.declaration;
+                        return label == "variant." + std::to_string(ref.file) + "." + std::to_string(ref.declaration.index) + "." + std::to_string(ref.declarator);
+                    });
+                    if (v == rec->second.variants.end()) fail("unknown match variant");
+                    isMatch = ir.CreateICmpEQ(tag, constant(v->tag));
+                }
+                else if (auto dots = label.find(".."); dots != label.npos) {
+                    auto lo = label.substr(0, dots), hi = label.substr(dots + 2);
+                    bool inclusive = hi.starts_with('=');
+                    if (inclusive) hi.remove_prefix(1);
+                    V* ok = ir.getTrue();
+                    if (!lo.empty()) ok = signedType(p.type) ? ir.CreateICmpSGE(tag, constant(number(lo))) : ir.CreateICmpUGE(tag, constant(number(lo)));
+                    if (!hi.empty()) {
+                        auto end = constant(number(hi));
+                        auto below = signedType(p.type) ? (inclusive ? ir.CreateICmpSLE(tag, end) : ir.CreateICmpSLT(tag, end)) : (inclusive ? ir.CreateICmpULE(tag, end) : ir.CreateICmpULT(tag, end));
+                        ok = ir.CreateAnd(ok, below);
+                    }
+                    isMatch = ok;
+                }
+                else isMatch = ir.CreateICmpEQ(tag, constant(number(label)));
+                auto next = llvm::BasicBlock::Create(mod.getContext(), "match.next", function);
+                ir.CreateCondBr(isMatch, target, next);
+                ir.SetInsertPoint(next);
+            }
+            ir.CreateBr(fallback);
+        }
+        inline void call(const MIR::Exit& e) {
+            auto result = e.result->type;
+            V* value{};
+            if (e.operation == "len" || e.operation == "ptr") {
+                const auto& p = e.inputs.at(0).place;
+                value = e.operation == "len" ? length(p) : data(p);
+            }
+            else {
+                llvm::Function* direct{};
+                if (e.target) {
+                    auto it = targets.find(key(*e.target, e.instance));
+                    if (it != targets.end()) direct = it->second;
+                }
+                const auto skip = e.operation == "invoke" ? 1u : 0u;
+                std::vector<V*> args;
+                for (std::size_t i = skip; i < e.inputs.size(); ++i) args.push_back(address(e.inputs[i].place));
+                if (direct) value = ir.CreateCall(direct, args);
+                else if (skip) {
+                    auto callable = load(e.inputs[0].place);
+                    if (callable->getType()->isStructTy()) callable = ir.CreateExtractValue(callable, 0);
+                    value = ir.CreateCall(signature(result, args.size()), callable, args);
+                }
+                else fail("called function has no native definition");
+            }
+            if (!unit(result)) write(value, address(*e.result));
+            if (e.edges.empty()) ir.CreateUnreachable();
+            else ir.CreateBr(blocks[e.edges[0]]);
+        }
+        inline void exit(const MIR::Exit& e) {
+            site = e.at;
+            switch (e.kind) {
+                case MIR::ExitKind::Jump: ir.CreateBr(blocks[e.edges[0]]); break;
+                case MIR::ExitKind::Branch: ir.CreateCondBr(truth(load(e.inputs[0].place)), blocks[e.edges[0]], blocks[e.edges[1]]); break;
+                case MIR::ExitKind::Check: ir.CreateCondBr(check(e), blocks[e.edges[0]], blocks[e.edges[1]]); break;
+                case MIR::ExitKind::Switch: dispatch(e); break;
+                case MIR::ExitKind::Call: call(e); break;
+                case MIR::ExitKind::Return:
+                    if (unit(body->result)) ir.CreateRetVoid();
+                    else if (e.inputs.empty()) fail("missing return value");
+                    else ir.CreateRet(load(e.inputs[0].place));
+                    break;
+                case MIR::ExitKind::Panic: {
+                    auto& op = e.operation;
+                    abortAt(op == "index-bounds" ? "index out of bounds" : op == "slice-bounds"   ? "slice out of bounds"
+                                                                       : op == "/" || op == "%"   ? "division by zero"
+                                                                       : op == "<<" || op == ">>" ? "shift out of range"
+                                                                                                  : "integer overflow");
+                    break;
+                }
+                case MIR::ExitKind::Unreachable: ir.CreateUnreachable(); break;
+                default: fail("generator bodies require the generator backend");
+            }
+        }
+        inline void emitBody(std::size_t i) {
+            body = &mir.functions[i];
+            function = functions[i];
+            parameter = 0;
+            blocks.clear();
+            slots.clear();
+            rangeEnds.clear();
+            iterationSources.clear();
+            site = body->locals.front().at;
+            if (!body->complete) fail("MIR for '" + body->name + "' requires a later language phase");
+            auto entry = llvm::BasicBlock::Create(mod.getContext(), "entry", function);
+            ir.SetInsertPoint(entry);
+            for (const auto& local : body->locals) {
+                site = local.at;
+                auto storage = ir.CreateAlloca(type(local.type), nullptr, local.name);
+                storage->setAlignment(llvm::Align(layout.get(local.type).alignment));
+                auto pointer = ir.CreateAlloca(ir.getPtrTy());
+                write(storage, pointer);
+                slots.push_back(pointer);
+            }
+            for (std::size_t n = 0; n < body->blocks.size(); ++n) blocks.push_back(llvm::BasicBlock::Create(mod.getContext(), "bb" + std::to_string(n), function));
+            ir.CreateBr(blocks.front());
+            for (std::size_t n = 0; n < blocks.size(); ++n) {
+                ir.SetInsertPoint(blocks[n]);
+                for (const auto& op : body->blocks[n].instructions) instruction(op);
+                exit(*body->blocks[n].exit);
+            }
+        }
+
+    public:
+        inline Emitter(const MIR::Program& mir, const TypeTable& types, const SourceManager& sources, llvm::Module& mod)
+            : mir(mir), types(types), sources(sources), mod(mod), ir(mod.getContext()), layout(mir, types) {}
+        inline void run(bool executable) {
+            llvm::Function* main{};
+            for (const auto& f : mir.functions) {
+                site = f.locals.front().at;
+                std::size_t count = 0;
+                for (const auto& op : f.blocks.front().instructions)
+                    if (op.kind == MIR::InstructionKind::Assign && op.operation == "parameter") ++count;
+                auto name = "aoo." + std::to_string(f.source.file) + "." + std::to_string(f.source.declaration.index) + "." + f.name;
+                if (f.instance) name += "." + std::to_string(*f.instance);
+                auto fn = llvm::Function::Create(signature(f.result, count), llvm::GlobalValue::ExternalLinkage, name, mod);
+                functions.push_back(fn);
+                if (f.initializer) constants.emplace(std::pair{f.source.file, f.initializer->index}, fn);
+                else if (f.lambda) lambdas.emplace(std::pair{f.source.file, f.lambda->index}, fn);
+                else targets.emplace(key(f.source, f.instance), fn);
+                if (f.entry) main = fn;
+            }
+            for (std::size_t i = 0; i < functions.size(); ++i) emitBody(i);
+            if (!main) {
+                if (executable) throw std::runtime_error("an executable requires i32 main() in a file without a module declaration");
+                return;
+            }
+            auto sig = llvm::FunctionType::get(ir.getInt32Ty(), {ir.getInt32Ty(), ir.getPtrTy()}, false);
+            auto wrapper = llvm::Function::Create(sig, llvm::GlobalValue::ExternalLinkage, "main", mod);
+            ir.SetInsertPoint(llvm::BasicBlock::Create(mod.getContext(), "entry", wrapper));
+            auto save = [&](std::size_t i, const char* name) {
+                auto arg = wrapper->getArg(i);
+                auto g = new llvm::GlobalVariable(mod, arg->getType(), false, llvm::GlobalValue::ExternalLinkage, llvm::Constant::getNullValue(arg->getType()), name);
+                ir.CreateStore(arg, g);
+            };
+            save(0, "aoo.argc");
+            save(1, "aoo.argv");
+            ir.CreateRet(ir.CreateCall(main));
+        }
+    };
+} // namespace AOO::Backend

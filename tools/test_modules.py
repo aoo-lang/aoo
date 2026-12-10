@@ -30,24 +30,24 @@ def check_inputs(executable: Path, root: Path) -> None:
     source = write(lib, "deep/stuff.aoo", "module demo:lib; export u8 x = 1;")
     write(lib, "unused.txt", "bad!")
     main = write(root, "main.foo", "import demo:lib:x; i32 main() => 0;")
-    expect(executable, ["-I", main, "-L", lib, "-I", source, "-L", source.parent])
-    expect(executable, ["-L", lib, main, "-I", source.parent / ".." / "deep" / source.name])
-    expect(executable, ["-L", lib, "--literal-code", "import module demo; import demo:lib:x;"])
+    expect(executable, ["-i", main, "-l", lib, "-i", source, "-l", source.parent])
+    expect(executable, ["-l", lib, main, "-i", source.parent / ".." / "deep" / source.name])
+    expect(executable, ["-l", lib, "--literal-code", "import module demo; import demo:lib:x;"])
     for mode in ("token", "cst", "ast"):
-        result = run(executable, "-L", lib, "--dump", mode, "-I", source)
+        result = run(executable, "-l", lib, "--dump", mode, "-i", source)
         check(not result.returncode and not result.stderr and bool(result.stdout), "directory-only dump failed")
         single = run(executable, "--dump", mode, source)
         check(result.stdout == single.stdout, "duplicate input changed the dump")
     before = source.read_bytes()
-    result = run(executable, "-L", lib, "--dump", "cst", "--dump-to", source)
+    result = run(executable, "-l", lib, "--dump", "cst", "--dump-to", source)
     check(result.returncode == 1 and b"also a source input" in result.stderr and source.read_bytes() == before,
           "dump destination overwrote a discovered source")
     extra = write(root, "extra.aoo", "u8 y = 0;")
-    expect(executable, [main, extra, "-L", lib], (extra.name, 1, "resolve.root-file"))
+    expect(executable, [main, extra, "-l", lib], (extra.name, 1, "resolve.root-file"))
     empty = root / "empty"
     empty.mkdir()
     for path, message in ((empty, b"no input"), (root / "absent", b"source directory")):
-        result = run(executable, "-L", path)
+        result = run(executable, "-l", path)
         check(result.returncode != 0 and message in result.stderr, "invalid directory input succeeded")
 
 
@@ -61,7 +61,7 @@ def check_imports(executable: Path, root: Path) -> None:
     write(lib, "right.aoo", "module right; export pkg:data; export api:strlen;")
     write(lib, "diamond.aoo", "module diamond; export left:*; export right:*;")
     write(lib, "peer.aoo", "module consumer; import pkg:data as scoped;")
-    common: list[str | Path] = ["-L", lib, "--literal-code"]
+    common: list[str | Path] = ["-l", lib, "--literal-code"]
     expect(executable, [*common, "module consumer; import module pkg:{leaf as box, leaf:deep as deep}; "
                         "import pkg:{leaf as item, leaf:{nested, deep:value}}; import pkg:**; import diamond:*; "
                         'import right:strlen; import "C":{malloc, free as release}; import pkg:leaf as scoped;'])
@@ -108,16 +108,16 @@ def check_reexports(executable: Path, root: Path) -> None:
     lib = root / "conflicts"
     write(lib, "a.aoo", "module a; export u8 x = 0;")
     write(lib, "b.aoo", "module b; export u8 x = 0;")
-    expect(executable, ["-L", lib, "--literal-code", "module app; export a:*;\nexport b:x;"],
+    expect(executable, ["-l", lib, "--literal-code", "module app; export a:*;\nexport b:x;"],
            ("<literal-code>", 2, "resolve.duplicate-export"))
-    expect(executable, ["-L", lib, "--literal-code", "module app; u8 x = 0;\nexport a:x;"],
+    expect(executable, ["-l", lib, "--literal-code", "module app; u8 x = 0;\nexport a:x;"],
            ("<literal-code>", 2, "resolve.duplicate-export"))
-    expect(executable, ["-L", lib, "--literal-code", "module app; export a:*; export a:x;"])
+    expect(executable, ["-l", lib, "--literal-code", "module app; export a:*; export a:x;"])
     cycle_a = write(root, "cycle_a.aoo", "module ca; export u8 x = 1;\nexport cb:*;")
     cycle_b = write(root, "cycle_b.aoo", "module cb; export u8 x = 2;\nexport ca:*;")
     expect(executable, [cycle_a, cycle_b], (cycle_a.name, 2, "resolve.duplicate-export"),
            (cycle_b.name, 2, "resolve.duplicate-export"))
-    expect(executable, ["-L", lib, "--literal-code", "module app; export a:absent;"],
+    expect(executable, ["-l", lib, "--literal-code", "module app; export a:absent;"],
            ("<literal-code>", 1, "resolve.missing-export"))
 
 

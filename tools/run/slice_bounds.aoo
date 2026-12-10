@@ -1,0 +1,2 @@
+u8[] sub(u8[] a, usize i) => a[i..];
+i32 main() { u8[2] data = [1, 2]; sub(data[..], 3); return 0; }

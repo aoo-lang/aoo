@@ -2,6 +2,7 @@ module std:container;
 
 export type String {
     public String new(u8[] text) => String {};
+    public String clone(self) => String {};
     public usize len(self) => 0;
     public void toLowerCase(self!) {}
 }

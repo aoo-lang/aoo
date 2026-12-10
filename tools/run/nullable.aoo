@@ -1,0 +1,5 @@
+i32 read(i32*? pointer) => if (auto p = pointer) *p else 0;
+i32 main() {
+    i32 value = 42;
+    return read((&value) as i32*?) + read(void);
+}

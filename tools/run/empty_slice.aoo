@@ -1,0 +1,2 @@
+usize length(u8[] s, usize i, usize j) => s[i..=j].len();
+i32 main() { u8[2] arr = [7, 8]; return length(arr[..], 2, 1) as i32; }

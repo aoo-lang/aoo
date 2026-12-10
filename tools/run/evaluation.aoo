@@ -1,0 +1,4 @@
+i32! state = 0;
+i32 next() { state++; return state; }
+i32 pack(i32 a, i32 b) => a * 10 + b;
+i32 main() => pack(b := next(), a := next());

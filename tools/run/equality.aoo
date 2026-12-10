@@ -1,0 +1,6 @@
+enum Choice { A, B(u8[2]) }
+bool same(Choice x, Choice y) => x == y;
+i32 main() {
+    if same(B([1, 2]), B([1, 2])) && !same(A, B([1, 2])) && !same(B([1, 0]), B([1, 1])) { return 42; }
+    return 1;
+}

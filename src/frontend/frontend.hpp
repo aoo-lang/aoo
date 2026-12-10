@@ -3,6 +3,8 @@
 #include <map>
 #include <span>
 
+#include "mir/analysis.hpp"
+#include "mir/lowering.hpp"
 #include "resolve/ModuleResolver.hpp"
 #include "resolve/NameResolver.hpp"
 #include "source.hpp"
@@ -31,5 +33,11 @@ namespace AOO {
     }
     [[nodiscard]] inline ProgramTypes checkTypes(const NameIndex& index, const std::map<FileID, FileNames>& names, const Interner& interner) {
         return TypeChecker(index, names, interner).check();
+    }
+    [[nodiscard]] inline MIR::Program lowerMIR(const NameIndex& index, const std::map<FileID, FileNames>& names,
+        const Interner& interner, const ProgramTypes& types, MIR::Options options = {}) {
+        auto program = MIR::lower(index, names, interner, types, options);
+        MIR::analyze(program, types.table);
+        return program;
     }
 } // namespace AOO

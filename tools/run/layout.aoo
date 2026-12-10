@@ -1,0 +1,9 @@
+type Sample {
+    public u8 small;
+    public u64 large;
+    public u16 tail;
+}
+i32 main() {
+    Sample s = {small = 2, large = 31, tail = 9};
+    return (s.small as i32) + (s.large as i32) + (s.tail as i32);
+}

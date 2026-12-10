@@ -1,0 +1,2 @@
+u8 at(u8[3] a, usize i) => a[i];
+i32 main() => at([1, 2, 3], 3) as i32;

@@ -1,5 +1,5 @@
 module std:io;
 
-export void print() {}
+export void print<u8[auto]... Pieces, type... Ts>(Ts... args) {}
 export void read() {}
 export void write() {}

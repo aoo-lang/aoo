@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-#include "syntax/ast.hpp"
+#include "resolve/modules.hpp"
 
 namespace AOO {
     struct SemanticTypeID {
@@ -20,7 +20,7 @@ namespace AOO {
     };
 
     enum struct TypeForm {
-        Deferred, Error, Auto, Literal, Primitive, Nominal, Parameter, Mutable, Pointer, Nullable, Slice, Array, Range, InclusiveRange, Function, Closure
+        Deferred, Error, Auto, Literal, Primitive, Nominal, Parameter, Mutable, Pointer, Nullable, Slice, Array, Range, InclusiveRange, Iterator, Function, Closure
     };
 
     struct SemanticType {
@@ -45,6 +45,11 @@ namespace AOO {
         }
 
         inline SemanticTypeID intern(SemanticType type) {
+            if (type.form == TypeForm::Mutable) {
+                const auto element = type.parts.front();
+                const auto& base = (*this)[element];
+                if (base.form == TypeForm::Mutable || (base.form == TypeForm::Primitive && base.name == "void")) return element;
+            }
             const auto [where, added] = ids.try_emplace(type, entries.size());
             if (added) entries.push_back(std::move(type));
             return where->second;
@@ -64,7 +69,12 @@ namespace AOO {
         inline std::string spelling(SemanticTypeID id) const {
             const auto& type = (*this)[id];
             if (!type.name.empty()) return type.name;
-            const auto base = spelling(type.parts.front());
+            const auto grouped = [&](SemanticTypeID part) {
+                const auto form = (*this)[part].form;
+                auto text = spelling(part);
+                return form == TypeForm::Iterator || form == TypeForm::Range || form == TypeForm::InclusiveRange ? "(" + text + ")" : text;
+            };
+            const auto base = grouped(type.parts.front());
             switch (type.form) {
                 case TypeForm::Mutable: return base + "!";
                 case TypeForm::Pointer: return base + "*";
@@ -72,6 +82,7 @@ namespace AOO {
                 case TypeForm::Slice: return base + "[]";
                 case TypeForm::Range: return base + ".." + base;
                 case TypeForm::InclusiveRange: return base + "..=" + base;
+                case TypeForm::Iterator: return base + "~>" + grouped(type.parts.back());
                 case TypeForm::Array: return base + "[" + (type.length ? std::to_string(*type.length) : "auto") + "]";
                 default: break;
             }
@@ -91,6 +102,31 @@ namespace AOO {
             return bits == "8" ? 8 : bits == "16" ? 16 : bits == "32" ? 32 : bits == "64" ? 64 : 0;
         }
 
+        inline bool inferredArray(SemanticTypeID id) const {
+            const auto& shape = (*this)[valueType(id)];
+            return shape.form == TypeForm::Array && (!shape.length || inferredArray(shape.parts.front()));
+        }
+
+        inline bool matchesArray(SemanticTypeID expected, SemanticTypeID actual) const {
+            if (expected == actual) return true;
+            const auto& to = (*this)[expected];
+            const auto& from = (*this)[actual];
+            return to.form == TypeForm::Array && from.form == TypeForm::Array && (!to.length || to.length == from.length)
+                && matchesArray(to.parts.front(), from.parts.front());
+        }
+
+        inline bool sameShape(SemanticTypeID left, SemanticTypeID right) const {
+            left = valueType(left);
+            right = valueType(right);
+            if ((*this)[left].form == TypeForm::Nullable) left = (*this)[left].parts.front();
+            if ((*this)[right].form == TypeForm::Nullable) right = (*this)[right].parts.front();
+            if (left == right) return true;
+            const auto& a = (*this)[left];
+            const auto& b = (*this)[right];
+            return a.form == b.form && (a.form == TypeForm::Array || a.form == TypeForm::Pointer || a.form == TypeForm::Slice)
+                && a.length == b.length && sameShape(a.parts.front(), b.parts.front());
+        }
+
         inline bool accepts(SemanticTypeID expected, SemanticTypeID actual, bool exact) const {
             expected = valueType(expected);
             actual = valueType(actual);
@@ -98,7 +134,7 @@ namespace AOO {
                 || expected == error || actual == error) return true;
             const auto& to = (*this)[expected];
             const auto& from = (*this)[actual];
-            if (to.form == TypeForm::Array && !to.length && from.form == TypeForm::Array && to.parts == from.parts) return true;
+            if (matchesArray(expected, actual)) return true;
             if (exact) return false;
             if (to.form == TypeForm::Primitive && from.form == TypeForm::Primitive)
                 return to.name.front() == from.name.front() && width(from.name) > 0 && width(from.name) < width(to.name);
@@ -113,11 +149,49 @@ namespace AOO {
         }
     };
 
+    enum struct ValueCategory { Unknown, Place, Prvalue };
+
+    struct ImplicitConversion {
+        std::string_view kind;
+        SemanticTypeID target;
+    };
+
+    struct TypedPattern {
+        PatternID pattern;
+        std::size_t arm;
+        std::optional<DeclarationRef> variant{};
+        std::optional<SourceRange> binding{};
+        SemanticTypeID payload{};
+    };
+
+    struct ControlTarget {
+        std::variant<StmtID, ExprID> node;
+    };
+
+    struct TypedStatement {
+        SemanticTypeID type{};
+        std::optional<SemanticTypeID> iterator{};
+        std::optional<ControlTarget> target{};
+    };
+
     struct TypedExpression {
         SemanticTypeID type{};
         SemanticTypeID expected{};
         std::optional<std::uint64_t> constantBits{};
         std::optional<std::size_t> instance{};
+        std::optional<std::uint64_t> stringSliceLength{};
+        ValueCategory category = ValueCategory::Unknown;
+        std::vector<ImplicitConversion> conversions{};
+        std::optional<DeclarationRef> target{};
+        std::string_view receiver{};
+        std::string_view builtin{};
+        std::optional<DeclarationRef> condition{};
+        std::vector<DeclarationRef> failures{};
+        std::vector<TypedPattern> patterns{};
+        std::optional<ControlTarget> exit{};
+        std::vector<std::size_t> argumentSlots{};
+        bool numericLiteral = false;
+        std::optional<std::vector<std::uint32_t>> stringUnits{};
     };
 
     struct TypedBinding {
@@ -128,6 +202,7 @@ namespace AOO {
 
     struct FileTypes {
         std::vector<TypedExpression> expressions;
+        std::map<std::size_t, TypedStatement> statements;
         std::vector<TypedBinding> declarations;
     };
 
@@ -138,6 +213,7 @@ namespace AOO {
         SemanticTypeID signature;
         std::optional<std::size_t> parent;
         std::map<std::size_t, TypedExpression> expressions{};
+        std::map<std::size_t, TypedStatement> statements{};
         std::vector<TypedBinding> declarations{};
 
         inline bool contains(SourceRange at) const {
@@ -145,9 +221,16 @@ namespace AOO {
         }
     };
 
+    struct TypedEnum {
+        SemanticTypeID tag{};
+        std::vector<std::pair<DeclarationRef, std::uint64_t>> discriminants;
+        std::map<std::pair<FileID, std::size_t>, SemanticTypeID> payloadTypes;
+    };
+
     struct ProgramTypes {
         TypeTable table;
         std::map<FileID, FileTypes> files;
+        std::map<SemanticTypeID, TypedEnum> enums;
         std::deque<FunctionInstance> instances;
         std::vector<Diagnostic> diagnostics;
 

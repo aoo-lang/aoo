@@ -1,0 +1,3 @@
+enum Result as u8 { Empty = 4, Value(i32) = 9 }
+i32 get(Result r) => match r { Empty => 0; Value(n) => n; };
+i32 main() => get(Value(42));

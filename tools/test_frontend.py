@@ -92,6 +92,9 @@ DEFERRED: dict[str, dict[bytes, str]] = {
         b"u16[1] tooShort": "encoded length",
         b'i16[5] signed = "hello"': "element type",
         b'bool same = "abc" == wide': "comparison operand types",
+        b'u8![] buffer = "abc"': "mutable slice of a literal",
+        b'i16[] signed = "abc"': "element type",
+        b"u8[] view = bytes": "array to slice",
         rb'u16[2] n = "\x41\x42"': "escape versus encoding",
         "u8 middle8 = '中';".encode(): "character encoding length",
         "u16 smile = '😀';".encode(): "character encoding length",
@@ -107,7 +110,7 @@ MARKER = re.compile(rb"//[ \t]*(OK|Error)\b")
 TRIVIA = re.compile(rb"\A\xef\xbb\xbf|[ \t\r\n]+|//[^\n]*|/\*.*?(?:\*/|\Z)", re.DOTALL)
 DIAGNOSTIC = re.compile(
     r"^(.+?):([1-9][0-9]*):([1-9][0-9]*)(?:-([1-9][0-9]*):([1-9][0-9]*))?"
-    r": error\[([a-z][a-z0-9.-]*)\]: (.+)$"
+    r": (error|warning)\[([a-z][a-z0-9.-]*)\]: (.+)$"
 )
 
 
@@ -128,8 +131,9 @@ def diagnostics(result: subprocess.CompletedProcess[bytes]) -> list[Diagnostic]:
         match = DIAGNOSTIC.fullmatch(line)
         if match is None:
             raise ValueError(f"unexpected stderr: {line}")
-        path, first, column, last, end_column, code, _ = match.groups("")
-        errors.append((path, int(first), int(column), int(last or first), end_column or None, code))
+        path, first, column, last, end_column, severity, code, _ = match.groups("")
+        if severity == "error":
+            errors.append((path, int(first), int(column), int(last or first), end_column or None, code))
     check(result.returncode == int(bool(errors)), f"unexpected exit status {result.returncode}")
     return errors
 
@@ -459,7 +463,7 @@ def check_probes(executable: Path) -> None:
                   (1, 7, "lex.misplaced-bom"), (2, 2, "lex.misplaced-bom")],
               "misplaced BOM or first-line display column is incorrect")
         dump = folder / "tokens.jsonl"
-        result = run(executable, "--dump", "token", "--dump-to", dump, raw_file, "-I", invalid_file)
+        result = run(executable, "--dump", "token", "--dump-to", dump, raw_file, "-i", invalid_file)
         check(not result.stdout, "--dump-to also emitted tokens on stdout")
         errors = diagnostics(result)
         check(
@@ -501,8 +505,8 @@ def check_probes(executable: Path) -> None:
 
     for mode in ("ir", "asm"):
         result = run(executable, "--dump", mode, "--literal-code", "x")
-        check(result.returncode == 1 and not result.stdout and b"unavailable" in result.stderr,
-              f"unavailable {mode} mode unexpectedly succeeded")
+        check(result.returncode == 1 and not result.stdout and b"error[" in result.stderr,
+              f"{mode} dump did not report the source error")
     result = run(executable, "--literal-code", "i32 x = 0;")
     check(result.returncode == 0 and not result.stdout and not result.stderr, "normal compiler invocation failed")
 

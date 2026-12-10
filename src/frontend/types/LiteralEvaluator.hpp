@@ -44,6 +44,7 @@ namespace AOO {
             try {
                 const auto a = evaluate(left, at);
                 const auto b = evaluate(right, at);
+                record(id).numericLiteral = true;
                 record(id).constantBits = a.compare(b, op);
                 return program.table.primitive("bool");
             } catch (const ExactNumber::Error& err) {
@@ -69,6 +70,8 @@ namespace AOO {
                         const auto type = program.table.primitive((signedType ? "i" : "u") + std::to_string(width));
                         record(first) = {type, {}, a};
                         record(last) = {type, {}, b};
+                        record(first).numericLiteral = record(last).numericLiteral = true;
+                        record(first).category = record(last).category = ValueCategory::Prvalue;
                         return type;
                     }
                 }
@@ -125,11 +128,13 @@ namespace AOO {
                 return left;
             }();
             at = node.source;
+            record(id).category = ValueCategory::Prvalue;
             record(id).type = program.table.intern({TypeForm::Literal, value.floating ? "untyped float" : "untyped integer"});
             return value;
         }
 
         inline SemanticTypeID materialize(ExprID id, const ExactNumber& value, SemanticTypeID target) {
+            record(id).numericLiteral = true;
             if (target == TypeTable::inferred || (target == TypeTable::deferred && value.floating))
                 throw ExactNumber::Error{"type.literal-type", "Give this numeric literal expression an explicit type or suffix."};
             if (target == TypeTable::deferred) {

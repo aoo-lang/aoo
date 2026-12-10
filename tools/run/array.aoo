@@ -1,0 +1,6 @@
+i32 main() {
+    i32[3] items = [3, 5, 7];
+    i32! total = 0;
+    for auto item in items { total += item; }
+    return total;
+}

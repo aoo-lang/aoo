@@ -1,0 +1,6 @@
+i32 main() {
+    i32! total = 0;
+    for i32 i in 1..=4 { total += i; }
+    for 0..3 { total++; }
+    return total;
+}

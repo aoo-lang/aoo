@@ -93,6 +93,30 @@ else()
     target_link_libraries(aoo_frontend INTERFACE ICU::uc)
 endif()
 
+# Compile the vendored libraries with LLVM's supported dialect. The AOO
+# translation units, including those that consume LLVM headers, use C++23.
+block()
+    set(CMAKE_CXX_STANDARD 17)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+    if(CMAKE_SYSTEM_NAME STREQUAL CMAKE_HOST_SYSTEM_NAME AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND
+       CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        set(CMAKE_CROSSCOMPILING FALSE)
+    endif()
+    set(LLVM_TARGETS_TO_BUILD "X86;AArch64" CACHE STRING "AOO backend targets")
+    set(LLVM_ENABLE_PROJECTS "lld" CACHE STRING "LLVM subprojects used by aooc")
+    foreach(option IN ITEMS LLVM_INCLUDE_TESTS LLVM_INCLUDE_EXAMPLES LLVM_INCLUDE_BENCHMARKS
+            LLVM_ENABLE_BINDINGS LLVM_ENABLE_DIA_SDK LLVM_INCLUDE_DOCS)
+        set(${option} OFF CACHE BOOL "")
+    endforeach()
+    add_subdirectory(libs/llvm/llvm EXCLUDE_FROM_ALL)
+endblock()
+
 add_executable(aooc src/main.cpp)
 target_include_directories(aooc PRIVATE src libs/cli11/include)
-target_link_libraries(aooc PRIVATE aoo_frontend)
+target_include_directories(aooc SYSTEM PRIVATE
+    libs/llvm/llvm/include
+    ${CMAKE_CURRENT_BINARY_DIR}/libs/llvm/llvm/include
+    libs/llvm/lld/include
+)
+target_link_libraries(aooc PRIVATE aoo_frontend lldCOFF LLVMX86CodeGen LLVMX86AsmParser LLVMPasses)

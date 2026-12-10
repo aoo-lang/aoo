@@ -576,15 +576,15 @@ def check_cli(executable: Path) -> None:
         destination = folder / "ast.jsonl"
         first.write_bytes(b"module alpha; i32 onlyFirst = \xff;")
         second.write_bytes(b"module beta; i32 onlySecond = 5;")
-        files, trees, errors = stages(executable, first, "-I", second)
+        files, trees, errors = stages(executable, first, "-i", second)
         names = [str(first), str(second)]
         check(list(files) == names and set(errors) == {names[0]}, "multifile AST mixed diagnostics")
         for path in (first, second):
             validate_file(str(path), path.read_bytes(), files[str(path)], trees[str(path)], errors.get(str(path), set()))
         check("onlyFirst" not in files[names[1]].symbols and "alpha" not in files[names[1]].symbols
               and "onlySecond" not in files[names[0]].symbols, "files share unrelated symbols")
-        direct = run(executable, "--dump", "ast", first, "-I", second)
-        redirected = run(executable, "--dump", "ast", "--dump-to", destination, first, "-I", second)
+        direct = run(executable, "--dump", "ast", first, "-i", second)
+        redirected = run(executable, "--dump", "ast", "--dump-to", destination, first, "-i", second)
         check(redirected.returncode == direct.returncode and redirected.stderr == direct.stderr and not redirected.stdout
               and destination.read_bytes().splitlines() == direct.stdout.splitlines(),
               "AST dump-to differs from stdout")

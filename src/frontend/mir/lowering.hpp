@@ -1,0 +1,995 @@
+#pragma once
+
+#include <algorithm>
+#include <map>
+#include <ranges>
+#include <set>
+#include <utility>
+
+#include "mir.hpp"
+#include "resolve/NameIndex.hpp"
+
+namespace AOO::MIR {
+    struct Lowerer {
+    private:
+        const NameIndex& index;
+        const Interner& names;
+        const ProgramTypes& types;
+        const AST& ast;
+        const FileNames& resolved;
+        const FunctionInstance* instance;
+        const std::vector<TypedBinding>& bindings;
+        Function fn;
+        bool checkedArithmetic;
+        BlockID current = 0;
+        std::map<std::size_t, LocalID> locals;
+        std::vector<std::vector<LocalID>> scopes{{}};
+        struct Control {
+            ControlTarget target;
+            BlockID done;
+            std::optional<BlockID> step;
+            std::size_t depth;
+            std::optional<Place> result;
+        };
+        std::vector<Control> controls;
+        Place resultSlot{};
+        std::optional<std::size_t> expressionScope{};
+        inline const TypedExpression& info(ExprID id) const {
+            if (instance) {
+                const auto found = instance->expressions.find(id.index);
+                if (found != instance->expressions.end()) return found->second;
+                static const TypedExpression missing{};
+                return missing;
+            }
+            return types.files.at(ast.file).expressions[id.index];
+        }
+        inline const TypedBinding* binding(SourceRange at) const {
+            const auto it = std::ranges::find_if(bindings, [&](const auto& b) { return b.site.begin == at.begin; });
+            return it == bindings.end() ? nullptr : &*it;
+        }
+        inline std::optional<Place> bound(ExprID id) const {
+            for (auto i : resolved.expressions[id.index]) {
+                const auto& target = resolved.uses[i].target;
+                if (target.binding && target.binding->file == ast.file) {
+                    auto found = locals.find(target.binding->begin);
+                    if (found != locals.end()) return root(found->second);
+                }
+            }
+            return {};
+        }
+        inline SemanticTypeID primitive(std::string name) const {
+            const auto it = types.table.ids.find({TypeForm::Primitive, std::move(name)});
+            return it == types.table.ids.end() ? TypeTable::deferred : it->second;
+        }
+        inline bool implicitDup(SemanticTypeID type) const {
+            const auto& shape = types.table[types.table.valueType(type)];
+            switch (shape.form) {
+                case TypeForm::Array: case TypeForm::Nullable: return implicitDup(shape.parts.front());
+                case TypeForm::Primitive: case TypeForm::Pointer: case TypeForm::Slice: case TypeForm::Range:
+                case TypeForm::InclusiveRange: case TypeForm::Closure: return true;
+                case TypeForm::Nominal: break;
+                default: return false;
+            }
+            if (!shape.declaration) return false;
+            const auto m = index.members.find(*shape.declaration);
+            if (m == index.members.end()) return false;
+            for (auto ref : m->second.blocks) {
+                const auto& tree = index.files.at(ref.file)->ast;
+                const auto& node = tree.decls[ref.declaration.index].syntax;
+                const auto* record = std::get_if<TypeDecl>(&node);
+                const auto* enumeration = std::get_if<EnumDecl>(&node);
+                if (!record && !enumeration) continue;
+                for (auto id : record ? record->body.members : enumeration->body.members) {
+                    if (const auto* member = std::get_if<MemberDecl>(&tree.decls[id.index].syntax)) id = member->declaration;
+                    const auto* dup = std::get_if<DupDecl>(&tree.decls[id.index].syntax);
+                    if (dup && dup->mode && names.text(*dup->mode) == "auto") return true;
+                }
+            }
+            return false;
+        }
+        inline BlockID block() { fn.blocks.emplace_back(); return fn.blocks.size() - 1; }
+        inline bool open() const { return !fn.blocks[current].exit; }
+        inline void end(Exit exit) { if (open()) fn.blocks[current].exit = std::move(exit); }
+        inline void jump(BlockID to, SourceRange at) { end({ExitKind::Jump, at, {to}}); }
+        inline void emit(Instruction op) { if (open()) fn.blocks[current].instructions.push_back(std::move(op)); }
+        inline Place root(LocalID id) const { return {id, fn.locals[id].type}; }
+        inline Place project(Place base, Projection projection) {
+            base.type = projection.type;
+            base.path.push_back(std::move(projection));
+            return base;
+        }
+        inline Place local(SemanticTypeID type, std::string name, SourceRange at, bool owned, bool temp, std::size_t scope) {
+            const auto id = fn.locals.size();
+            fn.locals.push_back({type, std::move(name), at, owned && types.table[type].name != "void", temp});
+            if (scope < scopes.size()) scopes[scope].push_back(id);
+            const auto p = root(id);
+            emit({InstructionKind::Live, p, at});
+            return p;
+        }
+        inline Place temp(SemanticTypeID type, SourceRange at) { return local(type, {}, at, true, true, expressionScope.value_or(scopes.size() - 1)); }
+        inline Place declare(const SpelledName& name, std::size_t scope, bool owned) {
+            const auto* b = binding(name.at.source);
+            auto p = local(b ? b->type : TypeTable::deferred, std::string(names.text(name.symbol)), name.at.source, owned, false, scope);
+            locals[name.at.source.begin] = p.local;
+            return p;
+        }
+        inline void cleanup(std::size_t depth, SourceRange at) {
+            for (auto i = scopes.size(); i > depth; --i)
+                for (auto id : std::views::reverse(scopes[i - 1])) {
+                    if (fn.locals[id].owned) emit({InstructionKind::Destroy, root(id), at, "remaining"});
+                    emit({InstructionKind::Dead, root(id), at});
+                }
+        }
+        inline void pop(SourceRange at) { cleanup(scopes.size() - 1, at); scopes.pop_back(); }
+        inline bool destructor(SemanticTypeID type) const {
+            const auto& shape = types.table[types.table.valueType(type)];
+            if (!shape.declaration) return false;
+            const auto m = index.members.find(*shape.declaration);
+            if (m == index.members.end()) return false;
+            for (auto ref : m->second.blocks) {
+                const auto& tree = index.files.at(ref.file)->ast;
+                const auto* t = std::get_if<TypeDecl>(&tree.decls[ref.declaration.index].syntax);
+                if (t && std::ranges::any_of(t->body.members, [&](DeclID d) {
+                    if (const auto* member = std::get_if<MemberDecl>(&tree.decls[d.index].syntax)) d = member->declaration;
+                    return std::holds_alternative<DestructorDecl>(tree.decls[d.index].syntax);
+                })) return true;
+            }
+            return false;
+        }
+        inline Operand take(const Place& p) const {
+            auto type = fn.locals[p.local].type;
+            if (type.index <= TypeTable::inferred.index || p.type.index <= TypeTable::inferred.index) return {p};
+            for (const auto& part : p.path) {
+                // A forbidden field move cannot change the subsequent initialization state.
+                if (part.kind == ProjectionKind::Field && destructor(type)) return {p};
+                type = part.type;
+            }
+            return {p, fn.locals[p.local].owned && !implicitDup(p.type) ? Access::Move : Access::Read};
+        }
+        inline void assign(Place p, std::string op, SourceRange at, std::vector<Operand> args = {}, std::optional<DeclarationRef> target = {}) {
+            emit({InstructionKind::Assign, std::move(p), at, std::move(op), std::move(args), target});
+        }
+        inline Place value(SemanticTypeID type, std::string op, SourceRange at, std::vector<Operand> args = {}, std::optional<DeclarationRef> target = {}) {
+            auto output = temp(type, at);
+            assign(output, std::move(op), at, std::move(args), target);
+            return output;
+        }
+        inline Place snapshot(Place src, SourceRange at, bool consume = false) {
+            auto dst = temp(types.table.valueType(src.type), at);
+            fn.locals[dst.local].owned = consume || implicitDup(src.type);
+            assign(dst, consume ? "capture-value" : "read", at, {consume ? take(src) : Operand{src}});
+            return dst;
+        }
+        inline Place captured(ExprID id, bool consume = false) {
+            return snapshot(expression(id), ast.exprs[id.index].source, consume);
+        }
+        inline void check(std::string op, SourceRange at, std::vector<Operand> args, std::optional<SemanticTypeID> checkedType = {}) {
+            const auto ok = block(), failure = block();
+            fn.blocks[failure].exit = Exit{ExitKind::Panic, at, {}, {}, op};
+            Exit exit{ExitKind::Check, at, {ok, failure}, std::move(args), std::move(op)};
+            exit.checkedType = checkedType;
+            end(std::move(exit));
+            current = ok;
+        }
+        inline void arithmetic(const std::string& op, SemanticTypeID type, SourceRange at, const std::vector<Operand>& args) {
+            if (!args.empty() && types.table[types.table.valueType(args.front().place.type)].form == TypeForm::Pointer) return;
+            const auto& name = types.table[types.table.valueType(type)].name;
+            if (!TypeTable::width(name) || name.front() == 'f') return;
+            if (op == "/" || op == "%" || (checkedArithmetic && (op == "+" || op == "-" || op == "*" || op == "<<" || op == ">>" || op == "++" || op == "--")))
+                check(op, at, args, type);
+        }
+        inline Place expression(ExprID id) {
+            const auto& typed = info(id);
+            if (typed.type.index <= TypeTable::inferred.index) fn.complete = false;
+            const auto at = ast.exprs[id.index].source;
+            if (typed.type == TypeTable::error || index.files.at(ast.file)->hasError(at)) {
+                fn.complete = false;
+                return value(TypeTable::error, "invalid", at);
+            }
+            auto p = lower(id);
+            if (typed.instance && open() && !fn.blocks[current].instructions.empty()) {
+                auto& op = fn.blocks[current].instructions.back();
+                if (op.kind == InstructionKind::Assign && op.place.local == p.local && op.operation.starts_with("symbol.")) op.instance = typed.instance;
+            }
+            for (auto conversion : typed.conversions)
+                p = value(conversion.target, std::string(conversion.kind), at, {take(p)});
+            return p;
+        }
+        inline Place condition(ExprID id) {
+            auto p = expression(id);
+            if (auto target = info(id).condition) {
+                auto output = temp(primitive("bool"), ast.exprs[id.index].source);
+                auto next = block();
+                end({ExitKind::Call, ast.exprs[id.index].source, {next}, {{p}}, "condition", output, {}, target});
+                current = next;
+                return output;
+            }
+            return p;
+        }
+        inline void branch(Place p, BlockID yes, BlockID no, SourceRange at, std::optional<std::uint64_t> constant = {}) {
+            if (constant) jump(*constant ? yes : no, at);
+            else end({ExitKind::Branch, at, {yes, no}, {{p}}});
+        }
+        inline Place stringLiteral(SemanticTypeID type, SourceRange at, const std::vector<std::uint32_t>& units) {
+            auto p = temp(type, at);
+            Instruction op{InstructionKind::Assign, p, at, "string-literal"};
+            op.stringUnits = units;
+            emit(std::move(op));
+            return p;
+        }
+        inline Place lower(ExprID id) {
+            const auto& node = ast.exprs[id.index];
+            const auto at = node.source;
+            const auto& s = node.syntax;
+            const auto& t = info(id);
+            const auto type = t.type;
+            if (t.numericLiteral && t.constantBits) return value(type, "bits." + std::to_string(*t.constantBits), at);
+            if (t.stringUnits) return stringLiteral(type, at, *t.stringUnits);
+            if (const auto* g = std::get_if<GroupExpr>(&s)) return expression(g->expression);
+            if (t.target && (std::holds_alternative<NameExpr>(s) || std::holds_alternative<PathExpr>(s))
+                && std::holds_alternative<VariableDecl>(index.files.at(t.target->file)->ast.decls[t.target->declaration.index].syntax)) {
+                auto p = temp(type, at);
+                fn.locals[p.local].owned = false;
+                assign(p, "global-place", at, {}, t.target);
+                return p;
+            }
+            if (const auto* n = std::get_if<NameExpr>(&s)) {
+                if (auto p = bound(id)) return *p;
+                return value(type, n->name ? "symbol." + std::string(names.text(n->name->symbol)) : "symbol", at, {}, t.target);
+            }
+            if (const auto* l = std::get_if<LiteralExpr>(&s)) {
+                if (auto p = bound(id)) return *p;
+                if (t.constantBits) return value(type, "bits." + std::to_string(*t.constantBits), at);
+                return value(type, std::string(names.text(l->spelling)), at);
+            }
+            if (const auto* m = std::get_if<MemberExpr>(&s)) {
+                auto base = expression(m->operand);
+                if (m->dereference) base = dereference(base, at);
+                if (m->handle) return value(type, "member-handle", at, {{base}, {expression(*m->handle)}});
+                const auto field = m->member.name ? std::string(names.text(m->member.name->symbol)) : std::string{};
+                if (!t.receiver.empty()) return value(type, "bound-method", at, {{base, Access::Address}}, t.target);
+                const auto payload = t.target && std::holds_alternative<EnumDecl>(index.files.at(t.target->file)->ast.decls[t.target->declaration.index].syntax);
+                return project(base, {payload ? ProjectionKind::Payload : ProjectionKind::Field, type, field});
+            }
+            if (const auto* i = std::get_if<IndexExpr>(&s)) {
+                auto base = expression(i->operand);
+                const auto& shape = types.table[types.table.valueType(base.type)];
+                if (shape.form == TypeForm::Slice || shape.form == TypeForm::Pointer) base = snapshot(base, at);
+                auto idx = captured(i->index);
+                const auto form = types.table[idx.type].form;
+                const bool slice = i->slice || form == TypeForm::Range || form == TypeForm::InclusiveRange;
+                if (shape.form == TypeForm::Array || shape.form == TypeForm::Slice)
+                    check(slice ? "slice-bounds" : "index-bounds", at, {{base, Access::Address}, {idx}});
+                if (slice) return value(type, "slice", at, {{base, Access::Address}, {idx}});
+                if (shape.form == TypeForm::Slice || shape.form == TypeForm::Pointer)
+                    base = project(base, {ProjectionKind::Dereference, shape.parts.front()});
+                return project(base, {ProjectionKind::Element, type, {}, idx.local, info(i->index).constantBits});
+            }
+            if (const auto* p = std::get_if<PrefixExpr>(&s)) {
+                const std::string op(names.text(p->operation));
+                auto arg = op == "!" && info(p->operand).condition ? condition(p->operand) : expression(p->operand);
+                if (op == "*") return dereference(arg, at);
+                if (op == "~") {
+                    if (types.table[type].name != "void" && type != TypeTable::deferred)
+                        return value(type, "move", at, {{arg, Access::Move}});
+                    emit({InstructionKind::Void, arg, at});
+                    return value(type, "unit", at);
+                }
+                if (op == "-") arithmetic(op, type, at, {{arg}});
+                return value(type, op, at, {{arg}});
+            }
+            if (const auto* p = std::get_if<PostfixExpr>(&s)) {
+                auto arg = expression(p->operand);
+                const std::string op(names.text(p->operation));
+                if (op == "!") return arg;
+                if (op == "++" || op == "--") {
+                    arithmetic(op, arg.type, at, {{arg}});
+                    assign(arg, op, at, {{arg}});
+                    return value(type, "unit", at);
+                }
+                return value(type, op, at, {{arg}});
+            }
+            if (const auto* b = std::get_if<BinaryExpr>(&s)) {
+                const std::string op(names.text(b->operation));
+                if (op == "&&" || op == "||") {
+                    auto result = temp(type, at);
+                    auto lhs = condition(b->left);
+                    const auto rhs = block(), skip = block(), done = block();
+                    branch(lhs, op == "&&" ? rhs : skip, op == "&&" ? skip : rhs, at, info(b->left).constantBits);
+                    current = skip;
+                    assign(result, op == "&&" ? "false" : "true", at);
+                    jump(done, at);
+                    current = rhs;
+                    assign(result, "condition", at, {{condition(b->right)}});
+                    jump(done, at);
+                    current = done;
+                    return result;
+                }
+                const auto left = captured(b->left), right = captured(b->right);
+                arithmetic(op, type, at, {{left}, {right}});
+                return value(type, op, at, {{left}, {right}});
+            }
+            if (const auto* a = std::get_if<AssignmentExpr>(&s)) {
+                auto dst = expression(a->left);
+                const auto op = std::string(names.text(a->operation));
+                auto src = expression(a->right);
+                if (op == "=" || op == ":=") {
+                    if (dst.local != src.local || !dst.path.empty() || !src.path.empty()) {
+                        if (op == "=") emit({InstructionKind::Destroy, dst, at, "overwrite"});
+                        assign(dst, "copy", at, {take(src)});
+                    }
+                } else {
+                    const auto operation = op.substr(0, op.size() - 1);
+                    arithmetic(operation, dst.type, at, {{dst}, {src}});
+                    assign(dst, operation, at, {{dst}, {src}});
+                }
+                return value(type, "unit", at);
+            }
+            if (const auto* c = std::get_if<CallExpr>(&s)) return call(id, *c);
+            if (const auto* c = std::get_if<ComparisonExpr>(&s)) {
+                if (t.builtin == "type-comparison") {
+                    if (t.constantBits) return value(type, *t.constantBits ? "true" : "false", at);
+                    fn.complete = false;
+                    return value(type, "deferred", at);
+                }
+                std::vector<Operand> args;
+                for (auto side : {c->left, c->right}) if (const auto* e = std::get_if<ExprID>(&side)) args.push_back({captured(*e)});
+                return value(type, t.constantBits ? std::to_string(*t.constantBits) : std::string(names.text(c->operation)), at, std::move(args));
+            }
+            if (const auto* r = std::get_if<RangeExpr>(&s)) {
+                std::vector<Operand> args;
+                if (r->first) args.push_back({captured(*r->first)});
+                if (r->last) args.push_back({captured(*r->last)});
+                std::string op = r->inclusive ? "range-inclusive" : "range";
+                if (!r->first) op += "-open-start";
+                if (!r->last) op += "-open-end";
+                return value(type, op, at, std::move(args));
+            }
+            if (const auto* c = std::get_if<ConversionExpr>(&s)) return value(type, "as", at, {take(expression(c->operand))});
+            if (const auto* i = std::get_if<IterationExpr>(&s)) return value(type, "iterator", at, {{expression(i->operand)}});
+            if (const auto* c = std::get_if<ConstructionExpr>(&s)) return aggregate(c->initializer, type);
+            if (std::holds_alternative<InitializerExpr>(s)) return aggregate(id, type);
+            if (const auto* p = std::get_if<PathExpr>(&s)) {
+                const auto name = p->segment.name ? std::string(names.text(p->segment.name->symbol)) : "path";
+                return value(type, "symbol." + name, at, {}, t.target);
+            }
+            if (const auto* f = std::get_if<FormatExpr>(&s)) {
+                std::vector<Operand> parts;
+                for (const auto& piece : f->pieces) if (const auto* arg = std::get_if<Interpolation>(&piece)) parts.push_back({captured(arg->expression)});
+                fn.complete = false;
+                return value(type, "format", at, std::move(parts));
+            }
+            if (const auto* c = std::get_if<IfExpr>(&s)) return conditional(id, c->head, c->thenBranch, c->otherwise);
+            if (const auto* m = std::get_if<MatchExpr>(&s)) return match(id, expression(m->scrutinee), m->body);
+            if (const auto* u = std::get_if<UnwrapExpr>(&s)) return unwrap(id, *u);
+            if (std::holds_alternative<LambdaExpr>(s) && type != TypeTable::deferred)
+                return value(type, "lambda." + std::to_string(id.index), at);
+            if (t.constantBits) return value(type, std::to_string(*t.constantBits), at);
+            fn.complete = false;
+            return value(type, "deferred", at);
+        }
+        inline Place dereference(Place p, SourceRange at) {
+            p = snapshot(p, at);
+            const auto& shape = types.table[types.table.valueType(p.type)];
+            return project(p, {ProjectionKind::Dereference, shape.parts.empty() ? TypeTable::deferred : shape.parts.front()});
+        }
+        inline Place defaultValue(DeclarationRef ref, ExprID id, SemanticTypeID type, SourceRange at) {
+            const auto& t = types.files.at(ref.file).expressions[id.index];
+            const auto& node = index.files.at(ref.file)->ast.exprs[id.index];
+            if (t.stringUnits) return stringLiteral(type, at, *t.stringUnits);
+            if (t.constantBits) return value(type, "bits." + std::to_string(*t.constantBits), at);
+            if (const auto* lit = std::get_if<LiteralExpr>(&node.syntax)) return value(type, std::string(names.text(lit->spelling)), at);
+            auto p = temp(type, at);
+            Instruction op{InstructionKind::Assign, p, at, "constant", {}, ref};
+            op.constant = std::pair{ref.file, id};
+            emit(std::move(op));
+            return p;
+        }
+        inline Place aggregate(ExprID id, SemanticTypeID type) {
+            const auto at = ast.exprs[id.index].source;
+            const auto* init = std::get_if<InitializerExpr>(&ast.exprs[id.index].syntax);
+            if (!init) return expression(id);
+            std::vector<Operand> values;
+            std::string op = "aggregate";
+            std::map<std::size_t, std::uint64_t> repeats;
+            std::set<Symbol, SymbolOrder> supplied;
+            const auto& shape = types.table[types.table.valueType(type)];
+            const auto members = shape.declaration ? index.members.find(*shape.declaration) : index.members.end();
+            for (const auto& item : init->items) if (item.field) supplied.insert(item.field->symbol);
+            const auto lastSpread = std::ranges::find_if(init->items | std::views::reverse, [](const auto& item) { return item.spread; });
+            std::uint64_t explicitCount = 0, position = 0;
+            for (const auto& item : init->items) if (!item.spread)
+                explicitCount += item.repeat ? info(*item.repeat).constantBits.value_or(1) : 1;
+            bool spread = false;
+            for (const auto& item : init->items) {
+                const auto start = position;
+                if (!item.spread) position += item.repeat ? info(*item.repeat).constantBits.value_or(1) : 1;
+                if (item.spread && item.value && members != index.members.end()) {
+                    spread = true;
+                    auto src = expression(*item.value);
+                    if (&item != &*lastSpread) continue;
+                    const auto length = members->second.fields.size();
+                    if (!init->named && length >= explicitCount) position += length - explicitCount;
+                    for (std::size_t i = 0; i < length; ++i) {
+                        if (!init->named && (i < start || i >= position)) continue;
+                        const auto ref = members->second.fields[i];
+                        const auto& f = std::get<FieldDecl>(index.files.at(ref.file)->ast.decls[ref.declaration.index].syntax).fields[ref.declarator];
+                        if (!f.name || supplied.contains(f.name->symbol)) continue;
+                        const auto& decls = types.files.at(ref.file).declarations;
+                        const auto b = std::ranges::find_if(decls, [&](const auto& d) { return d.site.begin == f.name->at.source.begin; });
+                        const auto name = std::string(names.text(f.name->symbol));
+                        auto part = project(src, {ProjectionKind::Field, b == decls.end() ? TypeTable::deferred : b->type, name});
+                        auto captured = snapshot(part, item.at.source, true);
+                        values.push_back(take(captured));
+                        op += "." + name;
+                    }
+                    continue;
+                }
+                if (item.spread && item.value && shape.form == TypeForm::Array && shape.length && *shape.length >= explicitCount) {
+                    auto src = expression(*item.value);
+                    position += *shape.length - explicitCount;
+                    if (position > start) {
+                        auto part = project(src, {ProjectionKind::Element, shape.parts.front(), {}, {}, start, position});
+                        auto chunk = temp(type, item.at.source);
+                        assign(chunk, "array-expansion", item.at.source, {take(part)});
+                        values.push_back(take(chunk));
+                        op += ".spread-" + std::to_string(start) + "-" + std::to_string(position);
+                    }
+                    continue;
+                }
+                if (!item.value && item.field && !item.useDefault) {
+                    for (const auto& entry : resolved.uses) {
+                        if (entry.range.begin != item.field->at.source.begin || !entry.target.binding || entry.node != ASTRef{id}) continue;
+                        const auto location = *entry.target.binding;
+                        const auto found = locals.find(location.begin);
+                        if (location.file == ast.file && found != locals.end()) {
+                            auto p = snapshot(root(found->second), item.at.source, true);
+                            op += "." + std::string(names.text(item.field->symbol));
+                            values.push_back(take(p));
+                            break;
+                        }
+                        if (entry.target.identity) {
+                            if (const auto* ref = std::get_if<DeclarationRef>(&*entry.target.identity)) {
+                                const auto& decls = types.files.at(location.file).declarations;
+                                auto b = std::ranges::find_if(decls, [&](const auto& d) { return d.site.begin == location.begin; });
+                                auto p = value(b == decls.end() ? TypeTable::deferred : b->type, "global-place", item.at.source, {}, *ref);
+                                fn.locals[p.local].owned = false;
+                                op += "." + std::string(names.text(item.field->symbol));
+                                values.push_back({p});
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!item.value) continue;
+                auto p = captured(*item.value, true);
+                values.push_back(take(p));
+                op += item.field ? "." + std::string(names.text(item.field->symbol)) : ".item";
+                if (item.spread) { op += "-spread"; spread = true; }
+                if (item.repeat) {
+                    op += "-repeat";
+                    if (auto count = info(*item.repeat).constantBits) repeats.emplace(values.size(), *count);
+                    values.push_back({captured(*item.repeat)});
+                }
+            }
+            if (!spread && members != index.members.end()) {
+                for (std::size_t i = 0; i < members->second.fields.size(); ++i) {
+                    auto ref = members->second.fields[i];
+                    const auto& field = std::get<FieldDecl>(index.files.at(ref.file)->ast.decls[ref.declaration.index].syntax).fields[ref.declarator];
+                    if (!field.name) continue;
+                    const bool requestsDefault = std::ranges::any_of(init->items, [&](const auto& item) {
+                        return item.field && item.field->symbol == field.name->symbol && item.useDefault;
+                    });
+                    if ((!requestsDefault && supplied.contains(field.name->symbol))
+                        || (!init->named && i < init->items.size() && !init->items[i].useDefault)) continue;
+                    if (!field.initializer) continue;
+                    auto p = defaultValue(ref, *field.initializer, types.files.at(ref.file).expressions[field.initializer->index].type, at);
+                    op += "." + std::string(names.text(field.name->symbol));
+                    values.push_back(take(p));
+                }
+            }
+            auto result = value(type, std::move(op), at, std::move(values));
+            if (open()) fn.blocks[current].instructions.back().repeatCounts = std::move(repeats);
+            return result;
+        }
+        inline Place call(ExprID id, const CallExpr& call) {
+            const auto at = ast.exprs[id.index].source;
+            const auto& t = info(id);
+            if (t.builtin == "wrapping" && !call.arguments.items.empty() && call.arguments.items.front().value) {
+                const auto saved = std::exchange(checkedArithmetic, false);
+                auto result = expression(*call.arguments.items.front().value);
+                checkedArithmetic = saved;
+                return result;
+            }
+            auto calleeID = call.callee;
+            while (const auto* g = std::get_if<GroupExpr>(&ast.exprs[calleeID.index].syntax)) calleeID = g->expression;
+            const auto& callee = info(calleeID);
+            const auto& sig = types.table[callee.type];
+            const bool callable = sig.form == TypeForm::Function || sig.form == TypeForm::Closure;
+            const auto* declaration = t.target ? &index.files.at(t.target->file)->ast.decls[t.target->declaration.index].syntax : nullptr;
+            const auto* target = declaration ? std::get_if<FunctionDecl>(declaration) : nullptr;
+            const bool variant = declaration && std::holds_alternative<EnumDecl>(*declaration);
+            const auto* member = std::get_if<MemberExpr>(&ast.exprs[calleeID.index].syntax);
+            const bool bound = member && !callee.receiver.empty();
+            std::vector<Operand> args;
+            std::vector<std::optional<Operand>> slots(callable ? sig.parts.size() - 1 : call.arguments.items.size());
+            if (bound) {
+                auto p = expression(member->operand);
+                if (member->dereference) p = dereference(p, at);
+                if (target && !slots.empty()) slots[0] = Operand{p, callee.receiver == "~self" ? Access::Move : Access::Read};
+                else args.push_back({p});
+            } else if (!variant) args.push_back({captured(calleeID)});
+            for (std::size_t i = 0; i < call.arguments.items.size(); ++i) {
+                const auto& arg = call.arguments.items[i];
+                if (!arg.value) continue;
+                const auto slot = i < t.argumentSlots.size() ? t.argumentSlots[i] : i;
+                auto p = expression(*arg.value);
+                const bool consume = variant || (callable && slot < sig.transfers.size() && sig.transfers[slot]);
+                const bool acceptsMove = consume && (info(*arg.value).category != ValueCategory::Place || implicitDup(p.type));
+                const bool mutableView = callable && slot + 1 < sig.parts.size() && types.table[sig.parts[slot + 1]].form == TypeForm::Mutable && !consume;
+                if (!mutableView && (acceptsMove || implicitDup(p.type))) p = snapshot(p, arg.at.source, acceptsMove);
+                const Operand input = acceptsMove ? take(p) : Operand{p};
+                if (slot < slots.size()) slots[slot] = input;
+                else { fn.complete = false; args.push_back(input); }
+            }
+            for (std::size_t i = 0; i < slots.size(); ++i) {
+                if (!slots[i] && target && i < target->parameters.items.size() && !target->parameters.items[i].defaults.empty()) {
+                    auto p = defaultValue(*t.target, target->parameters.items[i].defaults.front(), sig.parts[i + 1], at);
+                    slots[i] = take(p);
+                }
+                if (slots[i]) args.push_back(*slots[i]);
+            }
+            if (variant) return value(t.type, "variant", at, std::move(args), t.target);
+            if (!callable && sig.form != TypeForm::Iterator) fn.complete = false;
+            auto result = temp(t.type, at);
+            const bool never = types.table[t.type].name == "^";
+            std::vector<BlockID> edges;
+            if (!never) edges.push_back(block());
+            end({ExitKind::Call, at, edges, std::move(args), !t.builtin.empty() ? std::string(t.builtin) : bound ? "method" : "invoke",
+                result, callee.type, t.target, t.instance});
+            if (!never) current = edges.front();
+            return result;
+        }
+        inline void body(BodySyntax b, std::optional<Place> dst, std::size_t tempScope) {
+            if (const auto* stmt = std::get_if<StmtID>(&b)) statement(*stmt);
+            else {
+                auto id = std::get<ExprID>(b);
+                const auto at = ast.exprs[id.index].source;
+                auto saved = std::exchange(expressionScope, expressionScope.value_or(tempScope));
+                auto p = expression(id);
+                expressionScope = saved;
+                if (dst && types.table[dst->type].name != "void") assign(*dst, "copy", at, {take(p)});
+                else emit({InstructionKind::Observe, p, at});
+            }
+        }
+        template<typename ID>
+        inline Place conditional(ID id, const ConditionHead& head, BodySyntax yesBody, std::optional<BodySyntax> noBody) {
+            const auto at = head.at.source;
+            SemanticTypeID type = primitive("void");
+            if constexpr (std::is_same_v<ID, ExprID>) type = info(id).type;
+            auto result = temp(type, at);
+            if (types.table[type].name == "void") assign(result, "unit", at);
+            const auto yes = block(), no = block(), done = block();
+            auto test = head.name ? captured(head.condition, true) : condition(head.condition);
+            if (head.name) end({ExitKind::Switch, at, {yes, no}, {{test}}, "unwrap", {}, {}, {}, {}, {"success", "failure"}});
+            else branch(test, yes, no, at, info(head.condition).constantBits);
+            controls.push_back({{id}, done, {}, scopes.size(), result});
+            current = yes;
+            scopes.emplace_back();
+            if (head.name) {
+                auto p = declare(*head.name, scopes.size() - 1, true);
+                assign(p, "success", at, {{test}});
+            }
+            body(yesBody, result, scopes.size() - 2);
+            pop(at);
+            jump(done, at);
+            current = no;
+            scopes.emplace_back();
+            if (noBody) body(*noBody, result, scopes.size() - 2);
+            pop(at);
+            jump(done, at);
+            controls.pop_back();
+            current = done;
+            return result;
+        }
+        inline std::string patternLabel(PatternID id, const TypedPattern* pattern) const {
+            if (pattern && pattern->variant) {
+                const auto ref = *pattern->variant;
+                return "variant." + std::to_string(ref.file) + "." + std::to_string(ref.declaration.index) + "." + std::to_string(ref.declarator);
+            }
+            const auto* p = std::get_if<OperandPattern>(&ast.patterns[id.index].syntax);
+            if (!p) return "?";
+            const auto bits = [&](ExprID e) { const auto n = info(e).constantBits; return n ? std::to_string(*n) : "?"; };
+            if (const auto* r = std::get_if<RangeExpr>(&ast.exprs[p->expression.index].syntax))
+                return (r->first ? bits(*r->first) : "") + (r->inclusive ? "..=" : "..") + (r->last ? bits(*r->last) : "");
+            return bits(p->expression);
+        }
+        inline Place match(ExprID id, Place subject, const MatchBody& m) {
+            const auto& t = info(id);
+            auto result = temp(t.type, m.at.source);
+            if (types.table[t.type].name == "void") assign(result, "unit", m.at.source);
+            const auto entry = current, done = block();
+            Exit sw{ExitKind::Switch, m.at.source, {}, {{subject}}, "match"};
+            controls.push_back({{id}, done, {}, scopes.size(), result});
+            for (const auto& arm : m.arms) {
+                const auto armBlock = block();
+                if (arm.otherwise) { sw.edges.push_back(armBlock); sw.labels.emplace_back(); }
+                current = armBlock;
+                scopes.emplace_back();
+                std::optional<Place> payload;
+                for (auto patternID : arm.patterns) {
+                    const auto found = std::ranges::find(t.patterns, patternID, &TypedPattern::pattern);
+                    const auto* pattern = found == t.patterns.end() ? nullptr : &*found;
+                    sw.edges.push_back(armBlock);
+                    sw.labels.push_back(patternLabel(patternID, pattern));
+                    if (pattern && pattern->binding) {
+                        auto b = binding(*pattern->binding);
+                        if (!b) continue;
+                        if (!payload) {
+                            auto src = project(subject, {ProjectionKind::Payload, pattern->payload});
+                            const bool owned = fn.locals[subject.local].temporary && fn.locals[subject.local].owned;
+                            payload = local(b->type, std::string(names.text(b->name)), b->site, owned, false, scopes.size() - 1);
+                            assign(*payload, "payload-binding", b->site, {owned ? take(src) : Operand{src}});
+                        }
+                        locals[b->site.begin] = payload->local;
+                    }
+                }
+                body(arm.body, result, scopes.size() - 2);
+                pop(arm.at.source);
+                jump(done, arm.at.source);
+            }
+            controls.pop_back();
+            current = entry;
+            if (sw.edges.empty()) end({ExitKind::Unreachable, m.at.source});
+            else end(std::move(sw));
+            current = done;
+            return result;
+        }
+        inline void finishReturn(std::optional<Place> p, SourceRange at) {
+            if (p && types.table[fn.result].name != "void") assign(resultSlot, "copy", at, {take(*p)});
+            cleanup(0, at);
+            Exit exit{ExitKind::Return, at};
+            if (p && types.table[fn.result].name != "void") exit.inputs.push_back({resultSlot, Access::Move});
+            end(std::move(exit));
+        }
+        inline void leave(std::optional<ControlTarget> target, bool continuing, std::optional<Place> value, SourceRange at) {
+            for (const auto& c : std::views::reverse(controls)) if (target && c.target.node == target->node) {
+                if (c.result && value) assign(*c.result, "copy", at, {take(*value)});
+                cleanup(c.depth, at);
+                jump(continuing ? c.step.value_or(c.done) : c.done, at);
+                return;
+            }
+            fn.complete = false;
+            end({ExitKind::Unreachable, at});
+        }
+        inline Place unwrap(ExprID id, const UnwrapExpr& u) {
+            const auto at = ast.exprs[id.index].source;
+            const auto& t = info(id);
+            auto result = temp(t.type, at);
+            auto src = captured(u.operand, true);
+            const auto success = block(), failed = block(), done = block();
+            end({ExitKind::Switch, at, {success, failed}, {{src}}, "unwrap", {}, {}, {}, {}, {"success", "failure"}});
+            current = success;
+            assign(result, "success", at, {take(src)});
+            jump(done, at);
+            current = failed;
+            auto saved = std::exchange(expressionScope, expressionScope.value_or(scopes.size() - 1));
+            scopes.emplace_back();
+            if (u.handler.action) {
+                const auto op = names.text(*u.handler.action);
+                std::optional<Place> v;
+                if (u.handler.value) v = expression(*u.handler.value);
+                if (op == "return") {
+                    if (!v && types.table[fn.result].name != "void") v = value(fn.result, "propagate-failure", at, {take(src)});
+                    finishReturn(v, at);
+                } else if (op == "break" || op == "continue") leave(t.exit, op == "continue", v, at);
+            } else if (u.handler.match) assign(result, "copy", at, {take(match(id, src, *u.handler.match))});
+            else if (u.handler.value) assign(result, "copy", at, {take(expression(*u.handler.value))});
+            expressionScope = saved;
+            pop(at);
+            jump(done, at);
+            current = done;
+            return result;
+        }
+        inline const TypedStatement* statementInfo(StmtID id) const {
+            const auto& map = instance ? instance->statements : types.files.at(ast.file).statements;
+            auto it = map.find(id.index);
+            return it == map.end() ? nullptr : &it->second;
+        }
+        inline void variables(DeclID id, std::size_t scope) {
+            if (const auto* vars = std::get_if<VariableDecl>(&ast.decls[id.index].syntax))
+                for (const auto& item : vars->declarators) {
+                    if (!item.name) continue;
+                    auto p = declare(*item.name, scope, true);
+                    auto v = expression(item.initializer);
+                    assign(p, "copy", item.at.source, {take(v)});
+                }
+        }
+        inline void destructure(const DestructuringStmt& d, std::size_t scope) {
+            auto src = expression(d.initializer);
+            const auto& shape = types.table[types.table.valueType(src.type)];
+            const auto m = shape.declaration ? index.members.find(*shape.declaration) : index.members.end();
+            for (std::size_t i = 0; i < d.bindings.size(); ++i) {
+                const auto [name, field] = d.names(d.bindings[i]);
+                if (!name) continue;
+                auto p = declare(*name, scope, true);
+                Projection part{ProjectionKind::Field, p.type, field ? std::string(names.text(field->symbol)) : ""};
+                if (d.positional && m != index.members.end() && i < m->second.fields.size()) {
+                    auto ref = m->second.fields[i];
+                    const auto& f = std::get<FieldDecl>(index.files.at(ref.file)->ast.decls[ref.declaration.index].syntax).fields[ref.declarator];
+                    if (f.name) part.member = names.text(f.name->symbol);
+                } else if (d.positional) part = {ProjectionKind::Element, p.type, {}, {}, i};
+                assign(p, "copy", name->at.source, {take(project(src, part))});
+            }
+        }
+        inline void loop(StmtID id, const ForStmt& f) {
+            const auto at = ast.stmts[id.index].source;
+            scopes.emplace_back();
+            const auto* c = f.head ? std::get_if<CStyleFor>(&*f.head) : nullptr;
+            const auto* it = f.head ? std::get_if<IteratorFor>(&*f.head) : nullptr;
+            const auto* r = f.head ? std::get_if<RangeFor>(&*f.head) : nullptr;
+            std::optional<Place> iterator;
+            if (c && c->initializer) {
+                scopes.emplace_back();
+                if (const auto* d = std::get_if<DeclID>(&*c->initializer)) variables(*d, scopes.size() - 2);
+                else expression(std::get<ExprID>(*c->initializer));
+                pop(at);
+            }
+            if (it || r) {
+                const auto iterable = it ? it->iterable : r->range;
+                auto src = expression(iterable);
+                const auto* s = statementInfo(id);
+                iterator = value(s && s->iterator ? *s->iterator : src.type, "iterator", at, {{src}});
+            }
+            const auto head = block(), bodyBlock = block(), step = block(), done = block();
+            jump(head, at);
+            current = head;
+            std::optional<Place> nextItem;
+            if (c) {
+                scopes.emplace_back();
+                auto p = condition(c->condition);
+                auto yes = block(), no = block();
+                branch(p, yes, no, at, info(c->condition).constantBits);
+                current = yes; cleanup(scopes.size() - 1, at); jump(bodyBlock, at);
+                current = no; pop(at); jump(done, at);
+            } else if (iterator) {
+                const auto item = it && it->name ? binding(it->name->at.source) : nullptr;
+                if (item) nextItem = temp(item->type, at);
+                end({ExitKind::Switch, at, {bodyBlock, done}, {{*iterator}}, "iterator-next", nextItem, {}, {}, {}, {"yield", "return"}});
+            } else jump(bodyBlock, at);
+            controls.push_back({{id}, done, step, scopes.size(), {}});
+            current = bodyBlock;
+            scopes.emplace_back();
+            if (it && it->name && nextItem) {
+                auto p = declare(*it->name, scopes.size() - 1, false);
+                assign(p, "iteration-binding", it->at.source, {{*nextItem}});
+            }
+            statement(f.body);
+            pop(at);
+            jump(step, at);
+            current = step;
+            if (c && c->step) {
+                scopes.emplace_back();
+                expression(*c->step);
+                pop(at);
+            }
+            jump(head, at);
+            controls.pop_back();
+            current = done;
+            pop(at);
+        }
+        inline void statement(StmtID id) {
+            auto saved = std::exchange(expressionScope, std::nullopt);
+            lowerStatement(id);
+            expressionScope = saved;
+        }
+        inline void lowerStatement(StmtID id) {
+            if (!open()) return;
+            const auto& node = ast.stmts[id.index];
+            const auto at = node.source;
+            if (const auto* b = std::get_if<BlockStmt>(&node.syntax)) {
+                scopes.emplace_back();
+                for (auto s : b->statements) statement(s);
+                if (b->hole) { fn.complete = false; end({ExitKind::Unreachable, at}); }
+                pop(at);
+                return;
+            }
+            const auto scope = scopes.size() - 1;
+            scopes.emplace_back();
+            const auto& s = node.syntax;
+            if (const auto* r = std::get_if<ReturnStmt>(&s)) finishReturn(r->value ? std::optional{expression(*r->value)} : std::nullopt, at);
+            else if (const auto* b = std::get_if<ExpressionBodyStmt>(&s)) finishReturn(expression(b->expression), at);
+            else if (const auto* e = std::get_if<ExpressionStmt>(&s)) {
+                auto p = expression(e->expression);
+                emit({InstructionKind::Observe, p, at});
+            }
+            else if (const auto* d = std::get_if<DeclarationStmt>(&s)) variables(d->declaration, scope);
+            else if (const auto* unpack = std::get_if<DestructuringStmt>(&s)) destructure(*unpack, scope);
+            else if (const auto* f = std::get_if<ForStmt>(&s)) loop(id, *f);
+            else if (const auto* i = std::get_if<IfStmt>(&s))
+                conditional(id, i->head, i->thenBranch, i->otherwise ? std::optional<BodySyntax>(*i->otherwise) : std::nullopt);
+            else if (std::holds_alternative<BreakStmt>(s) || std::holds_alternative<ContinueStmt>(s)) {
+                std::optional<Place> p;
+                if (const auto* brk = std::get_if<BreakStmt>(&s); brk && brk->value) p = expression(*brk->value);
+                const auto* stmt = statementInfo(id);
+                leave(stmt ? stmt->target : std::nullopt, std::holds_alternative<ContinueStmt>(s), p, at);
+            } else if (const auto* y = std::get_if<YieldStmt>(&s)) {
+                const auto next = block();
+                std::vector<Operand> args;
+                if (y->value) args.push_back(take(expression(*y->value)));
+                end({ExitKind::Yield, at, {next}, std::move(args)});
+                current = next;
+            } else fn.complete = false;
+            pop(at);
+        }
+    public:
+        inline Lowerer(const NameIndex& index, const Interner& names, const ProgramTypes& types, const FileNames& resolved,
+            DeclarationRef ref, std::optional<std::size_t> specialization, Options options)
+            : index(index), names(names), types(types), ast(index.files.at(ref.file)->ast), resolved(resolved),
+              instance(specialization ? &types.instances[*specialization] : nullptr),
+              bindings(instance ? instance->declarations : types.files.at(ref.file).declarations),
+              fn{ref, {}, specialization, {}}, checkedArithmetic(options.checkWrappable) {}
+
+        inline Function initializer(ExprID id) {
+            const auto at = ast.exprs[id.index].source;
+            fn.name = "default." + std::to_string(id.index);
+            fn.result = info(id).type;
+            fn.initializer = id;
+            resultSlot = local(fn.result, "$return", at, true, true, scopes.size());
+            finishReturn(expression(id), at);
+            return std::move(fn);
+        }
+        inline std::optional<Function> run(std::optional<ExprID> lambda = {}) {
+            const auto& node = ast.decls[fn.source.declaration.index];
+            const auto* function = std::get_if<FunctionDecl>(&node.syntax);
+            const auto* cond = std::get_if<ConditionDecl>(&node.syntax);
+            const Parameters* params = nullptr;
+            BodySyntax b;
+            SemanticTypeID signature{};
+            if (lambda) {
+                const auto& expr = std::get<LambdaExpr>(ast.exprs[lambda->index].syntax);
+                signature = info(*lambda).type;
+                if (types.table[signature].form != TypeForm::Closure) return {};
+                b = expr.body;
+                params = &expr.parameters;
+                fn.name = "lambda." + std::to_string(lambda->index);
+                fn.lambda = lambda;
+            } else if (function && function->body && function->name && statementInfo(*function->body)) {
+                const auto* n = binding(function->name->at.source);
+                signature = instance ? instance->signature : n ? n->type : TypeTable::deferred;
+                b = *function->body;
+                params = &function->parameters;
+                fn.name = names.text(function->name->symbol);
+                if (!ast.module && fn.name == "main") {
+                    const auto& scope = index.graph.modules[index.graph.files.at(ast.file).module.index].names;
+                    auto named = scope.find(function->name->symbol);
+                    fn.entry = named != scope.end() && named->second == ModuleBinding{fn.source};
+                }
+            } else if (cond && cond->body && statementInfo(*cond->body)) {
+                b = *cond->body;
+                fn.name = "if(self)";
+                fn.result = primitive("bool");
+            } else return {};
+            if (params && !types.table[signature].parts.empty()) fn.result = types.table[signature].parts.front();
+            fn.complete = fn.result.index > TypeTable::inferred.index;
+            resultSlot = local(fn.result, "$return", node.source, true, true, scopes.size());
+            if (params) for (const auto& p : params->items) if (p.name) {
+                auto parameter = declare(*p.name, 0, p.transfer);
+                assign(parameter, "parameter", p.at.source);
+            }
+            if (!lambda && cond && cond->receiver) {
+                auto receiver = declare(*cond->receiver, 0, false);
+                assign(receiver, "parameter", cond->receiver->at.source);
+            }
+            if (const auto* s = std::get_if<StmtID>(&b)) statement(*s);
+            else finishReturn(expression(std::get<ExprID>(b)), ast.exprs[std::get<ExprID>(b).index].source);
+            if (open()) {
+                if (types.table[fn.result].name == "void") finishReturn({}, node.source);
+                else end({ExitKind::Unreachable, node.source});
+            }
+            return std::move(fn);
+        }
+    };
+
+    inline Program lower(const NameIndex& index, const std::map<FileID, FileNames>& resolved, const Interner& names,
+        const ProgramTypes& types, Options options = {}) {
+        Program program;
+        for (const auto& module : index.graph.modules) for (const auto& [name, binding] : module.names) {
+            const auto* ref = std::get_if<DeclarationRef>(&binding);
+            if (!ref) continue;
+            const auto& ast = index.files.at(ref->file)->ast;
+            const auto* vars = std::get_if<VariableDecl>(&ast.decls.at(ref->declaration.index).syntax);
+            if (!vars) continue;
+            const auto initializer = vars->declarators.at(ref->declarator).initializer;
+            auto bits = types.files.at(ref->file).expressions.at(initializer.index).constantBits;
+            if (bits) program.scalarGlobals.emplace(std::tuple{ref->file,ref->declaration.index,ref->declarator},*bits);
+        }
+        for (std::size_t i = 0; i < types.table.entries.size(); ++i) {
+            const SemanticTypeID type{i};
+            const auto& shape = types.table[types.table.valueType(type)];
+            if (shape.form == TypeForm::Array && shape.length) program.aggregateSizes[type] = *shape.length;
+            else if (shape.declaration) {
+                auto m = index.members.find(*shape.declaration);
+                if (m == index.members.end() || !m->second.complete) continue;
+                if (!m->second.enumeration) program.aggregateSizes[type] = m->second.fields.size();
+                if (type != types.table.valueType(type) || shape.form != TypeForm::Nominal) continue;
+                auto& record = program.records[type];
+                for (auto ref : m->second.fields) {
+                    const auto& f = std::get<FieldDecl>(index.files.at(ref.file)->ast.decls[ref.declaration.index].syntax).fields[ref.declarator];
+                    if (!f.name) continue;
+                    const auto& decls = types.files.at(ref.file).declarations;
+                    auto b = std::ranges::find_if(decls, [&](const auto& d) { return d.site.begin == f.name->at.source.begin; });
+                    record.fields.push_back({std::string(names.text(f.name->symbol)), b == decls.end() ? TypeTable::deferred : b->type});
+                }
+                auto e = types.enums.find(type);
+                if (e == types.enums.end()) continue;
+                record.tag = e->second.tag;
+                for (auto ref : m->second.blocks) {
+                    const auto* decl = std::get_if<EnumDecl>(&index.files.at(ref.file)->ast.decls[ref.declaration.index].syntax);
+                    if (!decl) continue;
+                    bool failure = false;
+                    for (std::size_t slot = 0; slot < decl->body.variants.size(); ++slot) {
+                        auto v = std::get_if<Variant>(&decl->body.variants[slot]);
+                        if (!v) { failure = true; continue; }
+                        if (!v->name) continue;
+                        ref.declarator = slot;
+                        auto d = std::ranges::find_if(e->second.discriminants, [&](const auto& pair) { return pair.first == ref; });
+                        const auto& payloads = e->second.payloadTypes;
+                        auto p = v->payload ? payloads.find({ref.file, v->payload->index}) : payloads.end();
+                        record.variants.push_back({ref, std::string(names.text(v->name->symbol)), p == payloads.end() ? TypeTable::deferred : p->second,
+                            d == e->second.discriminants.end() ? 0 : d->second, failure});
+                    }
+                }
+            }
+        }
+        std::set<std::pair<FileID, std::size_t>> lambdas;
+        const auto add = [&](DeclarationRef ref, std::optional<std::size_t> instance) {
+            const auto& ast = index.files.at(ref.file)->ast;
+            const auto make = [&] { return Lowerer(index, names, types, resolved.at(ref.file), ref, instance, options); };
+            if (auto fn = make().run()) {
+                program.functions.push_back(std::move(*fn));
+                const auto at = ast.decls[ref.declaration.index].source;
+                for (std::size_t i = 0; i < ast.exprs.size(); ++i) {
+                    const auto& n = ast.exprs[i];
+                    if (n.source.begin >= at.begin && n.source.end <= at.end && std::holds_alternative<LambdaExpr>(n.syntax))
+                        if (auto child = make().run(ExprID{i})) {
+                            if (!instance && !lambdas.emplace(ref.file, i).second) continue;
+                            program.functions.push_back(std::move(*child));
+                        }
+                }
+            }
+        };
+        for (auto [file, tree] : index.files)
+            for (std::size_t i = 0; i < tree->ast.decls.size(); ++i) add({file, DeclID{i}}, {});
+        for (const auto& [file, tree] : index.files) {
+            const auto& ast = tree->ast;
+            for (std::size_t i = 0; i < ast.exprs.size(); ++i) {
+                const auto& expr = ast.exprs[i];
+                if (!std::holds_alternative<LambdaExpr>(expr.syntax) || lambdas.contains({file, i})
+                    || types.table[types.files.at(file).expressions[i].type].form != TypeForm::Closure) continue;
+                auto owner = std::ranges::find_if(ast.decls, [&](const auto& decl) {
+                    return decl.source.begin <= expr.source.begin && expr.source.end <= decl.source.end;
+                });
+                if (owner == ast.decls.end()) continue;
+                DeclarationRef ref{file, DeclID{static_cast<std::size_t>(owner - ast.decls.begin())}};
+                if (auto fn = Lowerer(index, names, types, resolved.at(file), ref, {}, options).run(ExprID{i}))
+                    program.functions.push_back(std::move(*fn));
+            }
+        }
+        for (std::size_t i = 0; i < types.instances.size(); ++i) {
+            const auto& instance = types.instances[i];
+            add({instance.source.file, instance.declaration}, i);
+        }
+        // The same checked default can appear at many call sites, including across module boundaries.
+        std::set<std::pair<FileID, std::size_t>> constants;
+        for (std::size_t i = 0; i < program.functions.size(); ++i) {
+            std::vector<std::pair<DeclarationRef, ExprID>> needed;
+            for (const auto& b : program.functions[i].blocks)
+                for (const auto& op : b.instructions) if (op.constant && op.target && constants.emplace(op.constant->first, op.constant->second.index).second)
+                    needed.emplace_back(*op.target, op.constant->second);
+            for (auto [ref, id] : needed)
+                program.functions.push_back(Lowerer(index, names, types, resolved.at(ref.file), ref, {}, options).initializer(id));
+        }
+        return program;
+    }
+} // namespace AOO::MIR

@@ -1,0 +1,159 @@
+#pragma once
+
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <utility>
+
+#include <lld/Common/Driver.h>
+#include <llvm/ADT/SmallString.h>
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/IR/LegacyPassManager.h>
+#include <llvm/IR/Verifier.h>
+#include <llvm/MC/TargetRegistry.h>
+#include <llvm/Passes/PassBuilder.h>
+#include <llvm/Support/FileSystem.h>
+#include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Support/raw_ostream.h>
+#include <llvm/Target/TargetMachine.h>
+
+#include "Emitter.hpp"
+#include "mir/mir.hpp"
+
+LLD_HAS_DRIVER(coff)
+
+namespace AOO::Backend {
+    enum struct Output { Object, Executable, IR, Assembly };
+    struct Options {
+        Output output;
+        std::filesystem::path path;
+        unsigned optimization = 0;
+        bool size = false;
+    };
+
+    namespace detail {
+        inline std::string utf8(const std::filesystem::path& path) {
+            auto s = path.u8string();
+            return {s.begin(), s.end()};
+        }
+
+        inline void verify(const llvm::Module& module) {
+            std::string diagnostics;
+            llvm::raw_string_ostream out(diagnostics);
+            if (llvm::verifyModule(module, &out)) throw std::runtime_error("invalid LLVM IR: " + diagnostics);
+        }
+
+        inline void optimize(llvm::Module& module, llvm::TargetMachine& machine, const Options& options) {
+            if (!options.optimization) return;
+            llvm::LoopAnalysisManager loops;
+            llvm::FunctionAnalysisManager functions;
+            llvm::CGSCCAnalysisManager callGraph;
+            llvm::ModuleAnalysisManager modules;
+            llvm::PassBuilder builder(&machine);
+            builder.registerModuleAnalyses(modules);
+            builder.registerCGSCCAnalyses(callGraph);
+            builder.registerFunctionAnalyses(functions);
+            builder.registerLoopAnalyses(loops);
+            builder.crossRegisterProxies(loops, functions, callGraph, modules);
+            if (options.size)
+                for (auto& function : module)
+                    if (!function.isDeclaration()) {
+                        function.addFnAttr(llvm::Attribute::OptimizeForSize);
+                        if (options.optimization == 3) function.addFnAttr(llvm::Attribute::MinSize);
+                    }
+            auto level = options.optimization == 1 ? llvm::OptimizationLevel::O1 : options.optimization == 2 ? llvm::OptimizationLevel::O2
+                                                                                                             : llvm::OptimizationLevel::O3;
+            builder.buildPerModuleDefaultPipeline(level).run(module, modules);
+        }
+
+        inline void publish(llvm::StringRef bytes, const std::filesystem::path& destination) {
+            auto name = utf8(destination);
+            auto temporary = llvm::sys::fs::TempFile::create(name + ".%%%%%%.tmp");
+            if (!temporary) throw std::runtime_error(llvm::toString(temporary.takeError()));
+            llvm::raw_fd_ostream stream(temporary->FD, false);
+            stream << bytes;
+            stream.flush();
+            if (stream.has_error()) {
+                auto error = stream.error();
+                stream.clear_error();
+                llvm::consumeError(temporary->discard());
+                throw std::system_error(error, name);
+            }
+            if (auto error = temporary->keep(name)) throw std::runtime_error(llvm::toString(std::move(error)));
+        }
+
+        inline void link(llvm::StringRef object, const std::filesystem::path& destination) {
+            llvm::SmallString<128> directory;
+            if (auto error = llvm::sys::fs::createUniqueDirectory("aooc", directory)) throw std::system_error(error);
+            auto folder = std::filesystem::path(std::u8string(directory.begin(), directory.end()));
+            struct Cleanup {
+                std::filesystem::path path;
+                inline ~Cleanup() {
+                    std::error_code error;
+                    std::filesystem::remove_all(path, error);
+                }
+            } cleanup{folder};
+            auto obj = folder / "program.obj", exe = folder / "program.exe";
+            publish(object, obj);
+            auto input = utf8(obj), output = "/out:" + utf8(exe);
+            const char* args[]{"lld-link", "/machine:x64", "/opt:noicf", "/subsystem:console", "/entry:mainCRTStartup", "/defaultlib:libcmt",
+                               "/defaultlib:libvcruntime", "/defaultlib:libucrt", "/defaultlib:kernel32", output.c_str(), input.c_str()};
+            std::string diagnostics;
+            llvm::raw_string_ostream log(diagnostics);
+            auto result = lld::lldMain(args, log, log, {{lld::WinLink, &lld::coff::link}});
+            if (result.retCode) throw std::runtime_error("COFF link failed (requires MSVC and Windows SDK libraries):\n" + diagnostics);
+            auto image = llvm::MemoryBuffer::getFile(utf8(exe), false);
+            if (!image) throw std::system_error(image.getError());
+            publish((*image)->getBuffer(), destination);
+        }
+    } // namespace detail
+
+    // The initial target is x86_64-windows-msvc. Output files are published
+    // only after emission and (for executables) successful linking.
+    inline bool emit(const MIR::Program& program, const TypeTable& types, const SourceManager& sources,
+              const Options& options, std::ostream& dump, std::ostream& errors) {
+        try {
+            LLVMInitializeX86TargetInfo();
+            LLVMInitializeX86Target();
+            LLVMInitializeX86TargetMC();
+            LLVMInitializeX86AsmPrinter();
+            LLVMInitializeX86AsmParser();
+            llvm::Triple triple("x86_64-pc-windows-msvc");
+            std::string error;
+            auto target = llvm::TargetRegistry::lookupTarget(triple, error);
+            if (!target) throw std::runtime_error(error);
+            auto level = static_cast<llvm::CodeGenOptLevel>(options.optimization);
+            std::unique_ptr<llvm::TargetMachine> machine(target->createTargetMachine(triple, "x86-64", "", {}, std::nullopt, std::nullopt, level));
+            if (!machine) throw std::runtime_error("could not create x86-64 target");
+            llvm::LLVMContext context;
+            llvm::Module module("aoo", context);
+            module.setTargetTriple(triple);
+            module.setDataLayout(machine->createDataLayout());
+            Emitter(program, types, sources, module).run(options.output == Output::Executable);
+            detail::verify(module);
+            detail::optimize(module, *machine, options);
+            detail::verify(module);
+            llvm::SmallVector<char, 0> buffer;
+            llvm::raw_svector_ostream stream(buffer);
+            if (options.output == Output::IR) module.print(stream, nullptr);
+            else {
+                llvm::legacy::PassManager passes;
+                auto format = options.output == Output::Assembly ? llvm::CodeGenFileType::AssemblyFile : llvm::CodeGenFileType::ObjectFile;
+                if (machine->addPassesToEmitFile(passes, stream, nullptr, format)) throw std::runtime_error("target cannot emit requested format");
+                passes.run(module);
+            }
+            if (options.output == Output::Executable) detail::link(stream.str(), options.path);
+            else if (!options.path.empty()) detail::publish(stream.str(), options.path);
+            else dump.write(buffer.data(), buffer.size());
+            return true;
+        } catch (const std::exception& error) {
+            errors << "error: " << error.what() << '\n';
+            return false;
+        }
+    }
+} // namespace AOO::Backend

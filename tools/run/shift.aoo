@@ -1,0 +1,2 @@
+u8 shift(u8 a, u8 count) => a << count;
+i32 main() => shift(2, 9) as i32;

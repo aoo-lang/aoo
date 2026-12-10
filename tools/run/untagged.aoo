@@ -1,0 +1,5 @@
+enum Bits as void { whole(u32), bytes(u8[4]) }
+i32 main() {
+    Bits bits = whole(0x12345678);
+    return bits.bytes[1] as i32;
+}

@@ -1,0 +1,7 @@
+enum Small { Ok(u8), else: Missing(u8) = 7 }
+enum Large { Ok(i32), else: Missing(u16) = 91 }
+Large convert(Small input) {
+    u8 result = input else return;
+    return Ok(result as i32);
+}
+i32 main() => match convert(Missing(42)) { Ok(x) => x; Missing(n) => n as i32; };

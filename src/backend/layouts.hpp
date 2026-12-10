@@ -1,0 +1,101 @@
+#pragma once
+
+#include <limits>
+#include <set>
+#include <stdexcept>
+
+#include "mir/mir.hpp"
+
+namespace AOO::Backend {
+    struct Layout {
+        std::uint64_t size = 0;
+        unsigned alignment = 1;
+        std::vector<std::uint64_t> offsets{};
+    };
+
+    // Object layout for x86_64-windows-msvc, independent of LLVM's type system.
+    struct Layouts {
+    private:
+        const MIR::Program& mir;
+        const TypeTable& types;
+        std::map<SemanticTypeID, Layout> known;
+        std::set<SemanticTypeID> pending;
+
+        static inline std::uint64_t add(std::uint64_t a, std::uint64_t b) {
+            if (a > std::numeric_limits<std::uint64_t>::max() - b) throw std::runtime_error("object size exceeds the target address space");
+            return a + b;
+        }
+        static inline std::uint64_t align(std::uint64_t bytes, unsigned n) { return add(bytes, (0 - bytes) % n); }
+        static inline void append(Layout& into, const Layout& field) {
+            into.alignment = std::max(into.alignment, field.alignment);
+            auto offset = align(into.size, field.alignment);
+            into.offsets.push_back(offset);
+            into.size = add(offset, field.size);
+        }
+        inline Layout compute(SemanticTypeID id) {
+            const auto& t = types[id];
+            switch (t.form) {
+                case TypeForm::Primitive: {
+                    if (t.name == "void" || t.name == "^") return {};
+                    unsigned bytes = t.name == "bool" ? 1 : TypeTable::width(t.name) / 8;
+                    if (bytes) return {bytes, bytes};
+                    break;
+                }
+                case TypeForm::Nullable: return get(t.parts.front());
+                case TypeForm::Literal: return {8, 8};
+                case TypeForm::Pointer:
+                case TypeForm::Closure: return {8, 8};
+                case TypeForm::Slice:
+                case TypeForm::Function: return {16, 8, {0, 8}};
+                case TypeForm::Iterator: return {32, 8, {0, 8, 16, 24}};
+                case TypeForm::Range:
+                case TypeForm::InclusiveRange: {
+                    Layout r;
+                    append(r, get(t.parts.front()));
+                    append(r, get(t.parts.front()));
+                    return r;
+                }
+                case TypeForm::Array: {
+                    if (!t.length) break;
+                    if (!*t.length) return {};
+                    const auto& element = get(t.parts.front());
+                    if (element.size > std::numeric_limits<std::uint64_t>::max() / *t.length) throw std::runtime_error("array exceeds the target address space");
+                    return {element.size * *t.length, element.alignment};
+                }
+                case TypeForm::Nominal: {
+                    auto record = mir.records.find(id);
+                    if (record == mir.records.end()) break;
+                    Layout r;
+                    if (record->second.tag) {
+                        append(r, get(*record->second.tag));
+                        Layout payload;
+                        for (const auto& v : record->second.variants)
+                            if (v.payload != TypeTable::deferred) {
+                                const auto& p = get(v.payload);
+                                payload.size = std::max(payload.size, p.size);
+                                payload.alignment = std::max(payload.alignment, p.alignment);
+                            }
+                        append(r, payload);
+                    }
+                    else
+                        for (const auto& f : record->second.fields) append(r, get(f.type));
+                    r.size = align(r.size, r.alignment);
+                    return r;
+                }
+                default: break;
+            }
+            throw std::runtime_error("no concrete layout for " + types.spelling(id));
+        }
+
+    public:
+        inline Layouts(const MIR::Program& program, const TypeTable& types) : mir(program), types(types) {}
+        inline const Layout& get(SemanticTypeID id) {
+            id = types.valueType(id);
+            if (auto it = known.find(id); it != known.end()) return it->second;
+            if (!pending.insert(id).second) throw std::runtime_error("recursive value layout for " + types.spelling(id));
+            auto layout = compute(id);
+            pending.erase(id);
+            return known.emplace(id, std::move(layout)).first->second;
+        }
+    };
+} // namespace AOO::Backend

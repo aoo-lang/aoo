@@ -20,11 +20,16 @@ namespace AOO {
             SymbolTable<NameTarget> names;
             SymbolTable<Symbol> fieldVisibility;
             std::vector<SourceRange> typeBodies;
+            std::vector<DeclarationRef> fields;
+            std::vector<DeclarationRef> conditions;
+            std::vector<DeclarationRef> blocks;
+            bool enumeration = false;
+            bool positional = false;
             bool complete = true;
 
             inline bool fieldVisible(Symbol field, SourceRange use, const Interner& interner) const {
                 const auto visibility = fieldVisibility.find(field);
-                if (visibility != fieldVisibility.end() && interner.text(visibility->second) == "public") return true;
+                if (visibility == fieldVisibility.end() ? enumeration : interner.text(visibility->second) == "public") return true;
                 return std::ranges::any_of(typeBodies, [&](SourceRange body) {
                     return body.file == use.file && body.begin <= use.begin && use.end <= body.end;
                 });
@@ -37,6 +42,7 @@ namespace AOO {
             for (const auto& module : graph.modules) {
                 for (const auto& [name, blocks] : module.blocks) {
                     auto& table = members[{blocks.front().file, blocks.front().declaration.index}];
+                    table.blocks = blocks;
                     for (const auto ref : blocks) {
                         const auto& ast = files.at(ref.file)->ast;
                         const auto& syntax = ast.decls[ref.declaration.index].syntax;
@@ -45,10 +51,13 @@ namespace AOO {
                         if (const auto* type = std::get_if<TypeDecl>(&syntax)) {
                             table.complete &= !type->body.hole && type->body.errors.empty() && !type->parameters;
                             table.typeBodies.push_back(type->body.at.source);
+                            table.positional |= type->body.positional;
                             addMembers(table, ast, type->body.members);
                         }
                         if (const auto* enumeration = std::get_if<EnumDecl>(&syntax)) {
                             table.complete &= !enumeration->body.hole && enumeration->body.errors.empty() && !enumeration->parameters && !enumeration->trait;
+                            table.enumeration = true;
+                            table.typeBodies.push_back(enumeration->body.at.source);
                             addMembers(table, ast, enumeration->body.members);
                             for (std::size_t i = 0; i < enumeration->body.variants.size(); ++i) {
                                 const auto* item = std::get_if<Variant>(&enumeration->body.variants[i]);
@@ -89,12 +98,16 @@ namespace AOO {
                 else if (const auto* fields = std::get_if<FieldDecl>(&syntax)) {
                     for (std::size_t i = 0; i < fields->fields.size(); ++i) {
                         const auto& name = fields->fields[i].name;
+                        table.fields.push_back({ast.file, id, i});
                         add(table.names, name, {ast.file, id, i}, "field");
                         if (name && visibility) table.fieldVisibility.emplace(name->symbol, *visibility);
                     }
                 }
-                else if (const auto* method = std::get_if<FunctionDecl>(&syntax))
+                else if (const auto* method = std::get_if<FunctionDecl>(&syntax)) {
                     add(table.names, method->name, {ast.file, id}, "method");
+                    if (method->name && visibility) table.fieldVisibility.emplace(method->name->symbol, *visibility);
+                }
+                else if (std::holds_alternative<ConditionDecl>(syntax)) table.conditions.push_back({ast.file, id});
             }
         }
     };

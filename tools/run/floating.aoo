@@ -1,0 +1,2 @@
+f64 half(f64 x) => x / 2.0;
+i32 main() => half(85.0) as i32;

@@ -14,6 +14,7 @@ namespace AOO {
         TypeTable& table;
         std::vector<Diagnostic>& diagnostics;
         SourceRange site;
+        TypedExpression& record;
 
         inline SemanticTypeID fail(std::string code, std::string message) const {
             diagnostics.push_back({std::move(code), std::move(message), site});
@@ -21,6 +22,7 @@ namespace AOO {
         }
 
         inline SemanticTypeID quoted(std::string_view token, bool character, SemanticTypeID expected) {
+            record.stringSliceLength.reset();
             const char quote = character ? '\'' : '"';
             const auto opening = token.find(quote);
             const auto closing = token.rfind(quote);
@@ -31,13 +33,16 @@ namespace AOO {
             auto element = table.primitive("u8");
             auto container = expected;
             if (cString && table[container].form == TypeForm::Nullable) container = table[container].parts.front();
+            const bool slice = !character && !cString && table[container].form == TypeForm::Slice;
+            if (slice && table[table[container].parts.front()].form == TypeForm::Mutable)
+                return fail("type.literal-mutability", "The code units of a string literal slice are immutable.");
             if (character && expected != TypeTable::deferred && expected != TypeTable::inferred) element = expected;
-            else if (!character && table[container].form == (cString ? TypeForm::Pointer : TypeForm::Array))
+            else if (slice || (!character && table[container].form == (cString ? TypeForm::Pointer : TypeForm::Array)))
                 element = table[container].parts.front();
             const auto& encoding = table[table.valueType(element)].name;
             if (encoding != "u8" && encoding != "u16" && encoding != "u32")
                 return fail("type.literal-encoding", "Use u8, u16 or u32 for this literal's code units.");
-            std::uint64_t units = 0;
+            std::vector<std::uint32_t> codeUnits;
             for (auto i = opening + 1; i < closing;) {
                 auto scalar = decodeUTF8(token, i);
                 i += scalar.width;
@@ -45,8 +50,9 @@ namespace AOO {
                     const auto escape = token[i++];
                     if (escape == 'x') {
                         if (encoding != "u8") return fail("type.literal-encoding", "A byte escape requires UTF-8.");
+                        if (i + 2 > closing) return TypeTable::error;
+                        codeUnits.push_back(16 * detail::literals::hexValue(token[i]) + detail::literals::hexValue(token[i+1]));
                         i += 2;
-                        ++units;
                         continue;
                     }
                     if (escape == 'u') {
@@ -56,15 +62,29 @@ namespace AOO {
                             scalar.value = scalar.value * 16 + detail::literals::hexValue(token[i++]);
                         ++i;
                     }
-                    else scalar.value = 0;
+                    else scalar.value = escape == 'n' ? '\n' : escape == 'r' ? '\r' : escape == 't' ? '\t' : escape == '0' ? 0 : escape;
                 }
-                if (encoding == "u32") ++units;
-                else if (encoding == "u16") units += scalar.value <= 0xffff ? 1 : 2;
-                else units += scalar.value < 0x80 ? 1 : scalar.value < 0x800 ? 2 : scalar.value < 0x10000 ? 3 : 4;
+                const auto cp = scalar.value;
+                if (encoding == "u32" || (encoding == "u16" && cp <= 0xffff) || cp < 0x80) codeUnits.push_back(cp);
+                else if (encoding == "u16") {
+                    codeUnits.push_back(0xd800 + ((cp - 0x10000) >> 10));
+                    codeUnits.push_back(0xdc00 + ((cp - 0x10000) & 0x3ff));
+                } else {
+                    const unsigned count = cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+                    codeUnits.push_back((count == 2 ? 0xc0 : count == 3 ? 0xe0 : 0xf0) | (cp >> (6 * (count - 1))));
+                    for (unsigned i = count - 1; i != 0; --i) codeUnits.push_back(0x80 | ((cp >> (6 * (i - 1))) & 0x3f));
+                }
             }
+            const auto units = codeUnits.size();
             if (character) {
                 if (units != 1) return fail("type.literal-encoding", "The character must fit in one " + encoding + " code unit.");
+                record.constantBits = codeUnits.front();
                 return element;
+            }
+            record.stringUnits = std::move(codeUnits);
+            if (slice) {
+                record.stringSliceLength = units;
+                return container;
             }
             if (!cString) return table.wrap(TypeForm::Array, element, units);
             auto pointer = table.wrap(TypeForm::Pointer, element);

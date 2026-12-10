@@ -195,7 +195,7 @@ DEFERRED: dict[str, tuple[str, ...]] = {
 }
 
 
-def check_design(executable: Path, root: Path) -> None:
+def module_fixtures(root: Path) -> Path:
     fixtures = root / "modules"
     write(fixtures, "flat.aoo", "module geo:flat; export type Point {} export void area() {}")
     write(fixtures, "solid.aoo", "module geo:solid; export type Point {} export void volume() {}")
@@ -204,13 +204,18 @@ def check_design(executable: Path, root: Path) -> None:
     write(fixtures, "one.aoo", "module path:module1; export u8 item3 = 3, item4 = 4;")
     write(fixtures, "two.aoo", "module path:module1:module2;")
     write(fixtures, "three.aoo", "module path:module1:module3;")
+    return fixtures
+
+
+def check_design(executable: Path, root: Path) -> None:
+    fixtures = module_fixtures(root)
     checked = deferred = 0
     for file in sorted(PROGRAM.glob("*.aoo")):
         inputs = [file]
         group = file.stem.partition("-")[0]
         if group in {"paths", "re_exports"}:
             inputs.extend(p for p in sorted(PROGRAM.glob(f"{group}-*.aoo")) if p != file)
-        result = run(executable, *inputs, "-L", STD, "-L", fixtures)
+        result = run(executable, *inputs, "-l", STD, "-l", fixtures)
         errors = {line for path, line, _, _, _, code in diagnostics(result)
                   if Path(path) == file and code.startswith(("resolve.", "parse.")) and code != "parse.hole"}
         seen: set[str] = set()

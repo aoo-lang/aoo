@@ -60,10 +60,10 @@ The frontend is a header-only C++23 library under `src/frontend/`, entered throu
 
 Exact arithmetic uses imath from the LLVM submodule, which CMake builds into `aooc`. Unicode identifiers and NFC validation use ICU: the Windows SDK's copy on Windows, the `uc` development package elsewhere.
 
-`aooc` checks all given files as one program. Pass files positionally or with `-I FILE`, and add every `.aoo` file under a directory with `-L DIR`; each file's module name comes from its `module` declaration. `--literal-code CODE` checks inline source, and `--dump token|cst|ast|names|types` writes that stage as JSON. Each `tools/test_*.py` takes the `aooc` path as its argument.
+`aooc` checks all given files as one program. Pass files positionally or with `-i FILE`, and add every `.aoo` file under a directory with `-l DIR`; each file's module name comes from its `module` declaration. `--literal-code CODE` checks inline source, and `--dump token|cst|ast|names|types` writes that stage as JSON. Each `tools/test_*.py` takes the `aooc` path as its argument.
 
 ```powershell
-.\aooc.exe main.aoo -L libraries
+.\aooc.exe main.aoo -l libraries
 .\aooc.exe --dump types --literal-code 'T id<type T>(T x) => x; u8 a = id(255); u16 b = id<u16>(300);'
 python -B tools/test_types.py out/windows-x64-debug/aooc.exe
 ```

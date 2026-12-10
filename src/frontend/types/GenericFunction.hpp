@@ -26,8 +26,6 @@ namespace AOO {
                 part = substitute(table, part, arguments);
                 if (part == TypeTable::deferred || part == TypeTable::error) return part;
             }
-            if (shape.form == TypeForm::Mutable && table[shape.parts.front()].form == TypeForm::Mutable)
-                return shape.parts.front();
             return shape == original ? pattern : table.intern(std::move(shape));
         }
 
@@ -43,6 +41,8 @@ namespace AOO {
             }
             const auto& from = table[pattern];
             const auto& to = table[actual];
+            if (from.form == TypeForm::Mutable && to.form == TypeForm::Primitive && to.name == "void")
+                return match(table, from.parts.front(), actual, arguments, fixed, returnContext);
             if (returnContext && to.form == TypeForm::Nullable && from.form != TypeForm::Nullable)
                 return match(table, pattern, to.parts.front(), arguments, fixed, true);
             if (from.form != to.form || from.parts.size() != to.parts.size() || from.transfers != to.transfers

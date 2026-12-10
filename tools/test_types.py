@@ -14,15 +14,53 @@ class Options(argparse.Namespace):
     executable: Path
 
 
+class Target(TypedDict):
+    fileID: int
+    index: int
+    declarator: int
+
+
+class Conversion(TypedDict):
+    kind: str
+    target: int
+
+
+class Pattern(TypedDict):
+    pattern: int
+    arm: int
+    variant: NotRequired[Target]
+    binding: NotRequired[dict[str, int]]
+
+
+class Statement(TypedDict):
+    index: int
+    type: int
+    target: NotRequired[dict[str, str | int]]
+
+
 class Expression(TypedDict):
     begin: int
     end: int
     type: int
     constantBits: NotRequired[str]
+    stringSliceLength: NotRequired[int]
+    category: NotRequired[str]
+    receiver: NotRequired[str]
+    target: NotRequired[Target]
+    conversions: NotRequired[list[Conversion]]
+    patterns: NotRequired[list[Pattern]]
+    failures: NotRequired[list[Target]]
     instance: NotRequired[int]
 
 
+class Discriminant(TypedDict):
+    variant: Target
+    value: str
+
+
 class TypeEntry(TypedDict):
+    tagType: NotRequired[int]
+    discriminants: NotRequired[list[Discriminant]]
     id: int
     spelling: str
 
@@ -39,6 +77,7 @@ class Dump(TypedDict):
     expressions: list[Expression]
     types: list[TypeEntry]
     instances: list[Instance]
+    statements: list[Statement]
 
 
 def check_cases(executable: Path) -> None:
@@ -74,8 +113,8 @@ def check_cases(executable: Path) -> None:
         ("T make<type T := u16>() => 1; T id<type T>(T x) => x; auto n = id(make());", None, ""),
         ("T make<type T := u8>() => 300; u16 n = make<auto>();", "type.literal-range", "300"),
         ("U make<type T := u16, type U := T>() => 300; auto n = make();", None, ""),
-        ("T* first<type T>(T[] xs) => &xs[0]; u8!* head(u8![] xs) => first(xs);", None, ""),
-        ("T* first<type T>(T[] xs) => &xs[0]; u8* head(u8[2] xs) => first(xs);", "type.mismatch", "xs);"),
+        ("T* first<type T>(T[] xs) => xs.ptr(); u8!* head(u8![] xs) => first(xs);", None, ""),
+        ("T* first<type T>(T[] xs) => xs.ptr(); u8* head(u8[2] xs) => first(xs);", "type.mismatch", "xs);"),
         ("T*? find<type T>(T*? p) => p; void f(u8* p) { find(p); }", "type.mismatch", "p);"),
         ("T!* make<type T>() { for {} } type Node {} Node*? n = make();", None, ""),
         ("T[2] f<type T>(T[2] x) => x; u16[2] g(u16[2] x) => f(x);", None, ""),
@@ -94,7 +133,7 @@ def check_cases(executable: Path) -> None:
         ("u8 f(u8 v) => g(v); u8 g(u8 v) => f(v);", None, ""),
         ("u8 f(u8 v) => v; u16 g() => f(300) + 1;", "type.literal-range", "300"),
         ("u16 f(u16 v) => v + 1;", None, ""),
-        ("type S { u8 n; } bool f(S x) => x.n;", "type.mismatch", "x.n"),
+        ("type S { public u8 n; } bool f(S x) => x.n;", "type.mismatch", "x.n"),
         ("u8 f(bool flag) => if (flag) 3 else 300;", "type.literal-range", "300"),
         ("u8 f(u16 v) { return v; }", "type.mismatch", "v;"),
         ("void f() { return true; }", "type.mismatch", "true"),
@@ -105,7 +144,7 @@ def check_cases(executable: Path) -> None:
         ("u8 f(u16 x) => 1; u8 g(u8 x) => f(x);", "type.mismatch", "x);"),
         ("u16 f(u16 x) => x; u16 g(u8 x) => f(x as u16);", None, ""),
         ("void f(u8 x, bool y := true) {} void g() { f(x := 5); f(1, auto); }", None, ""),
-        ("void f(u8 x := 1) {} void g() { f(); }", "type.argument-count", "();"),
+        ("void f(u8 x := 1) {} void g() { f(); }", None, ""),
         ("void f(u8 x) {} void g() { f(auto); }", "type.argument-default", "auto"),
         ("void f(u8 x) {} void g() { f(bad := 1); }", "type.argument-name", "bad"),
         ("void f(u8 x) {} void g() { f(x := 1, x := 2); }", "type.duplicate-argument", "x := 2"),
@@ -152,13 +191,59 @@ def check_cases(executable: Path) -> None:
         ('u16[auto] x = "中";', None, ""),
         ('u16 ch = \'😀\';', "type.literal-encoding", "'"),
         ('u16[1] x = "\\x41";', "type.literal-encoding", '"'),
+        ("type L {} void close(~L x) => ~x;", None, ""),
+        ("type L {} L bad(~L x) { return ~x; }", "type.mismatch", "~x;"),
+        ("type L {} L bad(~L x) => ~x;", "type.mismatch", "~x;"),
+        ("type L {} void f(~L x) { L other = ~x; }", "type.mismatch", "~x;"),
+        ("type L {} void read(L x) {} void f(~L x) { read(~x); }", "type.mismatch", "~x);"),
+        ("type L {} void take(~L x) {} void f(~L x) { take(~x); }", None, ""),
+        ("type L { public u8 n; } void take(L x) ~x.n {} void f(~L x) { take(~x); }", None, ""),
+        ("type L {} T take<type T>(~T x) => x; L f(~L x) => take(~x);", None, ""),
+        ("enum E { Item(u16) } E f(~u16 x) => E:Item(~x);", None, ""),
+        ("void f(~u8 a) { auto x = a; ~x; }", None, ""),
+        ("void take(~u8 n) {} void f(u8* p) { take(~p[0]); }", "type.void-place", "~p[0]"),
+        ("void f(u8[] a, usize..usize r) { ~a[r]; }", "type.void-place", "~a[r]"),
+        ("void f(u8!* p) { ~*p; }", None, ""),
+        ("void f() { ~true; }", "type.void-place", "~true"),
+        ("u16[] f(u16[4] a, usize..usize r) => a[r];", None, ""),
+        ("u16[] f(u16[] a, u8..=u8 r) => a[(r)];", None, ""),
+        ("u16![] f(u16!* p, isize..isize r) => p[r];", None, ""),
+        ("u16[] f(u16[] a, i8..i8 r) => a[r];", "type.slice-bounds", "r];"),
+        ("u16 f(u16[] a, usize i) => a[i];", None, ""),
+        ("u16 f(u16[] a, usize..usize r) => a[r];", "type.mismatch", "a[r]"),
+        ('u8[] banner = "AOO"; void wide(u16[] text) {} void f() { wide("hello"); }', None, ""),
+        ('u32[] f() => "hello";', None, ""),
+        ('void f(u8[] text := ("hi")) {}', "type.default-address", '"hi"'),
+        ('type V { public u8[] s; } void f(V v := V {s = "hi"}) {}', "type.default-address", '"hi"'),
+        ('enum E { S(u8[]) } void f(E e := E:S("hi")) {}', "type.default-address", '"hi"'),
+        ('u8![] f() => "hi";', "type.literal-mutability", '"hi"'),
+        ('i16[] f() => "hi";', "type.literal-encoding", '"hi"'),
+        ('u16[] f() => "\\x41";', "type.literal-encoding", '"'),
+        ('u8[] f() => c"hi";', "type.mismatch", 'c"'),
+        ('u8[] f(u8[2] a) => a;', "type.mismatch", "a;"),
+        ('void first<type T>(T[] a) {} void f() { first("abc"); }', "type.mismatch", '"abc"'),
+        ('void first<type T>(T[] a) {} void f() { first<u16>("abc"); }', None, ""),
+        ('void pair<type T>(T[] text, T n) {} void f() { pair("abc", 1u16); }', None, ""),
+        ("type Exit = i32; Exit main() => 0;", None, ""),
+        ("type Exit = u8; Exit main() => 0;", "type.entry-result", "Exit main"),
+        ("enum E { A } void f(E e) { match e { 0 {} }; }", "type.variant-pattern", "0 {}"),
+        ("void f(u8* p, i8 n, u8 k) { p += 1; p -= n; n <<= k; }", None, ""),
+        ("void f(bool x, bool y) { x += y; }", "type.binary-operator", "x +="),
+        ("void f(u8 x, u16 y) { x += y; }", "type.mismatch", "x +="),
+        ("void f(u8 n) { n[0]; }", "type.index", "n[0]"),
+        ("void f() { +true; }", "type.unary-operator", "+true"),
+        ("void f(u8 n) { for auto x in n {} }", "type.iterable", "n {}"),
+        ("u8 f() { for (; true; ) {} }", None, ""),
+        ("u8 f() { for { if (false) break; } }", None, ""),
+        ("type P {} enum E { A(P) } bool f(E a, E b) => a == b;", "type.comparison", "a =="),
+        ("enum E { A(u8), B } bool f(E a, E b) => a == b;", None, ""),
         ("u8*? f(u8!* p) => p;", None, ""),
         ("u8!* f(u8* p) => p;", "type.mismatch", "p;"),
         ("u8*? f() => void;", None, ""),
         ("enum E { A, B(u8) } E f() => B(255); E g() => E:A;", None, ""),
         ("enum E { A, B(u8) } E f() => B(300);", "type.literal-range", "300"),
         ("enum E { A } E f(u8 A) => A;", "type.ambiguous-variant", "A;"),
-        ("type T { u8 n; } T f() => T { n = 300 };", "type.literal-range", "300"),
+        ("type T { public u8 n; } T f() => T { n = 300 };", "type.literal-range", "300"),
     ]
     for source, code, marker in cases:
         result = run(executable, "--literal-code", source)
@@ -167,6 +252,111 @@ def check_cases(executable: Path) -> None:
         check(actual == expected and result.returncode == int(code is not None),
               f"{source}: expected {expected}, got {result.stderr.decode()}")
         check(not result.stdout, "default type analysis wrote a dump")
+
+
+def check_audited_examples(executable: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    cases: dict[str, list[tuple[str, str | None]]] = {
+        "ownership/moving_and_voiding.aoo": [
+            ("return ~logger;", "type.mismatch"), ("=> ~logger; // Error", "type.mismatch"),
+            ("=> ~logger; // OK", None), ("consume(~b);", None),
+        ],
+        "expressions/indexing_and_slicing.aoo": [("part = a[window];", None)],
+        "expressions/conversions.aoo": [("void!* ptr20", None)],
+        "compile-time/comptime_parameters.aoo": [('first("abc");', "type.mismatch")],
+        "lexical/string_and_character_literals.aoo": [
+            ('takeText("hello");', None), ('takeWide("hello");', None), ('name = "AOO";', None),
+            ('buffer = "abc";', "type.literal-mutability"), ('signed = "abc";', "type.literal-encoding"),
+            ('view = bytes;', "type.mismatch"),
+        ],
+        "program/global_variables.aoo": [('motto = "less is more";', None)],
+    }
+    for fixture, markers in cases.items():
+        path = root / "tests" / fixture
+        lines = path.read_text(encoding="utf-8").splitlines()
+        errors = diagnostics(run(executable, path, "-l", root / "tools/fixtures/std"))
+        for marker, expected in markers:
+            locations = [i for i, line in enumerate(lines, 1) if marker in line]
+            check(len(locations) == 1, f"{fixture}: expected one source line containing {marker!r}")
+            actual = [code for name, line, _, _, _, code in errors if Path(name) == path and line == locations[0]]
+            check(actual == ([] if expected is None else [expected]), f"{fixture}:{locations[0]}: {actual}")
+
+
+def check_lowering_inputs(executable: Path) -> None:
+    source = """type Cell { public u8 n; public u8 get(self) => self.n; }
+enum E { Some(u8), else: None }
+u8*? promote(u8!* p) => p;
+u64 read(Cell c) => c.get();
+u8 viaPath(Cell c) => Cell:get(c);
+u8 fallback(E e) { u8 x = e else 17; return x; }
+u8 choose(E e) => match e { Some(n) { break n; } None => 0; };
+u8 byte = #arith:wrapping(250u8 + 10);
+u8 shifted = #arith:wrapping(1u8 << 9u8);
+u64 high = 0x8000000000000000u64 >> 1u8;
+u8* advance(u8* base, u16 offset) => base + offset;
+enum Wide { First = 255, Next }
+u16*~>void arrayIt(u16[4] a) => in a;
+u16!*~>void sliceIt(u16![] s) => in s;
+u32!*~>void rangeIt() => in (0u32..10);
+"""
+    result = run(executable, "--dump", "types", "--literal-code", source)
+    check(not diagnostics(result), result.stderr.decode())
+    file = cast(Dump, json.loads(result.stdout))
+    spellings = [entry["spelling"] for entry in file["types"]]
+    expressions = {source[e["begin"]:e["end"]]: e for e in file["expressions"]}
+    wide = next(t for t in file["types"] if t["spelling"] == "Wide")
+    check("tagType" in wide and spellings[wide["tagType"]] == "u16"
+          and [d["value"] for d in wide.get("discriminants", [])] == ["255", "256"], "wrong inferred enum tag")
+    for source_expr, wanted in [("in a", "u16*~>void"), ("in s", "u16!*~>void"), ("in (0u32..10)", "u32!*~>void")]:
+        check(spellings[expressions[source_expr]["type"]] == wanted, f"wrong iterator type for {source_expr}")
+    place = expressions["self.n"]
+    call = expressions["c.get()"]
+    check(place.get("category") == "place" and "target" in place, "field storage lost its declaration")
+    check(call.get("category") == "prvalue" and call.get("receiver") == "self"
+          and call.get("target") == expressions["Cell:get(c)"].get("target") and "target" in call,
+          "the two spellings of a method call must select the same declaration")
+    check([spellings[x["target"]] for x in call.get("conversions", [])] == ["u64"], "missing return widening")
+    check([(x["kind"], spellings[x["target"]]) for x in expressions["p"].get("conversions", [])]
+          == [("removeMutability", "u8*"), ("nullable", "u8*?")], "lost a pointer conversion")
+    check([spellings[x["target"]] for x in expressions["offset"].get("conversions", [])] == ["usize"],
+          "missing pointer offset conversion")
+    check(expressions["0x8000000000000000u64 >> 1u8"].get("constantBits") == "0x4000000000000000",
+          "unsigned right shift propagated the sign bit")
+    match_expr = next(e for text, e in expressions.items() if text.startswith("match e"))
+    patterns = match_expr.get("patterns", [])
+    check([p["arm"] for p in patterns] == [0, 1] and "binding" in patterns[0]
+          and spellings[patterns[0]["binding"]["type"]] == "u8", "missing match binding")
+    check("variant" in patterns[1] and expressions["e else 17"].get("failures") == [patterns[1]["variant"]],
+          "wrong failure variant")
+    check(any(s.get("target", {}).get("index") == file["expressions"].index(match_expr)
+              for s in file["statements"]), "missing value break target")
+    check(expressions["#arith:wrapping(250u8 + 10)"].get("constantBits") == "0x4"
+          and expressions["#arith:wrapping(1u8 << 9u8)"].get("constantBits") == "0x2", "wrong wrapping result")
+
+
+def check_string_slice_lengths(executable: Path) -> None:
+    source = 'u8[] a = "😀"; u16[] b = "😀"; u32[] c = "😀"; u8[] d = ""; auto e = "abc";'
+    result = run(executable, "--dump", "types", "--literal-code", source)
+    check(not diagnostics(result), result.stderr.decode())
+    file = cast(Dump, json.loads(result.stdout))
+    types = {entry["id"]: entry["spelling"] for entry in file["types"]}
+    lengths = [(types[e["type"]], e.get("stringSliceLength")) for e in file["expressions"]]
+    check(lengths == [("u8[]", 4), ("u16[]", 2), ("u32[]", 1), ("u8[]", 0), ("u8[3]", None)], str(lengths))
+
+
+def check_void_types(executable: Path) -> None:
+    source = ("void* plain(void!* x) => x; T!* marked<type T>(T!* x) => x; "
+              "void* caller(void* p) => marked<void>(p);")
+    result = run(executable, "--dump", "types", "--literal-code", source)
+    check(not diagnostics(result), result.stderr.decode())
+    warnings = result.stderr.decode().splitlines()
+    check(len(warnings) == 1 and ": warning[type.redundant-void-mutability]" in warnings[0],
+          f"expected a single warning for the written void!: {warnings}")
+    file = cast(Dump, json.loads(result.stdout))
+    spellings = {entry["id"]: entry["spelling"] for entry in file["types"]}
+    check("void!" not in spellings.values() and "void!*" not in spellings.values(), "void! was interned")
+    check(len(file["instances"]) == 1 and spellings[file["instances"][0]["signature"]] == "[]void*(void*)",
+          "generic substitution lost the canonical void pointer")
 
 
 def check_exact_values(executable: Path) -> None:
@@ -268,6 +458,10 @@ def main() -> None:
     parser.add_argument("executable", type=Path)
     executable = parser.parse_args(namespace=Options()).executable.resolve()
     check_cases(executable)
+    check_audited_examples(executable)
+    check_lowering_inputs(executable)
+    check_void_types(executable)
+    check_string_slice_lengths(executable)
     check_exact_values(executable)
     check_numeric_corpus(executable)
     with TemporaryDirectory() as temporary:

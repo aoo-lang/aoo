@@ -284,9 +284,9 @@ def check_cli(executable: Path) -> None:
         good_bytes = b"i32 good = 42;\r\n"
         invalid_file.write_bytes(invalid_bytes)
         good_file.write_bytes(good_bytes)
-        lexed = run(executable, "--dump", "token", invalid_file, "-I", good_file)
+        lexed = run(executable, "--dump", "token", invalid_file, "-i", good_file)
         diagnostics(lexed)
-        parsed = run(executable, "--dump", "cst", "--dump-to", destination, invalid_file, "-I", good_file)
+        parsed = run(executable, "--dump", "cst", "--dump-to", destination, invalid_file, "-i", good_file)
         errors = diagnostics(parsed)
         check(not parsed.stdout and any(error[-1] == "lex.invalid-utf8" for error in errors),
               "invalid bytes or dump destination lost their CLI behavior")
@@ -367,7 +367,8 @@ def check_prior_deferrals(executable: Path) -> None:
             else:
                 semantic += 1
                 check(not real_errors, f"{filename}: semantic deferral {reason} reported {real_errors}")
-    check(expected_seen == now_syntax and semantic == 24, "former deferrals were not fully classified")
+    total = sum(len(cases) for cases in DEFERRED.values())
+    check(expected_seen == now_syntax and semantic + len(expected_seen) == total, "former deferrals were not fully classified")
     # The unchanged fixture contains a spaced postfix ++. With adjacency
     # fixed, the remaining complaint is about the type of the result.
     _, codes, _ = literal(executable, "void f() { auto e = a+++ b; }")

@@ -1,0 +1,5 @@
+i32 main() {
+    i32 value = 42;
+    i32* p = &value;
+    return *p;
+}

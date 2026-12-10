@@ -1,0 +1,9 @@
+module std:mem;
+
+export T!*? alloc<type T>(~T value) => void;
+export void free<type T>(T!* p) {}
+
+export type SharedPtr<type T> {
+    public SharedPtr<T> adopt(~T value) => SharedPtr<T> {};
+    public SharedPtr<T> share(self) => SharedPtr<T> {};
+}

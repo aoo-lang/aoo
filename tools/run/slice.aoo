@@ -1,0 +1,9 @@
+i32 sum(i32[] items) {
+    i32! total = 0;
+    for auto item in items { total += item; }
+    return total;
+}
+i32 main() {
+    i32[4] items = [3, 5, 7, 11];
+    return sum(items[1..3]);
+}
