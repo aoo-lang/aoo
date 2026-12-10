@@ -27,6 +27,14 @@ void named(~Pair pair) {
     String other = pair.name; // Error: `pair.name` is voided.
 }
 
+void aliased(~Pair pair, ~Pair other) {
+    auto {n = name, count} = pair; // OK: `n` is declared from `pair.name`, and `count` from `pair.count`.
+    String again = pair.name; // Error: `pair.name` is voided.
+    auto {c = count, k = count} = other; // Error: `count` is named twice.
+    auto {s = size} = other; // Error: `Pair` has no field `size`.
+    auto {t = other.name} = other; // Error: The right-hand side of `=` is a field name, not an expression.
+}
+
 void prvalue() {
     auto {count} = makePair(); // OK: The prvalue is voided, and its `name` is destroyed at the end of the statement.
 }
@@ -69,5 +77,7 @@ type Secret {
 void outside(Secret secret) {
     auto {id} = secret; // OK: `id` is public.
     auto {key} = secret; // Error: `key` is private.
+    auto {shown = id} = secret; // OK: `id` is public, and the variable is named `shown`.
+    auto {hidden = key} = secret; // Error: `key` is private.
     auto [shown, void] = secret; // Error: `Secret` has a private field, so it can't be destructured by position outside of its body.
 }

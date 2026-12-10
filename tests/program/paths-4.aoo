@@ -1,0 +1,3 @@
+module app:secret;
+
+export u8 value = 2;

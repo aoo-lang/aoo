@@ -95,6 +95,8 @@ A single colon `:` is the declaration traverser, while `.` is the member access 
 
 A path in code starts from a name in scope ([Scopes](#scopes)): a local name, a top-level declaration of the module, an imported declaration, or a module imported with `import module`, from which the path continues through its submodules and their declarations ([Imports](#imports)). A full module path is written only in a module declaration, an import and a re-export, so nothing in another module can be reached without an import. After `import module std:container;`, the type `String` of `std:container` is written `container:String`, and `std:container:String` in code is a compile error, unless the file also imports the module `std`. Declarations of C headers are reached the same way, through an import ([Importing C declarations](c-interop.md#importing-c-declarations)).
 
+A module and a declaration can have the same path ([Imports](#imports)). When a step of a path from a module reaches both a submodule and a declaration of that module with the same name, the step is an ambiguity error, whatever follows it. A declaration counts only if it's visible where the path is written, so outside its module, a declaration without `export` is never one of the two ([Exports](#exports)). The compiler doesn't prefer either one, because then adding a submodule or an export would silently change what an existing path means. The target is chosen with an import and an alias instead, as in `import app:stats as counter;` for the declaration and `import module app:stats as flags;` for the module.
+
 A path can also start from a value expression, which stands for its static type, as if `type(value)` were written ([Type expressions](types.md#type-expressions)): `value:name` is the same as `type(value):name`, and the value expression isn't evaluated. The type attributes of the outermost level of the type are dropped ([Postfix type constructs](types.md#postfix-type-constructs)), so in a member function of `SharedPtr<T>` with a `self!` receiver, `self:adopt` is `SharedPtr<T>:adopt`. A pointer isn't followed: for a value `p` of type `SharedPtr<T>*`, `p:adopt` looks for `adopt` in the pointer type, which has no such member, so it's a compile error, while `(*p):adopt` names it without reading through `p`. Because the value expression isn't evaluated, the compiler emits a warning when it contains a call, as in `makeBox():wrap(5)`, whose `makeBox()` never runs. This is also how a namespace of reflection items follows a value, as in `value:type:size` ([Reflection items](reflection.md#reflection-items)).
 
 A field, a member function or an enum variant has no members of its own. In a path like `T:x`, where `x` is a field, a member function or a variant of `T`, nothing declared in code can follow `x`.
@@ -109,6 +111,20 @@ void greet() {
 }
 ```
 
+```aoo
+// The module `app` declares `export type Stats { public u64 get() {...} }` and `export Stats stats = {};`.
+// Its submodule `app:stats` declares `export u64 get() {...}`.
+import module app;
+import app:stats as counter;
+import module app:stats as flags;
+
+void report() {
+    u64 a = app:stats:get(); // Error: `app:stats` is both the variable `stats` of `app` and the module `app:stats`. Import the one you mean with an alias.
+    u64 b = counter:get(); // OK: `Stats:get`, reached through the type of the variable.
+    u64 c = flags:get(); // OK: The function `get` of the module `app:stats`.
+}
+```
+
 ## Imports
 
 Only explicitly exported items and whole modules are visible to import. A module can't be written with `export`, because modules are always visible to import.
@@ -118,7 +134,7 @@ An import binds names in the scope of its file ([Scopes](#scopes)), and it binds
 1. An import without the `module` keyword imports items, which are the declarations that a module exports, including its re-exports ([Re-exports](#re-exports)). After `import std:container:String;`, `String` names the type.
 2. An import with `module` written directly after `import` imports modules. After `import module std:io;`, `io` names the module, and `io:print` reaches the function `print` in it ([Paths](#paths)).
 
-Every name before the last one in an import path is a module. The last one must be an item in an import without `module` and a module in an import with `module`, so `import std:io;` and `import module std:io:print;` are compile errors. A module and a declaration can have the same path, as the module `app:stats` and a declaration `stats` of the module `app`: `import app:stats;` imports the declaration and `import module app:stats;` the module.
+Every name before the last one in an import path is a module. The last one must be an item in an import without `module` and a module in an import with `module`, so `import std:io;` and `import module std:io:print;` are compile errors. A module and a declaration can have the same path, as the module `app:stats` and a declaration `stats` of the module `app`: `import app:stats;` imports the declaration and `import module app:stats;` the module. A path in code that reaches both of them is a compile error ([Paths](#paths)).
 
 `import path:*` imports what `path` contains directly, and `import path:**`, whose two `*` are written without trivia between them, imports what `path` and all of its descendant modules contain, at every depth. Without `module`, these are the items that the modules export, so `import std:io:*;` imports every item that `std:io` exports. With `module`, these are the modules, each named by the last name of its path, so `import module std:*;` imports every submodule of `std`, as `io`, `container` and so on, and `import module std:**;` imports every module whose path begins with `std:`. An import without `module` never binds a module and one with `module` never binds an item, so `import std:*;` doesn't make `io:print` a path.
 

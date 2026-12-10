@@ -1,0 +1,10 @@
+module app;
+
+export type Stats {
+    public u64 get() => 0;
+}
+
+export Stats stats = {};
+u8 secret = 0;
+
+u64 total() => stats:get(); // OK: Inside `app`, `stats` is the variable. The module `app:stats` isn't a name in scope.

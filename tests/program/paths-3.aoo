@@ -1,0 +1,3 @@
+module app:stats;
+
+export u64 get() => 1;

@@ -184,7 +184,7 @@ EnumVariants    = Variant ( "," ( "else" ":" )? Variant )* ","? ;
 Variant         = IDENT ( "(" Type ")" )? ( "=" Expr )? ;
 ```
 
-The variants end at the `}` of the body or at the first token that can only begin a member ([Enum declarations](types.md#enum-declarations)). See also [Failure variants](types.md#failure-variants) and [Tag type](types.md#tag-type).
+If a complete member declaration can be read starting at a candidate variant, the variants end there and the tokens are read as that member ([Enum declarations](types.md#enum-declarations)). See also [Failure variants](types.md#failure-variants) and [Tag type](types.md#tag-type).
 
 ### Traits
 
@@ -310,8 +310,9 @@ VariableDecl    = Type Declarator ( "," Declarator )* ";" ;
 Declarator      = IDENT ComptimeParams? "=" ( IfLevel | UnwrapExpr )
                 | IDENT ":=" Expr
                 | IDENT "{" ( "..." | List(FieldInit) )? "}" ;
-Destructuring   = "auto" ( · "!" )? ␣ "[" List(IDENT) "]" "=" Expr ";"
-                | "auto" ( · "!" )? "{" List(IDENT) "}" "=" Expr ";" ;
+Destructuring   = "auto" ( · "!" )? ␣ "[" List(IDENT | "void") "]" "=" Expr ";"
+                | "auto" ( · "!" )? "{" List(NamedBinding) "}" "=" Expr ";" ;
+NamedBinding    = ( IDENT "=" )? IDENT ;                (* a new name, then the field it's initialized from *)
 ```
 
 A `[` directly after `auto` or `auto!` would be an array type construct, so the `[` of positional destructuring follows trivia. See [Variable declarations](statements.md#variable-declarations), [Destructuring](statements.md#destructuring), [Parametric constants](compile-time.md#parametric-constants) and [Transfers](ownership.md#transfers).

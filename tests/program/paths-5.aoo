@@ -1,0 +1,12 @@
+module report;
+
+import module app;
+import app:stats as counter;
+import module app:stats as flags;
+
+void show() {
+    u64 a = app:stats:get(); // Error: `app:stats` is both the variable `stats` of `app` and the module `app:stats`.
+    u64 b = counter:get(); // OK: `Stats:get`, reached through the type of the variable.
+    u64 c = flags:get(); // OK: The function `get` of the module `app:stats`.
+    u8 d = app:secret:value; // OK: `secret` of `app` isn't exported, so only the module `app:secret` is visible here.
+}
