@@ -46,10 +46,10 @@ void prvalues() {
     };
 
     match makeMessage()! { // Error: `!` can't be written on a prvalue.
-        else {}
+        Text | Quit {}
     };
 
     match ~makeMessage() { // Error: `~` can't be written on a prvalue.
-        else {}
+        Text | Quit {}
     };
 }

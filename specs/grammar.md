@@ -351,7 +351,8 @@ The parenthesized forms are told apart by the `;` of the C-style form. See [Loop
 ```
 UnwrapStatement = ( IfLevel AssignOp )? UnwrapExpr ";" ;
 UnwrapExpr      = IfLevel "else" Handler ;
-Handler         = "match" MatchBody
+Handler         = Block
+                | "match" MatchBody
                 | "return" IfLevel?
                 | "break" LABEL? IfLevel?
                 | "continue" LABEL?

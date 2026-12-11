@@ -142,7 +142,7 @@ void pointerHandlers(u8*? q, u8* fallback) {
     u8* a = q else return; // OK
     u8* b = q else abort(); // OK: `q` has implicit `dup` and isn't voided.
     u8* c = q else match {
-        else { abort(); } // Error: A nullable pointer can't be unwrapped with `else match`.
+        else { abort(); } // Error: A nullable pointer can't be unwrapped with `else match`. Write a block handler, as in `else { abort(); }`.
     };
     u8* d = q else fallback; // OK: Falls back to `fallback`.
 }
@@ -154,6 +154,43 @@ u8 pointerReturnsValue(u8*? q) {
 
 Config loadOrDefault(String path) {
     Config a = load(path) else Config {port = 80}; // OK
-    Config b = load(path) else {port = 80}; // Error: The handler can't be an initializer list without a type name. Write `Config {port = 80}`.
+    Config b = load(path) else {port = 80}; // Error: `{` after `else` begins a block handler, not an initializer list. Write `Config {port = 80}`.
     return a;
+}
+
+void blockHandlers(u8*? q) {
+    'scan: for u8 i in 0..10 {
+        u8 a = lookup(i) else {
+            print("missing");
+            break 0;
+        }; // OK: Falls back to `0` after printing.
+        u8 b = lookup(i) else {
+            print("missing");
+        }; // Error: This block handler must produce a `u8` with `break value;` or leave.
+        u8 c = lookup(i) else match {
+            else => 0; // Error: A `match` handler whose only arm is `else` always runs that arm. Write a block handler, as in `else { break 0; }`, or `else 0`.
+        };
+        u8 d = lookup(i) else {
+            if (i > 5) { break 'scan; }
+            break i;
+        }; // OK: Every path leaves or produces a value.
+    }
+    u8* p = q else {
+        print("null");
+        abort();
+    }; // OK: A nullable pointer is unwrapped with a block handler.
+}
+
+void blockHandlersWithoutPayload(String path) {
+    save(path) else { print("save failed"); }; // OK: The block produces no value, and execution goes on.
+    save(path) else {
+        print("save failed");
+        return;
+    }; // OK
+    save(path) else { break 1; }; // Error: The success variant has no payload, so the block handler can't produce a value.
+}
+
+Config emptyBlockHandler(String path) {
+    Config c = load(path) else {}; // Error: The empty block handler produces no value. Write `Config {}`.
+    return c;
 }

@@ -221,7 +221,7 @@ void consumeImmutable(~Message message) {
 
 void consumeMutable(~Message message) {
     match ~message! { // Error: Bindings of a consuming `match` are immutable, and nothing is left to grant mutable access to.
-        else {}
+        Text | Quit {}
     };
     match ~message {
         Text(text) {
@@ -238,13 +238,13 @@ void consumeTemporary() {
         Quit {}
     };
     match makeMessage()! { // Error: `!` can't be written after the matched expression of a consuming `match`.
-        else {}
+        Text | Quit {}
     };
 }
 
 void consumeView(Message message) {
     match ~message { // Error: `message` is a view and cannot be voided.
-        else {}
+        Text | Quit {}
     };
 }
 
@@ -365,5 +365,14 @@ void genericArms<u8 Low>(u8 value) {
         0..Low {}
         0..10 {} // OK: The previous arm depends on a comptime parameter, so the overlap isn't checked.
         else {}
+    };
+}
+
+void onlyElse(Grade grade, ~Message message) {
+    match grade {
+        else { print("any"); } // Error: A `match` whose only arm is `else` always runs that arm. Write its body without the `match`.
+    };
+    match ~message {
+        else { print("done"); } // Error: A `match` whose only arm is `else` always runs that arm. Write its body without the `match`, then `~message;`.
     };
 }
