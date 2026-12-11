@@ -4,7 +4,7 @@ This chapter defines how types meet traits, how trait members are reached, and h
 
 ## Trait declarations
 
-A trait is declared with `trait Name { ... }`, optionally with comptime parameters, as in `trait Into<type T> { ... }`. Its body can contain field requirements ([Field requirements](#field-requirements)), member functions, operator functions and visibility specifiers ([Visibility](types.md#visibility)), and nothing else. Its members are public by default.
+A trait is declared with `trait Name { ... }`, optionally with comptime parameters, as in `trait Into<type T> { ... }`. Its body can contain field requirements ([Field requirements](#field-requirements)), member functions, operator functions other than `op if` ([Condition operator](expressions.md#condition-operator)) and visibility specifiers ([Visibility](types.md#visibility)), and nothing else. Its members are public by default.
 
 The receiver of a member function of a trait follows [Methods and receivers](functions.md#methods-and-receivers), and its type is the type that implements the trait, `type(self)`. A member function written with `;` instead of a body is required: every implementation of the trait must define it. A member function written with a body is a default implementation, which every implementation of the trait gets unless it defines the function itself. A default implementation can only use what the trait declares, such as its field requirements and its other member functions, because it doesn't know the type that implements the trait.
 
@@ -122,7 +122,7 @@ If there is a conflict between a trait method and a type method, using `Type:met
 
 Calling the method from an instance like `instance.method()` will try to call the type's method if it exists. Otherwise, it looks for the method among the traits implemented for the type that are names in scope where the call is written ([Scopes](program.md#scopes)): the traits declared in the module, the traits imported by name, and the trait aliases in scope, which stand for their traits ([Trait aliases](#trait-aliases)). A trait that can only be reached through a path, such as `m:Trait` after `import module m;`, isn't one of them ([Imports](program.md#imports)), so an implementation added in another module never changes what such a call means in a file that doesn't import that trait. The traits are found by the name of the method alone, not by its parameters, because there's no overloading ([Function declarations](functions.md#function-declarations)). If exactly one of them has a method with that name, the call will try to call that method. If more than one has, it's an ambiguity error, which is resolved by naming the trait, as in `(Trait in instance).method()`. If none has, it's a compile error.
 
-These rules also apply to operator overloads, which are just special methods with symbolic names ([Operator overloading](expressions.md#operator-overloading)).
+These rules also apply to operator overloads, which are just special methods with symbolic names ([Operator overloading](expressions.md#operator-overloading)). When an operator is written in an expression, the built-in operators of a type count as its own, so a trait never changes what a built-in operator does, and the left and right forms of a binary operator are found separately. The condition operator `op if` can't be declared in a trait ([Condition operator](expressions.md#condition-operator)).
 
 "Try to call" means the compiler checks whether the method exists and is callable with the given arguments, and:
 
@@ -138,7 +138,9 @@ The syntax for getting a declaration space trait implementation is `Trait in Typ
 
 The syntax for getting a memory space trait implementation is `Trait in instance`, which evaluates to a compile time object that behaves like a view to the instance from the trait, doesn't need to have a visible type, and should usually be enclosed in parentheses. This syntax can be used for getting a field specification from a trait ([Field requirements](#field-requirements)), in addition to calling a trait method on the instance.
 
-The trait implementation object has a built-in condition block ([Condition blocks](expressions.md#condition-blocks)), which returns `true` if the type implements the trait and `false` otherwise at compile time. This allows it to be used as a condition ([Conditions](expressions.md#conditions)), for conditional branching based on trait implementation.
+The trait implementation object has a built-in `op if` ([Condition operator](expressions.md#condition-operator)), which returns `true` if the type implements the trait and `false` otherwise at compile time. This allows it to be used as a condition ([Conditions](expressions.md#conditions)), for conditional branching based on trait implementation.
+
+A trait implementation object can't be the operand of an operator function, so `(Trait in x) + y` and `(Trait in x)[i]` are compile errors, and `!(Trait in x)` always inverts whether the type implements the trait, even if the trait declares `op!`. An operator function of the trait is called through a path instead, as in `(Trait in Type):op+(a, b)` ([Method resolution](#method-resolution)).
 
 In a declaration space query `Trait in Type`, a function type can be written in place of the trait. `(ReturnType(ParamTypes...) in F)` is `true` if `F` is a closure type or a function type with exactly that signature ([Callable types](types.md#callable-types)), and `false` for an iterator type. Combined with a declaration condition ([Conditional declarations](compile-time.md#conditional-declarations)), it lets generic code accept any closure value or function value without converting it to a function type, so no block is allocated. Values of `F` can be called in such a declaration.
 

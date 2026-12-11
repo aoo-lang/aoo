@@ -138,13 +138,13 @@ Point bareInitializers(Point! p) {
 type Flag {
     public bool on;
 
-    if(self) => self.on;
+    bool op if(self) => self.on;
 }
 
 type Bag {
     public u8[3] items;
 
-    public u8*~>void op in(self) {...}
+    u8*~>void op in(self) {...}
 }
 
 void heads(Flag flag, Bag bag) {

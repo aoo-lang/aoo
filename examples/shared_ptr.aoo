@@ -39,7 +39,7 @@ public:
 
     u64 strongCount(self) => if (auto cb = self.cb) cb->strongCount else 0;
 
-    if(self) => self.cb != void;
+    bool op if(self) => self.cb != void;
 
     ~self! {
         auto cb = self.cb else return;

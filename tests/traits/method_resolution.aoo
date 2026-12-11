@@ -103,7 +103,7 @@ trait AddB {
 }
 
 type HasTypeAndTraitOperator {
-    public HasTypeAndTraitOperator op+(self, HasTypeAndTraitOperator other) => HasTypeAndTraitOperator {};
+    HasTypeAndTraitOperator op+(self, HasTypeAndTraitOperator other) => HasTypeAndTraitOperator {};
 
     trait AddA {
         HasTypeAndTraitOperator op+(self, HasTypeAndTraitOperator other) => HasTypeAndTraitOperator {};
@@ -147,4 +147,69 @@ void ambiguousTraitOperators() {
     HasAmbiguousTraitOperators ambiguous_operator_rhs {};
 
     auto ambiguous_operator = ambiguous_operator_lhs + ambiguous_operator_rhs; // Error: Operator `op+` is ambiguous between `AddA` and `AddB`.
+}
+
+trait Doubling {
+    type(self) op+(self, type(self) other);
+}
+
+trait Doubling in u32 {
+    u32 op+(self, u32 other) => self * 2 + other * 2; // OK
+}
+
+void builtInOperatorFirst() {
+    u32 sum = 1u32 + 2u32; // OK: `3`. The built-in `+` of `u32` counts as its own, so `Doubling`'s `op+` isn't used.
+    u32 doubled = (Doubling in u32):op+(1u32, 2u32); // OK: `6`.
+}
+
+trait ScaleRight {
+    type(self) op*(f32 k, self);
+}
+
+type Meters {
+    public f32 value;
+
+    Meters op*(self, f32 k) => Meters {value = self.value * k};
+
+    trait ScaleRight {
+        Meters op*(f32 k, self) => Meters {value = k * self.value};
+    }
+}
+
+void separateForms(Meters distance) {
+    Meters a = distance * 2.0f32; // OK: The left form that `Meters` declares itself.
+    Meters b = 2.0f32 * distance; // OK: `Meters` declares no right form of `*`, so the right form comes from `ScaleRight`.
+}
+
+trait Complement {
+    type(self) op!(self);
+}
+
+type Bits {
+    u8 value;
+
+    trait Complement {
+        Bits op!(self) => Bits {value = !self.value};
+    }
+}
+
+void traitImplementationObjects(Bits bits, Meters distance) {
+    auto scaled = 2.0f32 * (ScaleRight in distance); // Error: A trait implementation object can't be the operand of an operator function. Call `(ScaleRight in Meters):op*(2.0f32, distance)`.
+    Meters explicit = (ScaleRight in Meters):op*(2.0f32, distance); // OK
+    bool missing = !(Complement in bits); // OK: `false`. `!` inverts whether `Bits` implements `Complement`, and never calls `Complement`'s `op!`.
+    Bits flipped = !bits; // OK: Calls `Complement`'s `op!`, because `Bits` has no `!` of its own.
+}
+
+type Truthy {
+    u8 value;
+
+    bool op if(self) => self.value != 0; // OK
+
+    trait Complement {
+        Truthy op!(self) => Truthy {value = !self.value}; // OK
+    }
+}
+
+void logicalNotFirst(Truthy truthy) {
+    bool inverted = !truthy; // OK: The logical `!` of a type with `op if` counts as its own, so `Complement`'s `op!` isn't used.
 }

@@ -32,7 +32,7 @@ type Vec2 {
     public f32 x;
     public f32 y;
 
-    public Vec2 op*(self, f32 scalar) => Vec2 {x = self.x * scalar, y = self.y * scalar}; // OK: The `*` after `op` is the name of the operator function.
+    Vec2 op*(self, f32 scalar) => Vec2 {x = self.x * scalar, y = self.y * scalar}; // OK: The `*` after `op` is the name of the operator function.
 }
 
 u32~>void repeat(~u32* p) {

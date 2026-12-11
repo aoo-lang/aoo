@@ -56,7 +56,7 @@ u8 halve(~u8! byte) {
     return byte;
 }
 
-void dropId(Label label) ~label.id {} // OK: The partial void contract is redundant because `u8` has implicit `dup`, but emits a warning.
+void dropId(Label tag) ~tag.id {} // OK: The partial void contract is redundant because `u8` has implicit `dup`, but emits a warning.
 
 void bytes() {
     u8 byte = 1;

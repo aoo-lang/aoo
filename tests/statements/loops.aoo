@@ -97,13 +97,13 @@ type Bag<type T> {
     T!* data;
     usize count;
 
-    public T*~>void op in(self) {
+    T*~>void op in(self) {
         for usize i in 0..self.count {
             yield self.data + i;
         }
     }
 
-    public T!*~>void op in!(self!) {
+    T!*~>void op in!(self!) {
         for usize i in 0..self.count {
             yield self.data + i;
         }
@@ -116,20 +116,20 @@ type ReadOnlyBag {
     u32* data;
     usize count;
 
-    public u32*~>void op in(self) {...}
+    u32*~>void op in(self) {...}
 }
 
 type BadIterable {
-    public u32~>void op in(self) {...} // Error: The yield type of `op in` must be a non-nullable pointer.
+    u32~>void op in(self) {...} // Error: The yield type of `op in` must be a non-nullable pointer.
 }
 
 type BadMutableIterable {
-    public u32*~>void op in!(self!) {...} // Error: The yield type of `op in!` must be a pointer with a mutable pointee.
+    u32*~>void op in!(self!) {...} // Error: The yield type of `op in!` must be a pointer with a mutable pointee.
 }
 
 type MismatchedIterable {
-    public u32*~>void op in(self) {...}
-    public u16!*~>void op in!(self!) {...} // Error: The pointee types of `op in` and `op in!` must be the same apart from `!`.
+    u32*~>void op in(self) {...}
+    u16!*~>void op in!(self!) {...} // Error: The pointee types of `op in` and `op in!` must be the same apart from `!`.
 }
 
 u32*~>void countdown(~u32 from) {
@@ -167,7 +167,7 @@ void iterators(Bag<u32>! bag, Bag<u32> frozen, ReadOnlyBag table, u32*~>void num
 
 Bag<u32> makeBag() {...}
 
-void inExpressions(Bag<u32>! bag, Bag<u32> left, Bag<u32> right, u32*~>void numbers) {
+void inExpressions(Bag<u32>! bag, Bag<u32> left, Bag<u32> right, ~u32*~>void numbers) {
     auto a = in left; // OK: `a` is the iterator returned by `op in`.
     u32*~>void b = in right; // OK
     u32 wrong = in right; // Error: `in right` gives `u32*~>void`, not `u32`.
@@ -192,12 +192,12 @@ void inDeclarations(Bag<u32> left) {
     auto a in left; // Error: A variable declaration needs `=` before its initial value. Write `auto a = in left;`.
 }
 
-void loopAddresses(u32[4]! values) {
+void loopAddresses(u32[4]! slots) {
     u32!*?! last = void;
-    for auto! v in values! {
+    for auto! v in slots! {
         last = &v!; // OK: The pointer that `op in!` of the array produced.
     }
-    for auto v in values {
+    for auto v in slots {
         u32!* w = &v!; // Error: `v` is an immutable view.
     }
     u32*? counter = void;

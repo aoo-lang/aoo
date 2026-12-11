@@ -98,7 +98,7 @@ The productions below are context-free, but some tokens can only be classified, 
 5. The `(` of a call and the `[` of indexing directly follow their operand, and a `[` after trivia that follows a type begins a positional initializer list ([Postfix operators](expressions.md#postfix-operators)).
 6. In an expression, a `[` whose matching `]` is followed by a token that can begin a type begins a lambda, and any other `[` begins an initializer list ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)).
 7. The parameter list of a closure type and of a lambda is the first `(` after the return type, so a return type that is a function type is written in grouping parentheses ([Closure type construct](types.md#closure-type-construct), [Lambdas and captures](functions.md#lambdas-and-captures)). Of a conversion operator, as in `op T(~self)`, the last parenthesized list before the body is the parameter list.
-8. When `if` is directly followed by `(`, the matching `)` ends the condition ([`if`](statements.md#if)).
+8. When `if` is directly followed by `(`, the matching `)` ends the condition ([`if`](statements.md#if)). After `op`, `if` is the name of the condition operator, and the `(` after it begins its parameter list ([Condition operator](expressions.md#condition-operator)).
 9. The `else` branch of a value `if` and the expression body of a lambda extend as far to the right as possible ([`if`](statements.md#if), [Converting closure values to function values](types.md#converting-closure-values-to-function-values)).
 10. A `...` that is the whole content of a body is a hole ([Holes](program.md#holes)). Otherwise a `...` before an operand is a spread, a `...` after a complete item of a list is a list expansion, and a `...` as the right operand of `|` or `&` is a fold ([Expansion](compile-time.md#expansion)).
 11. A prefix `in` has no left operand, and a trait query `Trait in Type` has one ([Iteration](statements.md#iteration), [Operator precedence](expressions.md#operator-precedence)).
@@ -157,21 +157,19 @@ TypeBody        = "{" ( "..." | TypeMember* ) "}"
 TypeMember      = Visibility ":"
                 | Visibility? FieldDecl
                 | Visibility? FunctionDecl
-                | Visibility? OperatorDecl
+                | OperatorDecl
                 | InlineTraitImpl
                 | DupDecl
-                | Destructor
-                | ConditionBlock ;
+                | Destructor ;
 Visibility      = "public" | "private" ;
 FieldDecl       = Type FieldName ( "," FieldName )* ";" ;
 FieldName       = IDENT ( "=" Expr )? ;
 DupDecl         = "dup" "=" ( "auto" | "void" ) DeclCondition? ";" ;
 Destructor      = "~" · "self" ( · "!" )? Block ;
-ConditionBlock  = "if" "(" "self" ")" FunctionBody ;
 TypeAlias       = "type" IDENT ComptimeParams? "=" Type ";" ;
 ```
 
-See [Compound types](types.md#compound-types), [Visibility](types.md#visibility), [`dup`](ownership.md#dup), [Destructors](ownership.md#destructors), [Condition blocks](expressions.md#condition-blocks) and [Type aliases](types.md#type-aliases).
+See [Compound types](types.md#compound-types), [Visibility](types.md#visibility), [`dup`](ownership.md#dup), [Destructors](ownership.md#destructors) and [Type aliases](types.md#type-aliases).
 
 ### Enums
 
@@ -193,7 +191,7 @@ TraitDecl       = "trait" IDENT ComptimeParams? "{" ( "..." | TraitMember* ) "}"
 TraitMember     = Visibility ":"
                 | Visibility? FieldRequirement
                 | Visibility? FunctionDecl              (* a body of ";" makes it required *)
-                | Visibility? OperatorDecl ;
+                | OperatorDecl ;
 FieldRequirement = Type IDENT ";" ;
 TraitAlias      = "trait" IDENT ComptimeParams? "=" TraitExpr ";" ;
 
@@ -221,6 +219,7 @@ OperatorName    = "+" | "-" | "*" | "/" | "%" | "++" | "--" | "<<" | ">>"
                 | "[" "]" "!"?
                 | "[" ".." "]" "!"?
                 | "in" "!"?
+                | "if"
                 | Type ;                                (* a conversion operator *)
 VoidContracts   = PartialVoid ( "," PartialVoid )* ;
 PartialVoid     = "~" · ( IDENT | "self" ) ( "." IDENT )+ ;
@@ -231,7 +230,7 @@ Param           = Receiver
 Receiver        = ( "~" · )? "self" ( · "!" )? ;
 ```
 
-See [Function declarations](functions.md#function-declarations), [View parameters](functions.md#view-parameters), [Void contracts](functions.md#void-contracts), [Default values](functions.md#default-values), [Methods and receivers](functions.md#methods-and-receivers), [Operator overloading](expressions.md#operator-overloading), [Index operators](expressions.md#index-operators), [Slice operators](expressions.md#slice-operators), [Iteration](statements.md#iteration) and [Conditional declarations](compile-time.md#conditional-declarations).
+See [Function declarations](functions.md#function-declarations), [View parameters](functions.md#view-parameters), [Void contracts](functions.md#void-contracts), [Default values](functions.md#default-values), [Methods and receivers](functions.md#methods-and-receivers), [Operator overloading](expressions.md#operator-overloading), [Index operators](expressions.md#index-operators), [Slice operators](expressions.md#slice-operators), [Iteration](statements.md#iteration), [Condition operator](expressions.md#condition-operator) and [Conditional declarations](compile-time.md#conditional-declarations).
 
 ### Comptime parameters and arguments
 

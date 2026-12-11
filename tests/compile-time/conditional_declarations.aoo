@@ -39,12 +39,12 @@ void runtimeCondition(u8 n) if n > 0 {} // Error: The condition can't use the ru
 type Gate {
     public bool open;
 
-    if(self) => self.open;
+    bool op if(self) => self.open;
 }
 
 Gate gate = Gate {open = true};
 
-void start() if gate {} // Error: `Gate` declares its own condition block, so `gate` isn't a compile-time known condition, even though `gate` is compile-time known.
+void start() if gate {} // Error: `Gate` declares its own `op if`, so `gate` isn't a compile-time known condition, even though `gate` is compile-time known.
 void startOpen() if gate.open {} // OK: `gate.open` is a field of a compile-time known value.
 
 trait Labeled {}

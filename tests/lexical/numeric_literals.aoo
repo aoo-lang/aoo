@@ -88,7 +88,7 @@ void exactEvaluation() {
     u8 truncated = 7 / 2; // Error: `3.5` isn't an integer, so it can't get the type `u8`.
     u8 whole = 8 / 2; // OK: `4`.
     f64 sum = 0.1 + 0.2; // OK: The `f64` nearest to `0.3`.
-    f64 mixed = 1 + 0.5; // OK: `1.5`.
+    f64 blended = 1 + 0.5; // OK: `1.5`.
     u8 doubled = 0.5 * 2; // Error: `0.5 * 2` is a floating-point literal, because it contains `0.5`.
     u8 rest = 7 / 2 % 2; // Error: `%` needs operands whose values are integers.
     u8 flipped = !0; // Error: The complement depends on the width. Write `!0u8`.

@@ -1,27 +1,27 @@
 type Handle {
     u8!*? target;
 
-    if(self) => self.target != void; // OK
+    bool op if(self) => self.target != void; // OK
 }
 
 type Counter {
     u64 count;
 
-    if(self) => self.count != 0; // OK
-    public op bool(~self) => self.count != 0; // OK: An ordinary conversion operator, unrelated to the condition block.
+    bool op if(self) => self.count != 0; // OK
+    op bool(~self) => self.count != 0; // OK: An ordinary conversion operator, unrelated to `op if`.
 }
 
 type File {
     u64 descriptor;
 
-    if(self) => self.descriptor != 0; // OK
+    bool op if(self) => self.descriptor != 0; // OK
     ~self {}
 }
 
 File open(u8[] path) {...}
 
 void conditions(Handle handle, Counter counter, bool ready, File! file) {
-    if handle {} // OK: Runs the condition block with a view of `handle`.
+    if handle {} // OK: Calls `op if` with a view of `handle`.
     if (handle && ready) {} // OK
     if (ready || !handle) {} // OK: `!handle` is the inverted condition.
     for (; handle; ) {} // OK
@@ -36,50 +36,40 @@ void conditions(Handle handle, Counter counter, bool ready, File! file) {
 type Plain {
     u64 value;
 
-    public op bool(~self) => self.value != 0; // OK
+    op bool(~self) => self.value != 0; // OK
 }
 
 void plain(Plain value) {
-    if value {} // Error: `Plain` has no condition block. `op bool` is only called by `as bool`.
+    if value {} // Error: `Plain` has no `op if`. `op bool` is only called by `as bool`.
 }
 
 type TwoBlocks {
-    if(self) => true; // OK
+    bool op if(self) => true; // OK
 }
 
 type TwoBlocks {
-    if(self) => false; // Error: A type has at most one condition block.
+    bool op if(self) => false; // Error: `TwoBlocks` already declares `op if`.
 }
 
 type MutableReceiver {
-    if(self!) => true; // Error: The receiver of a condition block must be `self`.
+    bool op if(self!) => true; // Error: The receiver of `op if` must be `self`.
 }
 
 type ConsumingReceiver {
-    if(~self) => true; // Error: The receiver of a condition block must be `self`.
+    bool op if(~self) => true; // Error: The receiver of `op if` must be `self`.
 }
 
 type NotBool {
-    if(self) => 1; // Error: A condition block returns a `bool`.
+    u8 op if(self) => 1; // Error: `op if` must return `bool`.
 }
 
 type BothMeanings {
     u8 bits;
 
-    public BothMeanings op!(self) => BothMeanings {bits = !self.bits}; // OK
-    if(self) => self.bits != 0; // Error: A type can't have both `op!` and a condition block.
+    BothMeanings op!(self) => BothMeanings {bits = !self.bits}; // OK
+    bool op if(self) => self.bits != 0; // Error: A type can't declare both `op!` and `op if`.
 }
 
-void notCallable(Handle handle) {
-    handle.if(); // Error: A condition block isn't a member function and can't be called.
-}
-
-bool check<type T>(T value) if T:type:is_condition => if (value) true else false; // OK
-
-void reflection() {
-    bool a = Handle:type:is_condition; // OK: `true`.
-    bool b = bool:type:is_condition; // OK: `true`.
-    bool c = u8*?:type:is_condition; // OK: `true`.
-    bool d = u8*:type:is_condition; // OK: `false`.
-    bool e = Plain:type:is_condition; // OK: `false`.
+trait Testable {
+    bool op if(self); // Error: `op if` can only be declared in a type or an enum body.
 }

@@ -48,13 +48,13 @@ void mixedCall() {
 type Gate {
     public bool open;
 
-    if(self) => self.open;
+    bool op if(self) => self.open;
 }
 
 Gate gate = Gate {open = false};
 
 void gated() {
-    if gate { // Known only at runtime: `Gate` declares its own condition block, which runs like a function call.
+    if gate { // Known only at runtime: `Gate` declares its own `op if`, which is called like a function.
         gate.len(); // Error: Type `Gate` has no member function `len`. This branch is checked even though `gate.open` is `false`, because the condition isn't compile-time known.
     }
 }

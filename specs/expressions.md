@@ -115,7 +115,7 @@ After the implicit conversions ([Implicit conversions](#implicit-conversions)), 
 | Prefix `-` | A primitive signed integer or floating-point value | The negated value of the same type |
 | Prefix `!` | A `bool` value | A `bool` with the logical value inverted |
 | Prefix `!` | A primitive integer value | The bitwise complement of the same type |
-| Prefix `!` | A value whose type has a condition block ([Conditions](#conditions)), such as a nullable pointer or a trait check | A `bool` with the logical value of the condition inverted |
+| Prefix `!` | A value whose type has `op if` ([Conditions](#conditions)), such as a nullable pointer or a trait check | A `bool` with the logical value of the condition inverted |
 | Prefix `~` | A place that can be voided | Destroys the value of the place and returns `void`. In a consuming position, it's the void marker instead ([Moving and voiding](ownership.md#moving-and-voiding)) |
 | Prefix `*` | A non-nullable pointer | A place of the pointee type |
 | Prefix `in` | An iterator, or a value whose type declares an iteration operator | The iterator for the operand ([Iteration](statements.md#iteration)) |
@@ -134,7 +134,7 @@ After the implicit conversions ([Implicit conversions](#implicit-conversions)), 
 | `==`, `!=` | Two closure values of a common closure type without captures, or of its nullable type | `==` is `true` exactly when both operands come from the same declaration or lambda expression ([Comparing closure and function values](types.md#comparing-closure-and-function-values)); `!=` is its inverse; comparison between a nullable closure value and `void` follows [Nullable closure types](types.md#nullable-closure-types) |
 | `==`, `!=` | Two function values of the same function type | `==` is `true` exactly when both operands are copies of the same function value ([Comparing closure and function values](types.md#comparing-closure-and-function-values)); `!=` is its inverse |
 | `==`, `!=` | Two values of the same enum type that has a tag ([Enums without a tag](types.md#enums-without-a-tag)), provided that the payload type of every payload-bearing variant supports equality | `==` is `true` exactly when both operands hold the same variant and either that variant has no payload or their payload values compare equal; `!=` is its inverse |
-| `&&`, `\|\|` | Two conditions ([Conditions](#conditions)): `bool` values or values whose types have condition blocks | A `bool` |
+| `&&`, `\|\|` | Two conditions ([Conditions](#conditions)): `bool` values or values whose types have `op if` | A `bool` |
 
 Enums have no built-in relational operators. Applying `<`, `<=`, `>` or `>=` to enum values requires the applicable overloaded operators ([Operator overloading](#operator-overloading)).
 
@@ -178,37 +178,33 @@ u32 hash(u8[] bytes) {
 
 A condition is the condition of an `if` ([`if`](statements.md#if)), the condition of a C-style `for` loop ([Loops](statements.md#loops)), the condition of a declaration, such as a conditional `dup` declaration or a conditional trait implementation ([Conditional declarations](compile-time.md#conditional-declarations)), an operand of `&&` or `||`, or the operand of a logical prefix `!`, which is a prefix `!` that isn't a bitwise complement or an `op!` ([Built-in operators](#built-in-operators)).
 
-A condition is either a `bool` or a value whose type has a condition block. Nullable pointers ([Nullable pointers](types.md#nullable-pointers)), nullable closure values ([Nullable closure types](types.md#nullable-closure-types)) and trait implementation objects ([Trait queries](traits.md#trait-queries)) have built-in condition blocks.
+A condition is a value whose type has the condition operator `op if`. `bool` has a built-in `op if` that returns the value itself, and nullable pointers ([Nullable pointers](types.md#nullable-pointers)), nullable closure values ([Nullable closure types](types.md#nullable-closure-types)) and trait implementation objects ([Trait queries](traits.md#trait-queries)) have built-in ones too.
 
-### Condition blocks
+### Condition operator
 
-A type declares how its values are tested as conditions with a condition block in its type body, `if(self) { ... }` or `if(self) => expr;`. Its body returns a `bool`. A type has at most one condition block across all of its declaration blocks ([Declaration blocks](types.md#declaration-blocks)), and an enum can declare one in its body as well.
+A type declares how its values are tested as conditions with the condition operator `bool op if(self)`, as in `bool op if(self) { ... }` or `bool op if(self) => expr;`. It must return `bool`, and its only parameter is the receiver `self`.
 
-`self` is an immutable view of the value being tested ([Methods and receivers](functions.md#methods-and-receivers)). The receiver can't be written `self!` or `~self`, so testing a value never modifies or voids it. Using a value as a condition passes it to the block as a view, so the value isn't duplicated or voided, whatever its `dup` mode ([`dup`](ownership.md#dup)). A prvalue used as a condition is destroyed after the condition is evaluated ([Places and prvalues](#places-and-prvalues)).
+`self` is an immutable view of the value being tested ([Methods and receivers](functions.md#methods-and-receivers)). Like the receivers of most operator functions, it can't be written `self!` or `~self` ([Operator overloading](#operator-overloading)), so testing a value never modifies or voids it. Using a value as a condition passes it to `op if` as a view, so the value isn't duplicated or voided, whatever its `dup` mode ([`dup`](ownership.md#dup)). A prvalue used as a condition is destroyed after the condition is evaluated ([Places and prvalues](#places-and-prvalues)).
 
-A condition block isn't a member function. It has no name, can't be called, has no reflection item, and can't be turned into a callable value. It only runs when a value of its type is used as a condition.
+Like every operator function, `op if` is a member function and has no visibility ([Visibility](types.md#visibility)). Unlike the other operator functions, it can only be declared in a type body or an enum body: declaring it in a trait or in a trait implementation is a compile error ([Trait implementations](traits.md#trait-implementations)). So whether a value can be used as a condition, and what the condition means, is decided by its type alone, never by the traits in scope where the condition is written ([Method resolution](traits.md#method-resolution)).
 
-A condition block is unrelated to the conversion operator `op bool(~self)`, which is called only by `as bool` and consumes its operand like every conversion operator ([Operator overloading](#operator-overloading)). A type can declare either of them, or both, and neither one implies the other.
+`op if` is unrelated to the conversion operator `op bool(~self)`, which is called only by `as bool` and consumes its operand like every conversion operator ([Operator overloading](#operator-overloading)). `op if` tests a value, and `op bool` converts it. A type can declare either of them, or both, and neither one implies the other.
 
-A type can't have both `op!` and a condition block, because `!x` would then have two meanings with opposite results: the condition of `op!(x)`, or the inverted condition of `x`. Declaring both is a compile error. A type that needs a bitwise complement can express its truth value with a member function, such as `isEmpty()`.
-
-For every concrete type `T`, the reflection item `T:type:is_condition` is a compile-time known `bool` that is `true` if a value of `T` can be used as a condition: if `T` is `bool`, a nullable pointer type, a nullable closure type, or a type with a condition block, whatever its type attributes. It's `false` for every other type ([`type` items](reflection.md#type-items)).
+A type can't declare both `op!` and `op if`, because `!x` would then have two meanings with opposite results: the condition of `op!(x)`, or the inverted condition of `x`. Declaring both is a compile error. For a type that has `op if`, the logical `!` counts as the type's own `!`, so an `op!` declared by a trait is never used for `!x` ([Operator overloading](#operator-overloading)). A type that needs a bitwise complement can express its truth value with a member function, such as `isEmpty()`.
 
 ```aoo
 type Handle {
     u8!*? target;
 
-    if(self) => self.target != void;
+    bool op if(self) => self.target != void;
 }
 
 void use(Handle handle, bool ready) {
-    if handle {} // OK: Runs the condition block with a view of `handle`.
+    if handle {} // OK: Calls `op if` with a view of `handle`.
     if (handle && ready) {} // OK
     if !handle {} // OK: The inverted condition.
     bool open = handle as bool; // Error: `Handle` doesn't declare `op bool`.
 }
-
-bool check<type T>(T value) if T:type:is_condition => if (value) true else false;
 ```
 
 ## Operator overloading
@@ -238,9 +234,10 @@ Each binary operator has two forms. In the left form, such as `T op+(self, U)`, 
 | `==` | `bool op==(self, U)`, `bool op==(U, self)` | `bool op==(self, Vec2 other) => self.x == other.x && self.y == other.y;` |
 | `<` | `bool op<(self, U)`, `bool op<(U, self)` | `bool op<(self, Vec2 other) => self.x < other.x && self.y < other.y;` |
 | `>` | `bool op>(self, U)`, `bool op>(U, self)` | `bool op>(self, Vec2 other) => self.x > other.x && self.y > other.y;` |
+| (condition) | `bool op if(self)` | `bool op if(self) => self.x != 0 \|\| self.y != 0;` |
 | (explicit conversion) | `op T(~self)` | `op TypeB(~self) => ...;` |
 
-The index and slice operators are defined in [Indexing and slicing](#indexing-and-slicing), the iteration operators `op in` and `op in!` in [Iteration](statements.md#iteration), and condition blocks, which make a value usable as a condition, in [Condition blocks](#condition-blocks).
+The index and slice operators are defined in [Indexing and slicing](#indexing-and-slicing), the iteration operators `op in` and `op in!` in [Iteration](statements.md#iteration), and the condition operator `op if`, which makes a value usable as a condition, in [Condition operator](#condition-operator).
 
 1. `op++` and `op--` must return `void` and take a mutable `self!` receiver, so that their result can't be used for chaining or other purposes.
 2. The "or equal" comparisons and `!=` aren't overloadable. They're generated from the corresponding operators: for example, `a >= b` is `a > b || a == b`, and `a != b` is `!(a == b)`.
@@ -248,7 +245,9 @@ The index and slice operators are defined in [Indexing and slicing](#indexing-an
 4. An explicit conversion operator `op T(~self)` is called only by `as` ([Conversions](#conversions)).
 5. Apart from the `self!` receiver of `op++` and `op--` and the `~self` receiver of an explicit conversion operator, the receiver and the other parameter of an operator function are immutable view parameters ([View parameters](functions.md#view-parameters)), so writing them with `!` or `~`, as in `T op+(~self, U other)` or `T op+(self, ~U other)`, is a compile error. An operand of an operator is never a position that consumes a place ([Moving and voiding](ownership.md#moving-and-voiding)), so `a + b` can't void `a` without a visible marker, and `~a + b` stays a void expression. An operation that consumes or modifies an operand is declared as a member function, as in `String concat(~self, String* tail)`. The type of the parameter can still be a pointer with a mutable pointee, as in `T op+(self, u8!* out)`, because that's a type rather than a parameter marker.
 
-A binary expression `a op b` has at most two candidate operator functions: the left form declared by the type of `a` whose `U` can receive `b`, and the right form declared by the type of `b` whose `U` can receive `a`, where `U` receives the other operand like a parameter receives an argument. The operands are never swapped: the left form of the type of `b` and the right form of the type of `a` are never candidates. So an operator that is commutative for a type is declared in both forms to accept both orders, as in `Vec2 op*(self, f32 scalar)` for `v * 2.0` and `Vec2 op*(f32 scalar, self)` for `2.0 * v`, and an operator that isn't commutative, like `+` for concatenation, is never applied in the wrong order. The candidate is chosen as follows:
+An operator written in an expression uses the operator of the type of its operand that the type has itself, declared or built-in ([Built-in operators](#built-in-operators)). Only if the type has no such operator is one taken from the traits implemented for the type that are in scope where the expression is written, like a method ([Method resolution](traits.md#method-resolution)), and finding it in more than one of them is an ambiguity error. The condition operator `op if` is never taken from a trait ([Condition operator](#condition-operator)).
+
+A binary expression `a op b` has at most two candidate operator functions: the left form for the type of `a` whose `U` can receive `b`, and the right form for the type of `b` whose `U` can receive `a`, where `U` receives the other operand like a parameter receives an argument. Each form is found separately as above: the left form for the type of `a` is the one the type has itself, and only if the type has no left form of the operator is one taken from its traits in scope. The operands are never swapped: the left form of the type of `b` and the right form of the type of `a` are never candidates. So an operator that is commutative for a type is declared in both forms to accept both orders, as in `Vec2 op*(self, f32 scalar)` for `v * 2.0` and `Vec2 op*(f32 scalar, self)` for `2.0 * v`, and an operator that isn't commutative, like `+` for concatenation, is never applied in the wrong order. The candidate is chosen as follows:
 
 1. If there's only one candidate, it's used.
 2. If there are two candidates, the left operand's left form is used.
@@ -461,7 +460,7 @@ An initializer list can be written without its type name where the expression ha
 
 A `{` where a block can be written always begins a block, never an initializer list. A block can be written as the body of a function, a lambda, a loop or a `match` arm, as a branch of an `if` ([`if`](statements.md#if)), and at the start of a statement. So an initializer list without a type name can only be written where only an expression can be: the value of `return`, the initializer of a declaration, the right-hand side of an assignment, an argument, a field initializer, an element of an initializer list, and the expression after `=>` of a function or a `match` arm. For example, the branch `else {}` of a value `if` is an empty block, not an empty initializer list; it's written `else Type {}`. A `{` where only an expression can be written is never a block, because there are no block expressions. In an expression, a `[` whose matching `]` is followed by a type begins a lambda ([Lambdas and captures](functions.md#lambdas-and-captures)), and any other `[` begins an initializer list.
 
-A head that is directly followed by a block ends at the `{` of the block. This applies to the head of an `if` written without parentheses and a declaration head ([`if`](statements.md#if), [Unwrapping declarations](statements.md#unwrapping-declarations)), the matched expression of a `match` ([`match`](statements.md#match)), the iterable of a `for ... in` loop and the range of an anonymous range loop ([Loops](statements.md#loops)), a pattern followed by a block arm body, and the condition of a declaration ([Conditional declarations](compile-time.md#conditional-declarations)). A `{` at the top level of such a head, outside of any brackets, never begins the initializer list of a value construction `Type {...}`, because the parser can't tell from the tokens whether `ready` in `if ready {` names a type. A value construction is written in parentheses there, as in `for auto x in (Bag {}) { ... }`. The matched expression of a `match`, a pattern and the condition of a declaration can never be a value construction anyway, because a value construction makes neither an integer nor a value of an enum with a tag ([Enums without a tag](types.md#enums-without-a-tag)), and a value whose type declares a condition block isn't a compile-time known condition ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)).
+A head that is directly followed by a block ends at the `{` of the block. This applies to the head of an `if` written without parentheses and a declaration head ([`if`](statements.md#if), [Unwrapping declarations](statements.md#unwrapping-declarations)), the matched expression of a `match` ([`match`](statements.md#match)), the iterable of a `for ... in` loop and the range of an anonymous range loop ([Loops](statements.md#loops)), a pattern followed by a block arm body, and the condition of a declaration ([Conditional declarations](compile-time.md#conditional-declarations)). A `{` at the top level of such a head, outside of any brackets, never begins the initializer list of a value construction `Type {...}`, because the parser can't tell from the tokens whether `ready` in `if ready {` names a type. A value construction is written in parentheses there, as in `for auto x in (Bag {}) { ... }`. The matched expression of a `match`, a pattern and the condition of a declaration can never be a value construction anyway, because a value construction makes neither an integer nor a value of an enum with a tag ([Enums without a tag](types.md#enums-without-a-tag)), and a value whose type declares `op if` isn't a compile-time known condition ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)).
 
 ```aoo
 type Point { public i32 x; public i32 y; }

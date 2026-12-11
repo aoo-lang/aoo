@@ -1,34 +1,34 @@
 type Number {
     public i32 value;
 
-    public Number op+(self, Number other) => Number {value = self.value + other.value};
-    public Number op-(self, Number other) => Number {value = self.value - other.value};
-    public Number op-(i32 other, self) => Number {value = other - self.value};
-    public Number op*(self, i32 scalar) => Number {value = self.value * scalar};
-    public Number op/(self, i32 divisor) => Number {value = self.value / divisor};
-    public Number op/(i32 dividend, self) => Number {value = dividend / self.value};
-    public Number op%(self, i32 divisor) => Number {value = self.value % divisor};
-    public Number op%(i32 dividend, self) => Number {value = dividend % self.value};
-    public Number op-(self) => Number {value = -self.value};
+    Number op+(self, Number other) => Number {value = self.value + other.value};
+    Number op-(self, Number other) => Number {value = self.value - other.value};
+    Number op-(i32 other, self) => Number {value = other - self.value};
+    Number op*(self, i32 scalar) => Number {value = self.value * scalar};
+    Number op/(self, i32 divisor) => Number {value = self.value / divisor};
+    Number op/(i32 dividend, self) => Number {value = dividend / self.value};
+    Number op%(self, i32 divisor) => Number {value = self.value % divisor};
+    Number op%(i32 dividend, self) => Number {value = dividend % self.value};
+    Number op-(self) => Number {value = -self.value};
 
-    public void op++(self!) => self.value++;
-    public void op--(self!) => self.value--;
+    void op++(self!) => self.value++;
+    void op--(self!) => self.value--;
 
-    public Number op<<(self, u8 amount) => Number {value = self.value << amount};
-    public Number op<<(u8 value, self) => Number {value = value << self.value};
-    public Number op>>(self, u8 amount) => Number {value = self.value >> amount};
-    public Number op>>(u8 value, self) => Number {value = value >> self.value};
+    Number op<<(self, u8 amount) => Number {value = self.value << amount};
+    Number op<<(u8 value, self) => Number {value = value << self.value};
+    Number op>>(self, u8 amount) => Number {value = self.value >> amount};
+    Number op>>(u8 value, self) => Number {value = value >> self.value};
 
-    public Number op|(self, Number other) => Number {value = self.value | other.value};
-    public Number op&(self, Number other) => Number {value = self.value & other.value};
-    public Number op^(self, Number other) => Number {value = self.value ^ other.value};
-    public Number op!(self) => Number {value = !self.value};
+    Number op|(self, Number other) => Number {value = self.value | other.value};
+    Number op&(self, Number other) => Number {value = self.value & other.value};
+    Number op^(self, Number other) => Number {value = self.value ^ other.value};
+    Number op!(self) => Number {value = !self.value};
 
-    public bool op==(self, Number other) => self.value == other.value;
-    public bool op<(self, Number other) => self.value < other.value;
-    public bool op>(self, Number other) => self.value > other.value;
+    bool op==(self, Number other) => self.value == other.value;
+    bool op<(self, Number other) => self.value < other.value;
+    bool op>(self, Number other) => self.value > other.value;
 
-    public op i32(~self) => self.value;
+    op i32(~self) => self.value;
 }
 
 void operators() {
@@ -81,7 +81,7 @@ type LeftOnly {}
 type RightWithoutAdd {}
 
 type LeftOnly {
-    public LeftOnly op+(self, RightWithoutAdd other) => LeftOnly {};
+    LeftOnly op+(self, RightWithoutAdd other) => LeftOnly {};
 }
 
 void leftOnlyOperator() {
@@ -93,7 +93,7 @@ type LeftWithoutAdd {}
 type RightOnly {}
 
 type RightOnly {
-    public RightOnly op+(LeftWithoutAdd other, self) => RightOnly {};
+    RightOnly op+(LeftWithoutAdd other, self) => RightOnly {};
 }
 
 void rightOnlyOperator() {
@@ -107,11 +107,11 @@ type LeftPreferred {
 type RightAlsoApplicable {}
 
 type LeftPreferred {
-    public LeftPreferred op+(self, RightAlsoApplicable other) => LeftPreferred {selected = 1};
+    LeftPreferred op+(self, RightAlsoApplicable other) => LeftPreferred {selected = 1};
 }
 
 type RightAlsoApplicable {
-    public LeftPreferred op+(LeftPreferred other, self) => LeftPreferred {selected = 2};
+    LeftPreferred op+(LeftPreferred other, self) => LeftPreferred {selected = 2};
 }
 
 void leftPreferred() {
@@ -121,8 +121,8 @@ void leftPreferred() {
 type Scaled {
     public f32 factor;
 
-    public Scaled op*(self, f32 k) => Scaled {factor = self.factor * k};
-    public Scaled op*(f32 k, self) => Scaled {factor = k * self.factor};
+    Scaled op*(self, f32 k) => Scaled {factor = self.factor * k};
+    Scaled op*(f32 k, self) => Scaled {factor = k * self.factor};
 }
 
 void bothOrders(Scaled s, f32 k) {
@@ -131,7 +131,7 @@ void bothOrders(Scaled s, f32 k) {
 }
 
 type Words {
-    public Words op+(self, u8 suffix) => Words {};
+    Words op+(self, u8 suffix) => Words {};
 }
 
 void neverSwapped(Words words, u8 suffix) {
@@ -140,25 +140,25 @@ void neverSwapped(Words words, u8 suffix) {
 }
 
 type Symmetric {
-    public Symmetric op+(self, Symmetric other) => Symmetric {};
-    public Symmetric op+(Symmetric other, self) => Symmetric {}; // OK: The compiler emits a warning, because the left form is always chosen for two `Symmetric` values, so this right form is never used.
+    Symmetric op+(self, Symmetric other) => Symmetric {};
+    Symmetric op+(Symmetric other, self) => Symmetric {}; // OK: The compiler emits a warning, because the left form is always chosen for two `Symmetric` values, so this right form is never used.
 }
 
 type UnsupportedOperator {
-    public UnsupportedOperator op&&(self, UnsupportedOperator other) => UnsupportedOperator {}; // Error: Operator `&&` cannot be overloaded.
+    UnsupportedOperator op&&(self, UnsupportedOperator other) => UnsupportedOperator {}; // Error: Operator `&&` cannot be overloaded.
 }
 
 type VoidOperator {
-    public VoidOperator op~(self) => VoidOperator {}; // Error: Operator `~` voids a place and cannot be overloaded. The bitwise complement is overloaded with `op!`.
+    VoidOperator op~(self) => VoidOperator {}; // Error: Operator `~` voids a place and cannot be overloaded. The bitwise complement is overloaded with `op!`.
 }
 
 type AssignmentOperator {
-    public AssignmentOperator op+=(self, AssignmentOperator other) => AssignmentOperator {}; // Error: Assignment operators cannot be overloaded.
+    AssignmentOperator op+=(self, AssignmentOperator other) => AssignmentOperator {}; // Error: Assignment operators cannot be overloaded.
 }
 
 type GeneratedOperators {
-    public bool op!=(self, GeneratedOperators other) => false; // Error: Operator `!=` cannot be overloaded; it is generated using `op==`.
-    public bool op>=(self, GeneratedOperators other) => false; // Error: Operator `>=` cannot be overloaded; it is generated using `op>` and `op==`.
+    bool op!=(self, GeneratedOperators other) => false; // Error: Operator `!=` cannot be overloaded; it is generated using `op==`.
+    bool op>=(self, GeneratedOperators other) => false; // Error: Operator `>=` cannot be overloaded; it is generated using `op>` and `op==`.
 }
 
 type DifferentReturn {
@@ -172,7 +172,7 @@ type DifferentAccepted {
 type DifferentSelf {
     public u8 value;
 
-    public DifferentReturn op+(self, DifferentAccepted other) => DifferentReturn {value = self.value + other.value};
+    DifferentReturn op+(self, DifferentAccepted other) => DifferentReturn {value = self.value + other.value};
 }
 
 void differentTypes() {
@@ -180,36 +180,55 @@ void differentTypes() {
 }
 
 type BadBinaryParameters {
-    public BadBinaryParameters op+(BadBinaryParameters lhs, BadBinaryParameters rhs) => BadBinaryParameters {}; // Error: One parameter of `op+` must be `self`.
+    BadBinaryParameters op+(BadBinaryParameters lhs, BadBinaryParameters rhs) => BadBinaryParameters {}; // Error: One parameter of `op+` must be `self`.
 }
 
 type BadIncrementReturn {
-    public BadIncrementReturn op++(self!) => BadIncrementReturn {}; // Error: `op++` must return `void`.
+    BadIncrementReturn op++(self!) => BadIncrementReturn {}; // Error: `op++` must return `void`.
 }
 
 type BadIncrementSelf {
-    public void op++(self) {} // Error: `op++` must take mutable `self!`.
+    void op++(self) {} // Error: `op++` must take mutable `self!`.
 }
 
 type BadDecrementReturn {
-    public BadDecrementReturn op--(self!) => BadDecrementReturn {}; // Error: `op--` must return `void`.
+    BadDecrementReturn op--(self!) => BadDecrementReturn {}; // Error: `op--` must return `void`.
 }
 
 type BadDecrementSelf {
-    public void op--(self) {} // Error: `op--` must take mutable `self!`.
+    void op--(self) {} // Error: `op--` must take mutable `self!`.
 }
 
 type BadEqualityReturn {
-    public BadEqualityReturn op==(self, BadEqualityReturn other) => BadEqualityReturn {}; // Error: `op==` must return `bool`.
+    BadEqualityReturn op==(self, BadEqualityReturn other) => BadEqualityReturn {}; // Error: `op==` must return `bool`.
 }
 
 type BadConversionSelf {
-    public op i32(self) => 0; // Error: Explicit conversion operators must take `~self`.
+    op i32(self) => 0; // Error: Explicit conversion operators must take `~self`.
 }
 
 type OperandMarkers {
-    public OperandMarkers op+(~self, OperandMarkers other) => OperandMarkers {}; // Error: The receiver of `op+` is an immutable view. Declare a member function that takes `~self`.
-    public OperandMarkers op-(self, ~OperandMarkers other) => OperandMarkers {}; // Error: The parameter of `op-` is an immutable view.
-    public OperandMarkers op*(self, OperandMarkers! other) => OperandMarkers {}; // Error: The parameter of `op*` is an immutable view.
-    public OperandMarkers op/(self, u8!* out) => OperandMarkers {}; // OK: `u8!*` is the type of the parameter.
+    OperandMarkers op+(~self, OperandMarkers other) => OperandMarkers {}; // Error: The receiver of `op+` is an immutable view. Declare a member function that takes `~self`.
+    OperandMarkers op-(self, ~OperandMarkers other) => OperandMarkers {}; // Error: The parameter of `op-` is an immutable view.
+    OperandMarkers op*(self, OperandMarkers! other) => OperandMarkers {}; // Error: The parameter of `op*` is an immutable view.
+    OperandMarkers op/(self, u8!* out) => OperandMarkers {}; // OK: `u8!*` is the type of the parameter.
+}
+
+type VisibleOperator {
+    public VisibleOperator op+(self, VisibleOperator other) => VisibleOperator {}; // Error: Operator functions have no visibility.
+    private VisibleOperator op-(self) => VisibleOperator {}; // Error: Operator functions have no visibility.
+}
+
+type SectionOperator {
+private:
+    i32 value;
+    SectionOperator op-(self) => SectionOperator {value = -self.value}; // OK: A `private:` section doesn't apply to operator functions.
+}
+
+void sectionOperator(SectionOperator operand) {
+    SectionOperator negated = -operand; // OK: `op-` can be used wherever `SectionOperator` is visible.
+}
+
+trait PrivateTraitOperator {
+    private type(self) op+(self, type(self) other); // Error: Operator functions have no visibility.
 }

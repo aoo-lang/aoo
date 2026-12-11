@@ -136,7 +136,7 @@ bool smaller(u64 a, u64 b) => a < b;
 
 void comptimeValues() {
     bool zeros = Scaled<0.0> == Scaled<-0.0>; // OK: `false`. The arguments have different bits.
-    bool same = Device<&uart0!> == Device<&uart0!>; // OK: `true`. The same global variable.
+    bool sameGlobal = Device<&uart0!> == Device<&uart0!>; // OK: `true`. The same global variable.
     bool other = Device<&uart0!> == Device<&uart1!>; // OK: `false`.
     bool names = Tagged<"a"> == Tagged<"a">; // OK: `true`. The elements are the same.
     sortedBy<smaller>(1, 2); // OK: A closure value without captures.

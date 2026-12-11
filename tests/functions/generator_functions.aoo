@@ -12,7 +12,7 @@ type Bag<type T> {
 }
 
 type Holder {
-    u32*~>void numbers;
+    public u32*~>void numbers;
 }
 
 type Name {

@@ -111,7 +111,7 @@ The declaration consumes `expr` like `expr else handler`. The success payload is
 
 A declaration head is neither a condition ([Conditions](expressions.md#conditions)) nor an expression. It has no value and can only be the whole head of an `if`, so `if (!(auto node = parent))`, `if ((auto node = parent) && ready)` and a declaration as the condition of a C-style `for` loop are compile errors. Its initializer can't be `expr else handler`. A head is a declaration if it begins with a complete type expression followed by a declaration name, and a condition otherwise ([Grouping and disambiguation](types.md#grouping-and-disambiguation)).
 
-A declaration head whose initializer is neither a nullable pointer, a nullable closure value nor a value of an enum with an `else:` section, such as `if (u8 count = next())`, is a compile error. This includes types with a condition block ([Condition blocks](expressions.md#condition-blocks)): a condition only tests a value, while a declaration head unwraps one.
+A declaration head whose initializer is neither a nullable pointer, a nullable closure value nor a value of an enum with an `else:` section, such as `if (u8 count = next())`, is a compile error. This includes types that declare `op if` ([Condition operator](expressions.md#condition-operator)): a condition only tests a value, while a declaration head unwraps one.
 
 ```aoo
 enum Lookup<type T> {
@@ -275,13 +275,13 @@ type Bag<type T> {
     T!* data;
     usize count;
 
-    public T*~>void op in(self) {
+    T*~>void op in(self) {
         for usize i in 0..self.count {
             yield self.data + i;
         }
     }
 
-    public T!*~>void op in!(self!) {
+    T!*~>void op in!(self!) {
         for usize i in 0..self.count {
             yield self.data + i;
         }

@@ -125,7 +125,7 @@ Adding `?` after a pointer type makes it nullable. For example, `Type*?` is a nu
 
 Nullable pointers can hold the null value, which is represented with `void`. It can be assigned to any nullable pointer type as a value expression, and used to check if a nullable pointer is null using the syntax `ptr == void` or `ptr != void`. Using `void` as a value expression in any other context is a compile error.
 
-A nullable pointer can also be used directly as the condition of an `if` or a `for` statement, as in `if ptr { ... }`, which is the same as `if ptr != void { ... }`. This follows the general rule for conditions ([Conditions](expressions.md#conditions)): every nullable pointer type has a built-in condition block that returns `false` for null and `true` otherwise. A non-nullable pointer has no condition block and can't be used as a condition, because it would always be `true`.
+A nullable pointer can also be used directly as the condition of an `if` or a `for` statement, as in `if ptr { ... }`, which is the same as `if ptr != void { ... }`. This follows the general rule for conditions ([Conditions](expressions.md#conditions)): every nullable pointer type has a built-in `op if` that returns `false` for null and `true` otherwise. A non-nullable pointer has no `op if` and can't be used as a condition, because it would always be `true`.
 
 A non-nullable pointer converts to a nullable pointer implicitly, except as an argument of a call ([Implicit conversions](expressions.md#implicit-conversions)), and explicitly with `as`, as in `ptr as T*?`. Adding `??` after a pointer object with no trivia in between casts it to a non-nullable pointer type: `ptr??` is short for `ptr as T*` where `ptr` is a `T*?`, keeping the mutability of the pointee ([Changing type attributes](expressions.md#changing-type-attributes)). Being postfix, it can be followed by `->` without parentheses, as in `ptr??->field`. This type attribute conversion doesn't void the pointer object ([Conversions](expressions.md#conversions)).
 
@@ -210,7 +210,7 @@ Same type name in different module paths are not the same type, and thus not mer
 
 ### Type bodies
 
-A type body can only contain fields ([Fields](#fields)), except in an enum body ([Enum declarations](#enum-declarations)), member functions, including static ones, operators, in-type trait impls, the `dup` declaration ([`dup`](ownership.md#dup)), the destructor ([Destruction](ownership.md#destruction)), the condition block ([Condition blocks](expressions.md#condition-blocks)) and visibility specifiers ([Visibility](#visibility)). An enum body can also contain its variants and its `else:` section ([Failure variants](#failure-variants)). Nothing else can be declared in a type or enum body: there are no nested types, enums or traits, no type aliases ([Type aliases](#type-aliases)), no global variables and no parametric constants ([Parametric constants](compile-time.md#parametric-constants)). Modules are the only way to group declarations under a name ([Modules](program.md#modules)).
+A type body can only contain fields ([Fields](#fields)), except in an enum body ([Enum declarations](#enum-declarations)), member functions, including static ones, operators, in-type trait impls, the `dup` declaration ([`dup`](ownership.md#dup)), the destructor ([Destruction](ownership.md#destruction)) and visibility specifiers ([Visibility](#visibility)). An enum body can also contain its variants and its `else:` section ([Failure variants](#failure-variants)). Nothing else can be declared in a type or enum body: there are no nested types, enums or traits, no type aliases ([Type aliases](#type-aliases)), no global variables and no parametric constants ([Parametric constants](compile-time.md#parametric-constants)). Modules are the only way to group declarations under a name ([Modules](program.md#modules)).
 
 ### Fields
 
@@ -229,6 +229,8 @@ How a value of a compound type is constructed is defined in [Value construction]
 ## Visibility
 
 Every field and member function declared in a compound type has `private` visibility by default. Every member function declared in an enum, and every field requirement and member function declared in a trait, has `public` visibility by default. An enum has no fields to protect and its variants are always public, so its member functions are usually written for other code to call; a helper that shouldn't be called from outside is declared `private`.
+
+Operator functions have no visibility ([Operator overloading](expressions.md#operator-overloading)). An operator exists so that code outside of the type can use its syntax, and a helper that only the type uses is a private member function, so an operator of a type can be used wherever the type is visible. Writing `public` or `private` before an operator function, in a type, an enum or a trait, is a compile error, and a `public:` or `private:` section doesn't apply to it.
 
 The `public` keyword and `private` keyword can be used to explicitly set the visibility of fields and member functions with two syntax forms:
 
