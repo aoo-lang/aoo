@@ -1,11 +1,11 @@
 """Check the program type table, function signatures and contextual expression types."""
 
 import argparse
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NotRequired, TypedDict, cast
 
+from stage_schema import records
 from test_frontend import check, diagnostics, run
 from test_modules import write
 
@@ -82,6 +82,11 @@ class Dump(TypedDict):
 
 def check_cases(executable: Path) -> None:
     cases: list[tuple[str, str | None, str]] = [
+        ("type T {} bool f() => T:type:is_condition;", "resolve.reflection-item", "is_condition"),
+        ("type T { bool op if(self, i32 extra) => true; }", "type.condition-receiver", "bool op"),
+        ("trait X {} type T { trait X { bool op if(self) => true; } }", "parse.condition-context", "if("),
+        ("trait X {} type T {} u8 f(T t) => (X in t)[0];", "type.operator-operand", "(X in"),
+        ("enum E { A, B bool op if(self) => true; } bool f(E e) => !e;", None, ""),
         ('import "C":long as WinLong; WinLong f() => 2147483648;', "type.literal-range", "2147483648"),
         ('import "C":char; char f() => -1;', "type.literal-range", "-1"),
         ('import "C":int as Count; i32 f() => (Count);', "type.name-category", "Count)"),
@@ -252,12 +257,12 @@ def check_cases(executable: Path) -> None:
         ("type T { public u8 n; } T f() => T { n = 300 };", "type.literal-range", "300"),
     ]
     for source, code, marker in cases:
-        result = run(executable, "--literal-code", source)
+        result = run(executable, "--emit", "types", "--literal-code", source)
         actual = [(c, d) for _, _, c, _, _, d in diagnostics(result)]
         expected = [] if code is None else [(source.index(marker) + 1, code)]
         check(actual == expected and result.returncode == int(code is not None),
               f"{source}: expected {expected}, got {result.stderr.decode()}")
-        check(not result.stdout, "default type analysis wrote a dump")
+        check(bool(records("types", result.stdout)), "type analysis produced no file record")
 
 
 def check_audited_examples(executable: Path) -> None:
@@ -280,7 +285,7 @@ def check_audited_examples(executable: Path) -> None:
     for fixture, markers in cases.items():
         path = root / "tests" / fixture
         lines = path.read_text(encoding="utf-8").splitlines()
-        errors = diagnostics(run(executable, path, "-l", root / "tools/fixtures/std"))
+        errors = diagnostics(run(executable, "--emit", "types", path, "--no-std", root / "tools/fixtures/std"))
         for marker, expected in markers:
             locations = [i for i, line in enumerate(lines, 1) if marker in line]
             check(len(locations) == 1, f"{fixture}: expected one source line containing {marker!r}")
@@ -305,9 +310,9 @@ u16*~>void arrayIt(u16[4] a) => in a;
 u16!*~>void sliceIt(u16![] s) => in s;
 u32!*~>void rangeIt() => in (0u32..10);
 """
-    result = run(executable, "--dump", "types", "--literal-code", source)
+    result = run(executable, "--emit", "types", "--literal-code", source)
     check(not diagnostics(result), result.stderr.decode())
-    file = cast(Dump, json.loads(result.stdout))
+    file = cast(Dump, records("types", result.stdout)[0])
     spellings = [entry["spelling"] for entry in file["types"]]
     expressions = {source[e["begin"]:e["end"]]: e for e in file["expressions"]}
     wide = next(t for t in file["types"] if t["spelling"] == "Wide")
@@ -342,9 +347,9 @@ u32!*~>void rangeIt() => in (0u32..10);
 
 def check_string_slice_lengths(executable: Path) -> None:
     source = 'u8[] a = "😀"; u16[] b = "😀"; u32[] c = "😀"; u8[] d = ""; auto e = "abc";'
-    result = run(executable, "--dump", "types", "--literal-code", source)
+    result = run(executable, "--emit", "types", "--literal-code", source)
     check(not diagnostics(result), result.stderr.decode())
-    file = cast(Dump, json.loads(result.stdout))
+    file = cast(Dump, records("types", result.stdout)[0])
     types = {entry["id"]: entry["spelling"] for entry in file["types"]}
     lengths = [(types[e["type"]], e.get("stringSliceLength")) for e in file["expressions"]]
     check(lengths == [("u8[]", 4), ("u16[]", 2), ("u32[]", 1), ("u8[]", 0), ("u8[3]", None)], str(lengths))
@@ -353,12 +358,12 @@ def check_string_slice_lengths(executable: Path) -> None:
 def check_void_types(executable: Path) -> None:
     source = ("void* plain(void!* x) => x; T!* marked<type T>(T!* x) => x; "
               "void* caller(void* p) => marked<void>(p);")
-    result = run(executable, "--dump", "types", "--literal-code", source)
+    result = run(executable, "--emit", "types", "--literal-code", source)
     check(not diagnostics(result), result.stderr.decode())
     warnings = result.stderr.decode().splitlines()
     check(len(warnings) == 1 and ": warning[type.redundant-void-mutability]" in warnings[0],
           f"expected a single warning for the written void!: {warnings}")
-    file = cast(Dump, json.loads(result.stdout))
+    file = cast(Dump, records("types", result.stdout)[0])
     spellings = {entry["id"]: entry["spelling"] for entry in file["types"]}
     check("void!" not in spellings.values() and "void!*" not in spellings.values(), "void! was interned")
     check(len(file["instances"]) == 1 and spellings[file["instances"][0]["signature"]] == "[]void*(void*)",
@@ -385,9 +390,9 @@ def check_exact_values(executable: Path) -> None:
         ("f32", "(0.5 * 2) << 1", 0x40000000),
     ]
     source = "\n".join(f"{target} n{i} = {expr};" for i, (target, expr, _) in enumerate(cases))
-    result = run(executable, "--dump", "types", "--literal-code", source)
+    result = run(executable, "--emit", "types", "--literal-code", source)
     check(result.returncode == 0, result.stderr.decode())
-    file = cast(Dump, json.loads(result.stdout))
+    file = cast(Dump, records("types", result.stdout)[0])
     types = {entry["id"]: entry["spelling"] for entry in file["types"]}
     values = {(e["begin"], e["end"]): (types[e["type"]], e.get("constantBits")) for e in file["expressions"]}
     offset = 0
@@ -399,7 +404,7 @@ def check_exact_values(executable: Path) -> None:
 
 def check_numeric_corpus(executable: Path) -> None:
     path = Path(__file__).resolve().parents[1] / "tests" / "lexical" / "numeric_literals.aoo"
-    result = run(executable, path)
+    result = run(executable, "--emit", "types", path)
     actual = {line for _, line, _, _, _, code in diagnostics(result) if code.startswith(("lex.", "parse.", "type."))}
     expected = {line for line, source in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if "// Error:" in source}
     check(actual == expected, f"{path.name}: missing {expected - actual}, unexpected {actual - expected}")
@@ -420,15 +425,50 @@ def check_c_keyword_types(executable: Path, root: Path) -> None:
         source += f"facade:{alias} read_{alias}(facade:{alias} arg_{alias}) => arg_{alias}; "
     caller = write(root, "caller.aoo", source)
     for order in ((caller, facade, api), (api, facade, caller)):
-        result = run(executable, "--dump", "types", *order)
+        result = run(executable, "--emit", "types", *order)
         check(result.returncode == 0, result.stderr.decode())
-        caller_dump = next(file for file in (cast(Dump, json.loads(line)) for line in result.stdout.splitlines())
+        caller_dump = next(file for file in (cast(Dump, line) for line in records("types", result.stdout))
                            if file["file"] == str(caller))
         types = {entry["id"]: entry["spelling"] for entry in caller_dump["types"]}
         values = {source[e["begin"]:e["end"]]: e for e in caller_dump["expressions"]}
         for alias, primitive in aliases.items():
             check(types[values[f"arg_{alias}"]["type"]] == primitive, f"wrong translation of C {alias}")
         check(values["CInt == facade:long"].get("constantBits") == "0x1", "C aliases lost their type identity")
+
+
+def check_c_arguments(executable: Path) -> None:
+    header = Path(__file__).resolve().parent / "fixtures" / "c-interop.h"
+    cases: list[tuple[str, str | None]] = [
+        ('strtol(c"12x", (&end!), 10)', None),
+        ('strtol(c"12x", (&end), 10)', "type.c-pointee"),
+        ('memcpy(&end! as void*, &end as void*, 1)', None),
+        ('fill(c"text", 4)', "type.c-pointee"),
+        ('strtol(text := c"12", end := void, base := 10)', "type.c-argument"),
+        ('strlen(c"text")', None),
+    ]
+    for expression, expected in cases:
+        source = 'import "C":{strtol, memcpy, fill, strlen}; void f() { u8*?! end = void; ' + expression + '; }'
+        result = run(executable, "--emit", "types", header, "--literal-code", source)
+        check([d[-1] for d in diagnostics(result)] == ([expected] if expected else []), f"{expression}: {result.stderr.decode()}")
+        if expected:
+            check(str(header) in result.stderr.decode(), result.stderr.decode())
+
+
+def check_trait_operators(executable: Path, root: Path) -> None:
+    library = write(root, "operators.aoo", "module ops; export trait Negate { i32 op-(self); } "
+                    "export trait Negative = Negate; export type T { trait Negate { i32 op-(self) => 42; } }")
+    caller = write(root, "visible.aoo", "import ops:T; import ops:Negative as N; i32 read(T t) => -t;")
+    check(run(executable, "--emit", "types", library, caller).returncode == 0, "an imported trait alias should supply unary minus")
+    source = ("import module ops; import ops:T; i32 read(T t) { { trait N = ops:Negate; "
+              "trait Also = N; i32 inside = -t; } return -t; }")
+    caller = write(root, "local.aoo", source)
+    result = run(executable, "--emit", "types", caller, library)
+    check([(col, code) for _, _, col, _, _, code in diagnostics(result)]
+          == [(source.rindex("-t") + 1, "type.unary-operator")], result.stderr.decode())
+    source = "type T { T op+(self, T other) => T {}; T op+(T other, self) => T {}; }"
+    result = run(executable, "--emit", "types", "--literal-code", source)
+    check(result.returncode == 0 and result.stderr.count(b"warning[type.unused-right-operator]") == 1,
+          result.stderr.decode())
 
 
 def check_nominal_types(executable: Path, root: Path) -> None:
@@ -438,11 +478,11 @@ def check_nominal_types(executable: Path, root: Path) -> None:
     source = "import api:{T as A, id}; import right:T as B; A good(A x) => id(x); A bad(B x) => id(x);"
     caller = write(root, "caller.aoo", source)
     for order in ((caller, left, right, exports), (exports, right, left, caller)):
-        result = run(executable, "--dump", "types", *order)
+        result = run(executable, "--emit", "types", *order)
         errors = [(p, c, code) for p, _, c, _, _, code in diagnostics(result)]
         check(errors == [(str(caller), source.rindex("x);") + 1, "type.mismatch")], result.stderr.decode())
         check(result.returncode == 1, "invalid call succeeded")
-        names = run(executable, "--dump", "names", *order)
+        names = run(executable, "--emit", "names", *order)
         check(names.returncode == 0, "an earlier dump entered the type checker")
 
 
@@ -453,9 +493,9 @@ def check_generic_instances(executable: Path, root: Path) -> None:
     source = "import api:id as f; import module lib; u8 a = f<u8>(255); u16 b = lib:id<u16>(300); u8 c = f(1); u64 wide = f(1u8);"
     user = write(root, "use_generic.aoo", source)
     for order in ((user, lib, api), (api, lib, user)):
-        result = run(executable, "--dump", "types", *order)
+        result = run(executable, "--emit", "types", *order)
         check(result.returncode == 0, result.stderr.decode())
-        files = {f["file"]: f for f in (cast(Dump, json.loads(row)) for row in result.stdout.splitlines())}
+        files = {f["file"]: f for f in (cast(Dump, row) for row in records("types", result.stdout))}
         provider, caller = files[str(lib)], files[str(user)]
         spellings = {entry["id"]: entry["spelling"] for entry in provider["types"]}
         instances = {spellings[item["arguments"][0]]: item for item in provider["instances"]}
@@ -473,14 +513,14 @@ def check_generic_instances(executable: Path, root: Path) -> None:
     right = write(root, "right_payload.aoo", "module right; export type Payload {}")
     nominal = write(root, "nominal_calls.aoo", "import left:Payload as A; import right:Payload as B; "
                     "T id<type T>(T x) => x; void call(A a, B b) { id(a); id(b); }")
-    result = run(executable, "--dump", "types", nominal, left, right)
+    result = run(executable, "--emit", "types", nominal, left, right)
     check(result.returncode == 0, result.stderr.decode())
-    caller = next(f for f in (cast(Dump, json.loads(row)) for row in result.stdout.splitlines()) if f["file"] == str(nominal))
+    caller = next(f for f in (cast(Dump, row) for row in records("types", result.stdout)) if f["file"] == str(nominal))
     types = {entry["id"]: entry["spelling"] for entry in caller["types"]}
     check({types[item["arguments"][0]] for item in caller["instances"]} == {"left:Payload", "right:Payload"},
           "same-spelled nominal type arguments must keep their declaration identity")
     bad = write(root, "bad_generic.aoo", "import api:id; u8 bad = id<u8>(300);")
-    result = run(executable, lib, api, bad)
+    result = run(executable, "--emit", "types", lib, api, bad)
     check([(p, c) for p, _, _, _, _, c in diagnostics(result)] == [(str(bad), "type.literal-range")],
           result.stderr.decode())
 
@@ -496,18 +536,20 @@ def main() -> None:
     check_string_slice_lengths(executable)
     check_exact_values(executable)
     check_numeric_corpus(executable)
+    check_c_arguments(executable)
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
         check_c_keyword_types(executable, root)
         check_nominal_types(executable, root)
+        check_trait_operators(executable, root)
         check_generic_instances(executable, root)
         lib = write(root, "lib.aoo", "module lib; export type Byte = u8; export Byte id(Byte x) => x;")
         provider = write(root, "global.aoo", "module data; export auto n = 255u8;")
         consumer = write(root, "consumer.aoo", "import data:n; auto m = n; u8 read() => m;")
         for order in ((provider, consumer), (consumer, provider)):
-            result = run(executable, "--dump", "types", *order)
+            result = run(executable, "--emit", "types", *order)
             check(result.returncode == 0, result.stderr.decode())
-            file = next(f for f in (cast(Dump, json.loads(row)) for row in result.stdout.splitlines())
+            file = next(f for f in (cast(Dump, row) for row in records("types", result.stdout))
                         if f["file"] == str(consumer))
             types = {entry["id"]: entry["spelling"] for entry in file["types"]}
             check(all(types[e["type"]] == "u8" for e in file["expressions"]), "cross-file auto lost its type")
@@ -515,11 +557,11 @@ def main() -> None:
             source = f"import lib:id; u8 use() => id({number});"
             user = write(root, "user.aoo", source)
             for order in ((user, lib), (lib, user)):
-                result = run(executable, "--dump", "types", *order)
+                result = run(executable, "--emit", "types", *order)
                 errors = diagnostics(result)
                 expected = [] if number == 255 else [(str(user), source.index("300") + 1, "type.literal-range")]
                 check([(p, c, code) for p, _, c, _, _, code in errors] == expected, result.stderr.decode())
-                files = [cast(Dump, json.loads(row)) for row in result.stdout.splitlines()]
+                files = [cast(Dump, row) for row in records("types", result.stdout)]
                 file = next(f for f in files if f["file"] == str(user))
                 if number == 255:
                     types = {entry["id"]: entry["spelling"] for entry in file["types"]}

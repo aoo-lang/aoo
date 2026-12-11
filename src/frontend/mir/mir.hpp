@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 #include "types/semanticTypes.hpp"
@@ -115,12 +116,17 @@ namespace AOO::MIR {
         std::optional<DeclarationRef> destructor{};
         std::optional<std::size_t> destructorInstance{};
     };
+    struct FunctionAddress {
+        DeclarationRef source;
+        std::optional<std::size_t> instance;
+        std::optional<ExprID> lambda;
+    };
     struct Program {
         std::vector<Function> functions;
         std::vector<Diagnostic> diagnostics;
         std::map<SemanticTypeID, std::uint64_t> aggregateSizes;
         std::map<SemanticTypeID, Record> records;
-        std::map<std::tuple<FileID, std::size_t, std::size_t>, std::uint64_t> scalarGlobals;
+        std::map<std::tuple<FileID, std::size_t, std::size_t>, std::variant<std::uint64_t, FunctionAddress>> globalInitializers;
     };
     struct Options {
         bool checkWrappable = true;

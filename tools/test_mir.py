@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NotRequired, TypedDict, cast
 
+from stage_schema import records
 from test_annotations import TESTS, inputs_for
 from test_frontend import check, diagnostics, run
 from test_resolve import ROOT, STD, module_fixtures
@@ -70,6 +70,7 @@ class Instruction(TypedDict):
 
 
 class Exit(TypedDict):
+    signature: NotRequired[str]
     kind: str
     op: str
     begin: int
@@ -94,19 +95,25 @@ class Function(TypedDict):
 
 
 def functions(data: bytes) -> list[Function]:
-    return [cast(Function, json.loads(line)) for line in data.splitlines()]
+    return [cast(Function, row) for row in records("mir", data)]
 
 
 def probe(exe: Path, source: str, codes: tuple[str, ...] = ()) -> list[Function]:
-    dump = run(exe, "--dump", "mir", "--literal-code", source)
+    dump = run(exe, "--emit", "mir", "--literal-code", source)
     actual = tuple(row[-1] for row in diagnostics(dump))
     check(actual == codes and dump.returncode == int(bool(codes)), f"{source}\n{dump.stderr.decode()}")
-    regular = run(exe, "--literal-code", source)
-    check(regular.returncode == dump.returncode and regular.stderr == dump.stderr, "ordinary compilation differs from MIR")
+    regular = run(exe, "--emit", "ir", "--literal-code", source)
+    check(regular.returncode == dump.returncode and regular.stderr == dump.stderr, "native and MIR diagnostics differ")
     return functions(dump.stdout)
 
 
 def focused(exe: Path) -> None:
+    rows = probe(exe, "type Flag { bool op if(self) => true; } bool read(Flag x) => !x;")
+    check({f["function"] for f in rows} == {"op if", "read"}, "missing condition operator body")
+    reader = next(f for f in rows if f["function"] == "read")
+    calls = [b["exit"] for b in reader["blocks"] if b["exit"]["kind"] == "call"]
+    check(len(calls) == 1 and calls[0]["op"] == "operator" and calls[0].get("signature", "deferred") != "deferred",
+          "testing a Flag requires a typed call to its condition operator")
     source = (
         "u8 add(u8 a, u8 b) => a + b; "
         "u8 calc(u8 a, u8 b) => #arith:wrapping(add(a, b) * a / b); "
@@ -186,16 +193,16 @@ def corpus(exe: Path, fixtures: Path) -> None:
     files = sorted([*TESTS.rglob("*.aoo"), *(ROOT / "examples").rglob("*.aoo")])
     checked = specializations = complete = 0
     for file in files:
-        args: list[str | Path] = [*inputs_for(file), "-l", STD, "-l", fixtures]
-        ast = run(exe, "--dump", "ast", file)
-        tree = cast(Tree, json.loads(ast.stdout))
-        typed = run(exe, "--dump", "types", *args)
-        sem = next(d for d in (cast(Types, json.loads(row)) for row in typed.stdout.splitlines()) if Path(d["file"]) == file)
-        mir = run(exe, "--dump", "mir", *args)
+        args: list[str | Path] = [*inputs_for(file), "--no-std", STD, fixtures]
+        ast = run(exe, "--emit", "ast", file)
+        tree = cast(Tree, records("ast", ast.stdout)[0])
+        typed = run(exe, "--emit", "types", *args)
+        sem = next(d for d in (cast(Types, row) for row in records("types", typed.stdout)) if Path(d["file"]) == file)
+        mir = run(exe, "--emit", "mir", *args)
         check(mir.returncode in {0, 1} and b"[mir." not in mir.stderr, f"{file}: {mir.stderr.decode()}")
         rows = [f for f in functions(mir.stdout) if Path(f["file"]) == file]
         bodies = {s["index"] for s in sem["statements"]}
-        expected = {i for i, node in enumerate(tree["decls"]) if node["kind"] in {"FunctionDecl", "ConditionDecl", "DestructorDecl"}
+        expected = {i for i, node in enumerate(tree["decls"]) if node["kind"] in {"FunctionDecl", "OperatorDecl", "DestructorDecl"}
                     and (body := node["fields"].get("body")) and body["index"] in bodies}
         actual = {f["decl"] for f in rows if "instance" not in f and "lambda" not in f and "initializer" not in f}
         check(actual == expected, f"{file}: missing or extra checked bodies {expected ^ actual}")

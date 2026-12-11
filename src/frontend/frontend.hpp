@@ -25,8 +25,8 @@ namespace AOO {
     [[nodiscard]] inline AST lowerAST(const SourceFile& source, const LexResult& lexed, const ParseResult& parsed, Interner& interner) {
         return detail::ASTLowerer(source, lexed, parsed, interner).lower();
     }
-    [[nodiscard]] inline ModuleGraph resolveModules(std::span<const ProgramFile> inputs, const Interner& interner) {
-        return ModuleResolver(inputs, interner).resolve();
+    [[nodiscard]] inline ModuleGraph resolveModules(std::span<const ProgramFile> inputs, const Interner& interner, const CImports* headers = &CImports::empty()) {
+        return ModuleResolver(inputs, interner, headers).resolve();
     }
     [[nodiscard]] inline FileNames resolveNames(const ProgramFile& file, const NameIndex& index, const Interner& interner) {
         return NameResolver(file, index, interner).resolve();

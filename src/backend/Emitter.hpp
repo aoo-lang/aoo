@@ -7,6 +7,7 @@
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Module.h>
 
+#include "CABI.hpp"
 #include "layouts.hpp"
 
 namespace AOO::Backend {
@@ -22,12 +23,13 @@ namespace AOO::Backend {
         llvm::Module& mod;
         llvm::IRBuilder<> ir;
         Layouts layout;
+        CABI& cABI;
         std::map<ID, T*> representations;
         std::vector<llvm::Function*> functions;
-        std::map<Ref, llvm::Function*> targets;
+        std::vector<std::size_t> pending;
+        std::map<Ref, std::size_t> targets, lambdas;
         std::map<std::tuple<FileID, std::size_t, std::size_t>, llvm::GlobalVariable*> globals;
-        std::map<std::pair<FileID, std::size_t>, llvm::Function*> constants;
-        std::map<std::pair<FileID, std::size_t>, llvm::Function*> lambdas;
+        std::map<std::pair<FileID, std::size_t>, std::size_t> constants;
         const MIR::Function* body{};
         llvm::Function* function{};
         llvm::Function* panicFunction{};
@@ -59,7 +61,8 @@ namespace AOO::Backend {
             if (auto it = representations.find(id); it != representations.end()) return it->second;
             const auto& t = types[id];
             T* result{};
-            if (t.form == TypeForm::Primitive) {
+            if (t.form == TypeForm::TraitImplementation) result = ir.getInt1Ty();
+            else if (t.form == TypeForm::Primitive) {
                 if (t.name == "bool") result = ir.getInt1Ty();
                 else if (t.name == "f32") result = ir.getFloatTy();
                 else if (t.name == "f64") result = ir.getDoubleTy();
@@ -527,7 +530,7 @@ namespace AOO::Backend {
             }
             const auto& record = mir.records.at(types.valueType(id));
             if (record.destructor && !fieldsOnly) {
-                ir.CreateCall(targets.at(key(*record.destructor, record.destructorInstance)), {addr});
+                ir.CreateCall(reference(targets.at(key(*record.destructor, record.destructorInstance))), {addr});
                 return;
             }
             if (record.tag) {
@@ -591,12 +594,27 @@ namespace AOO::Backend {
             V* v{};
             if (op == "global-place" && ins.target) {
                 const auto ref = *ins.target;
+                if (cABI.hasGlobal(ref)) {
+                    write(cABI.global(ir, ref), slots.at(dst.local));
+                    return;
+                }
                 auto key = std::tuple{ref.file, ref.declaration.index, ref.declarator};
                 auto& global = globals[key];
                 if (!global) {
-                    auto init = mir.scalarGlobals.find(key);
-                    if (init == mir.scalarGlobals.end()) fail("global initializer requires compile-time evaluation");
-                    global = new llvm::GlobalVariable(mod, T, false, llvm::GlobalValue::InternalLinkage, llvm::cast<llvm::Constant>(bits(T, init->second)), "aoo.global");
+                    auto init = mir.globalInitializers.find(key);
+                    if (init == mir.globalInitializers.end()) fail("global initializer requires compile-time evaluation");
+                    llvm::Constant* value;
+                    if (const auto* scalar = std::get_if<std::uint64_t>(&init->second))
+                        value = llvm::cast<llvm::Constant>(bits(T, *scalar));
+                    else {
+                        const auto& address = std::get<MIR::FunctionAddress>(init->second);
+                        const auto i = address.lambda ? lambdas.at({address.source.file, address.lambda->index, address.instance})
+                            : targets.at(Emitter::key(address.source, address.instance));
+                        value = reference(i);
+                        if (t.form == TypeForm::Function)
+                            value = llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(T), {value, llvm::ConstantPointerNull::get(ir.getPtrTy())});
+                    }
+                    global = new llvm::GlobalVariable(mod, T, false, llvm::GlobalValue::InternalLinkage, value, "aoo.global");
                     global->setAlignment(llvm::Align(layout.get(id).alignment));
                 }
                 write(global, slots.at(dst.local));
@@ -653,8 +671,8 @@ namespace AOO::Backend {
                 aggregate(ins);
                 return;
             }
-            else if (op.starts_with("lambda.")) v = lambdas.at({body->source.file, number(std::string_view(op).substr(7))});
-            else if (op == "constant" && ins.constant) v = ir.CreateCall(constants.at({ins.constant->first, ins.constant->second.index}));
+            else if (op.starts_with("lambda.")) v = reference(lambdas.at({body->source.file, number(std::string_view(op).substr(7)), body->instance}));
+            else if (op == "constant" && ins.constant) v = ir.CreateCall(reference(constants.at({ins.constant->first, ins.constant->second.index})));
             else if (op.starts_with("range")) {
                 bool start = op.find("open-start") != op.npos, end = op.find("open-end") != op.npos;
                 rangeEnds[dst.local] = {start, end};
@@ -712,8 +730,8 @@ namespace AOO::Backend {
                 }
             }
             else if (op.starts_with("symbol.") && ins.target) {
-                if (auto it = targets.find(key(*ins.target)); it != targets.end()) v = it->second;
-                else if (ins.instance) v = targets.at(key(*ins.target, ins.instance));
+                if (auto it = targets.find(key(*ins.target)); it != targets.end()) v = reference(it->second);
+                else if (ins.instance) v = reference(targets.at(key(*ins.target, ins.instance)));
                 else fail("missing function " + op);
             }
             else v = operation(op, id, args);
@@ -812,7 +830,16 @@ namespace AOO::Backend {
         inline void call(const MIR::Exit& e) {
             auto result = e.result->type;
             V* value{};
-            if (e.operation == "len" || e.operation == "ptr") {
+            if (e.operation == "c-call" || e.operation == "c-variadic") {
+                std::vector<V*> addresses{address(*e.result)};
+                std::vector<ID> arguments;
+                for (const auto& input : e.inputs) {
+                    addresses.push_back(address(input.place));
+                    arguments.push_back(input.place.type);
+                }
+                ir.CreateCall(cABI.call(*e.target, arguments), addresses);
+            }
+            else if (e.operation == "len" || e.operation == "ptr") {
                 const auto& p = e.inputs.at(0).place;
                 value = e.operation == "len" ? length(p) : data(p);
             }
@@ -820,7 +847,7 @@ namespace AOO::Backend {
                 llvm::Function* direct{};
                 if (e.target) {
                     auto it = targets.find(key(*e.target, e.instance));
-                    if (it != targets.end()) direct = it->second;
+                    if (it != targets.end()) direct = reference(it->second);
                 }
                 const auto skip = e.operation == "invoke" ? 1u : 0u;
                 std::vector<V*> args;
@@ -833,7 +860,7 @@ namespace AOO::Backend {
                 }
                 else fail("called function has no native definition");
             }
-            if (!unit(result)) write(value, address(*e.result));
+            if (value && !unit(result)) write(value, address(*e.result));
             if (e.edges.empty()) ir.CreateUnreachable();
             else ir.CreateBr(blocks[e.edges[0]]);
         }
@@ -862,6 +889,21 @@ namespace AOO::Backend {
                 default: fail("generator bodies require the generator backend");
             }
         }
+        // MIR calls, function values, constant helpers and implicit destructors all enter here.
+        // Register before visiting the body so mutually recursive references share one definition.
+        inline llvm::Function* reference(std::size_t i) {
+            if (functions[i]) return functions[i];
+            const auto& f = mir.functions[i];
+            std::size_t count = 0;
+            for (const auto& op : f.blocks.front().instructions)
+                if (op.kind == MIR::InstructionKind::Assign && op.operation == "parameter") ++count;
+            auto name = "aoo." + std::to_string(f.source.file) + "." + std::to_string(f.source.declaration.index) + "." + f.name;
+            if (f.instance) name += "." + std::to_string(*f.instance);
+            auto fn = llvm::Function::Create(signature(f.result, count), llvm::GlobalValue::InternalLinkage, name, mod);
+            pending.push_back(i);
+            return functions[i] = fn;
+        }
+
         inline void emitBody(std::size_t i) {
             body = &mir.functions[i];
             function = functions[i];
@@ -902,25 +944,19 @@ namespace AOO::Backend {
         }
 
     public:
-        inline Emitter(const MIR::Program& mir, const TypeTable& types, const SourceManager& sources, llvm::Module& mod)
-            : mir(mir), types(types), sources(sources), mod(mod), ir(mod.getContext()), layout(mir, types) {}
+        inline Emitter(const MIR::Program& mir, const TypeTable& types, const SourceManager& sources, llvm::Module& mod, CABI& cABI)
+            : mir(mir), types(types), sources(sources), mod(mod), ir(mod.getContext()), layout(mir, types), cABI(cABI) {}
         inline void run(bool executable) {
             llvm::Function* main{};
-            for (const auto& f : mir.functions) {
-                site = f.locals.front().at;
-                std::size_t count = 0;
-                for (const auto& op : f.blocks.front().instructions)
-                    if (op.kind == MIR::InstructionKind::Assign && op.operation == "parameter") ++count;
-                auto name = "aoo." + std::to_string(f.source.file) + "." + std::to_string(f.source.declaration.index) + "." + f.name;
-                if (f.instance) name += "." + std::to_string(*f.instance);
-                auto fn = llvm::Function::Create(signature(f.result, count), llvm::GlobalValue::ExternalLinkage, name, mod);
-                functions.push_back(fn);
-                if (f.initializer) constants.emplace(std::pair{f.source.file, f.initializer->index}, fn);
-                else if (f.lambda) lambdas.emplace(std::pair{f.source.file, f.lambda->index}, fn);
-                else targets.emplace(key(f.source, f.instance), fn);
-                if (f.entry) main = fn;
+            functions.resize(mir.functions.size());
+            for (std::size_t i = 0; i < mir.functions.size(); ++i) {
+                const auto& f = mir.functions[i];
+                if (f.initializer) constants.emplace(std::pair{f.source.file, f.initializer->index}, i);
+                else if (f.lambda) lambdas.emplace(Ref{f.source.file, f.lambda->index, f.instance}, i);
+                else targets.emplace(key(f.source, f.instance), i);
+                if (f.entry) main = reference(i);
             }
-            for (std::size_t i = 0; i < functions.size(); ++i) emitBody(i);
+            for (std::size_t i = 0; i < pending.size(); ++i) emitBody(pending[i]);
             if (!main) {
                 if (executable) throw std::runtime_error("an executable requires i32 main() in a file without a module declaration");
                 return;
@@ -930,7 +966,7 @@ namespace AOO::Backend {
             ir.SetInsertPoint(llvm::BasicBlock::Create(mod.getContext(), "entry", wrapper));
             auto save = [&](std::size_t i, const char* name) {
                 auto arg = wrapper->getArg(i);
-                auto g = new llvm::GlobalVariable(mod, arg->getType(), false, llvm::GlobalValue::ExternalLinkage, llvm::Constant::getNullValue(arg->getType()), name);
+                auto g = new llvm::GlobalVariable(mod, arg->getType(), false, llvm::GlobalValue::InternalLinkage, llvm::Constant::getNullValue(arg->getType()), name);
                 ir.CreateStore(arg, g);
             };
             save(0, "aoo.argc");

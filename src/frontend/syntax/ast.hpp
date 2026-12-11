@@ -973,20 +973,6 @@ namespace AOO {
         }
     };
 
-    struct ConditionDecl {
-        static inline constexpr std::string_view kind = "ConditionDecl";
-        std::optional<SpelledName> receiver;
-        std::optional<StmtID> body;
-        std::optional<Symbol> visibility;
-
-        template<typename Visitor>
-        inline void visitFields(Visitor&& visit) const {
-            visit("receiver", receiver);
-            visit("body", body);
-            visit("visibility", visibility);
-        }
-    };
-
     struct BlockStmt {
         static inline constexpr std::string_view kind = "BlockStmt";
         std::vector<StmtID> statements;
@@ -1663,7 +1649,7 @@ namespace AOO {
         OperatorDecl, VariableDecl, FieldDecl, FieldRequirementDecl,
         TypeDecl, EnumDecl, TraitDecl, AliasDecl,
         TraitImplementationDecl, MemberDecl, VisibilityDecl, DupDecl,
-        DestructorDecl, ConditionDecl>;
+        DestructorDecl>;
 
     using StmtSyntax = std::variant<
         ErrorStmt, BlockStmt, ExpressionBodyStmt, ExpressionStmt,

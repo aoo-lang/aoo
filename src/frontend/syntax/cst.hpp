@@ -33,7 +33,6 @@ namespace AOO {
         ComptimeArguments,
         ComptimeParameter,
         ComptimeParameters,
-        ConditionBlock,
         ConstructionExpression,
         ContinueStmt,
         ConversionExpression,
@@ -161,7 +160,6 @@ namespace AOO {
             case CSTKind::ComptimeArguments: return "ComptimeArguments";
             case CSTKind::ComptimeParameter: return "ComptimeParameter";
             case CSTKind::ComptimeParameters: return "ComptimeParameters";
-            case CSTKind::ConditionBlock: return "ConditionBlock";
             case CSTKind::ConstructionExpression: return "ConstructionExpression";
             case CSTKind::ContinueStmt: return "ContinueStmt";
             case CSTKind::ConversionExpression: return "ConversionExpression";

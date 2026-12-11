@@ -205,7 +205,7 @@ namespace AOO::detail {
             return among(kind, {K::Export, K::ImportDecl, K::ReExport, K::FunctionDecl, K::OperatorDecl,
                 K::VariableDecl, K::FieldDecl, K::FieldRequirement, K::TypeDecl, K::EnumDecl, K::TraitDecl,
                 K::TypeAlias, K::TraitAlias, K::TraitImpl, K::InlineTraitImpl, K::Member, K::VisibilitySection,
-                K::DupDecl, K::Destructor, K::ConditionBlock});
+                K::DupDecl, K::Destructor});
         }
 
         static inline bool isStmt(K kind) {
@@ -446,7 +446,7 @@ namespace AOO::detail {
         inline OperatorName operatorName(Parts& parts, std::optional<TypeID> conversion = {}) {
             std::string spelling;
             while (auto token = parts.token({"+", "-", "*", "/", "%", "++", "--", "<<", ">>",
-                "|", "&", "^", "!", "==", "<", ">", "[", "]", "..", "in"})) {
+                "|", "&", "^", "!", "==", "<", ">", "[", "]", "..", "in", "if"})) {
                 spelling += text(*token);
             }
             std::optional<AOO::Symbol> name;
@@ -1204,8 +1204,6 @@ namespace AOO::detail {
                 case K::Destructor:
                     return appendDecl(DestructorDecl{parts.receiver(), parts.has("!"), needStmt(parts),
                         parts.keyword({"public", "private"})});
-                case K::ConditionBlock:
-                    return appendDecl(ConditionDecl{parts.receiver(), optionalStmt(parts), parts.keyword({"public", "private"})});
                 default:
                     return std::get<DeclID>(errorNode(id, ASTCategory::Decl, true));
             }

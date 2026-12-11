@@ -313,13 +313,16 @@ namespace AOO::MIR {
                 if (term.signature.index >= types.entries.size() || term.edges.size() > 1) return failure(term.at, "invalid call signature or continuation.");
                 const auto& sig = types[term.signature];
                 if (sig.form != TypeForm::Function && sig.form != TypeForm::Closure) continue;
-                const std::size_t prefix = term.operation == "method" ? 0 : 1;
+                const bool cCall = term.operation == "c-call" || term.operation == "c-variadic";
+                const std::size_t prefix = cCall || term.operation == "method" || term.operation == "operator" ? 0 : 1;
+                const auto required = prefix + sig.parts.size() - 1;
                 if (!term.result || !types.accepts(sig.parts.front(), term.result->type, true) ||
-                    term.inputs.size() != prefix + sig.parts.size() - 1) return failure(term.at, "inconsistent call signature.");
+                    (term.operation == "c-variadic" ? term.inputs.size() < required : term.inputs.size() != required)) return failure(term.at, "inconsistent call signature.");
                 if (term.operation == "invoke" && !types.accepts(term.signature, term.inputs.front().place.type, true))
                     return failure(term.at, "callee does not have the recorded signature.");
                 for (std::size_t i = 1; i < sig.parts.size(); ++i)
-                    if (!types.accepts(sig.parts[i], term.inputs[prefix + i - 1].place.type, true))
+                    if (!(cCall ? types.sameCType(sig.parts[i], term.inputs[prefix + i - 1].place.type)
+                                : types.accepts(sig.parts[i], term.inputs[prefix + i - 1].place.type, true)))
                         return failure(term.at, "inconsistent call argument.");
             }
         }

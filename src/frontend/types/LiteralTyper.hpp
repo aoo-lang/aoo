@@ -87,7 +87,7 @@ namespace AOO {
                 return container;
             }
             if (!cString) return table.wrap(TypeForm::Array, element, units);
-            auto pointer = table.wrap(TypeForm::Pointer, element);
+            auto pointer = table.wrap(TypeForm::Pointer, table.valueType(element));
             return table[expected].form == TypeForm::Nullable ? table.wrap(TypeForm::Nullable, pointer) : pointer;
         }
     };

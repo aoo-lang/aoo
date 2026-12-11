@@ -1,11 +1,11 @@
 """Check scope lifetimes, declaration identity and the names dump."""
 
 import argparse
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NotRequired, TypedDict, cast
 
+from stage_schema import records
 from test_frontend import check, diagnostics, run
 from test_modules import write
 
@@ -28,6 +28,9 @@ class Declaration(TypedDict):
     fileID: int
     index: int
     declarator: int
+    file: NotRequired[str]
+    line: NotRequired[int]
+    column: NotRequired[int]
 
 
 class Use(TypedDict):
@@ -48,10 +51,10 @@ class Dump(TypedDict):
 
 
 def names(executable: Path, source: str, *args: str | Path, errors: tuple[str, ...] = ()) -> list[Dump]:
-    result = run(executable, "--dump", "names", "--literal-code", source, *args)
+    result = run(executable, "--emit", "names", "--literal-code", source, *args)
     actual = [row[-1] for row in diagnostics(result)]
     check(actual == list(errors), f"{source}: expected {errors}, got {result.stderr.decode()}")
-    files = [cast(Dump, json.loads(row)) for row in result.stdout.splitlines()]
+    files = [cast(Dump, row) for row in records("names", result.stdout)]
     data = source.encode()
     for use in files[0]["uses"]:
         name = use["name"]
@@ -150,8 +153,8 @@ def check_paths(executable: Path, root: Path) -> None:
     check([d[-1] for d in diagnostics(result)] == ["resolve.shadowing"], "missing shadowing error")
     check(b"Previous binding at <literal-code>:1:19." in result.stderr, "diagnostic lost the import alias site")
     out = root / "names.jsonl"
-    result = run(executable, "--dump", "names", "--dump-to", out, lib, facade)
-    check(not result.returncode and not result.stdout and len(out.read_bytes().splitlines()) == 2, "names dump file failed")
+    result = run(executable, "--emit", f"names={out}", lib, facade)
+    check(not result.returncode and not result.stdout and len(records("names", out.read_bytes())) == 2, "names dump file failed")
 
 
 def check_ambiguous_paths(executable: Path, root: Path) -> None:
@@ -215,7 +218,7 @@ def check_design(executable: Path, root: Path) -> None:
         group = file.stem.partition("-")[0]
         if group in {"paths", "re_exports"}:
             inputs.extend(p for p in sorted(PROGRAM.glob(f"{group}-*.aoo")) if p != file)
-        result = run(executable, *inputs, "-l", STD, "-l", fixtures)
+        result = run(executable, "--emit", "mir", *inputs, "--no-std", STD, fixtures)
         errors = {line for path, line, _, _, _, code in diagnostics(result)
                   if Path(path) == file and code.startswith(("resolve.", "parse.")) and code != "parse.hole"}
         seen: set[str] = set()
@@ -237,6 +240,26 @@ def check_design(executable: Path, root: Path) -> None:
     print(f"Verified {checked} annotated lines in tests/program, with {deferred} deferred to later stages.")
 
 
+def check_c_headers(executable: Path, root: Path) -> None:
+    inner = write(root, "声明.h", "typedef int Count;\nint match(Count);\nlong double precise(void);")
+    header = write(root, "api.h", '#include "声明.h"')
+    api = write(root, "api.aoo", 'module api; export "C":match_;')
+    peer = write(root, "peer.aoo", 'module peer; import "C":match_ as direct; import api:match_ as forwarded; '
+                 "export i32 answer() => direct(forwarded(0));")
+    expect_source = 'import "C":match_ as local; import api:match_ as published; i32 f() => local(published(1));'
+    rows = names(executable, expect_source, api, peer, header)
+    references = [item["declaration"] for row in rows for item in row["uses"]
+                  if item["name"] in {"local", "published", "forwarded", "direct", "match_"} and "declaration" in item]
+    check(len(references) >= 8 and all(Path(d.get("file", "")) == inner and d.get("line") == 2
+                                      and d.get("column") == 5 for d in references), f"wrong C declaration origin: {references}")
+    invalid = run(executable, header, "--literal-code", 'import "C":precise;')
+    check([d[-1] for d in diagnostics(invalid)] == ["resolve.c-type"]
+          and f"{inner}:3:13" in invalid.stderr.decode(), "unsupported C type lost its header location")
+    malformed = write(root, "broken.h", "int ok(void);\nint broken(;) ;")
+    invalid = run(executable, malformed, "--literal-code", "module empty;")
+    check(invalid.returncode and f"{malformed}:2:" in invalid.stderr.decode(), "Clang error lost its header location")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -244,6 +267,7 @@ def main() -> None:
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
         check_scopes(executable)
+        check_c_headers(executable, root)
         check_paths(executable, root)
         check_ambiguous_paths(executable, root)
         check_design(executable, root)

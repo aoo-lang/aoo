@@ -1,4 +1,4 @@
-"""Check the round-one lexer through the aooc command-line executable."""
+"""Check the round 1.1 lexer through the aooc command-line executable."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ import re
 import subprocess
 import tempfile
 from typing import TYPE_CHECKING, TypedDict
+
+from stage_schema import records
 
 if TYPE_CHECKING:
     from typing import TypeAlias
@@ -26,11 +28,6 @@ class Token(TypedDict):
     trailingBegin: int
     trailingEnd: int
     spelling: str
-
-
-class JsonObject:
-    def __init__(self, pairs: list[tuple[str, object]]) -> None:
-        self.fields = dict(pairs)
 
 
 class RunnerOptions(argparse.Namespace):
@@ -220,12 +217,7 @@ def source_markers(data: bytes) -> Annotations:
     return markers
 
 
-def parse_token(row: str) -> Token:
-    value: object = json.loads(row, object_pairs_hook=JsonObject)
-    if not isinstance(value, JsonObject):
-        raise ValueError("expected a JSON object for a token")
-    fields = value.fields
-
+def parse_token(fields: Mapping[str, object]) -> Token:
     def text_field(name: str) -> str:
         value = fields.get(name)
         if not isinstance(value, str):
@@ -256,9 +248,7 @@ def inspect_tokens(
 ) -> tuple[dict[str, list[Token]], dict[str, Annotations]]:
     tokens: defaultdict[str, list[Token]] = defaultdict(list)
     order: list[str] = []
-    for row in dump.decode("utf-8").split("\n"):
-        if not row:
-            continue
+    for row in records("token", dump):
         token = parse_token(row)
         path = token["file"]
         check(path in files, f"unexpected token path {path!r}")
@@ -317,7 +307,7 @@ def inspect_tokens(
 
 def check_fixture(executable: Path, path: Path) -> tuple[int, int, int]:
     name = str(path)
-    result = run(executable, "--dump", "token", path)
+    result = run(executable, "--emit", "token", path)
     source = path.read_bytes()
     _, marker_files = inspect_tokens(result.stdout, {name: source})
     markers = marker_files[name]
@@ -345,7 +335,7 @@ def check_probes(executable: Path) -> None:
     def literal(
         source: str, wanted: list[tuple[str, str]], expected_errors: tuple[str, ...] | list[str] = (),
     ) -> list[Token]:
-        result = run(executable, "--dump", "token", "--literal-code", source)
+        result = run(executable, "--emit", "token", "--literal-code", source)
         tokens, _ = inspect_tokens(result.stdout, {"<literal-code>": source.encode()})
         cases = [(token["kind"], token["spelling"]) for token in tokens["<literal-code>"]]
         check(cases == wanted + [("End", "")], f"{source!r}: unexpected tokens {cases!r}")
@@ -414,7 +404,7 @@ def check_probes(executable: Path) -> None:
     )
 
     annotation_probe = b'x "// Error: quoted" // OK\n? // Error: real case\ny // OK'
-    result = run(executable, "--dump", "token", "--literal-code", annotation_probe.decode())
+    result = run(executable, "--emit", "token", "--literal-code", annotation_probe.decode())
     check(not diagnostics(result), "annotation probe unexpectedly emitted diagnostics")
     tokens, markers = inspect_tokens(result.stdout, {"<literal-code>": annotation_probe})
     check(set(markers["<literal-code>"]) == {1, 2, 3}, "quote content mistaken for annotation")
@@ -430,7 +420,7 @@ def check_probes(executable: Path) -> None:
         "spelling": spelling(annotation_probe[row["begin"]:swallowed_end]),
     })
     rows[token_index + 1]["leadingBegin"] = swallowed_end
-    corrupt_dump = "\n".join(json.dumps(row) for row in rows).encode()
+    corrupt_dump = result.stdout.splitlines()[0] + b"\n" + "\n".join(json.dumps(row) for row in rows).encode()
     try:
         inspect_tokens(corrupt_dump, {"<literal-code>": annotation_probe})
     except ValueError as error:
@@ -451,20 +441,20 @@ def check_probes(executable: Path) -> None:
         bom_file = folder / "bom.aoo"
         for raw_bom in (bom, bom + b"u8 x = 0;"):
             bom_file.write_bytes(raw_bom)
-            clean = run(executable, "--dump", "token", bom_file)
+            clean = run(executable, "--emit", "token", bom_file)
             check(not diagnostics(clean), "an initial BOM must be skipped")
             rows, _ = inspect_tokens(clean.stdout, {str(bom_file): raw_bom})
             check(rows[str(bom_file)][0]["leadingEnd"] == len(bom), "CST lost the initial BOM trivia")
         misplaced = bom + b"@" + bom + b' // ' + bom + b'\n"' + bom + b'"'
         bom_file.write_bytes(misplaced)
-        bad_bom = run(executable, "--dump", "token", bom_file)
+        bad_bom = run(executable, "--emit", "token", bom_file)
         check([(row[1], row[2], row[-1]) for row in sorted(diagnostics(bad_bom))]
               == [(1, 1, "lex.reserved-character"), (1, 2, "lex.misplaced-bom"),
                   (1, 7, "lex.misplaced-bom"), (2, 2, "lex.misplaced-bom")],
               "misplaced BOM or first-line display column is incorrect")
         dump = folder / "tokens.jsonl"
-        result = run(executable, "--dump", "token", "--dump-to", dump, raw_file, "-i", invalid_file)
-        check(not result.stdout, "--dump-to also emitted tokens on stdout")
+        result = run(executable, "--emit", f"token={dump}", raw_file, invalid_file)
+        check(not result.stdout, "file output also emitted tokens on stdout")
         errors = diagnostics(result)
         check(
             sorted((path, line, column, code) for path, line, column, _, _, code in errors)
@@ -487,7 +477,7 @@ def check_probes(executable: Path) -> None:
         check(set(markers[str(raw_file)]) == {4}, "literal or block comment mistaken for annotation")
         check(tokens[str(invalid_file)][-2]["spelling"] == "after", "lexer failed to recover from invalid UTF-8")
 
-        result = run(executable, "--dump", "token", raw_file, raw_file.with_name("absent.aoo"))
+        result = run(executable, "--emit", "token", raw_file, raw_file.with_name("absent.aoo"))
         check(result.returncode == 1 and b"could not read source file" in result.stderr,
               "missing positional file did not fail")
         inspect_tokens(result.stdout, {str(raw_file): raw})
@@ -495,20 +485,20 @@ def check_probes(executable: Path) -> None:
         subdirectory.mkdir()
         alias = subdirectory / ".." / raw_file.name
         for destination in (raw_file, alias):
-            result = run(executable, "--dump", "token", "--dump-to", destination, raw_file)
+            result = run(executable, "--emit", f"token={destination}", raw_file)
             check(result.returncode == 1 and not result.stdout and b"also a source input" in result.stderr,
                   "dump destination aliasing the input did not fail")
             check(raw_file.read_bytes() == raw, "source contents changed")
-        result = run(executable, "--dump", "token", "--dump-to", folder, raw_file)
-        check(result.returncode and not result.stdout and b"could not open dump file" in result.stderr,
+        result = run(executable, "--emit", f"token={folder}", raw_file)
+        check(result.returncode and not result.stdout and b"could not open output file" in result.stderr,
               "an invalid dump destination did not fail")
 
     for mode in ("ir", "asm"):
-        result = run(executable, "--dump", mode, "--literal-code", "x")
+        result = run(executable, "--emit", mode, "--literal-code", "x")
         check(result.returncode == 1 and not result.stdout and b"error[" in result.stderr,
               f"{mode} dump did not report the source error")
-    result = run(executable, "--literal-code", "i32 x = 0;")
-    check(result.returncode == 0 and not result.stdout and not result.stderr, "normal compiler invocation failed")
+    result = run(executable, "--emit", "mir", "--literal-code", "i32 x = 0;")
+    check(result.returncode == 0 and not records("mir", result.stdout) and not result.stderr, "global-only MIR stage failed")
 
 
 def main() -> int:

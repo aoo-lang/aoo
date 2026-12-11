@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "file": {"type": "string"},
+    "fileID": {"type": "integer"},
+    "uses": {"type": "array", "items": {"$ref": "#/$defs/use"}}
+  },
+  "required": ["file", "fileID", "uses"],
+  "$defs": {
+    "use": {
+      "type": "object",
+      "properties": {
+        "name": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+        "begin": {"type": "integer"},
+        "end": {"type": "integer"},
+        "node": {
+          "type": "object",
+          "properties": {"category": {"enum": ["Decl", "Stmt", "Expr", "Type", "Pattern"]}, "index": {"type": "integer"}},
+          "required": ["category", "index"]
+        },
+        "status": {"enum": ["none", "local", "declaration", "import", "builtin", "deferred", "error"]},
+        "inDeclarator": {"type": "integer"},
+        "kind": {"type": "string"},
+        "binding": {"$ref": "#/$defs/location"},
+        "outsideLambda": {"$ref": "#/$defs/location"},
+        "declaration": {
+          "type": "object",
+          "properties": {
+            "fileID": {"type": "integer"},
+            "index": {"type": "integer"},
+            "declarator": {"type": "integer"},
+            "file": {"type": "string"},
+            "line": {"type": "integer"},
+            "column": {"type": "integer"}
+          },
+          "required": ["fileID", "index", "declarator"]
+        },
+        "moduleID": {"type": "integer"},
+        "cName": {"type": "string"}
+      },
+      "required": ["name", "begin", "end", "node", "status"]
+    },
+    "location": {
+      "type": "object",
+      "properties": {"fileID": {"type": "integer"}, "begin": {"type": "integer"}, "end": {"type": "integer"}},
+      "required": ["fileID", "begin", "end"]
+    }
+  }
+}

@@ -15,13 +15,15 @@
 namespace AOO {
     struct NameIndex {
         const ModuleGraph& graph;
+        const CImports& cImports;
         std::map<FileID, const ProgramFile*> files;
         struct TypeMembers {
             SymbolTable<NameTarget> names;
             SymbolTable<Symbol> fieldVisibility;
             std::vector<SourceRange> typeBodies;
             std::vector<DeclarationRef> fields;
-            std::vector<DeclarationRef> conditions;
+            std::vector<DeclarationRef> operators;
+            std::vector<DeclarationRef> implementations;
             std::vector<DeclarationRef> destructors;
             std::vector<DeclarationRef> duplications;
             std::vector<DeclarationRef> blocks;
@@ -39,7 +41,7 @@ namespace AOO {
         };
         std::map<std::pair<FileID, std::size_t>, TypeMembers> members;
 
-        inline NameIndex(const ModuleGraph& modules, std::span<const ProgramFile> inputs) : graph(modules) {
+        inline NameIndex(const ModuleGraph& modules, std::span<const ProgramFile> inputs, const CImports& headers = CImports::empty()) : graph(modules), cImports(headers) {
             for (const auto& input : inputs) files.emplace(input.ast.file, &input);
             for (const auto& module : graph.modules) {
                 for (const auto& [name, blocks] : module.blocks) {
@@ -112,7 +114,8 @@ namespace AOO {
                 }
                 else if (std::holds_alternative<DestructorDecl>(syntax)) table.destructors.push_back({ast.file, id});
                 else if (std::holds_alternative<DupDecl>(syntax)) table.duplications.push_back({ast.file, id});
-                else if (std::holds_alternative<ConditionDecl>(syntax)) table.conditions.push_back({ast.file, id});
+                else if (std::holds_alternative<OperatorDecl>(syntax)) table.operators.push_back({ast.file, id});
+                else if (std::holds_alternative<TraitImplementationDecl>(syntax)) table.implementations.push_back({ast.file, id});
             }
         }
     };

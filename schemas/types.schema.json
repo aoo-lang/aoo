@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "file": {"type": "string"},
+    "fileID": {"type": "integer"},
+    "types": {"type": "array", "items": {"$ref": "#/$defs/type"}},
+    "declarations": {"type": "array", "items": {"$ref": "#/$defs/binding"}},
+    "statements": {"type": "array", "items": {"$ref": "#/$defs/statement"}},
+    "expressions": {"type": "array", "items": {"$ref": "#/$defs/expression"}},
+    "instances": {"type": "array", "items": {"$ref": "#/$defs/instance"}}
+  },
+  "required": ["file", "fileID", "types", "declarations", "statements", "expressions", "instances"],
+  "$defs": {
+    "target": {
+      "type": "object",
+      "properties": {"fileID": {"type": "integer"}, "index": {"type": "integer"}, "declarator": {"type": "integer"}},
+      "required": ["fileID", "index", "declarator"]
+    },
+    "node": {
+      "type": "object",
+      "properties": {"category": {"enum": ["Decl", "Stmt", "Expr", "Type", "Pattern"]}, "index": {"type": "integer"}},
+      "required": ["category", "index"]
+    },
+    "binding": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "begin": {"type": "integer"},
+        "end": {"type": "integer"},
+        "type": {"type": "integer"}
+      },
+      "required": ["name", "begin", "end", "type"]
+    },
+    "statement": {
+      "type": "object",
+      "properties": {
+        "index": {"type": "integer"},
+        "type": {"type": "integer"},
+        "iterator": {"type": "integer"},
+        "target": {"$ref": "#/$defs/node"}
+      },
+      "required": ["index", "type"]
+    },
+    "expression": {
+      "type": "object",
+      "properties": {
+        "index": {"type": "integer"},
+        "begin": {"type": "integer"},
+        "end": {"type": "integer"},
+        "type": {"type": "integer"},
+        "category": {"enum": ["place", "prvalue"]},
+        "conversions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"kind": {"type": "string"}, "target": {"type": "integer"}},
+            "required": ["kind", "target"]
+          }
+        },
+        "exit": {"$ref": "#/$defs/node"},
+        "target": {"$ref": "#/$defs/target"},
+        "receiver": {"type": "string"},
+        "builtin": {"type": "string"},
+        "condition": {"$ref": "#/$defs/target"},
+        "patterns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "pattern": {"type": "integer"},
+              "arm": {"type": "integer"},
+              "variant": {"$ref": "#/$defs/target"},
+              "binding": {
+                "type": "object",
+                "properties": {"begin": {"type": "integer"}, "end": {"type": "integer"}, "type": {"type": "integer"}},
+                "required": ["begin", "end", "type"]
+              }
+            },
+            "required": ["pattern", "arm"]
+          }
+        },
+        "failures": {"type": "array", "items": {"$ref": "#/$defs/target"}},
+        "constantBits": {"type": "string"},
+        "stringSliceLength": {"type": "integer"},
+        "expected": {"type": "integer"},
+        "instance": {"type": "integer"}
+      },
+      "required": ["index", "begin", "end", "type"]
+    },
+    "type": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "integer"},
+        "spelling": {"type": "string"},
+        "tagType": {"type": "integer"},
+        "discriminants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"variant": {"$ref": "#/$defs/target"}, "value": {"type": "string"}},
+            "required": ["variant", "value"]
+          }
+        },
+        "declaration": {
+          "type": "object",
+          "properties": {"fileID": {"type": "integer"}, "index": {"type": "integer"}},
+          "required": ["fileID", "index"]
+        }
+      },
+      "required": ["id", "spelling"]
+    },
+    "instance": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "integer"},
+        "declaration": {"type": "integer"},
+        "signature": {"type": "integer"},
+        "arguments": {"type": "array", "items": {"type": "integer"}},
+        "declarations": {"type": "array", "items": {"$ref": "#/$defs/binding"}},
+        "statements": {"type": "array", "items": {"$ref": "#/$defs/statement"}},
+        "expressions": {"type": "array", "items": {"$ref": "#/$defs/expression"}}
+      },
+      "required": ["id", "declaration", "signature", "arguments", "declarations", "statements", "expressions"]
+    }
+  }
+}

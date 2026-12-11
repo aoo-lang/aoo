@@ -21,6 +21,8 @@
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
+#include <llvm/Transforms/IPO/Internalize.h>
+#include <llvm/Transforms/Utils/Cloning.h>
 
 #include "Emitter.hpp"
 #include "mir/mir.hpp"
@@ -28,12 +30,14 @@
 LLD_HAS_DRIVER(coff)
 
 namespace AOO::Backend {
-    enum struct Output { Object, Executable, IR, Assembly };
+    struct Outputs {
+        std::optional<std::filesystem::path> ir, assembly, object, executable;
+    };
     struct Options {
-        Output output;
-        std::filesystem::path path;
         unsigned optimization = 0;
         bool size = false;
+        std::vector<std::filesystem::path> objects;
+        std::vector<std::string> libraryPaths, libraries;
     };
 
     namespace detail {
@@ -87,7 +91,7 @@ namespace AOO::Backend {
             if (auto error = temporary->keep(name)) throw std::runtime_error(llvm::toString(std::move(error)));
         }
 
-        inline void link(llvm::StringRef object, const std::filesystem::path& destination) {
+        inline void link(llvm::StringRef object, const std::filesystem::path& destination, const Options& options) {
             llvm::SmallString<128> directory;
             if (auto error = llvm::sys::fs::createUniqueDirectory("aooc", directory)) throw std::system_error(error);
             auto folder = std::filesystem::path(std::u8string(directory.begin(), directory.end()));
@@ -101,8 +105,13 @@ namespace AOO::Backend {
             auto obj = folder / "program.obj", exe = folder / "program.exe";
             publish(object, obj);
             auto input = utf8(obj), output = "/out:" + utf8(exe);
-            const char* args[]{"lld-link", "/machine:x64", "/opt:noicf", "/subsystem:console", "/entry:mainCRTStartup", "/defaultlib:libcmt",
-                               "/defaultlib:libvcruntime", "/defaultlib:libucrt", "/defaultlib:kernel32", output.c_str(), input.c_str()};
+            std::vector<std::string> arguments{"lld-link", "/machine:x64", "/opt:noicf", "/OPT:REF", "/subsystem:console", "/entry:mainCRTStartup", "/defaultlib:libcmt",
+                                               "/defaultlib:libvcruntime", "/defaultlib:libucrt", "/defaultlib:kernel32", output, input};
+            for (const auto& path : options.libraryPaths) arguments.push_back("/libpath:" + path);
+            for (const auto& path : options.objects) arguments.push_back(utf8(std::filesystem::absolute(path)));
+            for (const auto& name : options.libraries) arguments.push_back(name + ".lib");
+            std::vector<const char*> args;
+            for (const auto& argument : arguments) args.push_back(argument.c_str());
             std::string diagnostics;
             llvm::raw_string_ostream log(diagnostics);
             auto result = lld::lldMain(args, log, log, {{lld::WinLink, &lld::coff::link}});
@@ -116,7 +125,7 @@ namespace AOO::Backend {
     // The initial target is x86_64-windows-msvc. Output files are published
     // only after emission and (for executables) successful linking.
     inline bool emit(const MIR::Program& program, const TypeTable& types, const SourceManager& sources,
-              const Options& options, std::ostream& dump, std::ostream& errors) {
+                     const CNativeDeclarations& native, const Outputs& outputs, const Options& options, std::ostream& dump, std::ostream& errors) {
         try {
             LLVMInitializeX86TargetInfo();
             LLVMInitializeX86Target();
@@ -128,28 +137,53 @@ namespace AOO::Backend {
             auto target = llvm::TargetRegistry::lookupTarget(triple, error);
             if (!target) throw std::runtime_error(error);
             auto level = static_cast<llvm::CodeGenOptLevel>(options.optimization);
-            std::unique_ptr<llvm::TargetMachine> machine(target->createTargetMachine(triple, "x86-64", "", {}, std::nullopt, std::nullopt, level));
+            llvm::TargetOptions targetOptions;
+            targetOptions.FunctionSections = true;
+            targetOptions.DataSections = true;
+            std::unique_ptr<llvm::TargetMachine> machine(target->createTargetMachine(triple, "x86-64", "", targetOptions, std::nullopt, std::nullopt, level));
             if (!machine) throw std::runtime_error("could not create x86-64 target");
             llvm::LLVMContext context;
             llvm::Module module("aoo", context);
             module.setTargetTriple(triple);
             module.setDataLayout(machine->createDataLayout());
-            Emitter(program, types, sources, module).run(options.output == Output::Executable);
+            CABI cABI(native, module, types);
+            Emitter(program, types, sources, module, cABI).run(outputs.executable.has_value());
+            cABI.link();
+            // Imported bridge definitions need external names until the Clang modules have been linked.
+            llvm::internalizeModule(module, [](const llvm::GlobalValue& value) { return value.getName() == "main"; });
             detail::verify(module);
             detail::optimize(module, *machine, options);
             detail::verify(module);
-            llvm::SmallVector<char, 0> buffer;
-            llvm::raw_svector_ostream stream(buffer);
-            if (options.output == Output::IR) module.print(stream, nullptr);
-            else {
-                llvm::legacy::PassManager passes;
-                auto format = options.output == Output::Assembly ? llvm::CodeGenFileType::AssemblyFile : llvm::CodeGenFileType::ObjectFile;
-                if (machine->addPassesToEmitFile(passes, stream, nullptr, format)) throw std::runtime_error("target cannot emit requested format");
-                passes.run(module);
+            auto write = [&](llvm::StringRef bytes, const std::filesystem::path& path) {
+                if (path.empty()) dump.write(bytes.data(), bytes.size());
+                else detail::publish(bytes, path);
+            };
+            if (outputs.ir) {
+                llvm::SmallVector<char, 0> bytes;
+                llvm::raw_svector_ostream stream(bytes);
+                module.print(stream, nullptr);
+                write(stream.str(), *outputs.ir);
             }
-            if (options.output == Output::Executable) detail::link(stream.str(), options.path);
-            else if (!options.path.empty()) detail::publish(stream.str(), options.path);
-            else dump.write(buffer.data(), buffer.size());
+            auto generate = [&](llvm::Module& input, llvm::CodeGenFileType format) {
+                llvm::SmallVector<char, 0> bytes;
+                llvm::raw_svector_ostream stream(bytes);
+                llvm::legacy::PassManager passes;
+                if (machine->addPassesToEmitFile(passes, stream, nullptr, format)) throw std::runtime_error("target cannot emit requested format");
+                passes.run(input);
+                return bytes;
+            };
+            if (outputs.assembly) {
+                // Machine passes mutate IR. Preserve the optimized module when object emission follows.
+                auto copy = outputs.object || outputs.executable ? llvm::CloneModule(module) : nullptr;
+                const auto bytes = generate(copy ? *copy : module, llvm::CodeGenFileType::AssemblyFile);
+                write({bytes.data(), bytes.size()}, *outputs.assembly);
+            }
+            if (outputs.object || outputs.executable) {
+                const auto bytes = generate(module, llvm::CodeGenFileType::ObjectFile);
+                const llvm::StringRef object(bytes.data(), bytes.size());
+                if (outputs.object) write(object, *outputs.object);
+                if (outputs.executable) detail::link(object, *outputs.executable, options);
+            }
             return true;
         } catch (const std::exception& error) {
             errors << "error: " << error.what() << '\n';

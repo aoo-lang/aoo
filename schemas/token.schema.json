@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "file": {"type": "string"},
+    "kind": {
+      "enum": [
+        "Identifier",
+        "Keyword",
+        "CompilerIdentifier",
+        "Label",
+        "Integer",
+        "Float",
+        "String",
+        "Character",
+        "Operator",
+        "Punctuation",
+        "FormatStart",
+        "FormatText",
+        "InterpolationStart",
+        "InterpolationEnd",
+        "FormatEnd",
+        "Invalid",
+        "End"
+      ]
+    },
+    "begin": {"type": "integer"},
+    "end": {"type": "integer"},
+    "leadingBegin": {"type": "integer"},
+    "leadingEnd": {"type": "integer"},
+    "trailingBegin": {"type": "integer"},
+    "trailingEnd": {"type": "integer"},
+    "spelling": {"type": "string"}
+  },
+  "required": [
+    "file",
+    "kind",
+    "begin",
+    "end",
+    "leadingBegin",
+    "leadingEnd",
+    "trailingBegin",
+    "trailingEnd",
+    "spelling"
+  ]
+}

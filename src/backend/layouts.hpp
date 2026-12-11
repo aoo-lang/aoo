@@ -35,6 +35,7 @@ namespace AOO::Backend {
         inline Layout compute(SemanticTypeID id) {
             const auto& t = types[id];
             switch (t.form) {
+                case TypeForm::TraitImplementation: return {1, 1};
                 case TypeForm::Primitive: {
                     if (t.name == "void" || t.name == "^") return {};
                     unsigned bytes = t.name == "bool" ? 1 : TypeTable::width(t.name) / 8;

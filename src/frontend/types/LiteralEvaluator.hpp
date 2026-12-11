@@ -39,6 +39,17 @@ namespace AOO {
             }
         }
 
+        inline SemanticTypeID variadicNumber(ExprID id) {
+            auto at = ast.exprs[id.index].source;
+            try {
+                auto value = evaluate(id, at);
+                return materialize(id, value, program.table.primitive(value.floating ? "f64" : "i32"));
+            } catch (const ExactNumber::Error& err) {
+                program.diagnostics.push_back({err.code, err.message, at});
+                return TypeTable::error;
+            }
+        }
+
         inline SemanticTypeID compare(ExprID id, ExprID left, ExprID right, std::string_view op) {
             auto at = ast.exprs[id.index].source;
             try {

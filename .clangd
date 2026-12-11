@@ -1,3 +1,5 @@
+If:
+  PathExclude: tools/fixtures/.*\.[ch]
 CompileFlags:
   Add:
     - -xc++

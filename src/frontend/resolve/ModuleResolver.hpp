@@ -17,8 +17,8 @@
 
 namespace AOO {
     struct ModuleResolver {
-        inline ModuleResolver(std::span<const ProgramFile> inputs, const Interner& interner)
-            : inputs(inputs), interner(interner) {}
+        inline ModuleResolver(std::span<const ProgramFile> inputs, const Interner& interner, const CImports* headers = nullptr)
+            : inputs(inputs), interner(interner), headers(headers) {}
 
         inline ModuleGraph resolve() && {
             graph.modules.emplace_back();
@@ -50,6 +50,7 @@ namespace AOO {
 
         std::span<const ProgramFile> inputs;
         const Interner& interner;
+        const CImports* headers;
         ModuleGraph graph;
         std::map<FileID, const ProgramFile*> byFile;
         std::vector<Rule> rules;
@@ -185,9 +186,25 @@ namespace AOO {
                     error(at, "resolve.c-path", "A C import must name one declaration in the flat C namespace.");
                     return;
                 }
-                useName(path.back(), cImportBinding(file.module, path.back().symbol, interner));
+                auto binding = cImportBinding(file.module, path.back().symbol, interner);
+                if (headers && std::holds_alternative<CDeclaration>(binding)) {
+                    const auto& items = headers->standardScope.contains(at.file) ? headers->standard : headers->common;
+                    const auto found = items.items.find(path.back().symbol);
+                    if (found == items.items.end()) {
+                        const auto& name = path.back();
+                        useName(name, {});
+                        file.invalidImports.insert(bound.value_or(name.symbol));
+                        const auto invalid = items.unsupported.find(name.symbol);
+                        if (invalid != items.unsupported.end())
+                            error(name.at.source, "resolve.c-type", "This C declaration has no AOO translation. Declared at " + invalid->second.spelling() + ".");
+                        else error(name.at.source, "resolve.c-declaration", "The C headers provide no importable declaration named '" + spelling(name.symbol) + "'.");
+                        return;
+                    }
+                    binding = found->second;
+                }
+                useName(path.back(), binding);
                 rules.push_back({at.file, file.module, Selection::CItem,
-                    path.back().symbol, bound, use.reexport, at, {}});
+                                 path.back().symbol, bound, use.reexport, at, path.back().at.source.begin});
                 return;
             }
             const bool item = !star && !use.module;
@@ -255,7 +272,7 @@ namespace AOO {
                 const auto& rule = rules[i];
                 if (!rule.reexport) continue;
                 const auto owner = graph.files.at(rule.file).module;
-                if (rule.selection == Selection::CItem) publish(owner, *rule.name, cImportBinding(owner, *rule.name, interner));
+                if (rule.selection == Selection::CItem) publish(owner, *rule.name, graph.files.at(rule.file).uses.at(*rule.itemSite).target);
                 else {
                     dependents[rule.target.index].push_back(i);
                     reexports[owner.index].push_back(i);
@@ -316,7 +333,7 @@ namespace AOO {
                 }
             };
             switch (rule.selection) {
-                case Selection::CItem: insert(*rule.name, cImportBinding(scope.module, *rule.name, interner)); break;
+                case Selection::CItem: insert(*rule.name, *scope.uses.at(*rule.itemSite).target); break;
                 case Selection::Module: insert(*rule.name, rule.target); break;
                 case Selection::Modules:
                     for (const auto& [name, child] : target.children) insert(name, child);

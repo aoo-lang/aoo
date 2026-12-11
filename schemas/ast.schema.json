@@ -1,0 +1,1424 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "file": {"type": "string"},
+    "fileID": {"type": "integer"},
+    "symbols": {"type": "array", "items": {"type": "string"}},
+    "module": {"oneOf": [{"$ref": "#/$defs/ModulePath"}, {"type": "null"}]},
+    "declarations": {"type": "array", "items": {"$ref": "#/$defs/DeclID"}},
+    "decls": {"type": "array", "items": {"$ref": "#/$defs/DeclNode"}},
+    "stmts": {"type": "array", "items": {"$ref": "#/$defs/StmtNode"}},
+    "exprs": {"type": "array", "items": {"$ref": "#/$defs/ExprNode"}},
+    "types": {"type": "array", "items": {"$ref": "#/$defs/TypeNode"}},
+    "patterns": {"type": "array", "items": {"$ref": "#/$defs/PatternNode"}}
+  },
+  "required": [
+    "file",
+    "fileID",
+    "symbols",
+    "module",
+    "declarations",
+    "decls",
+    "stmts",
+    "exprs",
+    "types",
+    "patterns"
+  ],
+  "$defs": {
+    "SourceRange": {
+      "type": "object",
+      "properties": {"fileID": {"type": "integer"}, "begin": {"type": "integer"}, "end": {"type": "integer"}},
+      "required": ["fileID", "begin", "end"]
+    },
+    "Symbol": {"type": "object", "properties": {"symbol": {"type": "integer"}}, "required": ["symbol"]},
+    "DeclID": {
+      "type": "object",
+      "properties": {"category": {"const": "Decl"}, "index": {"type": "integer"}},
+      "required": ["category", "index"]
+    },
+    "StmtID": {
+      "type": "object",
+      "properties": {"category": {"const": "Stmt"}, "index": {"type": "integer"}},
+      "required": ["category", "index"]
+    },
+    "ExprID": {
+      "type": "object",
+      "properties": {"category": {"const": "Expr"}, "index": {"type": "integer"}},
+      "required": ["category", "index"]
+    },
+    "TypeID": {
+      "type": "object",
+      "properties": {"category": {"const": "Type"}, "index": {"type": "integer"}},
+      "required": ["category", "index"]
+    },
+    "PatternID": {
+      "type": "object",
+      "properties": {"category": {"const": "Pattern"}, "index": {"type": "integer"}},
+      "required": ["category", "index"]
+    },
+    "ASTOrigin": {
+      "type": "object",
+      "properties": {"source": {"$ref": "#/$defs/SourceRange"}, "origin": {"type": "integer"}},
+      "required": ["source", "origin"]
+    },
+    "SpelledName": {
+      "type": "object",
+      "properties": {"at": {"$ref": "#/$defs/ASTOrigin"}, "symbol": {"$ref": "#/$defs/Symbol"}},
+      "required": ["at", "symbol"]
+    },
+    "ASTRef": {
+      "anyOf": [
+        {"$ref": "#/$defs/DeclID"},
+        {"$ref": "#/$defs/StmtID"},
+        {"$ref": "#/$defs/ExprID"},
+        {"$ref": "#/$defs/TypeID"},
+        {"$ref": "#/$defs/PatternID"}
+      ]
+    },
+    "ModulePath": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "segments": {"type": "array", "items": {"$ref": "#/$defs/SpelledName"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "segments", "errors"]
+    },
+    "Hole": {"type": "object", "properties": {"at": {"$ref": "#/$defs/ASTOrigin"}}, "required": ["at"]},
+    "OperatorName": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "spelling": {"oneOf": [{"$ref": "#/$defs/Symbol"}, {"type": "null"}]},
+        "conversion": {"oneOf": [{"$ref": "#/$defs/TypeID"}, {"type": "null"}]},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "spelling", "conversion", "errors"]
+    },
+    "TypeOrExpr": {"anyOf": [{"$ref": "#/$defs/TypeID"}, {"$ref": "#/$defs/ExprID"}]},
+    "ComptimeArgument": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "value": {"oneOf": [{"$ref": "#/$defs/TypeOrExpr"}, {"type": "null"}]},
+        "useDefault": {"type": "boolean"},
+        "expansion": {"type": "boolean"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "name", "value", "useDefault", "expansion", "errors"]
+    },
+    "ComptimeParameter": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "category": {"oneOf": [{"$ref": "#/$defs/Symbol"}, {"type": "null"}]},
+        "constraint": {"oneOf": [{"$ref": "#/$defs/TypeID"}, {"type": "null"}]},
+        "pack": {"type": "boolean"},
+        "defaults": {"type": "array", "items": {"$ref": "#/$defs/TypeOrExpr"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "name", "category", "constraint", "pack", "defaults", "errors"]
+    },
+    "ComptimeArgumentList": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "items": {
+          "type": "array",
+          "items": {"anyOf": [{"$ref": "#/$defs/ComptimeArgument"}, {"$ref": "#/$defs/ComptimeParameter"}]}
+        },
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "items", "errors"]
+    },
+    "ComptimeParameterList": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/ComptimeParameter"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "items", "errors"]
+    },
+    "PathSegment": {
+      "type": "object",
+      "properties": {
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "arguments": {"oneOf": [{"$ref": "#/$defs/ComptimeArgumentList"}, {"type": "null"}]},
+        "operation": {"oneOf": [{"$ref": "#/$defs/OperatorName"}, {"type": "null"}]}
+      },
+      "required": ["name", "arguments", "operation"]
+    },
+    "Parameter": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "type": {"oneOf": [{"$ref": "#/$defs/TypeID"}, {"type": "null"}]},
+        "receiver": {"type": "boolean"},
+        "transfer": {"type": "boolean"},
+        "mutableReceiver": {"type": "boolean"},
+        "pack": {"type": "boolean"},
+        "defaults": {"type": "array", "items": {"$ref": "#/$defs/ExprID"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "name", "type", "receiver", "transfer", "mutableReceiver", "pack", "defaults", "errors"]
+    },
+    "Parameters": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/Parameter"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "items", "errors"]
+    },
+    "Capture": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "type": {"oneOf": [{"$ref": "#/$defs/TypeID"}, {"type": "null"}]},
+        "initializer": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "name", "type", "initializer", "errors"]
+    },
+    "CaptureList": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/Capture"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "items", "errors"]
+    },
+    "PartialVoid": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "path": {"type": "array", "items": {"$ref": "#/$defs/SpelledName"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "path", "errors"]
+    },
+    "VoidContracts": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/PartialVoid"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "items", "errors"]
+    },
+    "DeclarationCondition": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "expression": {"$ref": "#/$defs/ExprID"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "expression", "errors"]
+    },
+    "DeclarationBody": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "positional": {"type": "boolean"},
+        "hole": {"oneOf": [{"$ref": "#/$defs/Hole"}, {"type": "null"}]},
+        "members": {"type": "array", "items": {"$ref": "#/$defs/DeclID"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "positional", "hole", "members", "errors"]
+    },
+    "Variant": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "payload": {"oneOf": [{"$ref": "#/$defs/TypeID"}, {"type": "null"}]},
+        "tag": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "name", "payload", "tag", "errors"]
+    },
+    "FailureSection": {"type": "object", "properties": {"at": {"$ref": "#/$defs/ASTOrigin"}}, "required": ["at"]},
+    "EnumBody": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "hole": {"oneOf": [{"$ref": "#/$defs/Hole"}, {"type": "null"}]},
+        "variants": {
+          "type": "array",
+          "items": {"anyOf": [{"$ref": "#/$defs/Variant"}, {"$ref": "#/$defs/FailureSection"}]}
+        },
+        "members": {"type": "array", "items": {"$ref": "#/$defs/DeclID"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "hole", "variants", "members", "errors"]
+    },
+    "ImportName": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "path": {"type": "array", "items": {"$ref": "#/$defs/SpelledName"}},
+        "alias": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "children": {"type": "array", "items": {"$ref": "#/$defs/ImportBranch"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "path", "alias", "children", "errors"]
+    },
+    "ImportWildcard": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "recursive": {"type": "boolean"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "recursive", "errors"]
+    },
+    "ImportGroup": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "branches": {"type": "array", "items": {"$ref": "#/$defs/ImportBranch"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "branches", "errors"]
+    },
+    "ImportBranch": {
+      "type": "object",
+      "properties": {
+        "syntax": {
+          "anyOf": [
+            {"$ref": "#/$defs/ImportName"},
+            {"$ref": "#/$defs/ImportWildcard"},
+            {"$ref": "#/$defs/ImportGroup"},
+            {"$ref": "#/$defs/DeclID"}
+          ]
+        }
+      },
+      "required": ["syntax"]
+    },
+    "Declarator": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "comptimeParameters": {"oneOf": [{"$ref": "#/$defs/ComptimeParameterList"}, {"type": "null"}]},
+        "operation": {"oneOf": [{"$ref": "#/$defs/Symbol"}, {"type": "null"}]},
+        "initializer": {"$ref": "#/$defs/ExprID"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "name", "comptimeParameters", "operation", "initializer", "errors"]
+    },
+    "FieldBinding": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "initializer": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]}
+      },
+      "required": ["at", "name", "initializer"]
+    },
+    "ConditionHead": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "type": {"oneOf": [{"$ref": "#/$defs/TypeID"}, {"type": "null"}]},
+        "condition": {"$ref": "#/$defs/ExprID"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "name", "type", "condition", "errors"]
+    },
+    "CStyleFor": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "initializer": {"oneOf": [{"anyOf": [{"$ref": "#/$defs/DeclID"}, {"$ref": "#/$defs/ExprID"}]}, {"type": "null"}]},
+        "condition": {"$ref": "#/$defs/ExprID"},
+        "step": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "initializer", "condition", "step", "errors"]
+    },
+    "IteratorFor": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "type": {"oneOf": [{"$ref": "#/$defs/TypeID"}, {"type": "null"}]},
+        "category": {"oneOf": [{"$ref": "#/$defs/Symbol"}, {"type": "null"}]},
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "iterable": {"$ref": "#/$defs/ExprID"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "type", "category", "name", "iterable", "errors"]
+    },
+    "RangeFor": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "range": {"$ref": "#/$defs/ExprID"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "range", "errors"]
+    },
+    "Arguments": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/Argument"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "items", "errors"]
+    },
+    "Argument": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "value": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
+        "useDefault": {"type": "boolean"},
+        "expansion": {"type": "boolean"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "name", "value", "useDefault", "expansion", "errors"]
+    },
+    "InitializerItem": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "field": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "value": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
+        "repeat": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
+        "useDefault": {"type": "boolean"},
+        "spread": {"type": "boolean"},
+        "expansion": {"type": "boolean"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "field", "value", "repeat", "useDefault", "spread", "expansion", "errors"]
+    },
+    "FormatText": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "spelling": {"$ref": "#/$defs/Symbol"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "spelling", "errors"]
+    },
+    "Interpolation": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "expression": {"$ref": "#/$defs/ExprID"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "expression", "errors"]
+    },
+    "BodySyntax": {"anyOf": [{"$ref": "#/$defs/StmtID"}, {"$ref": "#/$defs/ExprID"}]},
+    "MatchArm": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "patterns": {"type": "array", "items": {"$ref": "#/$defs/PatternID"}},
+        "otherwise": {"type": "boolean"},
+        "body": {"$ref": "#/$defs/BodySyntax"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "patterns", "otherwise", "body", "errors"]
+    },
+    "MatchBody": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "arms": {"type": "array", "items": {"$ref": "#/$defs/MatchArm"}},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "arms", "errors"]
+    },
+    "UnwrapHandler": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/ASTOrigin"},
+        "action": {"oneOf": [{"$ref": "#/$defs/Symbol"}, {"type": "null"}]},
+        "label": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "value": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
+        "match": {"oneOf": [{"$ref": "#/$defs/MatchBody"}, {"type": "null"}]},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["at", "action", "label", "value", "match", "errors"]
+    },
+    "ErrorSyntax": {
+      "type": "object",
+      "properties": {
+        "missing": {"type": "boolean"},
+        "tokens": {"type": "array", "items": {"$ref": "#/$defs/Symbol"}},
+        "children": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["missing", "tokens", "children"]
+    },
+    "ErrorDecl": {
+      "type": "object",
+      "properties": {"recovery": {"$ref": "#/$defs/ErrorSyntax"}},
+      "required": ["recovery"]
+    },
+    "ErrorStmt": {
+      "type": "object",
+      "properties": {"recovery": {"$ref": "#/$defs/ErrorSyntax"}},
+      "required": ["recovery"]
+    },
+    "ErrorExpr": {
+      "type": "object",
+      "properties": {"recovery": {"$ref": "#/$defs/ErrorSyntax"}},
+      "required": ["recovery"]
+    },
+    "ErrorType": {
+      "type": "object",
+      "properties": {"recovery": {"$ref": "#/$defs/ErrorSyntax"}},
+      "required": ["recovery"]
+    },
+    "ErrorPattern": {
+      "type": "object",
+      "properties": {"recovery": {"$ref": "#/$defs/ErrorSyntax"}},
+      "required": ["recovery"]
+    },
+    "ExportDecl": {
+      "type": "object",
+      "properties": {"cLinkage": {"type": "boolean"}, "declaration": {"$ref": "#/$defs/DeclID"}},
+      "required": ["cLinkage", "declaration"]
+    },
+    "ImportDecl": {
+      "type": "object",
+      "properties": {
+        "module": {"type": "boolean"},
+        "reexport": {"type": "boolean"},
+        "cImport": {"type": "boolean"},
+        "root": {"type": "array", "items": {"$ref": "#/$defs/SpelledName"}},
+        "alias": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "tail": {"oneOf": [{"$ref": "#/$defs/ImportBranch"}, {"type": "null"}]}
+      },
+      "required": ["module", "reexport", "cImport", "root", "alias", "tail"]
+    },
+    "FunctionDecl": {
+      "type": "object",
+      "properties": {
+        "result": {"$ref": "#/$defs/TypeID"},
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "comptimeParameters": {"oneOf": [{"$ref": "#/$defs/ComptimeParameterList"}, {"type": "null"}]},
+        "parameters": {"$ref": "#/$defs/Parameters"},
+        "contracts": {"oneOf": [{"$ref": "#/$defs/VoidContracts"}, {"type": "null"}]},
+        "condition": {"oneOf": [{"$ref": "#/$defs/DeclarationCondition"}, {"type": "null"}]},
+        "body": {"oneOf": [{"$ref": "#/$defs/StmtID"}, {"type": "null"}]}
+      },
+      "required": ["result", "name", "comptimeParameters", "parameters", "contracts", "condition", "body"]
+    },
+    "OperatorDecl": {
+      "type": "object",
+      "properties": {
+        "result": {"oneOf": [{"$ref": "#/$defs/TypeID"}, {"type": "null"}]},
+        "operation": {"$ref": "#/$defs/OperatorName"},
+        "comptimeParameters": {"oneOf": [{"$ref": "#/$defs/ComptimeParameterList"}, {"type": "null"}]},
+        "parameters": {"$ref": "#/$defs/Parameters"},
+        "condition": {"oneOf": [{"$ref": "#/$defs/DeclarationCondition"}, {"type": "null"}]},
+        "body": {"oneOf": [{"$ref": "#/$defs/StmtID"}, {"type": "null"}]}
+      },
+      "required": ["result", "operation", "comptimeParameters", "parameters", "condition", "body"]
+    },
+    "VariableDecl": {
+      "type": "object",
+      "properties": {
+        "type": {"$ref": "#/$defs/TypeID"},
+        "declarators": {"type": "array", "items": {"$ref": "#/$defs/Declarator"}}
+      },
+      "required": ["type", "declarators"]
+    },
+    "FieldDecl": {
+      "type": "object",
+      "properties": {
+        "type": {"$ref": "#/$defs/TypeID"},
+        "fields": {"type": "array", "items": {"$ref": "#/$defs/FieldBinding"}}
+      },
+      "required": ["type", "fields"]
+    },
+    "FieldRequirementDecl": {
+      "type": "object",
+      "properties": {
+        "type": {"$ref": "#/$defs/TypeID"},
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]}
+      },
+      "required": ["type", "name"]
+    },
+    "TypeDecl": {
+      "type": "object",
+      "properties": {
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "parameters": {"oneOf": [{"$ref": "#/$defs/ComptimeParameterList"}, {"type": "null"}]},
+        "condition": {"oneOf": [{"$ref": "#/$defs/DeclarationCondition"}, {"type": "null"}]},
+        "body": {"$ref": "#/$defs/DeclarationBody"}
+      },
+      "required": ["name", "parameters", "condition", "body"]
+    },
+    "EnumDecl": {
+      "type": "object",
+      "properties": {
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "parameters": {"oneOf": [{"$ref": "#/$defs/ComptimeParameterList"}, {"type": "null"}]},
+        "condition": {"oneOf": [{"$ref": "#/$defs/DeclarationCondition"}, {"type": "null"}]},
+        "trait": {"oneOf": [{"$ref": "#/$defs/TypeID"}, {"type": "null"}]},
+        "tagType": {"oneOf": [{"$ref": "#/$defs/TypeID"}, {"type": "null"}]},
+        "body": {"$ref": "#/$defs/EnumBody"}
+      },
+      "required": ["name", "parameters", "condition", "trait", "tagType", "body"]
+    },
+    "TraitDecl": {
+      "type": "object",
+      "properties": {
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "parameters": {"oneOf": [{"$ref": "#/$defs/ComptimeParameterList"}, {"type": "null"}]},
+        "body": {"$ref": "#/$defs/DeclarationBody"}
+      },
+      "required": ["name", "parameters", "body"]
+    },
+    "AliasDecl": {
+      "type": "object",
+      "properties": {
+        "trait": {"type": "boolean"},
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "parameters": {"oneOf": [{"$ref": "#/$defs/ComptimeParameterList"}, {"type": "null"}]},
+        "target": {"$ref": "#/$defs/TypeID"}
+      },
+      "required": ["trait", "name", "parameters", "target"]
+    },
+    "TraitImplementationDecl": {
+      "type": "object",
+      "properties": {
+        "inlineImplementation": {"type": "boolean"},
+        "trait": {"type": "array", "items": {"$ref": "#/$defs/PathSegment"}},
+        "target": {"oneOf": [{"$ref": "#/$defs/TypeID"}, {"type": "null"}]},
+        "condition": {"oneOf": [{"$ref": "#/$defs/DeclarationCondition"}, {"type": "null"}]},
+        "body": {"$ref": "#/$defs/DeclarationBody"}
+      },
+      "required": ["inlineImplementation", "trait", "target", "condition", "body"]
+    },
+    "MemberDecl": {
+      "type": "object",
+      "properties": {
+        "visibility": {"oneOf": [{"$ref": "#/$defs/Symbol"}, {"type": "null"}]},
+        "declaration": {"$ref": "#/$defs/DeclID"}
+      },
+      "required": ["visibility", "declaration"]
+    },
+    "VisibilityDecl": {
+      "type": "object",
+      "properties": {"visibility": {"oneOf": [{"$ref": "#/$defs/Symbol"}, {"type": "null"}]}},
+      "required": ["visibility"]
+    },
+    "DupDecl": {
+      "type": "object",
+      "properties": {
+        "mode": {"oneOf": [{"$ref": "#/$defs/Symbol"}, {"type": "null"}]},
+        "condition": {"oneOf": [{"$ref": "#/$defs/DeclarationCondition"}, {"type": "null"}]},
+        "visibility": {"oneOf": [{"$ref": "#/$defs/Symbol"}, {"type": "null"}]}
+      },
+      "required": ["mode", "condition", "visibility"]
+    },
+    "DestructorDecl": {
+      "type": "object",
+      "properties": {
+        "receiver": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "mutableReceiver": {"type": "boolean"},
+        "body": {"$ref": "#/$defs/StmtID"},
+        "visibility": {"oneOf": [{"$ref": "#/$defs/Symbol"}, {"type": "null"}]}
+      },
+      "required": ["receiver", "mutableReceiver", "body", "visibility"]
+    },
+    "BlockStmt": {
+      "type": "object",
+      "properties": {
+        "statements": {"type": "array", "items": {"$ref": "#/$defs/StmtID"}},
+        "hole": {"oneOf": [{"$ref": "#/$defs/Hole"}, {"type": "null"}]}
+      },
+      "required": ["statements", "hole"]
+    },
+    "ExpressionBodyStmt": {
+      "type": "object",
+      "properties": {"expression": {"$ref": "#/$defs/ExprID"}},
+      "required": ["expression"]
+    },
+    "ExpressionStmt": {
+      "type": "object",
+      "properties": {"expression": {"$ref": "#/$defs/ExprID"}},
+      "required": ["expression"]
+    },
+    "DeclarationStmt": {
+      "type": "object",
+      "properties": {"declaration": {"$ref": "#/$defs/DeclID"}},
+      "required": ["declaration"]
+    },
+    "ReturnStmt": {
+      "type": "object",
+      "properties": {"value": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]}},
+      "required": ["value"]
+    },
+    "YieldStmt": {
+      "type": "object",
+      "properties": {"value": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]}},
+      "required": ["value"]
+    },
+    "BreakStmt": {
+      "type": "object",
+      "properties": {
+        "label": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "value": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]}
+      },
+      "required": ["label", "value"]
+    },
+    "ContinueStmt": {
+      "type": "object",
+      "properties": {"label": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]}},
+      "required": ["label"]
+    },
+    "IfStmt": {
+      "type": "object",
+      "properties": {
+        "label": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "parenthesized": {"type": "boolean"},
+        "head": {"$ref": "#/$defs/ConditionHead"},
+        "thenBranch": {"$ref": "#/$defs/StmtID"},
+        "otherwise": {"oneOf": [{"$ref": "#/$defs/StmtID"}, {"type": "null"}]}
+      },
+      "required": ["label", "parenthesized", "head", "thenBranch", "otherwise"]
+    },
+    "ForHead": {
+      "anyOf": [{"$ref": "#/$defs/CStyleFor"}, {"$ref": "#/$defs/IteratorFor"}, {"$ref": "#/$defs/RangeFor"}]
+    },
+    "ForStmt": {
+      "type": "object",
+      "properties": {
+        "label": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "parenthesized": {"type": "boolean"},
+        "head": {"oneOf": [{"$ref": "#/$defs/ForHead"}, {"type": "null"}]},
+        "body": {"$ref": "#/$defs/StmtID"}
+      },
+      "required": ["label", "parenthesized", "head", "body"]
+    },
+    "SkippedBinding": {"type": "object", "properties": {"at": {"$ref": "#/$defs/ASTOrigin"}}, "required": ["at"]},
+    "AliasedBinding": {
+      "type": "object",
+      "properties": {
+        "name": {"$ref": "#/$defs/SpelledName"},
+        "field": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["name", "field", "errors"]
+    },
+    "Binding": {
+      "anyOf": [
+        {"$ref": "#/$defs/SpelledName"},
+        {"$ref": "#/$defs/AliasedBinding"},
+        {"$ref": "#/$defs/SkippedBinding"}
+      ]
+    },
+    "DestructuringStmt": {
+      "type": "object",
+      "properties": {
+        "positional": {"type": "boolean"},
+        "mutableBindings": {"type": "boolean"},
+        "bindings": {"type": "array", "items": {"$ref": "#/$defs/Binding"}},
+        "initializer": {"$ref": "#/$defs/ExprID"}
+      },
+      "required": ["positional", "mutableBindings", "bindings", "initializer"]
+    },
+    "NameExpr": {
+      "type": "object",
+      "properties": {
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "compiler": {"type": "boolean"},
+        "cRoot": {"type": "boolean"},
+        "arguments": {"oneOf": [{"$ref": "#/$defs/ComptimeArgumentList"}, {"type": "null"}]}
+      },
+      "required": ["name", "compiler", "cRoot", "arguments"]
+    },
+    "LiteralExpr": {
+      "type": "object",
+      "properties": {"tokenKind": {"type": "string"}, "spelling": {"$ref": "#/$defs/Symbol"}},
+      "required": ["tokenKind", "spelling"]
+    },
+    "GroupExpr": {
+      "type": "object",
+      "properties": {"expression": {"$ref": "#/$defs/ExprID"}},
+      "required": ["expression"]
+    },
+    "BinaryExpr": {
+      "type": "object",
+      "properties": {
+        "left": {"$ref": "#/$defs/ExprID"},
+        "operation": {"$ref": "#/$defs/Symbol"},
+        "right": {"$ref": "#/$defs/ExprID"}
+      },
+      "required": ["left", "operation", "right"]
+    },
+    "PrefixExpr": {
+      "type": "object",
+      "properties": {"operation": {"$ref": "#/$defs/Symbol"}, "operand": {"$ref": "#/$defs/ExprID"}},
+      "required": ["operation", "operand"]
+    },
+    "PostfixExpr": {
+      "type": "object",
+      "properties": {"operand": {"$ref": "#/$defs/ExprID"}, "operation": {"$ref": "#/$defs/Symbol"}},
+      "required": ["operand", "operation"]
+    },
+    "AssignmentExpr": {
+      "type": "object",
+      "properties": {
+        "left": {"$ref": "#/$defs/ExprID"},
+        "operation": {"$ref": "#/$defs/Symbol"},
+        "right": {"$ref": "#/$defs/ExprID"}
+      },
+      "required": ["left", "operation", "right"]
+    },
+    "ComparisonExpr": {
+      "type": "object",
+      "properties": {
+        "left": {"$ref": "#/$defs/TypeOrExpr"},
+        "operation": {"$ref": "#/$defs/Symbol"},
+        "right": {"$ref": "#/$defs/TypeOrExpr"}
+      },
+      "required": ["left", "operation", "right"]
+    },
+    "TraitQueryExpr": {
+      "type": "object",
+      "properties": {"trait": {"$ref": "#/$defs/TypeOrExpr"}, "subject": {"$ref": "#/$defs/TypeOrExpr"}},
+      "required": ["trait", "subject"]
+    },
+    "RangeExpr": {
+      "type": "object",
+      "properties": {
+        "first": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
+        "inclusive": {"type": "boolean"},
+        "last": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]}
+      },
+      "required": ["first", "inclusive", "last"]
+    },
+    "IterationExpr": {"type": "object", "properties": {"operand": {"$ref": "#/$defs/ExprID"}}, "required": ["operand"]},
+    "ConversionExpr": {
+      "type": "object",
+      "properties": {"operand": {"$ref": "#/$defs/ExprID"}, "target": {"$ref": "#/$defs/TypeID"}},
+      "required": ["operand", "target"]
+    },
+    "CallExpr": {
+      "type": "object",
+      "properties": {"callee": {"$ref": "#/$defs/ExprID"}, "arguments": {"$ref": "#/$defs/Arguments"}},
+      "required": ["callee", "arguments"]
+    },
+    "IndexExpr": {
+      "type": "object",
+      "properties": {
+        "operand": {"$ref": "#/$defs/ExprID"},
+        "index": {"$ref": "#/$defs/ExprID"},
+        "slice": {"type": "boolean"}
+      },
+      "required": ["operand", "index", "slice"]
+    },
+    "MemberExpr": {
+      "type": "object",
+      "properties": {
+        "operand": {"$ref": "#/$defs/ExprID"},
+        "dereference": {"type": "boolean"},
+        "member": {"$ref": "#/$defs/PathSegment"},
+        "handle": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]}
+      },
+      "required": ["operand", "dereference", "member", "handle"]
+    },
+    "PathExpr": {
+      "type": "object",
+      "properties": {"base": {"$ref": "#/$defs/TypeOrExpr"}, "segment": {"$ref": "#/$defs/PathSegment"}},
+      "required": ["base", "segment"]
+    },
+    "ConstructionExpr": {
+      "type": "object",
+      "properties": {"constructor": {"$ref": "#/$defs/TypeOrExpr"}, "initializer": {"$ref": "#/$defs/ExprID"}},
+      "required": ["constructor", "initializer"]
+    },
+    "InitializerExpr": {
+      "type": "object",
+      "properties": {
+        "named": {"type": "boolean"},
+        "hole": {"oneOf": [{"$ref": "#/$defs/Hole"}, {"type": "null"}]},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/InitializerItem"}}
+      },
+      "required": ["named", "hole", "items"]
+    },
+    "FormatExpr": {
+      "type": "object",
+      "properties": {
+        "opening": {"$ref": "#/$defs/Symbol"},
+        "pieces": {
+          "type": "array",
+          "items": {"anyOf": [{"$ref": "#/$defs/FormatText"}, {"$ref": "#/$defs/Interpolation"}]}
+        }
+      },
+      "required": ["opening", "pieces"]
+    },
+    "LambdaExpr": {
+      "type": "object",
+      "properties": {
+        "captures": {"$ref": "#/$defs/CaptureList"},
+        "result": {"$ref": "#/$defs/TypeID"},
+        "parameters": {"$ref": "#/$defs/Parameters"},
+        "body": {"$ref": "#/$defs/BodySyntax"}
+      },
+      "required": ["captures", "result", "parameters", "body"]
+    },
+    "IfExpr": {
+      "type": "object",
+      "properties": {
+        "label": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "parenthesized": {"type": "boolean"},
+        "head": {"$ref": "#/$defs/ConditionHead"},
+        "thenBranch": {"$ref": "#/$defs/BodySyntax"},
+        "otherwise": {"$ref": "#/$defs/BodySyntax"}
+      },
+      "required": ["label", "parenthesized", "head", "thenBranch", "otherwise"]
+    },
+    "MatchExpr": {
+      "type": "object",
+      "properties": {
+        "label": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "scrutinee": {"$ref": "#/$defs/ExprID"},
+        "body": {"$ref": "#/$defs/MatchBody"}
+      },
+      "required": ["label", "scrutinee", "body"]
+    },
+    "UnwrapExpr": {
+      "type": "object",
+      "properties": {"operand": {"$ref": "#/$defs/ExprID"}, "handler": {"$ref": "#/$defs/UnwrapHandler"}},
+      "required": ["operand", "handler"]
+    },
+    "TypeOperandExpr": {"type": "object", "properties": {"type": {"$ref": "#/$defs/TypeID"}}, "required": ["type"]},
+    "FoldExpr": {
+      "type": "object",
+      "properties": {"operand": {"$ref": "#/$defs/TypeOrExpr"}, "operation": {"$ref": "#/$defs/Symbol"}},
+      "required": ["operand", "operation"]
+    },
+    "NamedType": {
+      "type": "object",
+      "properties": {
+        "name": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "cRoot": {"type": "boolean"},
+        "arguments": {"oneOf": [{"$ref": "#/$defs/ComptimeArgumentList"}, {"type": "null"}]}
+      },
+      "required": ["name", "cRoot", "arguments"]
+    },
+    "BuiltinType": {"type": "object", "properties": {"spelling": {"$ref": "#/$defs/Symbol"}}, "required": ["spelling"]},
+    "GroupType": {
+      "type": "object",
+      "properties": {"type": {"$ref": "#/$defs/TypeID"}, "trait": {"type": "boolean"}},
+      "required": ["type", "trait"]
+    },
+    "QualifierType": {
+      "type": "object",
+      "properties": {"type": {"$ref": "#/$defs/TypeOrExpr"}, "qualifier": {"$ref": "#/$defs/Symbol"}},
+      "required": ["type", "qualifier"]
+    },
+    "ArrayType": {
+      "type": "object",
+      "properties": {
+        "element": {"$ref": "#/$defs/TypeOrExpr"},
+        "length": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
+        "inferLength": {"type": "boolean"}
+      },
+      "required": ["element", "length", "inferLength"]
+    },
+    "SliceType": {
+      "type": "object",
+      "properties": {"element": {"$ref": "#/$defs/TypeOrExpr"}},
+      "required": ["element"]
+    },
+    "FunctionType": {
+      "type": "object",
+      "properties": {"result": {"$ref": "#/$defs/TypeID"}, "parameters": {"$ref": "#/$defs/Parameters"}},
+      "required": ["result", "parameters"]
+    },
+    "ClosureType": {
+      "type": "object",
+      "properties": {
+        "captures": {"type": "array", "items": {"$ref": "#/$defs/TypeID"}},
+        "result": {"$ref": "#/$defs/TypeID"},
+        "parameters": {"$ref": "#/$defs/Parameters"}
+      },
+      "required": ["captures", "result", "parameters"]
+    },
+    "PathType": {
+      "type": "object",
+      "properties": {"base": {"$ref": "#/$defs/TypeID"}, "segment": {"$ref": "#/$defs/PathSegment"}},
+      "required": ["base", "segment"]
+    },
+    "TypeOf": {
+      "type": "object",
+      "properties": {"expression": {"$ref": "#/$defs/ExprID"}},
+      "required": ["expression"]
+    },
+    "IteratorType": {
+      "type": "object",
+      "properties": {"yielded": {"$ref": "#/$defs/TypeOrExpr"}, "returned": {"$ref": "#/$defs/TypeID"}},
+      "required": ["yielded", "returned"]
+    },
+    "RangeType": {
+      "type": "object",
+      "properties": {
+        "first": {"$ref": "#/$defs/TypeID"},
+        "inclusive": {"type": "boolean"},
+        "last": {"$ref": "#/$defs/TypeID"}
+      },
+      "required": ["first", "inclusive", "last"]
+    },
+    "TraitCombinationType": {
+      "type": "object",
+      "properties": {
+        "left": {"$ref": "#/$defs/TypeID"},
+        "operation": {"$ref": "#/$defs/Symbol"},
+        "right": {"$ref": "#/$defs/TypeID"}
+      },
+      "required": ["left", "operation", "right"]
+    },
+    "TraitFoldType": {
+      "type": "object",
+      "properties": {"operand": {"$ref": "#/$defs/TypeID"}, "operation": {"$ref": "#/$defs/Symbol"}},
+      "required": ["operand", "operation"]
+    },
+    "OperandPattern": {
+      "type": "object",
+      "properties": {"expression": {"$ref": "#/$defs/ExprID"}},
+      "required": ["expression"]
+    },
+    "DeclNode": {
+      "type": "object",
+      "properties": {
+        "origin": {"type": "integer"},
+        "begin": {"type": "integer"},
+        "end": {"type": "integer"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["origin", "begin", "end", "errors"],
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ErrorDecl"}, "fields": {"$ref": "#/$defs/ErrorDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ExportDecl"}, "fields": {"$ref": "#/$defs/ExportDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ImportDecl"}, "fields": {"$ref": "#/$defs/ImportDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "FunctionDecl"}, "fields": {"$ref": "#/$defs/FunctionDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "OperatorDecl"}, "fields": {"$ref": "#/$defs/OperatorDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "VariableDecl"}, "fields": {"$ref": "#/$defs/VariableDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "FieldDecl"}, "fields": {"$ref": "#/$defs/FieldDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "FieldRequirementDecl"}, "fields": {"$ref": "#/$defs/FieldRequirementDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "TypeDecl"}, "fields": {"$ref": "#/$defs/TypeDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "EnumDecl"}, "fields": {"$ref": "#/$defs/EnumDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "TraitDecl"}, "fields": {"$ref": "#/$defs/TraitDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "AliasDecl"}, "fields": {"$ref": "#/$defs/AliasDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "TraitImplementationDecl"},
+            "fields": {"$ref": "#/$defs/TraitImplementationDecl"}
+          },
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "MemberDecl"}, "fields": {"$ref": "#/$defs/MemberDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "VisibilityDecl"}, "fields": {"$ref": "#/$defs/VisibilityDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "DupDecl"}, "fields": {"$ref": "#/$defs/DupDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "DestructorDecl"}, "fields": {"$ref": "#/$defs/DestructorDecl"}},
+          "required": ["kind", "fields"]
+        }
+      ]
+    },
+    "StmtNode": {
+      "type": "object",
+      "properties": {
+        "origin": {"type": "integer"},
+        "begin": {"type": "integer"},
+        "end": {"type": "integer"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["origin", "begin", "end", "errors"],
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ErrorStmt"}, "fields": {"$ref": "#/$defs/ErrorStmt"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "BlockStmt"}, "fields": {"$ref": "#/$defs/BlockStmt"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ExpressionBodyStmt"}, "fields": {"$ref": "#/$defs/ExpressionBodyStmt"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ExpressionStmt"}, "fields": {"$ref": "#/$defs/ExpressionStmt"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "DeclarationStmt"}, "fields": {"$ref": "#/$defs/DeclarationStmt"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ReturnStmt"}, "fields": {"$ref": "#/$defs/ReturnStmt"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "YieldStmt"}, "fields": {"$ref": "#/$defs/YieldStmt"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "BreakStmt"}, "fields": {"$ref": "#/$defs/BreakStmt"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ContinueStmt"}, "fields": {"$ref": "#/$defs/ContinueStmt"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "IfStmt"}, "fields": {"$ref": "#/$defs/IfStmt"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ForStmt"}, "fields": {"$ref": "#/$defs/ForStmt"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "DestructuringStmt"}, "fields": {"$ref": "#/$defs/DestructuringStmt"}},
+          "required": ["kind", "fields"]
+        }
+      ]
+    },
+    "ExprNode": {
+      "type": "object",
+      "properties": {
+        "origin": {"type": "integer"},
+        "begin": {"type": "integer"},
+        "end": {"type": "integer"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["origin", "begin", "end", "errors"],
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ErrorExpr"}, "fields": {"$ref": "#/$defs/ErrorExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "NameExpr"}, "fields": {"$ref": "#/$defs/NameExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "LiteralExpr"}, "fields": {"$ref": "#/$defs/LiteralExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "GroupExpr"}, "fields": {"$ref": "#/$defs/GroupExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "BinaryExpr"}, "fields": {"$ref": "#/$defs/BinaryExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "PrefixExpr"}, "fields": {"$ref": "#/$defs/PrefixExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "PostfixExpr"}, "fields": {"$ref": "#/$defs/PostfixExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "AssignmentExpr"}, "fields": {"$ref": "#/$defs/AssignmentExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ComparisonExpr"}, "fields": {"$ref": "#/$defs/ComparisonExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "TraitQueryExpr"}, "fields": {"$ref": "#/$defs/TraitQueryExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "RangeExpr"}, "fields": {"$ref": "#/$defs/RangeExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "IterationExpr"}, "fields": {"$ref": "#/$defs/IterationExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ConversionExpr"}, "fields": {"$ref": "#/$defs/ConversionExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "CallExpr"}, "fields": {"$ref": "#/$defs/CallExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "IndexExpr"}, "fields": {"$ref": "#/$defs/IndexExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "MemberExpr"}, "fields": {"$ref": "#/$defs/MemberExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "PathExpr"}, "fields": {"$ref": "#/$defs/PathExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ConstructionExpr"}, "fields": {"$ref": "#/$defs/ConstructionExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "InitializerExpr"}, "fields": {"$ref": "#/$defs/InitializerExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "FormatExpr"}, "fields": {"$ref": "#/$defs/FormatExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "LambdaExpr"}, "fields": {"$ref": "#/$defs/LambdaExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "IfExpr"}, "fields": {"$ref": "#/$defs/IfExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "MatchExpr"}, "fields": {"$ref": "#/$defs/MatchExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "UnwrapExpr"}, "fields": {"$ref": "#/$defs/UnwrapExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "TypeOperandExpr"}, "fields": {"$ref": "#/$defs/TypeOperandExpr"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "FoldExpr"}, "fields": {"$ref": "#/$defs/FoldExpr"}},
+          "required": ["kind", "fields"]
+        }
+      ]
+    },
+    "TypeNode": {
+      "type": "object",
+      "properties": {
+        "origin": {"type": "integer"},
+        "begin": {"type": "integer"},
+        "end": {"type": "integer"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["origin", "begin", "end", "errors"],
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ErrorType"}, "fields": {"$ref": "#/$defs/ErrorType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "NamedType"}, "fields": {"$ref": "#/$defs/NamedType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "BuiltinType"}, "fields": {"$ref": "#/$defs/BuiltinType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "GroupType"}, "fields": {"$ref": "#/$defs/GroupType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "QualifierType"}, "fields": {"$ref": "#/$defs/QualifierType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ArrayType"}, "fields": {"$ref": "#/$defs/ArrayType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "SliceType"}, "fields": {"$ref": "#/$defs/SliceType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "FunctionType"}, "fields": {"$ref": "#/$defs/FunctionType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ClosureType"}, "fields": {"$ref": "#/$defs/ClosureType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "PathType"}, "fields": {"$ref": "#/$defs/PathType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "TypeOf"}, "fields": {"$ref": "#/$defs/TypeOf"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "IteratorType"}, "fields": {"$ref": "#/$defs/IteratorType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "RangeType"}, "fields": {"$ref": "#/$defs/RangeType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "TraitCombinationType"}, "fields": {"$ref": "#/$defs/TraitCombinationType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "TraitFoldType"}, "fields": {"$ref": "#/$defs/TraitFoldType"}},
+          "required": ["kind", "fields"]
+        }
+      ]
+    },
+    "PatternNode": {
+      "type": "object",
+      "properties": {
+        "origin": {"type": "integer"},
+        "begin": {"type": "integer"},
+        "end": {"type": "integer"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
+      },
+      "required": ["origin", "begin", "end", "errors"],
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ErrorPattern"}, "fields": {"$ref": "#/$defs/ErrorPattern"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "OperandPattern"}, "fields": {"$ref": "#/$defs/OperandPattern"}},
+          "required": ["kind", "fields"]
+        }
+      ]
+    }
+  }
+}

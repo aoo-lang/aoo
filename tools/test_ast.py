@@ -5,14 +5,14 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-import json
 from pathlib import Path
 import subprocess
 import tempfile
 from typing import TYPE_CHECKING
 
-from test_frontend import ROOT, JsonObject, check, diagnostics, run
-from test_parser import Tree, array_field, int_field, is_array, object_fields, read_trees, string_field
+from stage_schema import is_array, is_object, records
+from test_frontend import ROOT, check, diagnostics, run
+from test_parser import Tree, array_field, int_field, object_fields, read_trees, string_field
 
 if TYPE_CHECKING:
     from typing import TypeAlias
@@ -42,7 +42,6 @@ CST_ORIGINS = {
         "VisibilityDecl": {"VisibilitySection"},
         "DupDecl": {"DupDecl"},
         "DestructorDecl": {"Destructor"},
-        "ConditionDecl": {"ConditionBlock"},
     },
     "Stmt": {
         "ErrorStmt": {"Error", "Missing"},
@@ -156,15 +155,13 @@ class Options(argparse.Namespace):
 
 def read_reference(value: object) -> Reference:
     fields = object_fields(value)
-    check(set(fields) == {"category", "index"}, f"invalid AST reference fields: {fields}")
+    check({"category", "index"} <= fields.keys(), f"invalid AST reference fields: {fields}")
     return Reference(string_field(fields.get("category")), int_field(fields.get("index")))
 
 
 def read_ast(dump: bytes) -> dict[str, FileAST]:
     files: dict[str, FileAST] = {}
-    for row in dump.splitlines():
-        value: object = json.loads(row, object_pairs_hook=JsonObject)
-        fields = object_fields(value)
+    for fields in records("ast", dump):
         path = string_field(fields.get("file"))
         check(path not in files, f"{path}: duplicate AST")
         arenas: dict[str, list[Node]] = {}
@@ -193,9 +190,9 @@ def objects_in(values: Iterator[object]) -> Iterator[Mapping[str, object]]:
     pending = list(values)
     while pending:
         value = pending.pop()
-        if isinstance(value, JsonObject):
-            yield value.fields
-            pending.extend(reversed(value.fields.values()))
+        if is_object(value):
+            yield value
+            pending.extend(reversed(value.values()))
         elif is_array(value):
             pending.extend(reversed(value))
 
@@ -219,12 +216,12 @@ def validate_metadata(
     field_origin: int | None = None,
 ) -> Iterator[Reference]:
     for item in fields:
-        if set(item) == {"category", "index"}:
+        if {"category", "index"} <= item.keys():
             yield Reference(string_field(item["category"]), int_field(item["index"]))
-        elif set(item) == {"symbol"}:
+        elif isinstance(item.get("symbol"), int):
             index = int_field(item["symbol"])
             check(0 <= index < len(ast.symbols), f"unknown interned symbol {index}")
-        elif set(item) == {"source", "origin"}:
+        elif {"source", "origin"} <= item.keys():
             origin = int_field(item["origin"])
             check(0 <= origin < len(spans), f"inline syntax has invalid CST origin {origin}")
             original = spans[origin]
@@ -236,7 +233,7 @@ def validate_metadata(
                           f"field-binding range {actual} falls outside its CST field {original}")
                 else:
                     check(actual == original, f"inline syntax range {actual} does not match CST origin {original}")
-        elif set(item) == {"fileID", "begin", "end"}:
+        elif {"fileID", "begin", "end"} <= item.keys():
             span = (int_field(item["begin"]), int_field(item["end"]))
             check(int_field(item["fileID"]) == ast.file_id, "syntax field refers to another source file")
             check(scope[0] <= span[0] <= span[1] <= scope[1], f"field range {span} is outside parent {scope}")
@@ -351,9 +348,9 @@ def validate_file(
 
 
 def stages(executable: Path, *inputs: str | Path) -> tuple[dict[str, FileAST], dict[str, Tree], dict[str, set[int]]]:
-    cst = run(executable, "--dump", "cst", *inputs)
+    cst = run(executable, "--emit", "cst", *inputs)
     cst_errors = diagnostics(cst)
-    ast = run(executable, "--dump", "ast", *inputs)
+    ast = run(executable, "--emit", "ast", *inputs)
     ast_errors = diagnostics(ast)
     check(ast.stderr == cst.stderr and ast_errors == cst_errors, "lowering changed lexical or syntax diagnostics")
     files = read_ast(ast.stdout)
@@ -561,13 +558,13 @@ def check_cli(executable: Path) -> None:
     check(len(siblings) == 2 and name(ast, siblings[-1].fields.get("name")) == "good",
           "syntax recovery lost the next declaration")
     normal = run(executable, "--literal-code", source)
-    token = run(executable, "--dump", "token", "--literal-code", source)
-    cst = run(executable, "--dump", "cst", "--literal-code", source)
+    token = run(executable, "--emit", "token", "--literal-code", source)
+    cst = run(executable, "--emit", "cst", "--literal-code", source)
     check(not normal.stdout and normal.stderr == cst.stderr and diagnostics(normal),
           "normal CLI stopped before inspecting syntax")
     check(not diagnostics(token) and token.stdout and cst.stdout, "lexical mode ran syntax or dump missing")
-    normal = run(executable, "--literal-code", "i32 main() => 0;")
-    check(normal.returncode == 0 and not normal.stdout and not normal.stderr, "normal clean compile failed")
+    normal = run(executable, "--emit", "ast", "--literal-code", "i32 main() => 0;")
+    check(normal.returncode == 0 and bool(records("ast", normal.stdout)) and not normal.stderr, "normal clean compile failed")
 
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
@@ -576,20 +573,21 @@ def check_cli(executable: Path) -> None:
         destination = folder / "ast.jsonl"
         first.write_bytes(b"module alpha; i32 onlyFirst = \xff;")
         second.write_bytes(b"module beta; i32 onlySecond = 5;")
-        files, trees, errors = stages(executable, first, "-i", second)
+        files, trees, errors = stages(executable, first, second)
         names = [str(first), str(second)]
         check(list(files) == names and set(errors) == {names[0]}, "multifile AST mixed diagnostics")
         for path in (first, second):
             validate_file(str(path), path.read_bytes(), files[str(path)], trees[str(path)], errors.get(str(path), set()))
         check("onlyFirst" not in files[names[1]].symbols and "alpha" not in files[names[1]].symbols
               and "onlySecond" not in files[names[0]].symbols, "files share unrelated symbols")
-        direct = run(executable, "--dump", "ast", first, "-i", second)
-        redirected = run(executable, "--dump", "ast", "--dump-to", destination, first, "-i", second)
+        direct = run(executable, "--emit", "ast", first, second)
+        redirected = run(executable, "--emit", f"ast={destination}", first, second)
+        check(records("ast", destination.read_bytes()) == records("ast", direct.stdout), "redirected AST records differ")
         check(redirected.returncode == direct.returncode and redirected.stderr == direct.stderr and not redirected.stdout
               and destination.read_bytes().splitlines() == direct.stdout.splitlines(),
               "AST dump-to differs from stdout")
         original = second.read_bytes()
-        alias = run(executable, "--dump", "ast", "--dump-to", second, second)
+        alias = run(executable, "--emit", f"ast={second}", second)
         check(alias.returncode == 1 and not alias.stdout and second.read_bytes() == original,
               "dump-to AST can overwrite its own input")
 

@@ -1,0 +1,8 @@
+import "C":{strlen, size_t, getenv};
+
+i32 main() {
+    size_t bytes = strlen(c"A中");
+    if (bytes != 4) return 1;
+    u8* input = getenv(c"AOO_C_INTEROP_TEXT") else return bytes as i32;
+    return strlen(input) as i32;
+}

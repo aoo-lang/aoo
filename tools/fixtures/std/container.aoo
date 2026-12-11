@@ -10,6 +10,6 @@ export type String {
 export type Array<type T> {
     public void push(self!, T item) {}
     public usize len(self) => 0;
-    public T*~>void op in(self) { return; }
-    public T!*~>void op in!(self!) { return; }
+    T*~>void op in(self) { return; }
+    T!*~>void op in!(self!) { return; }
 }

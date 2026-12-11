@@ -1,9 +1,12 @@
 """Check program inputs, module bindings and merged declarations through aooc."""
 
 import argparse
+import os
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from stage_schema import records
 from test_frontend import check, diagnostics, run
 
 
@@ -19,36 +22,62 @@ def write(directory: Path, name: str, source: str) -> Path:
 
 
 def expect(executable: Path, arguments: list[str | Path], *expected: tuple[str, int, str]) -> None:
-    result = run(executable, *arguments)
+    result = run(executable, "--emit", "names", *arguments)
     actual = [(Path(path).name, line, code) for path, line, _, _, _, code in diagnostics(result)]
     check(sorted(actual) == sorted(expected), f"{arguments}: expected {expected}, got {result.stderr.decode()}")
-    check(not result.stdout, "default analysis wrote a dump")
+    check(bool(records("names", result.stdout)), "missing module name records")
 
 
 def check_inputs(executable: Path, root: Path) -> None:
     lib = root / "files"
     source = write(lib, "deep/stuff.aoo", "module demo:lib; export u8 x = 1;")
     write(lib, "unused.txt", "bad!")
-    main = write(root, "main.foo", "import demo:lib:x; i32 main() => 0;")
-    expect(executable, ["-i", main, "-l", lib, "-i", source, "-l", source.parent])
-    expect(executable, ["-l", lib, main, "-i", source.parent / ".." / "deep" / source.name])
-    expect(executable, ["-l", lib, "--literal-code", "import module demo; import demo:lib:x;"])
+    main = write(root, "main.aoo", "import demo:lib:x; i32 main() => 0;")
+    expect(executable, [main, lib, source, source.parent])
+    expect(executable, [lib, main, source.parent / ".." / "deep" / source.name])
+    expect(executable, [lib, "--literal-code", "import module demo; import demo:lib:x;"])
     for mode in ("token", "cst", "ast"):
-        result = run(executable, "-l", lib, "--dump", mode, "-i", source)
+        result = run(executable, lib, "--emit", mode, source)
         check(not result.returncode and not result.stderr and bool(result.stdout), "directory-only dump failed")
-        single = run(executable, "--dump", mode, source)
-        check(result.stdout == single.stdout, "duplicate input changed the dump")
+        single = run(executable, "--emit", mode, source)
+        check(records(mode, result.stdout) == records(mode, single.stdout) and result.stdout == single.stdout,
+              "duplicate input changed the dump")
     before = source.read_bytes()
-    result = run(executable, "-l", lib, "--dump", "cst", "--dump-to", source)
+    result = run(executable, lib, "--emit", f"cst={source}")
     check(result.returncode == 1 and b"also a source input" in result.stderr and source.read_bytes() == before,
           "dump destination overwrote a discovered source")
     extra = write(root, "extra.aoo", "u8 y = 0;")
-    expect(executable, [main, extra, "-l", lib], (extra.name, 1, "resolve.root-file"))
+    expect(executable, [main, extra, lib], (extra.name, 1, "resolve.root-file"))
     empty = root / "empty"
     empty.mkdir()
-    for path, message in ((empty, b"no input"), (root / "absent", b"source directory")):
-        result = run(executable, "-l", path)
+    for path, message in ((empty, b"no input"), (root / "absent", b"input")):
+        result = run(executable, path)
         check(result.returncode != 0 and message in result.stderr, "invalid directory input succeeded")
+
+
+def check_standard_inputs(executable: Path, root: Path) -> None:
+    installed = root / "bin" / executable.name
+    installed.parent.mkdir(parents=True)
+    try:
+        os.link(executable, installed)
+    except OSError:
+        shutil.copyfile(executable, installed)
+    library = root / "lib/aoo/std"
+    write(library, "lib.aoo", 'module std:lib; import "C":hidden; export i32 first() => hidden();')
+    write(library, "sub.aoo", "module std:lib:sub; export i32 child() => 1;")
+    write(library, "api.h", "int hidden(void);")
+    write(library, "targets/x86_64-windows-msvc/os.aoo", "module std:os; export i32 os() => 2;")
+    write(library, "targets/aarch64-linux/os.aoo", "module std:os; export i32 os() => 3;")
+    public = write(root, "public.h", "typedef struct { int field; } Pair;")
+    write(library, "common.aoo", 'module std:api; import "C":Pair; export Pair echo(Pair p) => p;')
+    expect(installed, [public, "--literal-code", 'import "C":Pair; import std:api:echo; Pair pass(Pair p) => echo(p);'])
+    addition = write(root, "addition.aoo", "module std:lib; export i32 second() => 2;")
+    expect(installed, [public, addition, "--literal-code", "import std:lib:{first, second}; import std:os:os;"])
+    expect(installed, [public, "--literal-code", 'import "C":hidden;'], ("<literal-code>", 1, "resolve.c-declaration"))
+    expect(installed, [public, "--no-std-module", "std:lib", "--no-std-module", "std:os", addition,
+                       "--literal-code", "import std:lib:{second, sub:child};"])
+    expect(installed, ["--no-std", addition, "--literal-code", "import std:lib:first;"],
+           ("<literal-code>", 1, "resolve.missing-export"))
 
 
 def check_imports(executable: Path, root: Path) -> None:
@@ -61,7 +90,8 @@ def check_imports(executable: Path, root: Path) -> None:
     write(lib, "right.aoo", "module right; export pkg:data; export api:strlen;")
     write(lib, "diamond.aoo", "module diamond; export left:*; export right:*;")
     write(lib, "peer.aoo", "module consumer; import pkg:data as scoped;")
-    common: list[str | Path] = ["-l", lib, "--literal-code"]
+    header = Path(__file__).parent / "fixtures/c-interop.h"
+    common: list[str | Path] = [lib, header, "--literal-code"]
     expect(executable, [*common, "module consumer; import module pkg:{leaf as box, leaf:deep as deep}; "
                         "import pkg:{leaf as item, leaf:{nested, deep:value}}; import pkg:**; import diamond:*; "
                         'import right:strlen; import "C":{malloc, free as release}; import pkg:leaf as scoped;'])
@@ -91,7 +121,7 @@ def check_imports(executable: Path, root: Path) -> None:
     expect(executable, [broken, forwarding, "--literal-code", "import forward:u8 as recovered;"],
            (broken.name, 1, "parse.builtin-name"))
     for mode in ("token", "cst", "ast"):
-        result = run(executable, "--dump", mode, "--literal-code", "import missing:thing;")
+        result = run(executable, "--emit", mode, "--literal-code", "import missing:thing;")
         check(result.returncode == 0 and not result.stderr, f"{mode} mixed in resolver diagnostics")
 
 
@@ -108,16 +138,16 @@ def check_reexports(executable: Path, root: Path) -> None:
     lib = root / "conflicts"
     write(lib, "a.aoo", "module a; export u8 x = 0;")
     write(lib, "b.aoo", "module b; export u8 x = 0;")
-    expect(executable, ["-l", lib, "--literal-code", "module app; export a:*;\nexport b:x;"],
+    expect(executable, [lib, "--literal-code", "module app; export a:*;\nexport b:x;"],
            ("<literal-code>", 2, "resolve.duplicate-export"))
-    expect(executable, ["-l", lib, "--literal-code", "module app; u8 x = 0;\nexport a:x;"],
+    expect(executable, [lib, "--literal-code", "module app; u8 x = 0;\nexport a:x;"],
            ("<literal-code>", 2, "resolve.duplicate-export"))
-    expect(executable, ["-l", lib, "--literal-code", "module app; export a:*; export a:x;"])
+    expect(executable, [lib, "--literal-code", "module app; export a:*; export a:x;"])
     cycle_a = write(root, "cycle_a.aoo", "module ca; export u8 x = 1;\nexport cb:*;")
     cycle_b = write(root, "cycle_b.aoo", "module cb; export u8 x = 2;\nexport ca:*;")
     expect(executable, [cycle_a, cycle_b], (cycle_a.name, 2, "resolve.duplicate-export"),
            (cycle_b.name, 2, "resolve.duplicate-export"))
-    expect(executable, ["-l", lib, "--literal-code", "module app; export a:absent;"],
+    expect(executable, [lib, "--literal-code", "module app; export a:absent;"],
            ("<literal-code>", 1, "resolve.missing-export"))
 
 
@@ -157,6 +187,7 @@ def main() -> None:
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
         check_inputs(executable, root)
+        check_standard_inputs(executable, root / "installed")
         check_imports(executable, root)
         check_reexports(executable, root)
         check_blocks(executable, root)

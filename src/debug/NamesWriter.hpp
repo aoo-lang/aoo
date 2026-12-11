@@ -12,6 +12,7 @@
 namespace AOO::Debug {
     struct NamesWriter {
         std::ostream& output;
+        const CImports& headers;
 
         inline void write(const SourceFile& file, const FileNames& names, const Interner& interner) {
             std::vector<const NameUse*> ordered;
@@ -70,7 +71,13 @@ namespace AOO::Debug {
         }
         inline void writeIdentity(DeclarationRef decl, const Interner&) {
             output << ",\"declaration\":{\"fileID\":" << decl.file << ",\"index\":" << decl.declaration.index
-                   << ",\"declarator\":" << decl.declarator << '}';
+                   << ",\"declarator\":" << decl.declarator;
+            if (auto origin = headers.origins.find({decl.file, decl.declaration.index}); origin != headers.origins.end()) {
+                output << ",\"file\":";
+                writeJSONString(output, origin->second.file);
+                output << ",\"line\":" << origin->second.line << ",\"column\":" << origin->second.column;
+            }
+            output << '}';
         }
         inline void writeIdentity(ModuleID module, const Interner&) {
             output << ",\"moduleID\":" << module.index;

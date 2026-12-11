@@ -20,7 +20,7 @@ namespace AOO {
     };
 
     enum struct TypeForm {
-        Deferred, Error, Auto, Literal, Primitive, Nominal, Parameter, Mutable, Pointer, Nullable, Slice, Array, Range, InclusiveRange, Iterator, Function, Closure
+        Deferred, Error, Auto, Literal, Primitive, Nominal, Parameter, Mutable, Pointer, Nullable, Slice, Array, Range, InclusiveRange, Iterator, Function, Closure, TraitImplementation
     };
 
     struct SemanticType {
@@ -145,6 +145,23 @@ namespace AOO {
                 && a.length == b.length && sameShape(a.parts.front(), b.parts.front());
         }
 
+        inline SemanticTypeID withoutOuterAttributes(SemanticTypeID id) const {
+            while ((*this)[id].form == TypeForm::Mutable || (*this)[id].form == TypeForm::Nullable)
+                id = (*this)[id].parts.front();
+            return id;
+        }
+        inline bool sameCType(SemanticTypeID left, SemanticTypeID right) const {
+            left = withoutOuterAttributes(left);
+            right = withoutOuterAttributes(right);
+            if (left == right || left == deferred || right == deferred || left == error || right == error) return true;
+            const auto& a = (*this)[left];
+            const auto& b = (*this)[right];
+            if (a.form != b.form || (a.form != TypeForm::Pointer && a.form != TypeForm::Closure) || a.parts.size() != b.parts.size() || a.transfers != b.transfers || a.captures != b.captures) return false;
+            for (std::size_t i = 0; i < a.parts.size(); ++i)
+                if (!sameCType(a.parts[i], b.parts[i])) return false;
+            return true;
+        }
+
         inline bool accepts(SemanticTypeID expected, SemanticTypeID actual, bool exact) const {
             expected = valueType(expected);
             actual = valueType(actual);
@@ -204,6 +221,8 @@ namespace AOO {
         std::string_view receiver{};
         std::string_view builtin{};
         std::optional<DeclarationRef> condition{};
+        std::optional<DeclarationRef> equalityOperator{};
+        std::optional<DeclarationRef> iterationOperator{};
         std::vector<DeclarationRef> failures{};
         std::vector<TypedPattern> patterns{};
         std::optional<ControlTarget> exit{};
@@ -250,6 +269,8 @@ namespace AOO {
     enum struct DupMode { Explicit, Implicit, Disabled };
 
     struct ProgramTypes {
+        std::map<std::pair<FileID, std::size_t>, SemanticTypeID> operatorSignatures;
+        std::map<std::tuple<FileID, std::size_t, SemanticTypeID>, std::size_t> operatorInstances;
         std::map<std::tuple<SemanticTypeID, FileID, std::size_t, std::size_t>, SemanticTypeID> fieldTypes;
         std::map<SemanticTypeID, DupMode> duplication;
         std::map<SemanticTypeID, std::size_t> destructorInstances;

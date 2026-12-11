@@ -1,0 +1,90 @@
+trait Scale {
+    type(self) op*(i32 factor, self);
+}
+
+trait Invert {
+    type(self) op!(self);
+}
+
+type Count {
+    public i32 n;
+    bool op if(self) => self.n != 0;
+    bool op==(self, i32 other) => self.n == other;
+    bool op<(self, i32 other) => self.n < other;
+    type(self) op*(self, i32 factor) => Count {n = self.n * factor};
+
+    trait Scale {
+        Count op*(i32 factor, self) => Count {n = factor * self.n + 1};
+    }
+    trait Invert {
+        Count op!(self) => Count {n = 0};
+    }
+}
+
+trait DoubleSum {
+    type(self) op+(self, type(self) other);
+}
+
+trait DoubleSum in i32 {
+    i32 op+(self, i32 other) => 2 * (self + other);
+}
+
+type Bits {
+    public i32 n;
+    trait Invert {
+        Bits op!(self) => Bits {n = !self.n};
+    }
+}
+
+type Left {
+    i32 op+(self, Right rhs) => 1;
+}
+
+type Right {
+    i32 op+(Left lhs, self) => 2;
+}
+
+trait ReadValue {
+    i32 op-(self);
+}
+
+type Box<type T> {
+    public T value;
+    bool op if(self) => self.value != 0;
+    trait ReadValue {
+        i32 op-(self) => self.value;
+    }
+}
+
+trait DefaultValue {
+    i32 op-(self) => 11;
+}
+
+type First { trait DefaultValue {} }
+type Second { trait DefaultValue {} }
+
+i32 main() {
+    Count count {n = 3};
+    if !count { return 1; }
+    if (count != 3 || !(count <= 3) || !(count < 4)) { return 7; }
+    if !bool:op if(Count:op if(count)) { return 3; }
+    Bits bits {n = 0};
+    Bits flipped = !bits;
+    if flipped.n != -1 || !(Invert in bits) { return 4; }
+    if (Scale in bits) { return 5; }
+    Left lhs {};
+    Right rhs {};
+    if (lhs + rhs != 1) { return 8; }
+    Box<i32> empty {value = 0};
+    if empty { return 9; }
+    Box<i16> full {value = 5};
+    if (!(ReadValue in full) || -full != 5 || -empty != 0) { return 10; }
+    First first {};
+    Second second {};
+    if (-first != 11 || -second != 11) { return 6; }
+    if !(Scale in count) { return 2; }
+    Count left = count * 4;
+    Count right = 4 * count;
+    Count explicit = (Scale in Count):op*(4, count);
+    return left.n + right.n + explicit.n + (DoubleSum in i32):op+(1, 1);
+}

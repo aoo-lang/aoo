@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
 
+from stage_schema import Validator, records
 from test_frontend import RunnerOptions, check
 
 
@@ -17,7 +20,7 @@ EXITS = {
     "array": 15, "range": 13, "slice": 12, "tagged": 42, "untagged": 86, "literal": 100,
     "generic": 42, "evaluation": 21, "nullable": 42, "equality": 42, "empty_slice": 0, "mutable_view": 42,
     "propagation": 42, "destruction": 42, "transfers": 42, "ownership_views": 42, "partial_contract": 42, "dup_modes": 42,
-    "c_keyword_types": 42,
+    "c_keyword_types": 42, "operator_resolution": 42, "reachability": 42,
 }
 # Each marker begins at the source location of the operation that must panic.
 PANICS = {
@@ -31,8 +34,8 @@ PANICS = {
 }
 
 
-def invoke(exe: Path, *args: str | Path, cwd: Path) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run([exe, *args], capture_output=True, cwd=cwd, timeout=60, check=False)
+def invoke(exe: Path, *args: str | Path, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run([exe, *args], capture_output=True, cwd=cwd, env=env, timeout=60, check=False)
 
 
 def compile_ok(compiler: Path, cwd: Path, *args: str | Path) -> bytes:
@@ -69,11 +72,11 @@ def outputs(compiler: Path, cwd: Path) -> None:
     machine, sections = struct.unpack_from("<HH", obj)
     check(machine == 0x8664 and sections > 0, "invalid AMD64 COFF header")
     for kind, marker in (("ir", b'i32 @main('), ("asm", b'main:')):
-        args = (sample, "--dump", kind, "-O2", "--optimize-for", "size")
+        args = (sample, "--emit", kind, "-O2", "--optimize-for", "size")
         stdout = compile_ok(compiler, cwd, *args)
         check(marker in stdout, f"invalid {kind} dump")
         dest = cwd / kind
-        compile_ok(compiler, cwd, *args, "--dump-to", dest)
+        compile_ok(compiler, cwd, *args, "--emit", f"{kind}={dest}")
         check(dest.read_bytes() == stdout.replace(b"\r\n", b"\n"), f"{kind} file differs from stdout")
     image = cwd / "existing.exe"
     image.write_bytes(b"original")
@@ -85,8 +88,125 @@ def outputs(compiler: Path, cwd: Path) -> None:
     result = invoke(compiler, copied, "-o", copied, cwd=cwd)
     check(result.returncode and copied.read_bytes() == sample.read_bytes(), "output overwrote its source")
     help_text = compile_ok(compiler, cwd, "--help").decode()
-    for option in ("-O ", "--target ", "--optimize-for ", "--no-wrappable-checks", "--dump ", "--dump-to ", "--literal-code "):
+    for option in ("-O ", "--target ", "--optimize-for ", "--no-wrappable-checks", "--emit ", "--literal-code "):
         check(any(line.startswith("  " + option) for line in help_text.splitlines()), f"help alignment of {option}")
+
+
+def stage_outputs(compiler: Path, cwd: Path) -> None:
+    source = CASES / "reachability.aoo"
+    kinds = ("token", "cst", "ast", "names", "types", "mir")
+    args = [part for kind in kinds for part in ("--emit", f"{kind}={kind}.jsonl")]
+    ir = compile_ok(compiler, cwd, source, *args, "--emit", "ir", "--emit", "asm=program.s", "-c", "--emit", "exe")
+    for kind in kinds:
+        data = (cwd / f"{kind}.jsonl").read_bytes()
+        check(bool(records(kind, data)), f"missing {kind} records")
+        check(data.splitlines() == compile_ok(compiler, cwd, source, "--emit", kind).splitlines(),
+              f"combining outputs changed {kind}")
+    check(b".unused(" not in ir and all(re.search(rb"define internal i32 @aoo\.[^(]+\." + name + rb"\(", ir)
+                                          for name in (b"main", b"invoke", b"callback", b"globalOnly")), "incorrect reachable IR definitions")
+    check(ir == compile_ok(compiler, cwd, source, "--emit", "ir"), "combining outputs changed IR")
+    check((cwd / "program.s").read_bytes().splitlines() == compile_ok(compiler, cwd, source, "--emit", "asm").splitlines(),
+          "combining outputs changed assembly")
+    image = cwd / "reachability.exe"
+    check(invoke(image, cwd=cwd).returncode == 42, "default executable path or indirect call failed")
+    obj = cwd / "reachability.obj"
+    symbols = subprocess.check_output(["dumpbin", "/nologo", "/symbols", obj], cwd=cwd)
+    sections = re.findall(rb"\b(SECT[0-9A-F]+)\s+notype\s+\(\)\s+\w+\s+\|\s+(?:main|aoo\.[\d.]+\.(?:main|invoke|callback|globalOnly))\s*$",
+                          symbols, re.MULTILINE)
+    check(len(sections) == len(set(sections)) == 5, f"expected five distinct function sections: {sections!r}")
+
+    data_sections = re.findall(rb"\b(SECT[0-9A-F]+)\s+notype\s+Static\s+\|\s+aoo\.(?:global|argc|argv)\s*$", symbols, re.MULTILINE)
+    check(len(data_sections) == len(set(data_sections)) == 3, f"expected three distinct data sections: {data_sections!r}")
+
+    code = ("--literal-code", "i32 main() => 7;")
+    compile_ok(compiler, cwd, *code)
+    check(invoke(cwd / "a.exe", cwd=cwd).returncode == 7, "implicit executable or literal stem failed")
+    compile_ok(compiler, cwd, *code, "--emit", "obj=old.obj", "-c")
+    check(not (cwd / "old.obj").exists(), "-c did not replace the earlier object path")
+    compile_ok(compiler, cwd, *code, "-c", "--emit", "obj=new.obj")
+    check((cwd / "new.obj").exists(), "explicit object path after -c was ignored")
+    compile_ok(compiler, cwd, *code, "--emit", "ast=-")
+    check(len(records("ast", (cwd / "-").read_bytes())) == 1, "dash was not a literal file path")
+
+    first = ["--emit", "ir", "-o", "old.ll", "-O2", "--optimize-for", "speed", "--target", "x86_64-windows-msvc",
+             "--literal-code", "i32 helper() => 42; // first fragment"]
+    last = ["--emit", "ir", "-o", "new,ir.ll", "-O0", "--optimize-for", "size", "--target", "x86_64-windows-msvc",
+            "--literal-code", "i32 main() => helper();"]
+    compile_ok(compiler, cwd, *first, *last)
+    merged = compile_ok(compiler, cwd, "--emit", "ir", "--literal-code", first[-1] + "\n" + last[-1])
+    check(not (cwd / "old.ll").exists() and (cwd / "new,ir.ll").read_bytes().splitlines() == merged.splitlines()
+          and b".helper(" in merged, "spliced arguments changed the effective inputs or optimization level")
+    compile_ok(compiler, cwd, *code, "--emit", "ast=old,ast.jsonl", "--emit", "ast=new,ast.jsonl")
+    check(not (cwd / "old,ast.jsonl").exists() and records("ast", (cwd / "new,ast.jsonl").read_bytes()),
+          "repeated kind or comma in an emit path failed")
+    for flags, error in (
+        (["--emit", "ir", "-c", "-o", "multi"], b"-o"),
+        (["--emit", "ir=a.ll", "-o", "b.ll"], b"-o"),
+        (["--emit", "ast", "--emit", "ir"], b"stdout"),
+        (["--emit", "ast=collision", "--emit", "obj=./COLLISION"], b"same path"),
+        (["--emit", "ast,mir"], b"invalid --emit"),
+        (["--target", "x86_64-pc-windows-msvc"], b"--target"),
+        (["--dump", "ast"], b"--dump"),
+        (["--dump-to", "old"], b"--dump-to"),
+    ):
+        result = invoke(compiler, *code, *flags, cwd=cwd)
+        check(result.returncode and error in result.stderr and not result.stdout, f"unexpected result for {flags}: {result.stderr!r}")
+    check(not (cwd / "collision").exists(), "output path conflict created a file")
+
+    broken = ("--literal-code", "i32 bad() => missing(); i32 main() => 0;")
+    check(bool(records("ast", compile_ok(compiler, cwd, *broken, "--emit", "ast"))), "AST ran name resolution")
+    bad = invoke(compiler, *broken, "--emit", "ast", "--emit", "ir=bad.ll", cwd=cwd)
+    check(bad.returncode and b"type.unknown-name" in bad.stderr and records("ast", bad.stdout)
+          and not (cwd / "bad.ll").exists(), "diagnostic lost the AST or published native output")
+    warned = invoke(compiler, "--literal-code", "i32 main() => 42i32 as i32;", "--emit", "types", "--emit", "ir=warn.ll", cwd=cwd)
+    check(warned.returncode == 0 and b"warning[type.redundant-cast]" in warned.stderr and records("types", warned.stdout)
+          and not (cwd / "warn.ll").exists(), "warning lost its JSON output or published native output")
+    bad = invoke(compiler, "--literal-code", "u8 unused() => 300; i32 main() => 42;", "--emit", "ir", cwd=cwd)
+    check(bad.returncode and b"type.literal-range" in bad.stderr and not bad.stdout, "unreachable type error was pruned")
+
+
+def schema_errors() -> None:
+    for data in (b'', b'{"kind":"ast","schema":1}', b'{"kind":"mir","schema":2}', b'{"kind":"mir","schema":true}',
+                 b'{"kind":"mir","schema":1}\n{"file":"x","function":"f"}'):
+        try:
+            records("mir", data)
+        except ValueError:
+            continue
+        raise AssertionError(f"invalid MIR stream accepted: {data!r}")
+    check(records("mir", b'{"kind":"mir","schema":1,"future":true}') == [], "additional header field rejected")
+    try:
+        Validator({"$defs": {"unused": {"unsupported": True}}})
+    except ValueError as error:
+        check("unsupported schema keywords" in str(error), str(error))
+    else:
+        raise AssertionError("unknown keyword in unused definition passed validation")
+
+
+def c_interop(compiler: Path, cwd: Path) -> None:
+    fixtures = CASES.parent / "fixtures" / "c"
+    obj = cwd / "answer.obj"
+    lib = cwd / "answer.lib"
+    for command in (["cl", "/nologo", "/c", "/TC", "/DWITH_ANSWER", str(fixtures / "answer.c"), f"/Fo{obj}"],
+                    ["lib", "/nologo", f"/OUT:{lib}", str(obj)]):
+        build = subprocess.run(command, cwd=cwd, capture_output=True, check=False)
+        check(build.returncode == 0, (build.stdout + build.stderr).decode(errors="replace"))
+    # Resolve a nested include through -I. A directory input alone has no C headers.
+    header = cwd / "public.h"
+    header.write_text('#include <answer.h>', encoding="utf-8")
+    cases: list[tuple[str, list[Path | str], int]] = [
+        ("c_answer", [header, "-I", fixtures, "-D", "WITH_ANSWER", obj], 42),
+        ("c_answer", [header, "-I", fixtures, "-DWITH_ANSWER=1", "-L", cwd, "-l", "answer"], 42),
+        ("c_answer", [header, "-I", fixtures, "-DWITH_ANSWER", lib], 42),
+        ("c_strlen", [fixtures / "strings.h"], 7),
+    ]
+    for flags in ((), ("-O2",)):
+        for source, inputs, expected in cases:
+            image = cwd / "c-program.exe"
+            compile_ok(compiler, cwd, CASES / f"{source}.aoo", *inputs, *flags, "-o", image)
+            env = {**os.environ, "AOO_C_INTEROP_TEXT": "runtime"} if source == "c_strlen" else None
+            result = invoke(image, cwd=cwd, env=env)
+            check(result.returncode == expected and not result.stdout and not result.stderr,
+                  f"{source} {flags} {inputs}: exit {result.returncode}, stderr {result.stderr!r}")
 
 
 def main() -> int:
@@ -95,10 +215,13 @@ def main() -> int:
     compiler = parser.parse_args(namespace=RunnerOptions()).executable.resolve()
     with TemporaryDirectory() as temp:
         cwd = Path(temp)
+        schema_errors()
         outputs(compiler, cwd)
+        stage_outputs(compiler, cwd)
+        c_interop(compiler, cwd)
         for name, expected in EXITS.items():
             run_case(compiler, cwd, name, expected)
-        optimized = ("destruction", "transfers")
+        optimized = ("destruction", "transfers", "operator_resolution")
         for name in optimized:
             run_case(compiler, cwd, name, EXITS[name], "-O2")
         for name, panic in PANICS.items():
@@ -107,7 +230,7 @@ def main() -> int:
         run_case(compiler, cwd, "shift", 4, "--no-wrappable-checks")
         for name in ("division", "bounds", "slice_bounds", "div_overflow"):
             run_case(compiler, cwd, name, PANICS[name], "--no-wrappable-checks", "-O2")
-    print(f"Passed {len(EXITS) + len(optimized) + len(PANICS) + 6} native runs and CLI output checks.")
+    print(f"Passed {len(EXITS) + len(optimized) + len(PANICS) + 16} native runs and CLI output checks.")
     return 0
 
 

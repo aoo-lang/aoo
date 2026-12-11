@@ -105,6 +105,7 @@ block()
     endif()
     set(LLVM_TARGETS_TO_BUILD "X86;AArch64" CACHE STRING "AOO backend targets")
     set(LLVM_ENABLE_PROJECTS "clang;lld" CACHE STRING "LLVM subprojects used by aooc")
+    unset(CLANG_ENABLE_ARCMT CACHE) # Remove the obsolete option from existing build trees.
     foreach(option IN ITEMS LLVM_INCLUDE_TESTS LLVM_INCLUDE_EXAMPLES LLVM_INCLUDE_BENCHMARKS
             LLVM_ENABLE_BINDINGS LLVM_ENABLE_DIA_SDK LLVM_INCLUDE_DOCS
             CLANG_INCLUDE_TESTS CLANG_INCLUDE_DOCS CLANG_ENABLE_STATIC_ANALYZER
@@ -114,13 +115,28 @@ block()
     add_subdirectory(libs/llvm/llvm EXCLUDE_FROM_ALL)
 endblock()
 
-add_executable(aooc src/main.cpp)
-target_include_directories(aooc PRIVATE src libs/cli11/include)
-target_include_directories(aooc SYSTEM PRIVATE
+add_library(aoo_compiler INTERFACE)
+target_include_directories(aoo_compiler INTERFACE src libs/cli11/include)
+target_include_directories(aoo_compiler SYSTEM INTERFACE
     libs/llvm/llvm/include
     ${CMAKE_CURRENT_BINARY_DIR}/libs/llvm/llvm/include
     libs/llvm/lld/include
     libs/llvm/clang/include
     ${CMAKE_CURRENT_BINARY_DIR}/libs/llvm/llvm/tools/clang/include
 )
-target_link_libraries(aooc PRIVATE aoo_frontend lldCOFF LLVMX86CodeGen LLVMX86AsmParser LLVMPasses clangFrontend clangCodeGen)
+target_link_libraries(aoo_compiler INTERFACE aoo_frontend lldCOFF LLVMX86CodeGen LLVMX86AsmParser LLVMPasses clangFrontend clangCodeGen)
+
+add_executable(aooc src/main.cpp)
+target_link_libraries(aooc PRIVATE aoo_compiler)
+
+# Give clangd exact commands for standalone headers and C import fixtures.
+# Otherwise it can infer flags from similarly named LLVM sources.
+if(CMAKE_EXPORT_COMPILE_COMMANDS)
+    file(GLOB_RECURSE aooHeaders "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp")
+    file(GLOB_RECURSE cFixtures "${CMAKE_CURRENT_SOURCE_DIR}/tools/fixtures/*.c" "${CMAKE_CURRENT_SOURCE_DIR}/tools/fixtures/*.h")
+    add_library(aoo_clangd OBJECT EXCLUDE_FROM_ALL ${aooHeaders} ${cFixtures})
+    set_source_files_properties(${aooHeaders} PROPERTIES LANGUAGE CXX HEADER_FILE_ONLY OFF)
+    set_source_files_properties(${cFixtures} PROPERTIES LANGUAGE C HEADER_FILE_ONLY OFF)
+    set_target_properties(aoo_clangd PROPERTIES C_STANDARD 17)
+    target_link_libraries(aoo_clangd PRIVATE aoo_compiler)
+endif()

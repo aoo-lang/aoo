@@ -1,0 +1,13 @@
+import "C":{Pair, Triple, increment, expand, sum, counter, offset, extras, match_ as finish};
+
+i32 main() {
+    Pair start = {a = 10, b = 26};
+    Pair next = increment(start);
+    if (start.a != 10 || next.a != 11) return 1;
+    counter += 2;
+    Triple big = expand(next);
+    i32 total = sum(big);
+    if (big.a != 11 || big.b != 26 || big.c != 3 || total != 40) return 2;
+    if (extras(3, 20, 2.5, start) != 32 || offset != 2) return 3;
+    return finish(total);
+}

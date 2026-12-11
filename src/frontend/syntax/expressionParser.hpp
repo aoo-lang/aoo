@@ -308,7 +308,7 @@ namespace AOO::detail {
 
         inline void operatorReference() {
             const auto start = mark();
-            if (oneOf(text(), {"+", "-", "*", "/", "%", "++", "--", "<<", ">>", "|", "&", "^", "!", "==", "<", ">"})) {
+            if (oneOf(text(), {"if", "+", "-", "*", "/", "%", "++", "--", "<<", ">>", "|", "&", "^", "!", "==", "<", ">"})) {
                 bump();
             } else if (eat("in")) {
                 if (adjacent()) eat("!");

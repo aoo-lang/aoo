@@ -1,0 +1,7 @@
+i32 unused() => 99;
+i32 globalOnly() => 42;
+[]i32() stored = globalOnly;
+[]i32() unusedSlot = unused;
+i32 callback() => stored();
+i32 invoke([]i32() f) => f();
+i32 main() => invoke(callback);

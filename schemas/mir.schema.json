@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "file": {"type": "string"},
+    "fileID": {"type": "integer"},
+    "decl": {"type": "integer"},
+    "function": {"type": "string"},
+    "complete": {"type": "boolean"},
+    "result": {"type": "string"},
+    "locals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "type": {"type": "string"},
+          "owned": {"type": "boolean"},
+          "begin": {"type": "integer"}
+        },
+        "required": ["name", "type", "owned", "begin"]
+      }
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "instructions": {"type": "array", "items": {"$ref": "#/$defs/instruction"}},
+          "exit": {"$ref": "#/$defs/exit"}
+        },
+        "required": ["instructions", "exit"]
+      }
+    },
+    "instance": {"type": "integer"},
+    "initializer": {"type": "integer"},
+    "lambda": {"type": "integer"}
+  },
+  "required": ["file", "fileID", "decl", "function", "complete", "result", "locals", "blocks"],
+  "$defs": {
+    "place": {
+      "type": "object",
+      "properties": {
+        "local": {"type": "integer"},
+        "typeID": {"type": "integer"},
+        "type": {"type": "string"},
+        "path": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {"enum": ["field", "element", "deref", "payload"]},
+              "type": {"type": "string"},
+              "name": {"type": "string"},
+              "index": {"type": "integer"},
+              "endIndex": {"type": "integer"},
+              "constant": {"type": "integer"}
+            },
+            "required": ["kind", "type"]
+          }
+        }
+      },
+      "required": ["local", "typeID", "type", "path"]
+    },
+    "operand": {
+      "type": "object",
+      "properties": {"access": {"enum": ["read", "move", "address", "transfer"]}, "place": {"$ref": "#/$defs/place"}},
+      "required": ["access", "place"]
+    },
+    "target": {
+      "type": "object",
+      "properties": {"file": {"type": "integer"}, "decl": {"type": "integer"}, "slot": {"type": "integer"}},
+      "required": ["file", "decl", "slot"]
+    },
+    "instruction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"enum": ["live", "dead", "assign", "void", "observe"]},
+            "place": {"$ref": "#/$defs/place"},
+            "begin": {"type": "integer"},
+            "end": {"type": "integer"},
+            "op": {"type": "string"},
+            "inputs": {"type": "array", "items": {"$ref": "#/$defs/operand"}},
+            "target": {"$ref": "#/$defs/target"},
+            "constant": {
+              "type": "object",
+              "properties": {"file": {"type": "integer"}, "expr": {"type": "integer"}},
+              "required": ["file", "expr"]
+            }
+          },
+          "required": ["kind", "place", "begin", "end", "op", "inputs"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "destroy"},
+            "place": {"$ref": "#/$defs/place"},
+            "begin": {"type": "integer"},
+            "end": {"type": "integer"},
+            "op": {"type": "string"},
+            "inputs": {"type": "array", "items": {"$ref": "#/$defs/operand"}},
+            "destroyRoot": {"type": "boolean"},
+            "parts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {"live": {"type": "boolean"}, "path": {"type": "array", "items": {"type": "string"}}},
+                "required": ["live", "path"]
+              }
+            },
+            "ifLive": {"type": "boolean"},
+            "target": {"$ref": "#/$defs/target"},
+            "constant": {
+              "type": "object",
+              "properties": {"file": {"type": "integer"}, "expr": {"type": "integer"}},
+              "required": ["file", "expr"]
+            }
+          },
+          "required": ["kind", "place", "begin", "end", "op", "inputs", "destroyRoot", "parts"]
+        }
+      ]
+    },
+    "exit": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"enum": ["jump", "branch", "switch", "check", "return", "panic", "unreachable", "yield"]},
+            "begin": {"type": "integer"},
+            "end": {"type": "integer"},
+            "op": {"type": "string"},
+            "inputs": {"type": "array", "items": {"$ref": "#/$defs/operand"}},
+            "edges": {"type": "array", "items": {"type": "integer"}},
+            "labels": {"type": "array", "items": {"type": "string"}},
+            "target": {"$ref": "#/$defs/target"},
+            "instance": {"type": "integer"},
+            "result": {"$ref": "#/$defs/place"}
+          },
+          "required": ["kind", "begin", "end", "op", "inputs", "edges", "labels"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "call"},
+            "signature": {"type": "string"},
+            "begin": {"type": "integer"},
+            "end": {"type": "integer"},
+            "op": {"type": "string"},
+            "inputs": {"type": "array", "items": {"$ref": "#/$defs/operand"}},
+            "edges": {"type": "array", "items": {"type": "integer"}},
+            "labels": {"type": "array", "items": {"type": "string"}},
+            "target": {"$ref": "#/$defs/target"},
+            "instance": {"type": "integer"},
+            "result": {"$ref": "#/$defs/place"}
+          },
+          "required": ["kind", "signature", "begin", "end", "op", "inputs", "edges", "labels"]
+        }
+      ]
+    }
+  }
+}

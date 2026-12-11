@@ -11,17 +11,11 @@ from test_frontend import diagnostics, run
 from test_resolve import ROOT, STD, module_fixtures
 
 TESTS = ROOT / "tests"
-WAITING: dict[str, set[int]] = {
-    "compile-time/comptime_parameters.aoo": {139},  # Local same shadows a function.
-    "functions/generator_functions.aoo": {158},  # Holder.numbers is private.
-    "functions/void_contracts.aoo": {59},  # Parameter label shadows the global.
-    "lexical/numeric_literals.aoo": {91},  # A prior declaration already binds mixed.
-    "statements/loops.aoo": {181, 201},  # The preceding move is invalid, and the parameter shadows values().
-}
+WAITING: dict[str, set[int]] = {}
 # These OK markers contradict the ownership rules. Verify the specific disagreement.
 CONFLICTS: dict[str, dict[int, str]] = {
     "reflection/reflection_handles.aoo": {61: "own.parameter-address", 76: "own.immutable"},
-    "statements/loops.aoo": {180: "own.not-owned", 205: "own.immutable"},
+    "statements/loops.aoo": {205: "own.immutable"},
     "types/range_types.aoo": {16: "own.parameter-address"},
 }
 # The marker is on the closing brace. Check the diagnostic on the token that
@@ -35,10 +29,7 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
     "c-interop/c_compatible_closure_types.aoo": {5: {14, 16, 24}},
-    "c-interop/c_types.aoo": {5: {15, 33, 36, 49, 50, 51, 62}},
-    "c-interop/calling_c_functions.aoo": {5: {19, 21, 23, 29, 35, 48, 55, 65, 66, 67, 69}},
     "c-interop/exporting_functions_to_c.aoo": {5: {12, 13, 14, 15, 16}},
-    "c-interop/importing_c_declarations.aoo": {5: {13, 14}},
     "compile-time/compile_time_if.aoo": {6: {37, 58, 66}},
     "compile-time/compile_time_known_expressions.aoo": {6: {16, 29, 30, 37, 39, 40, 50}},
     "compile-time/comptime_parameters.aoo": {6: {114, 117, 119, 122, 129, 130, 144}, 7: {11, 23, 50}, 8: {88}},
@@ -46,8 +37,7 @@ DEFERRED: dict[str, dict[int, set[int]]] = {
     "compile-time/parameter_packs.aoo": {8: {23, 37, 47, 56, 57, 58, 67, 69, 73, 75, 79, 80, 81, 89, 100, 110, 113, 126, 134, 135, 149, 156}},
     "compile-time/parametric_constants.aoo": {6: {10, 11, 12, 25, 32, 36}},
     "expressions/enum_variant_construction.aoo": {6: {43}},
-    "expressions/indexing_and_slicing.aoo": {7: {34, 37, 50, 78, 79, 83, 87, 91, 98, 106}},
-    "expressions/operator_overloading.aoo": {7: {139, 183, 187, 195, 203}},
+    "expressions/indexing_and_slicing.aoo": {7: {78, 79, 83, 87, 91, 98, 106}},
     "expressions/operator_precedence.aoo": {7: {28}},
     "functions/formatted_string_arguments.aoo": {8: {22, 24, 26, 27, 28, 45}},
     "functions/generator_functions.aoo": {8: {32, 41, 49, 57, 66, 76, 86, 92, 97, 98, 106, 124, 135, 147, 150, 161, 193, 203, 207}},
@@ -65,7 +55,7 @@ DEFERRED: dict[str, dict[int, set[int]]] = {
     "statements/unwrapping_with_else.aoo": {6: {49, 87, 93}},
     "traits/field_requirements-1.aoo": {7: {44, 64, 72, 88, 94, 100, 106, 122, 146, 156}},
     "traits/field_requirements-2.aoo": {7: {12}},
-    "traits/method_resolution.aoo": {7: {51, 77, 78, 94, 149}},
+    "traits/method_resolution.aoo": {7: {51, 77, 78, 94}},
     "traits/trait_aliases.aoo": {7: {14}},
     "traits/trait_declarations.aoo": {7: {32, 38}},
     "traits/trait_implementations-1.aoo": {7: {112, 118, 127, 135, 145, 161, 165, 182}},
@@ -81,18 +71,18 @@ DEFERRED: dict[str, dict[int, set[int]]] = {
 }
 # An unlisted Error in the checking core must be diagnosed by the type checker.
 FAMILIES: dict[str, dict[str, set[int]]] = {
-    "c-interop/c_types.aoo": {"parse.": {17}},
+    "c-interop/c_types.aoo": {"resolve.c-type": {15}, "parse.": {17}, "own.immutable": {62}},
     "c-interop/exporting_functions_to_c.aoo": {"parse.": {17, 18, 21}},
-    "c-interop/importing_c_declarations.aoo": {"parse.": {10, 11, 12, 15, 23}, "resolve.": {20}},
+    "c-interop/importing_c_declarations.aoo": {"parse.": {10, 11, 12, 15, 23}, "resolve.": {13, 14, 20}},
     "compile-time/comptime_parameters.aoo": {"parse.": {42}},
     "compile-time/conditional_declarations.aoo": {"parse.": {57}},
     "compile-time/parameter_packs.aoo": {"parse.": {15, 16, 26, 27, 99}},
     "expressions/assignment.aoo": {"own.": {6, 12, 17, 27}},
-    "expressions/conditions.aoo": {"parse.": {55, 59, 74}, "own.": {32}},
+    "expressions/conditions.aoo": {"parse.": {55, 59}, "parse.condition-context": {74}, "own.": {32}},
     "expressions/conversions.aoo": {"own.": {19, 21, 95}},
     "expressions/enum_variant_construction.aoo": {"own.": {24, 28}},
-    "expressions/indexing_and_slicing.aoo": {"parse.": {47, 102}},
-    "expressions/operator_overloading.aoo": {"parse.": {148, 152, 156, 160, 161, 191, 199, 207, 211, 212, 213}},
+    "expressions/indexing_and_slicing.aoo": {"parse.": {47, 102}, "own.immutable": {34, 50}, "type.index": {37}},
+    "expressions/operator_overloading.aoo": {"parse.": {148, 152, 156, 160, 161, 191, 199, 207, 211, 212, 213}, "parse.operator-visibility": {218, 219, 233}},
     "expressions/operator_precedence.aoo": {"parse.": {12, 13, 15, 45, 47}},
     "expressions/ranges.aoo": {"parse.": {3, 4, 5, 13, 14}},
     "expressions/value_construction.aoo": {"parse.": {78, 152, 160}, "own.": {69, 72, 89}},
@@ -132,7 +122,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "statements/break_and_continue.aoo": {"parse.": {36}, "resolve.": {19, 43}},
     "statements/destructuring.aoo": {"parse.": {35, 59, 60}, "resolve.": {33}, "own.": {20, 27, 32, 44, 48, 53}},
     "statements/if.aoo": {"parse.": {11, 34, 49, 116, 117, 118, 119}, "own.": {109}},
-    "statements/loops.aoo": {"parse.": {12, 16, 28, 40, 44, 58, 62, 80, 192}, "own.": {67, 70, 78, 82, 148, 152, 158, 164, 187}},
+    "statements/loops.aoo": {"parse.": {12, 16, 28, 40, 44, 58, 62, 80, 192}, "own.": {67, 70, 78, 82, 148, 152, 158, 164, 181, 187, 201}},
     "statements/match.aoo": {"parse.": {114, 121, 321}, "resolve.": {177, 181}, "own.": {125, 132, 136, 152, 205, 212, 217, 223, 246, 255, 268, 276}},
     "statements/return.aoo": {"own.": {26, 30}},
     "statements/unwrapping_with_else.aoo": {"parse.": {121, 125, 127, 130, 157}, "own.": {117}},
@@ -141,6 +131,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "traits/trait_declarations.aoo": {"parse.": {39}},
     "traits/trait_implementations-1.aoo": {"parse.": {156, 185}},
     "types/arrays.aoo": {"parse.": {7}, "own.": {23}},
+    "traits/method_resolution.aoo": {"type.ambiguous-operator": {149}, "type.operator-operand": {197}},
     "types/callable_types.aoo": {"parse.": {85, 130}, "own.": {20, 38, 49, 91, 138, 142, 144, 145, 152, 165}},
     "types/compound_types.aoo": {"parse.": {125}, "resolve.": {17, 71}, "own.": {28, 29}},
     "types/enums.aoo": {"parse.": {12, 121, 211}, "resolve.": {149, 152, 165, 268}, "own.": {250, 264}},
@@ -161,11 +152,13 @@ def inputs_for(file: Path) -> list[Path]:
     group = file.stem.partition("-")[0]
     if group in {"paths", "re_exports", "field_requirements", "trait_implementations"}:
         return [file, *(p for p in sorted(file.parent.glob(f"{group}-*.aoo")) if p != file)]
+    if file.parent.name == "c-interop" and file.stem != "exporting_functions_to_c":
+        return [file, ROOT / "tools/fixtures/c-interop.h"]
     return [file]
 
 
 def line_codes(executable: Path, file: Path, fixtures: Path) -> dict[int, set[str]]:
-    result = run(executable, *inputs_for(file), "-l", STD, "-l", fixtures)
+    result = run(executable, "--emit", "mir", *inputs_for(file), "--no-std", STD, fixtures)
     codes: dict[int, set[str]] = defaultdict(set)
     for path, first, _, last, _, code in diagnostics(result):
         if Path(path) == file:

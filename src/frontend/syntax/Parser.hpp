@@ -393,18 +393,20 @@ namespace AOO::detail {
             typedDeclaration(context, cExport);
         }
 
-        inline void typedDeclaration(DeclContext context, bool cExport = false) {
+        inline void typedDeclaration(DeclContext context, bool cExport = false, bool explicitVisibility = false) {
             if (kind() == TokenKind::CompilerIdentifier) {
                 compilerDeclaration();
                 return;
             }
             const auto start = mark();
             if (at("op")) {
+                if (explicitVisibility) error("parse.operator-visibility", "Operator functions have no visibility.");
                 operatorDecl(start, context, false);
                 return;
             }
             typeExpression();
             if (at("op")) {
+                if (explicitVisibility) error("parse.operator-visibility", "Operator functions have no visibility.");
                 operatorDecl(start, context, true);
                 return;
             }
@@ -638,7 +640,8 @@ namespace AOO::detail {
                 bump();
                 if (cRoot() && !directPathSeparator(1)) bump();
             }
-            if (visibility()) {
+            const bool explicitVisibility = visibility();
+            if (explicitVisibility) {
                 bump();
                 if (eat(":")) {
                     finish(start, CSTKind::VisibilitySection);
@@ -672,21 +675,13 @@ namespace AOO::detail {
                     finish(start, CSTKind::Destructor);
                     return;
                 }
-                if (eat("if")) {
-                    expect("(");
-                    expect("self");
-                    expect(")");
-                    functionBody(false);
-                    finish(start, CSTKind::ConditionBlock);
-                    return;
-                }
                 if (eat("trait")) {
                     traitReference();
                     traitImplementationBody(start, true);
                     return;
                 }
             }
-            typedDeclaration(context);
+            typedDeclaration(context, false, explicitVisibility);
             finish(start, CSTKind::Member);
         }
 
@@ -737,7 +732,9 @@ namespace AOO::detail {
             const bool closedBrackets = at("[") && text(bracketEnd) == "]";
             if (text(bracketEnd + 1) == "!") ++bracketEnd;
             const bool bracketOperator = closedBrackets && (hasReturnType || text(1) == ".." || text(bracketEnd + 1) == "(" || text(bracketEnd + 1) == "<");
-            const bool symbolic = bracketOperator || at("in") || binary || at("++") || at("--") || at("!");
+            if (at("if") && context != DeclContext::Type && context != DeclContext::Enum)
+                error("parse.condition-context", "Only a type or enum can declare op if.");
+            const bool symbolic = bracketOperator || at("if") || at("in") || binary || at("++") || at("--") || at("!");
             if (symbolic && !hasReturnType) {
                 error("parse.operator-return-type", "This operator declaration needs a return type.");
                 missing("return type");

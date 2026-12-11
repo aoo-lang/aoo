@@ -104,6 +104,54 @@ namespace AOO {
         std::vector<Diagnostic> diagnostics;
     };
 
+    struct CExternal {
+        std::string linkName;
+        bool function = false;
+        bool variadic = false;
+        bool incomplete = false;
+    };
+
+    struct CLocation {
+        std::string file;
+        unsigned line, column;
+
+        inline std::string spelling() const {
+            return file + ":" + std::to_string(line) + ":" + std::to_string(column);
+        }
+    };
+    struct CNamespace {
+        SymbolTable<DeclarationRef> items;
+        SymbolTable<CLocation> unsupported;
+    };
+    struct CImports {
+        CNamespace common, standard;
+        std::set<FileID> standardScope;
+        std::set<FileID> translatedFiles;
+        std::map<std::pair<FileID, std::size_t>, CExternal> declarations;
+
+        std::map<std::tuple<std::string, unsigned, unsigned, std::string, std::string>, DeclarationRef> byHeaderLocation;
+        std::map<std::pair<FileID, std::size_t>, DeclarationRef> recordIdentity;
+        std::map<std::pair<FileID, std::size_t>, CLocation> origins;
+        std::map<FileID, std::map<std::size_t, CLocation>> sourceLines;
+
+        static inline const CImports& empty() {
+            static const CImports imports;
+            return imports;
+        }
+
+        inline const CLocation* origin(SourceRange at) const {
+            auto file = sourceLines.find(at.file);
+            if (file == sourceLines.end()) return nullptr;
+            auto it = file->second.upper_bound(at.begin);
+            return it == file->second.begin() ? nullptr : &std::prev(it)->second;
+        }
+
+        inline const CExternal* external(DeclarationRef ref) const {
+            const auto it = declarations.find({ref.file, ref.declaration.index});
+            return it == declarations.end() ? nullptr : &it->second;
+        }
+    };
+
     struct ProgramFile {
         AST ast;
         std::vector<SourceRange> syntaxErrors;

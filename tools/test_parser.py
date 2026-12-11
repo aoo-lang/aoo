@@ -6,16 +6,15 @@ import argparse
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
-import json
 from pathlib import Path
 import tempfile
 from typing import TYPE_CHECKING
 
+from stage_schema import is_array, is_object, records
 from test_frontend import (
     DEFERRED,
     FIXTURES,
     ROOT,
-    JsonObject,
     Token,
     check,
     diagnostics,
@@ -25,7 +24,7 @@ from test_frontend import (
 )
 
 if TYPE_CHECKING:
-    from typing import TypeAlias, TypeGuard
+    from typing import TypeAlias
 
 
 Span: TypeAlias = "tuple[int, int]"
@@ -59,14 +58,10 @@ class Options(argparse.Namespace):
     details: bool
 
 
-def is_array(value: object) -> TypeGuard[list[object]]:
-    return isinstance(value, list)
-
-
 def object_fields(value: object) -> Mapping[str, object]:
-    if not isinstance(value, JsonObject):
+    if not is_object(value):
         raise ValueError("expected an object in CST JSON")
-    return value.fields
+    return value
 
 
 def int_field(value: object) -> int:
@@ -89,9 +84,7 @@ def array_field(value: object) -> list[object]:
 
 def read_trees(dump: bytes) -> dict[str, Tree]:
     trees: dict[str, Tree] = {}
-    for row in dump.decode("utf-8").splitlines():
-        decoded: object = json.loads(row, object_pairs_hook=JsonObject)
-        fields = object_fields(decoded)
+    for fields in records("cst", dump):
         path = string_field(fields.get("file"))
         check(path not in trees, f"{path}: duplicate CST")
         nodes: list[Node] = []
@@ -122,7 +115,7 @@ def read_trees(dump: bytes) -> dict[str, Tree]:
 
 def read_tokens(dump: bytes) -> dict[str, list[Token]]:
     tokens: defaultdict[str, list[Token]] = defaultdict(list)
-    for row in dump.decode("utf-8").splitlines():
+    for row in records("token", dump):
         token = parse_token(row)
         tokens[token["file"]].append(token)
     return dict(tokens)
@@ -203,9 +196,9 @@ def child_of_kind(tree: Tree, parent: int, kind: str) -> int:
 
 
 def literal(executable: Path, source: str) -> tuple[Tree, list[str], list[Leaf]]:
-    lexed = run(executable, "--dump", "token", "--literal-code", source)
+    lexed = run(executable, "--emit", "token", "--literal-code", source)
     diagnostics(lexed)
-    parsed = run(executable, "--dump", "cst", "--literal-code", source)
+    parsed = run(executable, "--emit", "cst", "--literal-code", source)
     codes = [diagnostic[-1] for diagnostic in diagnostics(parsed)]
     path = "<literal-code>"
     tree = read_trees(parsed.stdout)[path]
@@ -251,7 +244,7 @@ def check_cli(executable: Path) -> None:
     check(len(fields) == 2, "missing member separator lost the following field")
     missing = tree.nodes[child_of_kind(tree, fields[0], "Missing")]
     check(missing.missing == source.index("\n", source.index("i32 a")), "misplaced missing separator")
-    parsed = run(executable, "--dump", "cst", "--literal-code", source)
+    parsed = run(executable, "--emit", "cst", "--literal-code", source)
     check([last for _, _, _, last, _, _ in diagnostics(parsed)] == [2],
           "missing separator diagnostic moved to the valid field on the next line")
 
@@ -265,11 +258,11 @@ def check_cli(executable: Path) -> None:
     child_of_kind(unwrap, right, "CallExpression")
     child_of_kind(unwrap, right, "UnwrapHandler")
 
-    result = run(executable, "--literal-code", "i32 main() { return 0; }")
-    check(result.returncode == 0 and not result.stdout and not result.stderr, "normal parse failed")
+    result = run(executable, "--emit", "cst", "--literal-code", "i32 main() { return 0; }")
+    check(result.returncode == 0 and bool(records("cst", result.stdout)) and not result.stderr, "clean parse failed")
     result = run(executable, "--literal-code", invalid_syntax)
     check(not result.stdout and bool(diagnostics(result)), "normal invocation did not parse")
-    result = run(executable, "--dump", "token", "--literal-code", invalid_syntax)
+    result = run(executable, "--emit", "token", "--literal-code", invalid_syntax)
     check(not diagnostics(result) and bool(result.stdout), "token dump unexpectedly parsed")
 
     _, codes, _ = literal(executable, "i32 main() {...}")
@@ -284,9 +277,9 @@ def check_cli(executable: Path) -> None:
         good_bytes = b"i32 good = 42;\r\n"
         invalid_file.write_bytes(invalid_bytes)
         good_file.write_bytes(good_bytes)
-        lexed = run(executable, "--dump", "token", invalid_file, "-i", good_file)
+        lexed = run(executable, "--emit", "token", invalid_file, good_file)
         diagnostics(lexed)
-        parsed = run(executable, "--dump", "cst", "--dump-to", destination, invalid_file, "-i", good_file)
+        parsed = run(executable, "--emit", f"cst={destination}", invalid_file, good_file)
         errors = diagnostics(parsed)
         check(not parsed.stdout and any(error[-1] == "lex.invalid-utf8" for error in errors),
               "invalid bytes or dump destination lost their CLI behavior")
@@ -373,7 +366,7 @@ def check_prior_deferrals(executable: Path) -> None:
     # fixed, the remaining complaint is about the type of the result.
     _, codes, _ = literal(executable, "void f() { auto e = a+++ b; }")
     check(not codes, f"adjacent ++ with a deferred result-type error reported {codes}")
-    print(f"Round-one deferrals: {len(expected_seen)} now checked by the parser, {semantic} remain semantic")
+    print(f"Round 1.1 deferrals: {len(expected_seen)} now checked by the parser, {semantic} remain semantic")
 
 
 def check_module_imports_and_enum_members(executable: Path) -> None:
@@ -475,9 +468,9 @@ def check_revised_syntax(executable: Path) -> None:
 def check_corpus(executable: Path, details: bool) -> None:
     paths = sorted((*ROOT.glob("tests/**/*.aoo"), *ROOT.glob("examples/**/*.aoo")))
     check(bool(paths), "design corpus is missing")
-    lexed = run(executable, "--dump", "token", *paths)
+    lexed = run(executable, "--emit", "token", *paths)
     diagnostics(lexed)
-    parsed = run(executable, "--dump", "cst", *paths)
+    parsed = run(executable, "--emit", "cst", *paths)
     diagnosed = diagnostics(parsed)
     tokens = read_tokens(lexed.stdout)
     trees = read_trees(parsed.stdout)
