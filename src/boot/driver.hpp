@@ -3,13 +3,11 @@
 #include <algorithm>
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -263,6 +261,12 @@ namespace AOO::Boot {
                     if (outputs.paths.contains(Stage::MIR)) for (const auto& fn : mir.functions)
                         Debug::MIRWriter{outputs.stream(Stage::MIR), types.table}.write(sources.file(fn.source.file), fn);
                     if (!failed && !hasDiagnostics && last >= Stage::IR) {
+                        if (cNative.units.empty() && !mir.cClosures.empty()) {
+                            auto unit = parseHeaders({}, {}, {}, "x86_64-pc-windows-msvc", executable);
+                            if (!unit) return 1;
+                            cNative.units.emplace(0, unit.get());
+                            headers.push_back(std::move(unit));
+                        }
                         const Backend::Outputs nativeOutputs{outputs.destination(Stage::IR), outputs.destination(Stage::Assembly),
                             outputs.destination(Stage::Object), outputs.destination(Stage::Executable)};
                         failed = !Backend::emit(mir, types.table, sources, cNative, nativeOutputs,

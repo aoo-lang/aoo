@@ -1,0 +1,21 @@
+module std:io;
+
+import "C":{aoo_stdout, aoo_stderr, fwrite};
+
+export void print(u8[] text) {
+    if text.len() != 0 { fwrite(text.ptr() as void*, 1, text.len(), aoo_stdout()); }
+}
+
+export void println(u8[] text) {
+    print(text);
+    print("\n");
+}
+
+export void eprint(u8[] text) {
+    if text.len() != 0 { fwrite(text.ptr() as void*, 1, text.len(), aoo_stderr()); }
+}
+
+export void eprintln(u8[] text) {
+    eprint(text);
+    eprint("\n");
+}

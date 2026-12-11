@@ -26,6 +26,7 @@ namespace AOO::Backend {
         CABI& cABI;
         std::map<ID, T*> representations;
         std::vector<llvm::Function*> functions;
+        std::map<std::size_t, llvm::Function*> callbacks;
         std::vector<std::size_t> pending;
         std::map<Ref, std::size_t> targets, lambdas;
         std::map<std::tuple<FileID, std::size_t, std::size_t>, llvm::GlobalVariable*> globals;
@@ -104,6 +105,82 @@ namespace AOO::Backend {
         inline bool unit(ID id) const { return shape(id).name == "void" || shape(id).name == "^"; }
         inline llvm::FunctionType* signature(ID result, std::size_t count) {
             return llvm::FunctionType::get(unit(result) ? ir.getVoidTy() : type(result), std::vector<T*>(count, ir.getPtrTy()), false);
+        }
+        inline void saveProcessArgument(llvm::IRBuilder<>& builder, V* arg, const char* name) {
+            auto* global = new llvm::GlobalVariable(mod, arg->getType(), false, llvm::GlobalValue::InternalLinkage,
+                                                     llvm::Constant::getNullValue(arg->getType()), name);
+            builder.CreateStore(arg, global);
+        }
+        // MIR bodies receive addresses. A closure passed across the C boundary
+        // has one stable entry point with the target's native calling convention.
+        inline llvm::Function* closureAddress(std::size_t index) {
+            const auto& fn = mir.functions[index];
+            auto* impl = reference(index);
+            if (!mir.cClosures.contains(fn.signature)) return impl;
+            if (auto it = callbacks.find(index); it != callbacks.end()) return it->second;
+            const auto& abi = cABI.signature(fn.signature);
+            auto* wrapper = llvm::Function::Create(abi.type, fn.cExport ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage,
+                fn.cExport ? fn.name : (impl->getName() + ".callback").str(), mod);
+            wrapper->setAttributes(abi.attributes);
+            llvm::IRBuilder<> bridge(llvm::BasicBlock::Create(mod.getContext(), "entry", wrapper));
+            if (fn.entry && fn.cExport) {
+                // C code can call this main(void) with no arguments. Read the same
+                // process arguments from the UCRT as on the usual main(argc, argv) path.
+                auto access = llvm::FunctionType::get(bridge.getPtrTy(), false);
+                auto argc = bridge.CreateCall(mod.getOrInsertFunction("__p___argc", access));
+                auto argv = bridge.CreateCall(mod.getOrInsertFunction("__p___argv", access));
+                saveProcessArgument(bridge, bridge.CreateLoad(bridge.getInt32Ty(), argc), "aoo.argc");
+                saveProcessArgument(bridge, bridge.CreateLoad(bridge.getPtrTy(), argv), "aoo.argv");
+            }
+            unsigned next = abi.result.indirect;
+            std::vector<V*> args;
+            for (const auto& arg : abi.arguments) {
+                if (arg.indirect) args.push_back(wrapper->getArg(next++));
+                else {
+                    auto* slot = bridge.CreateAlloca(arg.memory);
+                    if (arg.direct) bridge.CreateAlignedStore(wrapper->getArg(next++), slot, llvm::Align(1));
+                    args.push_back(slot);
+                }
+            }
+            auto* value = bridge.CreateCall(impl, args);
+            if (shape(fn.result).name == "^") bridge.CreateUnreachable();
+            else if (abi.result.direct) {
+                auto* storage = bridge.CreateAlloca(type(fn.result));
+                bridge.CreateAlignedStore(value, storage, llvm::Align(1));
+                bridge.CreateRet(bridge.CreateAlignedLoad(abi.result.direct, storage, llvm::Align(1)));
+            }
+            else {
+                if (abi.result.indirect) bridge.CreateAlignedStore(value, wrapper->getArg(0), llvm::Align(1));
+                bridge.CreateRetVoid();
+            }
+            callbacks.emplace(index, wrapper);
+            return wrapper;
+        }
+
+        inline void callClosure(ID sig, V* target, const std::vector<V*>& addresses, V* destination) {
+            const auto& abi = cABI.signature(sig);
+            std::vector<V*> args;
+            llvm::IRBuilder<> entry(&function->getEntryBlock(), function->getEntryBlock().begin());
+            llvm::AllocaInst* returned{};
+            if (abi.result.indirect) {
+                returned = entry.CreateAlloca(abi.result.memory);
+                returned->setAlignment(llvm::Align(16));
+                args.push_back(returned);
+            }
+            for (std::size_t i = 0; i < abi.arguments.size(); ++i) {
+                const auto& arg = abi.arguments[i];
+                if (arg.indirect) {
+                    auto* copy = entry.CreateAlloca(arg.memory);
+                    copy->setAlignment(llvm::Align(16));
+                    write(read(arg.memory, addresses[i]), copy);
+                    args.push_back(copy);
+                }
+                else if (arg.direct) args.push_back(read(arg.direct, addresses[i]));
+            }
+            auto* call = ir.CreateCall(abi.type, target, args);
+            call->setAttributes(abi.attributes);
+            if (returned) write(read(abi.result.memory, returned), destination);
+            else if (abi.result.direct) write(call, destination);
         }
         inline V* read(T* t, V* addr) { return ir.CreateAlignedLoad(t, addr, llvm::Align(1)); }
         inline void write(V* v, V* addr) { ir.CreateAlignedStore(v, addr, llvm::Align(1)); }
@@ -382,6 +459,100 @@ namespace AOO::Backend {
             if (!t->isIntegerTy()) fail("invalid scalar constant");
             return llvm::ConstantInt::get(t, raw);
         }
+        inline llvm::GlobalVariable* globalStorage(const ConstantTarget& key, ID id) {
+            if (auto it = globals.find(key); it != globals.end()) return it->second;
+            const auto init = mir.globalInitializers.find(key);
+            if (init == mir.globalInitializers.end()) fail("global initializer requires compile-time evaluation");
+            auto* storage = new llvm::GlobalVariable(mod, type(id), false, llvm::GlobalValue::InternalLinkage, nullptr, "aoo.global");
+            globals.emplace(key, storage);
+            storage->setAlignment(llvm::Align(layout.get(id).alignment));
+            storage->replaceInitializer(constantStorage(init->second));
+            return storage;
+        }
+
+        inline llvm::Constant* constantStorage(ID valueID) {
+            const auto& value = types[valueID];
+            const auto id = value.parts.front();
+            const auto& t = shape(id);
+            if (unit(id)) return llvm::Constant::getNullValue(type(id));
+            if (value.bits) return llvm::cast<llvm::Constant>(bits(type(id), *value.bits));
+            if (value.function) {
+                const auto& fn = *value.function;
+                const DeclarationRef ref{fn.file, DeclID{fn.index}};
+                llvm::Constant* address;
+                if (fn.lambda) address = closureAddress(lambdas.at({fn.file, fn.index, fn.instance}));
+                else if (cABI.hasFunction(ref)) address = cABI.functionAddress(ref);
+                else address = closureAddress(targets.at(key(ref, fn.instance)));
+                if (t.form == TypeForm::Function) return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(type(id)), {address, llvm::ConstantPointerNull::get(ir.getPtrTy())});
+                return address;
+            }
+            if (value.address) {
+                auto owner = value.address->storage;
+                auto* base = globalStorage(value.address->global, owner);
+                std::uint64_t displacement = 0;
+                for (auto index : value.address->path) {
+                    if (shape(owner).form == TypeForm::Array) {
+                        owner = shape(owner).parts.front();
+                        displacement += index * layout.get(owner).size;
+                    } else {
+                        displacement += layout.get(owner).offsets.at(index);
+                        owner = mir.records.at(types.valueType(owner)).fields.at(index).type;
+                    }
+                }
+                return llvm::ConstantExpr::getGetElementPtr(ir.getInt8Ty(), base, ir.getInt64(displacement));
+            }
+
+            std::vector<llvm::Constant*> parts;
+            if (t.form == TypeForm::Array || t.form == TypeForm::Slice) {
+                std::uint64_t start = 0;
+                for (const auto& [end, item] : value.elements.runs) {
+                    auto* block = constantStorage(item);
+                    auto n = end - start;
+                    if (block->isNullValue()) parts.push_back(llvm::ConstantAggregateZero::get(llvm::ArrayType::get(block->getType(), n)));
+                    else {
+                        // Reuse pairs of identical blocks without expanding a repeated initializer in memory.
+                        for (; n; n >>= 1) {
+                            if (n & 1) parts.push_back(block);
+                            if (n > 1) block = llvm::ConstantArray::get(llvm::ArrayType::get(block->getType(), 2), {block, block});
+                        }
+                    }
+                    start = end;
+                }
+                auto* data = llvm::ConstantStruct::getAnon(mod.getContext(), parts, true);
+                if (t.form == TypeForm::Array) return data;
+                auto* literal = new llvm::GlobalVariable(mod, data->getType(), true, llvm::GlobalValue::PrivateLinkage, data, "literal");
+                literal->setAlignment(llvm::Align(layout.get(t.parts.front()).alignment));
+                return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(type(id)), {literal, ir.getInt64(start)});
+            }
+
+            const auto& spec = layout.get(id);
+            const auto& rec = mir.records.at(id);
+            std::uint64_t position = 0;
+            const auto pad = [&](std::uint64_t end) {
+                if (position < end) parts.push_back(llvm::ConstantAggregateZero::get(bytes(end - position)));
+                position = end;
+            };
+            if (value.variant) {
+                const auto [file, decl, slot] = *value.variant;
+                const auto& selected = variant(id, {file, DeclID{decl}, slot});
+                parts.push_back(llvm::ConstantInt::get(type(*rec.tag), selected.tag));
+                position = layout.get(*rec.tag).size;
+                if (value.elements.size()) {
+                    pad(spec.offsets.at(1));
+                    parts.push_back(constantStorage(value.elements.at(0)));
+                    position += layout.get(selected.payload).size;
+                }
+            } else {
+                for (std::size_t i = 0; i < rec.fields.size(); ++i) {
+                    pad(spec.offsets.at(i));
+                    parts.push_back(constantStorage(value.elements.at(i)));
+                    position += layout.get(rec.fields[i].type).size;
+                }
+            }
+            pad(spec.size);
+            return llvm::ConstantStruct::getAnon(mod.getContext(), parts, true);
+        }
+
         inline void aggregate(const MIR::Instruction& ins) {
             auto id = ins.place.type;
             auto dst = address(ins.place);
@@ -599,25 +770,7 @@ namespace AOO::Backend {
                     return;
                 }
                 auto key = std::tuple{ref.file, ref.declaration.index, ref.declarator};
-                auto& global = globals[key];
-                if (!global) {
-                    auto init = mir.globalInitializers.find(key);
-                    if (init == mir.globalInitializers.end()) fail("global initializer requires compile-time evaluation");
-                    llvm::Constant* value;
-                    if (const auto* scalar = std::get_if<std::uint64_t>(&init->second))
-                        value = llvm::cast<llvm::Constant>(bits(T, *scalar));
-                    else {
-                        const auto& address = std::get<MIR::FunctionAddress>(init->second);
-                        const auto i = address.lambda ? lambdas.at({address.source.file, address.lambda->index, address.instance})
-                            : targets.at(Emitter::key(address.source, address.instance));
-                        value = reference(i);
-                        if (t.form == TypeForm::Function)
-                            value = llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(T), {value, llvm::ConstantPointerNull::get(ir.getPtrTy())});
-                    }
-                    global = new llvm::GlobalVariable(mod, T, false, llvm::GlobalValue::InternalLinkage, value, "aoo.global");
-                    global->setAlignment(llvm::Align(layout.get(id).alignment));
-                }
-                write(global, slots.at(dst.local));
+                write(globalStorage(key, id), slots.at(dst.local));
                 return;
             }
             if (op == "parameter") {
@@ -631,6 +784,15 @@ namespace AOO::Backend {
             else if (op == "unit" || op == "void" || op == "symbol.void") v = llvm::Constant::getNullValue(T);
             else if (op == "true" || op == "symbol.true") v = ir.getTrue();
             else if (op == "false" || op == "symbol.false") v = ir.getFalse();
+            else if (op.starts_with("comptime.")) {
+                auto* constant = constantStorage(ID{number(std::string_view(op).substr(9))});
+                if (constant->getType() == T) v = constant;
+                else {
+                    auto* storage = new llvm::GlobalVariable(mod, constant->getType(), true, llvm::GlobalValue::PrivateLinkage, constant, "comptime");
+                    storage->setAlignment(llvm::Align(layout.get(id).alignment));
+                    v = read(T, storage);
+                }
+            }
             else if (op == "string-literal") {
                 auto container = t.form == TypeForm::Nullable ? shape(t.parts.front()) : t;
                 auto unitType = type(container.parts.front());
@@ -647,6 +809,10 @@ namespace AOO::Backend {
                     }
                     else v = data;
                 }
+            }
+            else if (ins.layoutType) {
+                const auto& object = layout.get(*ins.layoutType);
+                v = bits(T, op == "size" ? object.size : object.alignment);
             }
             else if (op.starts_with("bits.")) v = bits(T, number(std::string_view(op).substr(5)));
             else if (!op.empty() && op.front() >= '0' && op.front() <= '9') v = bits(T, number(op));
@@ -671,7 +837,7 @@ namespace AOO::Backend {
                 aggregate(ins);
                 return;
             }
-            else if (op.starts_with("lambda.")) v = reference(lambdas.at({body->source.file, number(std::string_view(op).substr(7)), body->instance}));
+            else if (op.starts_with("lambda.")) v = closureAddress(lambdas.at({body->source.file, number(std::string_view(op).substr(7)), body->instance}));
             else if (op == "constant" && ins.constant) v = ir.CreateCall(reference(constants.at({ins.constant->first, ins.constant->second.index})));
             else if (op.starts_with("range")) {
                 bool start = op.find("open-start") != op.npos, end = op.find("open-end") != op.npos;
@@ -730,8 +896,8 @@ namespace AOO::Backend {
                 }
             }
             else if (op.starts_with("symbol.") && ins.target) {
-                if (auto it = targets.find(key(*ins.target)); it != targets.end()) v = reference(it->second);
-                else if (ins.instance) v = reference(targets.at(key(*ins.target, ins.instance)));
+                if (cABI.hasFunction(*ins.target)) v = cABI.functionAddress(*ins.target);
+                else if (auto it = targets.find(key(*ins.target, ins.instance)); it != targets.end()) v = closureAddress(it->second);
                 else fail("missing function " + op);
             }
             else v = operation(op, id, args);
@@ -854,9 +1020,17 @@ namespace AOO::Backend {
                 for (std::size_t i = skip; i < e.inputs.size(); ++i) args.push_back(address(e.inputs[i].place));
                 if (direct) value = ir.CreateCall(direct, args);
                 else if (skip) {
-                    auto callable = load(e.inputs[0].place);
-                    if (callable->getType()->isStructTy()) callable = ir.CreateExtractValue(callable, 0);
-                    value = ir.CreateCall(signature(result, args.size()), callable, args);
+                    const auto& callee = e.inputs[0].place;
+                    auto callable = load(callee);
+                    auto sig = types.valueType(callee.type);
+                    if (callable->getType()->isStructTy()) {
+                        callable = ir.CreateExtractValue(callable, 0);
+                        auto closure = types[sig];
+                        closure.form = TypeForm::Closure;
+                        if (auto it = types.ids.find(closure); it != types.ids.end()) sig = it->second;
+                    }
+                    if (mir.cClosures.contains(sig)) callClosure(sig, callable, args, address(*e.result));
+                    else value = ir.CreateCall(signature(result, args.size()), callable, args);
                 }
                 else fail("called function has no native definition");
             }
@@ -948,29 +1122,31 @@ namespace AOO::Backend {
             : mir(mir), types(types), sources(sources), mod(mod), ir(mod.getContext()), layout(mir, types), cABI(cABI) {}
         inline void run(bool executable) {
             llvm::Function* main{};
+            bool exportedEntry = false;
             functions.resize(mir.functions.size());
             for (std::size_t i = 0; i < mir.functions.size(); ++i) {
                 const auto& f = mir.functions[i];
                 if (f.initializer) constants.emplace(std::pair{f.source.file, f.initializer->index}, i);
                 else if (f.lambda) lambdas.emplace(Ref{f.source.file, f.lambda->index, f.instance}, i);
                 else targets.emplace(key(f.source, f.instance), i);
-                if (f.entry) main = reference(i);
+                if (f.entry) {
+                    main = reference(i);
+                    exportedEntry = f.cExport;
+                }
+                if (f.cExport) closureAddress(i);
             }
             for (std::size_t i = 0; i < pending.size(); ++i) emitBody(pending[i]);
             if (!main) {
                 if (executable) throw std::runtime_error("an executable requires i32 main() in a file without a module declaration");
                 return;
             }
+            if (exportedEntry) return;
+            if (mod.getNamedValue("main")) throw std::runtime_error("C symbol 'main' conflicts with the executable entry wrapper");
             auto sig = llvm::FunctionType::get(ir.getInt32Ty(), {ir.getInt32Ty(), ir.getPtrTy()}, false);
             auto wrapper = llvm::Function::Create(sig, llvm::GlobalValue::ExternalLinkage, "main", mod);
             ir.SetInsertPoint(llvm::BasicBlock::Create(mod.getContext(), "entry", wrapper));
-            auto save = [&](std::size_t i, const char* name) {
-                auto arg = wrapper->getArg(i);
-                auto g = new llvm::GlobalVariable(mod, arg->getType(), false, llvm::GlobalValue::InternalLinkage, llvm::Constant::getNullValue(arg->getType()), name);
-                ir.CreateStore(arg, g);
-            };
-            save(0, "aoo.argc");
-            save(1, "aoo.argv");
+            saveProcessArgument(ir, wrapper->getArg(0), "aoo.argc");
+            saveProcessArgument(ir, wrapper->getArg(1), "aoo.argv");
             ir.CreateRet(ir.CreateCall(main));
         }
     };

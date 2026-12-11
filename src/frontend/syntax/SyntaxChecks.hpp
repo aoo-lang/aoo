@@ -18,6 +18,7 @@ namespace AOO::detail {
                 if (parent.kind == K::OperatorDecl) checkOperator(parent);
                 for (std::size_t i = 0; i < parent.children.size(); ++i) {
                     const auto& node = tree.nodes[parent.children[i]];
+                    if (node.kind == K::MatchBody) checkMatch(node, parent, i);
                     if (node.kind == K::RangeExpression || node.kind == K::RangeType) checkRange(node, parent, i);
                     if (parent.kind != K::GroupedType && parent.kind != K::GroupedExpression) checkBuiltin(node, parent, i);
                 }
@@ -43,6 +44,28 @@ namespace AOO::detail {
                 current = &tree.nodes[current->children[1]];
             }
             return *current;
+        }
+
+        inline void checkMatch(const CSTNode& body, const CSTNode& parent, std::size_t index) {
+            if (body.children.size() != 3) return;
+            const auto& arm = tree.nodes[body.children[1]];
+            if (arm.kind != K::MatchArm || arm.children.empty()) return;
+            const auto& token = tree.nodes[arm.children.front()];
+            if (spelling(token) != "else") return;
+            std::string message = "A match with only an 'else' arm always runs that arm. ";
+            if (parent.kind == K::UnwrapHandler) message += "Write a block handler after 'else', using 'break value;' for a fallback.";
+            else {
+                message += "Write the arm body directly.";
+                const auto& subject = ungroup(tree.nodes[parent.children[index - 1]]);
+                if (subject.kind == K::PrefixExpression && subject.children.size() == 2 && spelling(tree.nodes[subject.children.front()]) == "~") {
+                    const auto& place = ungroup(tree.nodes[subject.children.back()]);
+                    if (place.kind == K::NameExpression && place.children.size() == 1)
+                        message += " Then write '~" + std::string(spelling(tree.nodes[place.children.front()])) + ";'.";
+                    else message += " Then void the consumed place with '~'.";
+                }
+                else message += " Evaluate the matched expression first if it has side effects.";
+            }
+            report(token, "parse.match-only-else", std::move(message));
         }
 
         inline void checkRange(const CSTNode& node, const CSTNode& parent, std::size_t index) {

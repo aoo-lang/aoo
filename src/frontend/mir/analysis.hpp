@@ -314,7 +314,7 @@ namespace AOO::MIR {
                 const auto& sig = types[term.signature];
                 if (sig.form != TypeForm::Function && sig.form != TypeForm::Closure) continue;
                 const bool cCall = term.operation == "c-call" || term.operation == "c-variadic";
-                const std::size_t prefix = cCall || term.operation == "method" || term.operation == "operator" ? 0 : 1;
+                const std::size_t prefix = cCall || term.operation == "direct" || term.operation == "method" || term.operation == "operator" ? 0 : 1;
                 const auto required = prefix + sig.parts.size() - 1;
                 if (!term.result || !types.accepts(sig.parts.front(), term.result->type, true) ||
                     (term.operation == "c-variadic" ? term.inputs.size() < required : term.inputs.size() != required)) return failure(term.at, "inconsistent call signature.");

@@ -155,7 +155,7 @@ namespace AOO::detail {
             const auto before = position();
             const auto count = diagnosticCount();
             typeExpression();
-            const bool hasName = kind() == TokenKind::Identifier || (kind() == TokenKind::Keyword && (text(1) == "=" || text(1) == ":=" || text(1) == "{"));
+            const bool hasName = kind() == TokenKind::Identifier || (kind() == TokenKind::Keyword && (text(1) == "=" || text(1) == ":=" || (text(1) == "{" && !at("else"))));
             const bool declaration = hasName && position() != before && diagnosticCount() == count;
             restore(probe);
             return declaration;
@@ -1001,8 +1001,14 @@ namespace AOO::detail {
                 if (kind() == TokenKind::Label) bump();
             }
             else if (at("{")) {
-                error("parse.unwrap-braces", "An unwrap fallback initializer must include its type name.");
-                initializer();
+                if (kind(1) == TokenKind::Identifier && (text(2) == "=" || text(2) == "," || text(2) == "}")) {
+                    const auto probe = checkpoint();
+                    initializer();
+                    const bool fields = diagnosticCount() == probe.diagnosticCount;
+                    restore(probe);
+                    if (fields) error("parse.unwrap-initializer", "After 'else', '{' starts a block. To use a field initializer as the fallback, write its type name before '{'.");
+                }
+                block();
             }
             else {
                 ifLevel();

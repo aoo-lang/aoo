@@ -1,0 +1,16 @@
+type Box<type T> {
+    public T item;
+    public Box<T> make(~T x) => {item = x};
+    public T get(self) => self.item;
+}
+
+enum Maybe<type T> { Some(T), None, }
+T take<type T>(Maybe<T> value) => match value { None => 0; Some(n) => n; };
+
+i32 main() {
+    Box<i32> a = Box:make(30);
+    auto b = Box:make(7u8);
+    auto c = Box<u16>:make(3);
+    Maybe<i32> d = Maybe:Some(1);
+    return a.get() + (b.get() as i32) + (c.get() as i32) + take(d) + (take(Maybe:Some(1u8)) as i32);
+}

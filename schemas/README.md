@@ -21,3 +21,5 @@ The schemas use JSON Schema draft 2020-12. The standard-library validator in `to
 - `const` and `enum` constrain scalar values. `oneOf` requires exactly one matching alternative. `anyOf` allows overlapping alternatives, including untagged AST field structures.
 
 IR and assembly use LLVM's text formats.
+
+A MIR call with `op` equal to `direct` records the function in `target` and lists the arguments in parameter order. For an indirect `invoke`, the first input holds the callable. A function record with `cExport` set to true exposes its `function` name as a C symbol.

@@ -21,8 +21,8 @@ def write(directory: Path, name: str, source: str) -> Path:
     return path
 
 
-def expect(executable: Path, arguments: list[str | Path], *expected: tuple[str, int, str]) -> None:
-    result = run(executable, "--emit", "names", *arguments)
+def expect(executable: Path, arguments: list[str | Path], *expected: tuple[str, int, str], shipped_std: bool = False) -> None:
+    result = run(executable, "--emit", "names", *arguments, shipped_std=shipped_std)
     actual = [(Path(path).name, line, code) for path, line, _, _, _, code in diagnostics(result)]
     check(sorted(actual) == sorted(expected), f"{arguments}: expected {expected}, got {result.stderr.decode()}")
     check(bool(records("names", result.stdout)), "missing module name records")
@@ -70,12 +70,12 @@ def check_standard_inputs(executable: Path, root: Path) -> None:
     write(library, "targets/aarch64-linux/os.aoo", "module std:os; export i32 os() => 3;")
     public = write(root, "public.h", "typedef struct { int field; } Pair;")
     write(library, "common.aoo", 'module std:api; import "C":Pair; export Pair echo(Pair p) => p;')
-    expect(installed, [public, "--literal-code", 'import "C":Pair; import std:api:echo; Pair pass(Pair p) => echo(p);'])
+    expect(installed, [public, "--literal-code", 'import "C":Pair; import std:api:echo; Pair pass(Pair p) => echo(p);'], shipped_std=True)
     addition = write(root, "addition.aoo", "module std:lib; export i32 second() => 2;")
-    expect(installed, [public, addition, "--literal-code", "import std:lib:{first, second}; import std:os:os;"])
-    expect(installed, [public, "--literal-code", 'import "C":hidden;'], ("<literal-code>", 1, "resolve.c-declaration"))
+    expect(installed, [public, addition, "--literal-code", "import std:lib:{first, second}; import std:os:os;"], shipped_std=True)
+    expect(installed, [public, "--literal-code", 'import "C":hidden;'], ("<literal-code>", 1, "resolve.c-declaration"), shipped_std=True)
     expect(installed, [public, "--no-std-module", "std:lib", "--no-std-module", "std:os", addition,
-                       "--literal-code", "import std:lib:{second, sub:child};"])
+                       "--literal-code", "import std:lib:{second, sub:child};"], shipped_std=True)
     expect(installed, ["--no-std", addition, "--literal-code", "import std:lib:first;"],
            ("<literal-code>", 1, "resolve.missing-export"))
 

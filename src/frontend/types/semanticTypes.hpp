@@ -1,17 +1,21 @@
 #pragma once
 
+#include <algorithm>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "resolve/modules.hpp"
+#include "IntegerValue.hpp"
 
 namespace AOO {
     struct SemanticTypeID {
@@ -20,7 +24,40 @@ namespace AOO {
     };
 
     enum struct TypeForm {
-        Deferred, Error, Auto, Literal, Primitive, Nominal, Parameter, Mutable, Pointer, Nullable, Slice, Array, Range, InclusiveRange, Iterator, Function, Closure, TraitImplementation
+        Deferred, Error, Auto, Literal, Primitive, Nominal, Parameter, Mutable, Pointer, Nullable, Slice, Array, Range, InclusiveRange, Iterator, Function, Closure, TraitImplementation,
+        ValueParameter, ValueArgument
+    };
+
+    using ConstantTarget = std::tuple<FileID, std::size_t, std::size_t>;
+    struct ConstantFunction {
+        FileID file;
+        std::size_t index;
+        bool lambda;
+        std::optional<std::size_t> instance{};
+        inline auto operator<=>(const ConstantFunction&) const = default;
+    };
+    struct StaticAddress {
+        ConstantTarget global;
+        SemanticTypeID storage;
+        std::vector<std::uint64_t> path{};
+        inline auto operator<=>(const StaticAddress&) const = default;
+    };
+
+    // Exclusive ends keep repeated array initializers compact and canonical.
+    struct ConstantElements {
+        using Run = std::pair<std::uint64_t, SemanticTypeID>;
+        std::vector<Run> runs;
+        inline auto operator<=>(const ConstantElements&) const = default;
+        inline std::uint64_t size() const { return runs.empty() ? 0 : runs.back().first; }
+        inline void append(SemanticTypeID value, std::uint64_t count = 1) {
+            if (!count) return;
+            const auto end = size() + count;
+            if (!runs.empty() && runs.back().second == value) runs.back().first = end;
+            else runs.emplace_back(end, value);
+        }
+        inline SemanticTypeID at(std::uint64_t index) const {
+            return std::ranges::upper_bound(runs, index, {}, &Run::first)->second;
+        }
     };
 
     struct SemanticType {
@@ -31,6 +68,12 @@ namespace AOO {
         std::optional<std::pair<FileID, std::size_t>> declaration{};
         std::optional<std::uint64_t> length{};
         std::vector<SemanticTypeID> captures{};
+        std::optional<SemanticTypeID> lengthParameter{};
+        std::optional<std::uint64_t> bits{};
+        ConstantElements elements{};
+        std::optional<StaticAddress> address{};
+        std::optional<ConstantTarget> variant{};
+        std::optional<ConstantFunction> function{};
         inline std::strong_ordering operator<=>(const SemanticType&) const = default;
     };
 
@@ -58,6 +101,11 @@ namespace AOO {
 
         inline const SemanticType& operator[](SemanticTypeID id) const { return entries[id.index]; }
         inline SemanticTypeID primitive(std::string_view name) { return intern({TypeForm::Primitive, std::string(name)}); }
+        inline SemanticTypeID valueArgument(SemanticTypeID type, std::uint64_t bits) {
+            SemanticType argument{TypeForm::ValueArgument, {}, {type}};
+            argument.bits = bits;
+            return intern(std::move(argument));
+        }
         inline SemanticTypeID wrap(TypeForm form, SemanticTypeID element, std::optional<std::uint64_t> length = {}) {
             if (element == deferred || element == error) return element;
             return intern({form, {}, {element}, {}, {}, length});
@@ -78,6 +126,39 @@ namespace AOO {
                 return result + ">";
             }
             if (!type.name.empty()) return type.name;
+            if (type.form == TypeForm::ValueArgument) {
+                const auto& name = (*this)[type.parts.front()].name;
+                if (type.function) {
+                    const auto& fn = *type.function;
+                    return std::string(fn.lambda ? "lambda(" : "function(") + std::to_string(fn.file) + "," + std::to_string(fn.index) +
+                        (fn.instance ? "," + std::to_string(*fn.instance) : "") + ")";
+                }
+                if (type.address) {
+                    const auto& [file, decl, slot] = type.address->global;
+                    auto text = "&global(" + std::to_string(file) + "," + std::to_string(decl) + "," + std::to_string(slot) + ")";
+                    for (auto index : type.address->path) text += "[" + std::to_string(index) + "]";
+                    return text;
+                }
+                if (!type.bits) {
+                    auto text = spelling(type.parts.front()) + "{";
+                    if (type.variant) text += "variant " + std::to_string(std::get<2>(*type.variant)) + ": ";
+                    std::uint64_t start = 0;
+                    for (const auto& [end, element] : type.elements.runs) {
+                        if (start) text += ", ";
+                        text += spelling(element);
+                        if (end - start > 1) text += " x " + std::to_string(end - start);
+                        start = end;
+                    }
+                    return text + "}";
+                }
+                if (name == "bool") return *type.bits ? "true" : "false";
+                if (name.starts_with('u')) return std::to_string(*type.bits) + name;
+                if (name.starts_with('i')) {
+                    const auto extended = IntegerValue{width(name), true}.extend(*type.bits);
+                    return std::to_string(std::bit_cast<std::int64_t>(extended)) + name;
+                }
+                return name + "(" + std::to_string(*type.bits) + " bits)";
+            }
             const auto grouped = [&](SemanticTypeID part) {
                 const auto form = (*this)[part].form;
                 auto text = spelling(part);
@@ -92,7 +173,7 @@ namespace AOO {
                 case TypeForm::Range: return base + ".." + base;
                 case TypeForm::InclusiveRange: return base + "..=" + base;
                 case TypeForm::Iterator: return base + "~>" + grouped(type.parts.back());
-                case TypeForm::Array: return base + "[" + (type.length ? std::to_string(*type.length) : "auto") + "]";
+                case TypeForm::Array: return base + "[" + (type.length ? std::to_string(*type.length) : type.lengthParameter ? spelling(*type.lengthParameter) : "auto") + "]";
                 default: break;
             }
             std::string result;
@@ -120,9 +201,25 @@ namespace AOO {
             return bits == "8" ? 8 : bits == "16" ? 16 : bits == "32" ? 32 : bits == "64" ? 64 : 0;
         }
 
+        inline std::uint64_t convertBits(std::uint64_t bits, SemanticTypeID source, SemanticTypeID target) const {
+            const auto& from = (*this)[valueType(source)].name;
+            const auto& to = (*this)[valueType(target)].name;
+            if (from == to || !width(from) || !width(to)) return bits;
+            const IntegerValue src{width(from), from.starts_with('i')}, dst{width(to), to.starts_with('i')};
+            if (from.starts_with('f')) {
+                const double value = src.width == 32 ? std::bit_cast<float>(static_cast<std::uint32_t>(bits)) : std::bit_cast<double>(bits);
+                if (!to.starts_with('f')) return dst.fromFloat(value);
+                if (dst.width == 32) return std::bit_cast<std::uint32_t>(static_cast<float>(value));
+                return std::bit_cast<std::uint64_t>(value);
+            }
+            if (!to.starts_with('f')) return src.extend(bits) & dst.mask();
+            if (dst.width == 32) return std::bit_cast<std::uint32_t>(src.toFloat<float>(bits));
+            return std::bit_cast<std::uint64_t>(src.toFloat<double>(bits));
+        }
+
         inline bool inferredArray(SemanticTypeID id) const {
             const auto& shape = (*this)[valueType(id)];
-            return shape.form == TypeForm::Array && (!shape.length || inferredArray(shape.parts.front()));
+            return shape.form == TypeForm::Array && ((!shape.length && !shape.lengthParameter) || inferredArray(shape.parts.front()));
         }
 
         inline bool matchesArray(SemanticTypeID expected, SemanticTypeID actual) const {
@@ -130,6 +227,7 @@ namespace AOO {
             const auto& to = (*this)[expected];
             const auto& from = (*this)[actual];
             return to.form == TypeForm::Array && from.form == TypeForm::Array && (!to.length || to.length == from.length)
+                && (!to.lengthParameter || to.lengthParameter == from.lengthParameter)
                 && matchesArray(to.parts.front(), from.parts.front());
         }
 
@@ -142,7 +240,7 @@ namespace AOO {
             const auto& a = (*this)[left];
             const auto& b = (*this)[right];
             return a.form == b.form && (a.form == TypeForm::Array || a.form == TypeForm::Pointer || a.form == TypeForm::Slice)
-                && a.length == b.length && sameShape(a.parts.front(), b.parts.front());
+                && a.length == b.length && a.lengthParameter == b.lengthParameter && sameShape(a.parts.front(), b.parts.front());
         }
 
         inline SemanticTypeID withoutOuterAttributes(SemanticTypeID id) const {
@@ -229,6 +327,8 @@ namespace AOO {
         std::vector<std::size_t> argumentSlots{};
         bool numericLiteral = false;
         std::optional<std::vector<std::uint32_t>> stringUnits{};
+        std::optional<SemanticTypeID> layoutType{};
+        std::optional<SemanticTypeID> constantValue{};
     };
 
     struct TypedBinding {
@@ -269,6 +369,9 @@ namespace AOO {
     enum struct DupMode { Explicit, Implicit, Disabled };
 
     struct ProgramTypes {
+        std::map<ConstantTarget, SemanticTypeID> globalConstants;
+        std::set<SemanticTypeID> cClosures;
+        std::map<Symbol, DeclarationRef, SymbolOrder> cExports;
         std::map<std::pair<FileID, std::size_t>, SemanticTypeID> operatorSignatures;
         std::map<std::tuple<FileID, std::size_t, SemanticTypeID>, std::size_t> operatorInstances;
         std::map<std::tuple<SemanticTypeID, FileID, std::size_t, std::size_t>, SemanticTypeID> fieldTypes;

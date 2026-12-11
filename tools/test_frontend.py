@@ -116,9 +116,10 @@ def check(condition: object, message: str) -> None:
         raise ValueError(message)
 
 
-def run(executable: Path, *arguments: str | Path) -> subprocess.CompletedProcess[bytes]:
+def run(executable: Path, *arguments: str | Path, shipped_std: bool = False) -> subprocess.CompletedProcess[bytes]:
+    flags = [] if shipped_std or "--no-std" in arguments else ["--no-std"]
     return subprocess.run(
-        [str(executable), *map(str, arguments)], capture_output=True, timeout=20, check=False
+        [str(executable), *flags, *map(str, arguments)], capture_output=True, timeout=20, check=False
     )
 
 

@@ -30,6 +30,7 @@ namespace AOO {
             bool enumeration = false;
             bool positional = false;
             bool complete = true;
+            bool completeBody = true;
 
             inline bool fieldVisible(Symbol field, SourceRange use, const Interner& interner) const {
                 const auto visibility = fieldVisibility.find(field);
@@ -51,15 +52,17 @@ namespace AOO {
                         const auto& ast = files.at(ref.file)->ast;
                         const auto& syntax = ast.decls[ref.declaration.index].syntax;
                         const auto& file = *files.at(ref.file);
-                        table.complete &= !file.hasError(ast.decls[ref.declaration.index].source);
+                        table.completeBody &= !file.hasError(ast.decls[ref.declaration.index].source);
                         if (const auto* type = std::get_if<TypeDecl>(&syntax)) {
-                            table.complete &= !type->body.hole && type->body.errors.empty() && !type->parameters;
+                            table.completeBody &= !type->body.hole && type->body.errors.empty();
+                            table.complete &= !type->parameters;
                             table.typeBodies.push_back(type->body.at.source);
                             table.positional |= type->body.positional;
                             addMembers(table, ast, type->body.members);
                         }
                         if (const auto* enumeration = std::get_if<EnumDecl>(&syntax)) {
-                            table.complete &= !enumeration->body.hole && enumeration->body.errors.empty() && !enumeration->parameters && !enumeration->trait;
+                            table.completeBody &= !enumeration->body.hole && enumeration->body.errors.empty() && !enumeration->trait;
+                            table.complete &= !enumeration->parameters;
                             table.enumeration = true;
                             table.typeBodies.push_back(enumeration->body.at.source);
                             addMembers(table, ast, enumeration->body.members);
@@ -69,6 +72,7 @@ namespace AOO {
                             }
                         }
                     }
+                    table.complete &= table.completeBody;
                 }
             }
         }

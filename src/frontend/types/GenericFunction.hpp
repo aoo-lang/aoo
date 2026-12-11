@@ -14,7 +14,6 @@ namespace AOO {
 
         ID signature{};
         std::vector<ID> parameters;
-        std::vector<ID> defaults;
 
         inline ID substitute(TypeTable& table, ID pattern, const std::vector<ID>& arguments) const {
             const auto found = std::ranges::find(parameters, pattern);
@@ -22,6 +21,15 @@ namespace AOO {
             const auto& original = table[pattern];
             if (original.parts.empty() && original.captures.empty()) return pattern;
             auto shape = original;
+            if (shape.lengthParameter) {
+                const auto bound = substitute(table, *shape.lengthParameter, arguments);
+                if (bound == TypeTable::deferred || bound == TypeTable::error) return bound;
+                if (table[bound].bits) {
+                    shape.length = table[bound].bits;
+                    shape.lengthParameter.reset();
+                }
+                else shape.lengthParameter = bound;
+            }
             for (auto& part : shape.parts) {
                 part = substitute(table, part, arguments);
                 if (part == TypeTable::deferred || part == TypeTable::error) return part;
@@ -33,7 +41,7 @@ namespace AOO {
             return shape == original ? pattern : table.intern(std::move(shape));
         }
 
-        inline Match match(const TypeTable& table, ID pattern, ID actual, std::vector<ID>& arguments,
+        inline Match match(TypeTable& table, ID pattern, ID actual, std::vector<ID>& arguments,
             const std::vector<bool>& fixed, bool returnContext = false) const {
             if (actual == TypeTable::deferred || actual == TypeTable::inferred || actual == TypeTable::error) return Match::Success;
             const auto found = std::ranges::find(parameters, pattern);
@@ -53,6 +61,15 @@ namespace AOO {
                 || (from.form == TypeForm::Array && from.length && from.length != to.length))
                 return Match::ShapeMismatch;
             if (from.parts.empty()) return pattern == actual ? Match::Success : Match::ShapeMismatch;
+            if (from.form == TypeForm::ValueArgument) return pattern == actual ? Match::Success : Match::ShapeMismatch;
+            if (from.lengthParameter && to.length) {
+                const auto type = table[*from.lengthParameter].parts.front();
+                const auto width = TypeTable::width(table[type].name);
+                if (width < 64 && (*to.length >> width)) return Match::ShapeMismatch;
+                const auto bound = table.valueArgument(type, *to.length);
+                const auto length = match(table, *from.lengthParameter, bound, arguments, fixed);
+                if (length != Match::Success) return length;
+            }
             for (std::size_t i = 0; i < from.parts.size(); ++i) {
                 auto child = from.parts[i];
                 if (returnContext && (from.form == TypeForm::Pointer || from.form == TypeForm::Slice)

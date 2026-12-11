@@ -691,7 +691,8 @@ namespace AOO::detail {
             auto value = optionalExpr(parts);
             std::optional<MatchBody> match;
             if (auto child = parts.take(K::MatchBody)) match = matchBody(*child);
-            return {origin(id), action, label, value, std::move(match), recovery(parts, ASTCategory::Expr)};
+            auto block = optionalStmt(parts);
+            return {origin(id), action, label, value, std::move(match), block, recovery(parts, ASTCategory::Expr)};
         }
 
         inline ExprID expression(NodeID id) {
@@ -812,7 +813,7 @@ namespace AOO::detail {
                 case K::UnwrapExpression: {
                     const auto base = needExpr(parts);
                     const auto handler = parts.take(K::UnwrapHandler);
-                    return store(UnwrapExpr{base, handler ? unwrapHandler(*handler) : UnwrapHandler{origin(id), {}, {}, {}, {}, {}}});
+                    return store(UnwrapExpr{base, handler ? unwrapHandler(*handler) : UnwrapHandler{origin(id), {}, {}, {}, {}, {}, {}}});
                 }
                 case K::FoldExpansion: {
                     const auto base = needOperand(parts);

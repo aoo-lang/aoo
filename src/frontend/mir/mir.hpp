@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <variant>
@@ -65,6 +66,7 @@ namespace AOO::MIR {
         std::vector<std::uint32_t> stringUnits{};
         std::optional<std::pair<FileID, ExprID>> constant{};
         std::optional<std::size_t> region{};
+        std::optional<SemanticTypeID> layoutType{};
     };
     enum struct ExitKind { Jump, Branch, Switch, Call, Check, Return, Panic, Unreachable, Yield };
     struct Exit {
@@ -96,6 +98,8 @@ namespace AOO::MIR {
         std::optional<ExprID> lambda{};
         std::optional<ExprID> initializer{};
         bool entry = false;
+        bool cExport = false;
+        SemanticTypeID signature{};
         std::optional<LocalID> destructorSelf{};
     };
     struct Field {
@@ -116,17 +120,13 @@ namespace AOO::MIR {
         std::optional<DeclarationRef> destructor{};
         std::optional<std::size_t> destructorInstance{};
     };
-    struct FunctionAddress {
-        DeclarationRef source;
-        std::optional<std::size_t> instance;
-        std::optional<ExprID> lambda;
-    };
     struct Program {
+        std::set<SemanticTypeID> cClosures;
         std::vector<Function> functions;
         std::vector<Diagnostic> diagnostics;
         std::map<SemanticTypeID, std::uint64_t> aggregateSizes;
         std::map<SemanticTypeID, Record> records;
-        std::map<std::tuple<FileID, std::size_t, std::size_t>, std::variant<std::uint64_t, FunctionAddress>> globalInitializers;
+        std::map<ConstantTarget, SemanticTypeID> globalInitializers;
     };
     struct Options {
         bool checkWrappable = true;

@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -150,7 +151,9 @@ namespace AOO::Backend {
             Emitter(program, types, sources, module, cABI).run(outputs.executable.has_value());
             cABI.link();
             // Imported bridge definitions need external names until the Clang modules have been linked.
-            llvm::internalizeModule(module, [](const llvm::GlobalValue& value) { return value.getName() == "main"; });
+            std::set<std::string> exported{"main"};
+            for (const auto& fn : program.functions) if (fn.cExport) exported.insert(fn.name);
+            llvm::internalizeModule(module, [&](const llvm::GlobalValue& value) { return exported.contains(value.getName().str()); });
             detail::verify(module);
             detail::optimize(module, *machine, options);
             detail::verify(module);

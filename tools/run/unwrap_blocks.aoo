@@ -1,0 +1,58 @@
+i32! trace = 0;
+
+type Digit {
+    public i32 n;
+    ~self { trace = trace * 10 + self.n; }
+}
+enum Result { Ok(i32), else: Failed(Digit) }
+enum Status { Saved, else: Rejected(Digit) }
+
+i32 recover(~Result input, bool fail) {
+    i32 value = input else {
+        Digit local {n = 1};
+        i32 part = match 1u8 { 1 { break 30; } else => 0; };
+        i32 more = if (part == 30) { break 12; } else 0;
+        break part + more;
+    }, after = trace;
+    if fail && after != 12 || !fail && after != 0 { return -1; }
+    return value;
+}
+
+i32 exitOuter(~Result input) {
+    return 'outer: if (true) {
+        i32 value = input else { break 'outer 42; };
+        break value;
+    } else 0;
+}
+
+void save(~Status input) {
+    input else { trace = 3; };
+}
+
+i32 fromPointer(i32*? p, i32* fallback) {
+    i32* result = p else { break fallback; };
+    return *result;
+}
+
+i32 fromMatch(~Result input) {
+    i32 value = input else match { Failed(d) => d.n; };
+    return value;
+}
+
+i32 main() {
+    if recover(Ok(7), false) != 7 { return 1; }
+    if recover(Failed(Digit {n = 2}), true) != 42 { return 2; }
+    trace = 0;
+    if exitOuter(Failed(Digit {n = 5})) != 42 || trace != 5 { return 3; }
+    trace = 0;
+    Status success = Saved;
+    save(~success);
+    if trace != 0 { return 4; }
+    save(Rejected(Digit {n = 4}));
+    if trace != 34 { return 5; }
+    i32 a = 8, b = 9;
+    if fromPointer((&a) as i32*?, &b) != 8 || fromPointer(void, &b) != 9 { return 6; }
+    trace = 0;
+    if fromMatch(Failed(Digit {n = 7})) != 7 || trace != 7 { return 7; }
+    return 42;
+}

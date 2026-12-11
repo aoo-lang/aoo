@@ -67,7 +67,10 @@ namespace AOO {
         inline int sign() const { return mp_int_compare_zero(numerator()); }
         inline bool integral() const { return mp_rat_is_integer(value.get()); }
 
-        inline void negate() { check(mp_rat_neg(value.get(), value.get())); }
+        inline void negate() {
+            if (!sign()) negativeZero = !negativeZero;
+            check(mp_rat_neg(value.get(), value.get()));
+        }
 
         inline bool compare(const ExactNumber& other, std::string_view op) const {
             const auto order = mp_rat_compare(value.get(), other.value.get());
@@ -85,6 +88,8 @@ namespace AOO {
             floating |= other.floating;
             if ((op == "/" || op == "%") && !other.sign())
                 throw Error{"type.literal-zero", "Division or remainder by zero in a literal expression."};
+            const bool negativeLeft = sign() < 0 || negativeZero;
+            const bool negativeRight = other.sign() < 0 || other.negativeZero;
             if (op == "+") check(mp_rat_add(a, b, a));
             else if (op == "-") check(mp_rat_sub(a, b, a));
             else if (op == "*") check(mp_rat_mul(a, b, a));
@@ -96,6 +101,8 @@ namespace AOO {
                 else if (op == "<<" || op == ">>") shift(other, op == "<<");
                 else bitwise(other, op);
             }
+            negativeZero = !sign() && ((op == "*" || op == "/") ? negativeLeft != negativeRight
+                : op == "+" ? negativeLeft && negativeRight : op == "-" ? negativeLeft && !negativeRight : false);
         }
 
         inline std::optional<std::uint64_t> integerBits(unsigned width, bool signedType) const {
@@ -112,7 +119,7 @@ namespace AOO {
 
         // Return the IEEE encoding directly so rounding happens once, including at the subnormal boundary.
         inline std::optional<std::uint64_t> floatBits(unsigned width) const {
-            if (!sign()) return 0;
+            if (!sign()) return static_cast<std::uint64_t>(negativeZero) << (width - 1);
             const int fractionBits = width == 32 ? 23 : 52;
             const int bias = width == 32 ? 127 : 1023;
             const int minimumExponent = 1 - bias;
@@ -155,6 +162,7 @@ namespace AOO {
         }
 
     private:
+        bool negativeZero = false;
         std::unique_ptr<mpq_t, decltype(&mp_rat_free)> value{mp_rat_alloc(), mp_rat_free};
         // Bound expansion from a compact exponent or shift count before allocating its limbs.
         static inline constexpr mp_small maxPower = 1 << 20;

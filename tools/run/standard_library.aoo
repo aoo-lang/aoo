@@ -1,0 +1,21 @@
+import std:io:{print, println, eprint, eprintln};
+import std:mem:{alloc, allocRaw, free};
+
+type Pair {
+    public u8 first;
+    public i32 second;
+}
+
+i32 main() {
+    print("a\0b");
+    println("中");
+    eprint("");
+    eprintln("err");
+    Pair!* p = alloc(Pair {first = 2, second = 40}) else return 1;
+    i32 answer = (p->first as i32) + p->second;
+    free(p);
+    u8!* raw = allocRaw(1) as u8!*? else return 2;
+    *raw := 7;
+    free(raw);
+    return answer;
+}

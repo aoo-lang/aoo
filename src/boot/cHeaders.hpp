@@ -209,11 +209,12 @@ namespace AOO::Boot {
                 const auto pointee = p->getPointeeType();
                 if (auto* fn = pointee->getAs<clang::FunctionProtoType>()) {
                     auto result = type(fn->getReturnType());
-                    if (result.empty() || fn->isVariadic()) return {};
+                    if (result.empty() || incomplete.contains(result) || fn->isVariadic()
+                        || (fn->getCallConv() != clang::CC_C && fn->getCallConv() != clang::CC_Win64)) return {};
                     std::string signature = "[]" + result + "(";
                     for (auto arg : fn->param_types()) {
                         auto t = type(arg);
-                        if (t.empty()) return {};
+                        if (t.empty() || incomplete.contains(t)) return {};
                         signature += (signature.back() == '(' ? "~" : ", ~") + t;
                     }
                     return signature + ")?";

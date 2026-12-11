@@ -36,6 +36,17 @@ namespace AOO {
             for (const auto& [file, input] : index.files) {
                 result.files[file].expressions.resize(input->ast.exprs.size());
                 literalSubtrees[file].resize(input->ast.exprs.size());
+                for (const auto& node : input->ast.exprs) {
+                    const auto* prefix = std::get_if<PrefixExpr>(&node.syntax);
+                    if (!prefix) continue;
+                    const auto op = interner.text(prefix->operation);
+                    if (op != "&" && op != "~") continue;
+                    const auto* root = placeBinding(file, prefix->operand);
+                    if (root && root->target.binding) {
+                        const auto at = *root->target.binding;
+                        exposedBindings.emplace(at.file, at.begin);
+                    }
+                }
                 for (const auto& stmt : input->ast.stmts) {
                     const auto* block = std::get_if<BlockStmt>(&stmt.syntax);
                     if (!block) continue;
@@ -77,22 +88,14 @@ namespace AOO {
                         fail(at, "type.condition-result", "op if must return bool.");
                 }
             }
-            for (const auto& [file, input] : index.files)
-                for (auto id : input->ast.declarations) collectGeneric(file, id);
             for (const auto& [owner, members] : index.members) {
                 const auto& node = ast(owner.first).decls[owner.second].syntax;
                 const auto* r = std::get_if<TypeDecl>(&node);
                 const auto& params = r ? r->parameters : std::get<EnumDecl>(node).parameters;
-                if (!params || std::ranges::any_of(params->items, [&](const auto& p) {
-                    return !p.name || p.pack || !p.category || interner.text(*p.category) != "type" || p.constraint;
-                })) continue;
-                for (const auto& p : params->items) {
-                    const auto& n = *p.name;
-                    const auto placeholder = result.table.intern({TypeForm::Parameter, std::string(interner.text(n.symbol)), {}, {}, owner});
-                    typeParameters[owner].parameters.push_back(placeholder);
-                    global.bindings.emplace(Site{owner.first, n.at.source.begin}, placeholder);
-                }
+                if (params) collectParameters(owner, *params, typeParameters);
             }
+            for (const auto& [file, input] : index.files)
+                for (auto id : input->ast.declarations) collectGeneric(file, id);
             for (const auto& [site, members] : index.members)
                 for (auto impl : members.implementations) indexImplementation(impl, declarationType({site.first, DeclID{site.second}}));
             for (const auto& module : index.graph.modules)
@@ -103,8 +106,6 @@ namespace AOO {
             for (auto& [site, generic] : generics) {
                 const auto& fn = std::get<FunctionDecl>(ast(site.first).decls[site.second].syntax);
                 generic.signature = signature(site.first, fn.result, fn.parameters, TypeForm::Closure);
-                for (const auto& param : fn.comptimeParameters->items)
-                    generic.defaults.push_back(param.defaults.empty() ? deferred : typeArgument(site.first, param.defaults.front()));
             }
             for (const auto& [owner, params] : typeParameters) {
                 const auto& members = index.members.at(owner);
@@ -151,8 +152,17 @@ namespace AOO {
             for (std::size_t i = 0; i < result.table.entries.size(); ++i) {
                 const ID id{i};
                 const auto* m = membersOf(id);
+                if (result.table[id].form == TypeForm::Closure && cCompatible(id)) result.cClosures.insert(id);
                 if (m && m->enumeration && !result.table[id].parts.empty() && concreteType(id))
                     for (auto ref : m->blocks) checkEnum(ref, std::get<EnumDecl>(ast(ref.file).decls[ref.declaration.index].syntax), id);
+            }
+            for (const auto& module : index.graph.modules) for (const auto& [name, binding] : module.names) {
+                const auto* ref = std::get_if<DeclarationRef>(&binding);
+                if (!ref || index.cImports.external(*ref)) continue;
+                const auto* vars = std::get_if<VariableDecl>(&ast(ref->file).decls[ref->declaration.index].syntax);
+                if (!vars || vars->declarators[ref->declarator].comptimeParameters) continue;
+                const auto value = knownValue(ref->file, vars->declarators[ref->declarator].initializer, declarationType(*ref));
+                if (value != deferred) result.globalConstants.emplace(Key{ref->file, ref->declaration.index, ref->declarator}, value);
             }
             return std::move(result);
         }
@@ -179,7 +189,7 @@ namespace AOO {
         std::map<FileID, std::vector<std::pair<SourceRange, DeclarationRef>>> localTraits;
         ID returnType = deferred;
         bool wrapping = false;
-        enum struct ControlKind { Loop, Statement, Value };
+        enum struct ControlKind { Loop, Statement, Value, PayloadlessHandler };
         struct ControlFrame {
             ControlKind kind;
             std::optional<SpelledName> label;
@@ -191,7 +201,8 @@ namespace AOO {
         };
         std::vector<ControlFrame> controls;
         bool reachable = true;
-        std::map<std::pair<FunctionInstance*, Site>, std::uint64_t> constantsByBinding;
+        std::map<std::pair<FunctionInstance*, Site>, ID> constantsByBinding;
+        std::set<Site> exposedBindings;
         std::set<Site> mutableVoidWarnings;
         std::map<FileID, std::vector<std::optional<bool>>> literalSubtrees;
         struct Scope {
@@ -205,6 +216,7 @@ namespace AOO {
         FunctionInstance* current = nullptr;
         std::size_t currentID = 0;
         std::map<Site, GenericFunction> generics, typeParameters;
+        std::set<Site> visitedParameterLists;
         std::map<ID, SourceRange> instantiationSites;
         std::set<ID> evaluatingDup;
         std::set<Site> circularDup;
@@ -215,6 +227,182 @@ namespace AOO {
             return result.expression(ast(file).exprs[id.index].source, id, current);
         }
 
+        inline const NameUse* placeBinding(FileID file, ExprID id) const {
+            id = ungroup(file, id);
+            const auto& node = ast(file).exprs[id.index].syntax;
+            if (const auto* m = std::get_if<MemberExpr>(&node); m && !m->dereference) return placeBinding(file, m->operand);
+            if (const auto* i = std::get_if<IndexExpr>(&node)) return placeBinding(file, i->operand);
+            if (const auto* p = std::get_if<PostfixExpr>(&node); p && interner.text(p->operation) == "!") return placeBinding(file, p->operand);
+            return use(file, id);
+        }
+
+        inline ID convertConstant(ID original, ID want) {
+            if (original == deferred) return deferred;
+            const auto& value = result.table[original];
+            const auto from = value.parts.front();
+            if (from == want) return original;
+            if (value.bits) return result.table.valueArgument(want, result.table.convertBits(*value.bits, from, want));
+            auto converted = value;
+            converted.parts.front() = want;
+            return result.table.intern(std::move(converted));
+        }
+
+        inline ID knownValue(FileID file, ExprID id, ID want) {
+            const auto& checked = record(file, id);
+            if (checked.type.index <= inferred.index) return deferred;
+            want = result.table.valueType(want);
+            if (want.index <= inferred.index || result.table.inferredArray(want)) want = checked.type;
+            if (checked.constantBits) return result.table.valueArgument(want, result.table.convertBits(*checked.constantBits, checked.type, want));
+            return convertConstant(checked.constantValue.value_or(deferred), want);
+        }
+
+        inline bool needsRelocation(ID value) const {
+            const auto& v = result.table[value];
+            if (v.address || result.table[v.parts.front()].form == TypeForm::Slice) return true;
+            return std::ranges::any_of(v.elements.runs, [&](const auto& run) { return needsRelocation(run.second); });
+        }
+
+        inline void setConstant(FileID file, ExprID id, ID value) {
+            if (value == deferred) return;
+            auto& checked = record(file, id);
+            checked.constantValue = value;
+            checked.constantBits = result.table[value].bits;
+        }
+
+        inline std::optional<StaticAddress> staticPlace(FileID file, ExprID id) {
+            id = ungroup(file, id);
+            const auto& syntax = ast(file).exprs[id.index].syntax;
+            if (const auto* mark = std::get_if<PostfixExpr>(&syntax); mark && interner.text(mark->operation) == "!")
+                return staticPlace(file, mark->operand);
+            if (const auto* member = std::get_if<MemberExpr>(&syntax); member && !member->dereference) {
+                const auto* fields = membersOf(record(file, member->operand).type);
+                const auto& selected = record(file, id).target;
+                if (!fields || fields->enumeration || !selected) return {};
+                const auto it = std::ranges::find_if(fields->fields, [&](const auto& f) { return f == *selected; });
+                if (it == fields->fields.end()) return {};
+                auto base = staticPlace(file, member->operand);
+                if (base) base->path.push_back(it - fields->fields.begin());
+                return base;
+            }
+            if (const auto* item = std::get_if<IndexExpr>(&syntax); item && !item->slice) {
+                const auto& container = result.table[record(file, item->operand).type];
+                const auto position = record(file, item->index).constantBits;
+                if (container.form != TypeForm::Array || !container.length || !position || *position >= *container.length) return {};
+                auto base = staticPlace(file, item->operand);
+                if (base) base->path.push_back(*position);
+                return base;
+            }
+            const auto* ref = identity(use(file, id));
+            if (!ref || index.cImports.external(*ref) || !std::holds_alternative<VariableDecl>(ast(ref->file).decls[ref->declaration.index].syntax)) return {};
+            return StaticAddress{{ref->file, ref->declaration.index, ref->declarator}, result.table.valueType(declarationType(*ref))};
+        }
+
+        inline bool valueParameterType(ID id, std::set<ID>& visiting) {
+            const auto& shape = result.table[result.table.valueType(id)];
+            if (shape.form == TypeForm::Primitive) return TypeTable::width(shape.name) || shape.name == "bool" || shape.name == "void";
+            if (shape.form == TypeForm::Pointer) return result.table[shape.parts.front()].form != TypeForm::TraitImplementation;
+            if (shape.form == TypeForm::Closure) return shape.captures.empty();
+            if (shape.form == TypeForm::Nullable || shape.form == TypeForm::Array) return valueParameterType(shape.parts.front(), visiting);
+            const auto* m = membersOf(id);
+            if (!m || !m->completeBody || !m->destructors.empty()) return false;
+            for (auto parent : visiting)
+                if (result.table[parent].declaration == shape.declaration && !hasTypeArgument(parent, id)) return false;
+            if (!visiting.insert(id).second) return false;
+            bool valid = !m->enumeration || result.table[enumTag(*m)].name != "void";
+            for (auto ref : m->fields) valid &= valueParameterType(specializeType(id, declarationType(ref)), visiting);
+            if (m->enumeration) for (const auto& [name, target] : m->names) {
+                const auto* ref = identityOf(target);
+                if (ref && target.kind == "variant" && variantItem(*ref).payload)
+                    valid &= valueParameterType(specializeType(id, type(ref->file, *variantItem(*ref).payload)), visiting);
+            }
+            visiting.erase(id);
+            return valid;
+        }
+
+        inline void collectParameters(Site owner, const ComptimeParameterList& list, std::map<Site, GenericFunction>& into) {
+            if (!visitedParameterLists.insert(owner).second) return;
+            GenericFunction generic;
+            for (const auto& param : list.items) {
+                if (!param.name || param.pack) return;
+                SemanticType shape{TypeForm::Parameter, std::string(interner.text(param.name->symbol)), {}, {}, owner};
+                if (param.constraint) {
+                    const auto t = type(owner.first, *param.constraint);
+                    const auto& kind = result.table[t];
+                    if (kind.form == TypeForm::Slice || kind.form == TypeForm::Function || kind.form == TypeForm::Iterator) {
+                        fail(param.at.source, "type.comptime-parameter", "This type cannot be used for a compile-time value parameter.");
+                        return;
+                    }
+                    std::set<ID> visiting;
+                    if (!valueParameterType(t, visiting) || kind.name == "void") {
+                        if (concreteType(t) && (kind.form == TypeForm::Nominal || kind.form == TypeForm::Array ||
+                            kind.form == TypeForm::Closure || kind.form == TypeForm::Nullable || kind.form == TypeForm::Primitive))
+                            fail(param.at.source, "type.comptime-parameter", "This type cannot be used for a compile-time value parameter.");
+                        return;
+                    }
+                    shape.form = TypeForm::ValueParameter;
+                    shape.parts.push_back(t);
+                }
+                else if (!param.category || interner.text(*param.category) != "type") return;
+                generic.parameters.push_back(result.table.intern(std::move(shape)));
+            }
+            for (std::size_t i = 0; i < list.items.size(); ++i)
+                global.bindings.emplace(Site{owner.first, list.items[i].name->at.source.begin}, generic.parameters[i]);
+            into.emplace(owner, std::move(generic));
+        }
+
+        inline ID valueBinding(const NameUse* use) {
+            if (!use || use->target.kind != "comptime-parameter" || !use->target.binding) return deferred;
+            const auto at = *use->target.binding;
+            auto& bindings = scope(at).bindings;
+            auto it = bindings.find({at.file, at.begin});
+            if (it == bindings.end()) return deferred;
+            const auto value = current && current->owner && current->contains(use->range) ? specializeType(*current->owner, it->second) : it->second;
+            const auto form = result.table[value].form;
+            return form == TypeForm::ValueParameter || form == TypeForm::ValueArgument ? value : deferred;
+        }
+
+        bool needConstant = false;
+
+        inline ID constantExpression(FileID file, ExprID expr, ID expected, bool exact = false) {
+            const auto saved = std::exchange(needConstant, true);
+            const auto actual = expression(file, expr, expected, exact);
+            needConstant = saved;
+            return actual;
+        }
+
+        inline ID comptimeArgument(FileID file, TypeOrExpr operand, ID parameter) {
+            const auto& pattern = result.table[parameter];
+            if (pattern.form != TypeForm::ValueParameter) return typeArgument(file, operand);
+            const auto* expr = std::get_if<ExprID>(&operand);
+            if (!expr) return fail(ast(file).types[std::get<TypeID>(operand).index].source, "type.comptime-value", "Supply a compile-time value here.");
+            const auto want = pattern.parts.front();
+            const auto actual = constantExpression(file, *expr, want, true);
+            if (actual == error) return error;
+            if (const auto value = knownValue(file, *expr, want); value != deferred) return value;
+            const auto binding = valueBinding(use(file, ungroup(file, *expr)));
+            if (binding != deferred && result.table[binding].parts.front() == want) return binding;
+            return fail(ast(file).exprs[expr->index].source, "type.comptime-value", "The argument must be known at compile time.");
+        }
+
+        std::set<Site> evaluatingDefaults;
+
+        inline ID defaultArgument(const ComptimeParameterList& list, const GenericFunction& generic, const std::vector<ID>& arguments, std::size_t slot) {
+            const auto& parameter = list.items[slot];
+            if (parameter.defaults.empty()) return deferred;
+            const auto at = parameter.at.source;
+            if (!evaluatingDefaults.emplace(at.file, at.begin).second)
+                return fail(at, "type.declaration-cycle", "This compile-time argument depends on its own default.");
+            FunctionInstance evaluation{list.at.source, {}, {}, {}, {}};
+            auto* caller = std::exchange(current, &evaluation);
+            auto callerScope = std::exchange(local, {});
+            for (std::size_t i = 0; i < slot; ++i) bind(list.items[i].name, arguments[i]);
+            const auto value = comptimeArgument(at.file, parameter.defaults.front(), generic.parameters[slot]);
+            local = std::move(callerScope);
+            current = caller;
+            evaluatingDefaults.erase({at.file, at.begin});
+            return value;
+        }
+
         inline void collectGeneric(FileID file, DeclID id) {
             const auto& syntax = ast(file).decls[id.index].syntax;
             if (const auto* exported = std::get_if<ExportDecl>(&syntax)) {
@@ -223,18 +411,7 @@ namespace AOO {
             }
             const auto* fn = std::get_if<FunctionDecl>(&syntax);
             if (!fn || !fn->name || !fn->comptimeParameters || fn->condition) return;
-            const auto& params = fn->comptimeParameters->items;
-            if (std::ranges::any_of(params, [&](const ComptimeParameter& p) {
-                return !p.name || p.pack || !p.category || interner.text(*p.category) != "type" || p.constraint;
-            })) return;
-            const Site owner{file, id.index};
-            auto& generic = generics[owner];
-            for (const auto& param : params) {
-                const auto& name = *param.name;
-                auto placeholder = result.table.intern({TypeForm::Parameter, std::string(interner.text(name.symbol)), {}, {}, owner});
-                generic.parameters.push_back(placeholder);
-                global.bindings.emplace(Site{file, name.at.source.begin}, placeholder);
-            }
+            collectParameters({file, id.index}, *fn->comptimeParameters, generics);
         }
 
         inline void checkInstance(std::size_t instanceID) {
@@ -244,22 +421,24 @@ namespace AOO {
             const auto file = instance.source.file;
             if (instance.owner) {
                 const auto& syntax = ast(file).decls[instance.declaration.index].syntax;
-                if (const auto* op = std::get_if<OperatorDecl>(&syntax)) {
+                if (const auto* fn = std::get_if<FunctionDecl>(&syntax)) {
+                    functionBody(file, *fn, instance.signature);
+                }
+                else if (const auto* op = std::get_if<OperatorDecl>(&syntax)) {
                     const auto& parts = result.table[instance.signature].parts;
                     if (!parts.empty()) {
                         if (op->operation.spelling && interner.text(*op->operation.spelling) == "if" && parts.front() != result.table.primitive("bool"))
                             fail(op->operation.at.source, "type.condition-result", "op if must return bool.");
                         if (op->body) callableBody(file, *op, parts);
                     }
-                    current = nullptr;
-                    local = {};
-                    return;
                 }
-                const auto& d = std::get<DestructorDecl>(syntax);
-                bind(d.receiver, d.mutableReceiver ? result.table.wrap(TypeForm::Mutable, *instance.owner) : *instance.owner);
-                const auto saved = std::exchange(returnType, result.table.primitive("void"));
-                statement(file, d.body, returnType);
-                returnType = saved;
+                else {
+                    const auto& d = std::get<DestructorDecl>(syntax);
+                    bind(d.receiver, d.mutableReceiver ? result.table.wrap(TypeForm::Mutable, *instance.owner) : *instance.owner);
+                    const auto saved = std::exchange(returnType, result.table.primitive("void"));
+                    statement(file, d.body, returnType);
+                    returnType = saved;
+                }
                 current = nullptr;
                 local = {};
                 return;
@@ -369,24 +548,44 @@ namespace AOO {
             if (shape.parts.empty() || !shape.declaration || !typeParameters.contains(*shape.declaration)) return pattern;
             return typeParameters.at(*shape.declaration).substitute(result.table, pattern, shape.parts);
         }
+
+        inline ID methodSignature(DeclarationRef ref, const FunctionDecl& fn, ID owner) {
+            auto pattern = result.table[owner];
+            pattern.parts = typeParameters.at(*pattern.declaration).parameters;
+            const auto receiver = result.table.intern(std::move(pattern));
+            auto* caller = std::exchange(current, nullptr);
+            const auto sig = signature(ref.file, fn.result, fn.parameters, TypeForm::Closure, receiver);
+            current = caller;
+            return specializeType(owner, sig);
+        }
+
         inline ID appliedType(FileID file, const NameUse* name, const ComptimeArgumentList& args) {
             if (name && name->target.kind == "CKeywordType")
                 return fail(args.at.source, "type.argument-count", "A C keyword type takes no compile-time arguments.");
             const auto* ref = identity(name);
             if (!ref) return deferred;
             const Site key{ref->file, ref->declaration.index};
-            if (!typeParameters.contains(key) || args.items.size() != typeParameters.at(key).parameters.size()) return deferred;
             const auto& node = ast(ref->file).decls[ref->declaration.index].syntax;
             const auto* rec = std::get_if<TypeDecl>(&node);
-            const auto& n = rec ? rec->name : std::get<EnumDecl>(node).name;
-            if (!n) return deferred;
+            const auto* enumeration = std::get_if<EnumDecl>(&node);
+            if (!rec && !enumeration) return deferred;
+            const auto& n = rec ? rec->name : enumeration->name;
+            const auto& declared = rec ? rec->parameters : enumeration->parameters;
+            if (!n || !declared) return deferred;
+            const auto& params = *declared;
+            collectParameters(key, params, typeParameters);
+            if (!typeParameters.contains(key)) return deferred;
             auto shape = result.table[nominal(*ref, *n)];
-            for (const auto& item : args.items) {
-                const auto* arg = std::get_if<ComptimeArgument>(&item);
-                if (!arg || !arg->value || arg->name || arg->expansion || arg->useDefault) return deferred;
-                auto part = typeArgument(file, *arg->value);
-                if (part.index <= inferred.index) return deferred;
-                shape.parts.push_back(part);
+            const auto& generic = typeParameters.at(key);
+            shape.parts.resize(params.items.size(), deferred);
+            std::vector<bool> supplied(shape.parts.size());
+            if (auto issue = explicitArguments(file, args, params, generic, shape.parts, supplied)) return *issue;
+            for (std::size_t i = 0; i < shape.parts.size(); ++i) {
+                if (shape.parts[i] != deferred) continue;
+                if (params.items[i].defaults.empty())
+                    return fail(args.at.source, "type.deduction-missing", "Supply the missing compile-time argument.");
+                shape.parts[i] = defaultArgument(params, generic, shape.parts, i);
+                if (shape.parts[i].index <= inferred.index) return shape.parts[i];
             }
             const auto id = result.table.intern(std::move(shape));
             instantiationSites.try_emplace(id, args.at.source);
@@ -456,7 +655,7 @@ namespace AOO {
         }
         inline bool concreteType(ID id) const {
             const auto& shape = result.table[id];
-            if (id.index <= inferred.index || shape.form == TypeForm::Parameter ||
+            if (id.index <= inferred.index || shape.form == TypeForm::Parameter || shape.form == TypeForm::ValueParameter || shape.lengthParameter ||
                 (shape.form == TypeForm::Nominal && shape.parts.empty() && shape.declaration && typeParameters.contains(*shape.declaration))) return false;
             return std::ranges::all_of(shape.parts, [&](ID part) { return concreteType(part); }) &&
                 std::ranges::all_of(shape.captures, [&](ID capture) { return concreteType(capture); });
@@ -568,7 +767,7 @@ namespace AOO {
                     const auto value = result.table.valueType(answer);
                     if (value == inferred || result.table.inferredArray(value)) {
                         initialized.insert(key);
-                        auto initial = expression(file, item.initializer, value);
+                        auto initial = constantExpression(file, item.initializer, value);
                         const auto* assignment = std::get_if<AssignmentExpr>(&ast(file).exprs[ungroup(file, item.initializer).index].syntax);
                         if (assignment && interner.text(assignment->operation) == ":=" && result.table[initial].name == "void")
                             initial = fail(item.at.source, "own.transfer-value", "A transfer does not produce a value to bind.");
@@ -609,8 +808,10 @@ namespace AOO {
             if (target.status == NameStatus::Local && target.binding) {
                 const auto& bindings = scope(*target.binding).bindings;
                 if (auto it = bindings.find({target.binding->file, target.binding->begin}); it != bindings.end()) {
+                    if (const auto value = valueBinding(entry); value != deferred)
+                        return asType ? fail(entry->range, "type.name-category", "A compile-time value is not a type.") : result.table[value].parts.front();
                     if ((target.kind == "alias" || target.kind == "comptime-parameter") != asType) return fail(entry->range, "type.name-category", "The name has the wrong category here.");
-                    return current && current->owner ? specializeType(*current->owner, it->second) : it->second;
+                    return current && current->owner && current->contains(entry->range) ? specializeType(*current->owner, it->second) : it->second;
                 }
             }
             if (target.status == NameStatus::None) {
@@ -738,13 +939,29 @@ namespace AOO {
 
         inline ID arrayType(FileID file, ID element, ExprID bound) {
             if (element == deferred || element == error) return element;
-            const auto lengthType = expression(file, bound);
+            const auto lengthType = constantExpression(file, bound, deferred);
             const auto& shape = result.table[lengthType];
             if (shape.form == TypeForm::Primitive && !shape.name.starts_with('u'))
                 return fail(ast(file).exprs[bound.index].source, "type.array-length", "An array length must be an unsigned integer.");
             if (lengthType == error) return error;
             const auto length = record(file, bound).constantBits;
-            return length && shape.name.starts_with('u') ? result.table.wrap(TypeForm::Array, element, length) : deferred;
+            if (!length && shape.name.starts_with('u')) {
+                const auto parameter = valueBinding(use(file, ungroup(file, bound)));
+                if (result.table[parameter].form == TypeForm::ValueParameter) {
+                    SemanticType array{TypeForm::Array, {}, {element}};
+                    array.lengthParameter = parameter;
+                    return result.table.intern(std::move(array));
+                }
+            }
+            if (length && shape.name.starts_with('u')) return result.table.wrap(TypeForm::Array, element, length);
+            if (shape.name.starts_with('u')) {
+                const auto at = ast(file).exprs[bound.index].source;
+                for (const auto& name : names.at(file).uses)
+                    if (at.begin <= name.range.begin && name.range.end <= at.end &&
+                        result.table[valueBinding(&name)].form == TypeForm::ValueParameter) return deferred;
+                return fail(at, "type.array-length", "An array length must be known at compile time.");
+            }
+            return deferred;
         }
 
         inline ID rangeType(SourceRange at, ID first, ID last, bool inclusive) {
@@ -791,6 +1008,8 @@ namespace AOO {
 
         inline ID expression(FileID file, ExprID id, ID expected = deferred, bool exact = false, ExpressionUse use = ExpressionUse::Value) {
             const auto at = ast(file).exprs[id.index].source;
+            record(file, id).constantValue.reset();
+            record(file, id).constantBits.reset();
             expected = result.table.valueType(expected);
             auto actual = expected == error || index.files.at(file)->hasError(at) ? error : infer(file, id, expected, use);
             if (actual != error && childDiverges(file, ast(file).exprs[id.index].syntax)) actual = result.table.primitive("^");
@@ -824,13 +1043,14 @@ namespace AOO {
                 if (nullable) checked.conversions.push_back({"nullable", expected});
             }
             if (actual == error) {
+                checked.constantValue.reset();
                 checked.constantBits.reset();
                 checked.stringSliceLength.reset();
             }
             return actual;
         }
 
-        inline std::optional<ID> variant(FileID file, ExprID id, ID expected, const Arguments* args = nullptr) {
+        inline std::optional<ID> variant(FileID file, ExprID id, ID expected, const Arguments* args = nullptr, bool requireArguments = true) {
             const auto* entry = use(file, id);
             if (!entry || !entry->name) return {};
             const DeclarationRef* ref = nullptr;
@@ -850,38 +1070,66 @@ namespace AOO {
             const auto& enumeration = std::get<EnumDecl>(ast(ref->file).decls[ref->declaration.index].syntax);
             auto owner = declarationType({ref->file, ref->declaration});
             if (enumeration.parameters) {
-                owner = expected;
+                const Site key{ref->file, ref->declaration.index};
+                if (!typeParameters.contains(key)) return deferred;
+                owner = deferred;
                 if (const auto* path = std::get_if<PathExpr>(&ast(file).exprs[id.index].syntax)) {
                     auto explicitType = typeArgument(file, path->base);
                     if (explicitType != deferred) owner = explicitType;
                 }
-                if ((owner == deferred || owner == inferred) && args && args->items.size() == 1 && args->items.front().value) {
-                    const Site key{ref->file, ref->declaration.index};
+                if (owner == error) return error;
+                if (owner == deferred) {
                     const auto& variant = variantItem(*ref);
-                    if (!typeParameters.contains(key) || !variant.payload) return deferred;
-                    auto arg = *args->items.front().value;
-                    if (literals(file).matches(arg)) return deferred;
-                    auto actual = expression(file, arg, deferred, false, ExpressionUse::Consuming);
                     const auto& params = typeParameters.at(key);
                     std::vector<ID> values(params.parameters.size(), deferred);
-                    if (params.match(result.table, type(ref->file, *variant.payload), actual, values, std::vector<bool>(values.size())) == GenericFunction::Match::Success &&
-                        std::ranges::find(values, deferred) == values.end()) {
-                        auto s = result.table[nominal(*ref, *enumeration.name)];
-                        s.parts = std::move(values);
-                        owner = result.table.intern(std::move(s));
-                        instantiationSites.try_emplace(owner, ast(file).exprs[id.index].source);
+                    const auto hasContext = result.table[expected].declaration == key && concreteType(expected);
+                    if (variant.payload && args && args->items.size() == 1 && args->items.front().value) {
+                        const auto arg = *args->items.front().value;
+                        const auto kind = argumentKind(file, arg);
+                        if (kind == ArgumentKind::Typed || kind == ArgumentKind::GenericCall || (kind == ArgumentKind::Quoted && !hasContext)) {
+                            const auto actual = kind == ArgumentKind::GenericCall ? nestedCallType(file, arg, DeductionMode::Independent)
+                                : expression(file, arg, deferred, false, ExpressionUse::Consuming);
+                            if (actual == error) return error;
+                            if (params.match(result.table, type(ref->file, *variant.payload), actual, values, std::vector<bool>(values.size())) != GenericFunction::Match::Success)
+                                return fail(ast(file).exprs[arg.index].source, "type.mismatch", "The payload does not match this variant.");
+                        }
                     }
+                    for (std::size_t i = 0; i < values.size(); ++i) {
+                        if (values[i] != deferred) continue;
+                        if (hasContext) {
+                            values[i] = result.table[expected].parts[i];
+                            continue;
+                        }
+                        if (!requireArguments) return deferred;
+                        const auto& param = enumeration.parameters->items[i];
+                        if (param.defaults.empty()) return fail(entry->range, "type.deduction-missing", "Supply a compile-time argument for '" + std::string(interner.text(param.name->symbol)) + "'.");
+                        values[i] = defaultArgument(*enumeration.parameters, params, values, i);
+                        if (values[i].index <= inferred.index) return values[i];
+                    }
+                    auto s = result.table[nominal(*ref, *enumeration.name)];
+                    s.parts = std::move(values);
+                    owner = result.table.intern(std::move(s));
+                    instantiationSites.try_emplace(owner, ast(file).exprs[id.index].source);
                 }
                 if (!membersOf(owner) || result.table[owner].declaration != Site{ref->file, ref->declaration.index}) return deferred;
             }
             const auto& item = std::get<Variant>(enumeration.body.variants[ref->declarator]);
-            if (item.payload) {
-                if (!args && result.table[specializeType(owner, type(ref->file, *item.payload))].name == "void") return owner;
+            SemanticType value{TypeForm::ValueArgument, {}, {owner}};
+            value.variant = {ref->file, ref->declaration.index, ref->declarator};
+            if (item.payload && (args || result.table[specializeType(owner, type(ref->file, *item.payload))].name != "void")) {
                 if (!args || args->items.size() != 1 || !args->items[0].value || args->items[0].name || args->items[0].useDefault)
                     return fail(entry->range, "type.variant-payload", "Supply one positional payload for this variant.");
-                if (expression(file, *args->items[0].value, specializeType(owner, type(ref->file, *item.payload)), false, ExpressionUse::Consuming) == error) return error;
+                const auto payload = specializeType(owner, type(ref->file, *item.payload));
+                const auto expr = *args->items[0].value;
+                if (expression(file, expr, payload, false, ExpressionUse::Consuming) == error) return error;
+                const auto known = knownValue(file, expr, payload);
+                if (known == deferred) return owner;
+                value.elements.append(known);
             }
             else if (args) return fail(entry->range, "type.variant-payload", "Write a payload-free variant without parentheses.");
+            const auto* members = membersOf(owner);
+            if (members && members->destructors.empty() && result.table[enumTag(*members)].name != "void")
+                record(file, id).constantValue = result.table.intern(std::move(value));
             return owner;
         }
 
@@ -1168,20 +1416,8 @@ namespace AOO {
                 return target;
             }
             if (TypeTable::width(from.name) && TypeTable::width(to.name)) {
-                if (const auto bits = record(file, cast.operand).constantBits) {
-                    const IntegerValue src{TypeTable::width(from.name), from.name.starts_with('i')};
-                    const IntegerValue dst{TypeTable::width(to.name), to.name.starts_with('i')};
-                    auto& converted = record(file, id).constantBits;
-                    if (from.name.starts_with('f')) {
-                        const double value = src.width == 32 ? std::bit_cast<float>(static_cast<std::uint32_t>(*bits)) : std::bit_cast<double>(*bits);
-                        if (!to.name.starts_with('f')) converted = dst.fromFloat(value);
-                        else if (dst.width == 32) converted = std::bit_cast<std::uint32_t>(static_cast<float>(value));
-                        else converted = std::bit_cast<std::uint64_t>(value);
-                    }
-                    else if (!to.name.starts_with('f')) converted = src.extend(*bits) & dst.mask();
-                    else if (dst.width == 32) converted = std::bit_cast<std::uint32_t>(src.toFloat<float>(*bits));
-                    else converted = std::bit_cast<std::uint64_t>(src.toFloat<double>(*bits));
-                }
+                if (const auto bits = record(file, cast.operand).constantBits)
+                    record(file, id).constantBits = result.table.convertBits(*bits, source, target);
                 return target;
             }
             const auto pointee = [&](ID value) -> std::optional<ID> {
@@ -1194,7 +1430,10 @@ namespace AOO {
             if (a && to.name == "usize") return target;
             if (b && *b == unit && to.form == TypeForm::Nullable && from.name == "usize") return target;
             if (a && b && from.form == to.form && (*a == unit || *b == unit)) return target;
-            if (from.form == TypeForm::Closure && to.form == TypeForm::Function && from.parts == to.parts && from.transfers == to.transfers) return target;
+            if (from.form == TypeForm::Closure && to.form == TypeForm::Function && from.parts == to.parts && from.transfers == to.transfers) {
+                setConstant(file, id, knownValue(file, cast.operand, target));
+                return target;
+            }
             if (from.form == TypeForm::TraitImplementation)
                 return fail(at, "type.operator-operand", "A trait implementation object cannot be converted by an operator.");
             const auto match = lookupOperator(at, source, {}, 1, 0, {}, target);
@@ -1257,7 +1496,22 @@ namespace AOO {
         inline ID foldedBinary(FileID file, ExprID id, ExprID lhs, ExprID rhs, std::string_view op, ID value) {
             const auto& left = record(file, lhs);
             const auto& right = record(file, rhs);
-            if (!integerType(value) || !left.constantBits || !right.constantBits) return value;
+            if (!left.constantBits || !right.constantBits) return value;
+            if (result.table[value].name.starts_with('f')) {
+                const auto a = result.table.convertBits(*left.constantBits, left.type, value);
+                const auto b = result.table.convertBits(*right.constantBits, right.type, value);
+                const auto compute = [&](auto x, auto y) {
+                    if (op == "+") return x + y;
+                    if (op == "-") return x - y;
+                    if (op == "*") return x * y;
+                    return x / y;
+                };
+                if (result.table[value].name == "f32")
+                    record(file, id).constantBits = std::bit_cast<std::uint32_t>(compute(std::bit_cast<float>(static_cast<std::uint32_t>(a)), std::bit_cast<float>(static_cast<std::uint32_t>(b))));
+                else record(file, id).constantBits = std::bit_cast<std::uint64_t>(compute(std::bit_cast<double>(a), std::bit_cast<double>(b)));
+                return value;
+            }
+            if (!integerType(value)) return value;
             const auto integer = [&](ID type) {
                 const auto& name = result.table[type].name;
                 return IntegerValue{TypeTable::width(name), name.starts_with('i')};
@@ -1427,8 +1681,11 @@ namespace AOO {
             }
             if (it->second.kind == "method" && !shape.parts.empty()) {
                 const auto& fn = std::get<FunctionDecl>(ast(ref->file).decls[ref->declaration.index].syntax);
-                if (fn.comptimeParameters) return deferred;
-                return specializeType(owner, signature(ref->file, fn.result, fn.parameters, TypeForm::Closure, owner));
+                if (fn.comptimeParameters || fn.condition || !concreteType(owner)) return deferred;
+                const auto sig = methodSignature(*ref, fn, owner);
+                if (sig.index <= inferred.index) return sig;
+                checked.instance = functionInstance(ast(file).exprs[id.index].source, *ref, shape.parts, sig, owner);
+                return checked.instance ? sig : error;
             }
             return specializeType(owner, declarationType(*ref));
         }
@@ -1442,7 +1699,48 @@ namespace AOO {
             return std::get<FieldDecl>(ast(ref.file).decls[ref.declaration.index].syntax).fields[ref.declarator];
         }
 
-        inline ID initializer(FileID file, SourceRange at, const InitializerExpr& init, ID expected) {
+        inline ID fieldDefault(DeclarationRef ref, ID owner, ID element) {
+            const auto& field = fieldBinding(ref);
+            if (result.table[element].name == "void") return result.table.valueArgument(element, 0);
+            if (!field.initializer) return deferred;
+            const auto site = field.at.source;
+            if (!evaluatingDefaults.emplace(site.file, site.begin).second) return deferred;
+            FunctionInstance evaluation{ast(ref.file).decls[ref.declaration.index].source, ref.declaration, {}, {}, {}};
+            evaluation.owner = owner;
+            auto* caller = std::exchange(current, &evaluation);
+            auto callerScope = std::exchange(local, {});
+            constantExpression(ref.file, *field.initializer, element);
+            const auto value = knownValue(ref.file, *field.initializer, element);
+            local = std::move(callerScope);
+            current = caller;
+            evaluatingDefaults.erase({site.file, site.begin});
+            return value;
+        }
+
+        inline ID bindingValue(const NameUse& use) {
+            if (!use.target.binding) return deferred;
+            const auto at = *use.target.binding;
+            const Site site{at.file, at.begin};
+            if (exposedBindings.contains(site)) return deferred;
+            if (const auto param = valueBinding(&use); result.table[param].form == TypeForm::ValueArgument) return param;
+            const auto* ref = identity(&use);
+            if (!ref) {
+                const auto it = constantsByBinding.find({current && current->contains(at) ? current : nullptr, site});
+                return it == constantsByBinding.end() ? deferred : it->second;
+            }
+            const auto* vars = std::get_if<VariableDecl>(&ast(ref->file).decls[ref->declaration.index].syntax);
+            if (!vars || index.cImports.external(*ref)) return deferred;
+            const auto declared = declarationType(*ref);
+            if (declared.index <= inferred.index || result.table[declared].form == TypeForm::Mutable) return deferred;
+            const auto init = vars->declarators[ref->declarator].initializer;
+            if (needConstant && global.initialized.insert({ref->file, ref->declaration.index, ref->declarator}).second)
+                expression(ref->file, init, declared);
+            const auto value = knownValue(ref->file, init, declared);
+            return value != deferred && !needsRelocation(value) ? value : deferred;
+        }
+
+        inline ID initializer(FileID file, ExprID id, const InitializerExpr& init, ID expected) {
+            const auto at = ast(file).exprs[id.index].source;
             if (init.hole || expected == error) return expected;
             if (valueTypeAt(expected, at) == error) return error;
             const auto& shape = result.table[expected];
@@ -1479,17 +1777,32 @@ namespace AOO {
             }
             std::uint64_t position = 0;
             bool expanded = false, bad = false;
+            bool known = !members || (members->completeBody && members->destructors.empty());
+            std::vector<ID> fields(members ? members->fields.size() : 0, deferred);
+            ConstantElements elements;
+            ID spreadValue = deferred;
             for (std::size_t i = 0; i < init.items.size(); ++i) {
                 const auto& item = init.items[i];
                 if (item.spread && item.value) {
                     const auto source = expression(file, *item.value, expected);
                     bad |= source == error;
+                    spreadValue = knownValue(file, *item.value, expected);
+                    known &= spreadValue != deferred;
                     if (!init.named) {
                         if (expanded) return fail(item.at.source, "type.positional-expansion", "Only one expansion can fill a positional initializer.");
                         if (!capacity) capacity = result.table[source].length;
                         if (capacity) {
                             if (*capacity < explicitCount) return fail(item.at.source, "type.initializer-count", "The explicit elements exceed the available positions.");
-                            position += *capacity - explicitCount;
+                            const auto end = position + *capacity - explicitCount;
+                            if (!members && spreadValue != deferred) {
+                                std::uint64_t start = 0;
+                                for (auto [limit, part] : result.table[spreadValue].elements.runs) {
+                                    const auto first = std::max(start, position), last = std::min(limit, end);
+                                    if (first < last) elements.append(part, last - first);
+                                    start = limit;
+                                }
+                            }
+                            position = end;
                         }
                     }
                     expanded = true;
@@ -1497,6 +1810,7 @@ namespace AOO {
                 }
                 const auto count = counts[i];
                 ID element = members ? deferred : shape.parts.front();
+                std::size_t firstField = static_cast<std::size_t>(position);
                 if (members) {
                     const SpelledName* field = item.field ? &*item.field : nullptr;
                     if (!field && init.named && item.value) {
@@ -1514,6 +1828,7 @@ namespace AOO {
                             if (found == members->names.end() || found->second.kind != "field")
                                 return fail(field->at.source, "type.initializer-field", "This type has no field with that name.");
                             ref = *identityOf(found->second);
+                            firstField = std::ranges::find_if(members->fields, [&](const auto& f) { return f == ref; }) - members->fields.begin();
                         }
                         const auto& binding = fieldBinding(ref);
                         if (!binding.name) continue;
@@ -1529,11 +1844,37 @@ namespace AOO {
                     }
                 }
                 if (item.value && expression(file, *item.value, element) == error) bad = true;
+                if (known && !bad && !item.useDefault) {
+                    ID value = item.value ? knownValue(file, *item.value, element) : deferred;
+                    if (!item.value && item.field) {
+                        for (const auto& entry : names.at(file).uses)
+                            if (entry.node == ASTRef{id} && entry.range.begin == item.field->at.source.begin) {
+                                value = bindingValue(entry);
+                                if (value != deferred) {
+                                    const auto target = result.table.valueType(element);
+                                    if (!result.table.accepts(target, result.table[value].parts.front(), false))
+                                        return fail(entry.range, "type.mismatch", "The binding has the wrong type for this field.");
+                                    value = convertConstant(value, target);
+                                }
+                                break;
+                            }
+                    }
+                    known = value != deferred;
+                    if (known && members) std::fill_n(fields.begin() + firstField, count, value);
+                    else if (known) elements.append(value, count);
+                }
                 position += count;
             }
             if (!members) {
                 if (shape.length && position != *shape.length) return fail(closing(at), "type.initializer-count", "The initializer must fill every array element.");
-                return bad ? error : result.table.wrap(TypeForm::Array, shape.parts.front(), position);
+                if (bad) return error;
+                const auto array = result.table.wrap(TypeForm::Array, shape.parts.front(), position);
+                if (known && elements.size() == position) {
+                    SemanticType value{TypeForm::ValueArgument, {}, {array}};
+                    value.elements = std::move(elements);
+                    record(file, id).constantValue = result.table.intern(std::move(value));
+                }
+                return array;
             }
             for (auto ref : members->fields) {
                 const auto& binding = fieldBinding(ref);
@@ -1542,6 +1883,20 @@ namespace AOO {
                     return fail(at, "type.private-field", "Expanding this value would read a private field.");
                 if (!expanded && !binding.initializer && !index.cImports.translatedFiles.contains(ref.file))
                     return fail(closing(at), "type.missing-field", "The required field '" + std::string(interner.text(binding.name->symbol)) + "' has no initializer.");
+            }
+            if (known && !bad) {
+                for (std::size_t i = 0; i < fields.size(); ++i) {
+                    const auto ref = members->fields[i];
+                    const auto& field = fieldBinding(ref);
+                    if (fields[i] == deferred && spreadValue != deferred && field.name && !supplied.contains({ref.file, field.name->at.source.begin}))
+                        fields[i] = result.table[spreadValue].elements.at(i);
+                    if (fields[i] == deferred) fields[i] = fieldDefault(ref, expected, specializeType(expected, declarationType(ref)));
+                    if (fields[i] == deferred) return expected;
+                    elements.append(fields[i]);
+                }
+                SemanticType value{TypeForm::ValueArgument, {}, {expected}};
+                value.elements = std::move(elements);
+                record(file, id).constantValue = result.table.intern(std::move(value));
             }
             return bad ? error : expected;
         }
@@ -1574,13 +1929,31 @@ namespace AOO {
             return answer;
         }
 
-        inline bool namesType(FileID file, ExprID expr) const {
+        inline bool namesType(FileID file, ExprID expr) {
             const auto* target = use(file, expr);
             return target && (target->target.kind == "TypeDecl" || target->target.kind == "EnumDecl" || target->target.kind == "AliasDecl"
                 || target->target.kind == "CKeywordType"
-                || target->target.kind == "TraitDecl" || target->target.kind == "comptime-parameter" || target->target.kind == "reflection"
+                || target->target.kind == "TraitDecl" || (target->target.kind == "comptime-parameter" && valueBinding(target) == deferred) || target->target.kind == "reflection"
                 || (target->target.status == NameStatus::Builtin && target->name && detail::isPrimitiveTypeName(interner.text(*target->name))));
         }
+        inline void foldComparison(FileID file, ExprID id, ExprID lhs, ExprID rhs, ID common, std::string_view op) {
+            const auto& left = record(file, lhs);
+            const auto& right = record(file, rhs);
+            if (!left.constantBits || !right.constantBits) return;
+            const auto a = result.table.convertBits(*left.constantBits, left.type, common);
+            const auto b = result.table.convertBits(*right.constantBits, right.type, common);
+            const auto& name = result.table[common].name;
+            std::partial_ordering order = a <=> b;
+            if (name.starts_with('i')) {
+                const IntegerValue format{TypeTable::width(name), true};
+                order = std::bit_cast<std::int64_t>(format.extend(a)) <=> std::bit_cast<std::int64_t>(format.extend(b));
+            }
+            else if (name == "f32") order = std::bit_cast<float>(static_cast<std::uint32_t>(a)) <=> std::bit_cast<float>(static_cast<std::uint32_t>(b));
+            else if (name == "f64") order = std::bit_cast<double>(a) <=> std::bit_cast<double>(b);
+            record(file, id).constantBits = op == "==" ? order == 0 : op == "!=" ? order != 0 : op == "<" ? order < 0
+                : op == ">" ? order > 0 : op == "<=" ? order <= 0 : order >= 0;
+        }
+
         inline ID comparison(FileID file, ExprID id, const ComparisonExpr& test) {
             const auto boolean = result.table.primitive("bool");
             const auto* left = std::get_if<ExprID>(&test.left);
@@ -1634,13 +2007,45 @@ namespace AOO {
             const auto& y = result.table[b];
             if (x.name == "^" || y.name == "^") return result.table.primitive("^");
             if (TypeTable::width(x.name) && TypeTable::width(y.name)) {
-                if (result.table.accepts(a, b, false)) { finish(file, *right, b, a, false); return boolean; }
-                if (result.table.accepts(b, a, false)) { finish(file, *left, a, b, false); return boolean; }
+                if (result.table.accepts(a, b, false)) {
+                    finish(file, *right, b, a, false);
+                    foldComparison(file, id, *left, *right, a, op);
+                    return boolean;
+                }
+                if (result.table.accepts(b, a, false)) {
+                    finish(file, *left, a, b, false);
+                    foldComparison(file, id, *left, *right, b, op);
+                    return boolean;
+                }
             }
             if (equality && x.form == TypeForm::Array && y.form == TypeForm::Array && x.parts == y.parts
-                && result.table[x.parts.front()].form == TypeForm::Primitive) return boolean;
+                && result.table[x.parts.front()].form == TypeForm::Primitive) {
+                const auto l = record(file, *left).constantValue, r = record(file, *right).constantValue;
+                if (l && r) {
+                    const auto& one = result.table[*l].elements;
+                    const auto& two = result.table[*r].elements;
+                    bool same = one.size() == two.size();
+                    const auto& element = result.table[x.parts.front()].name;
+                    for (std::size_t i = 0, j = 0; same && i < one.runs.size(); ) {
+                        const auto [endA, partA] = one.runs[i];
+                        const auto [endB, partB] = two.runs[j];
+                        const auto aBits = *result.table[partA].bits, bBits = *result.table[partB].bits;
+                        if (element == "f32") same = std::bit_cast<float>(static_cast<std::uint32_t>(aBits)) == std::bit_cast<float>(static_cast<std::uint32_t>(bBits));
+                        else if (element == "f64") same = std::bit_cast<double>(aBits) == std::bit_cast<double>(bBits);
+                        else same = aBits == bBits;
+                        if (endA <= endB) ++i;
+                        if (endB <= endA) ++j;
+                    }
+                    record(file, id).constantBits = same == (op == "==");
+                }
+                return boolean;
+            }
             if (equality && a == b) {
-                if (x.name == "bool" || x.form == TypeForm::Function || x.form == TypeForm::Closure) return boolean;
+                if (x.name == "bool") {
+                    foldComparison(file, id, *left, *right, a, op);
+                    return boolean;
+                }
+                if (x.form == TypeForm::Function || x.form == TypeForm::Closure) return boolean;
                 if (const auto* members = membersOf(a); members && members->enumeration) {
                     if (enumTag(*members) != result.table.primitive("void")) {
                         std::set<ID> visiting;
@@ -1701,7 +2106,10 @@ namespace AOO {
                 if (kind == TokenKind::String || kind == TokenKind::Character)
                     return LiteralTyper{result.table, result.diagnostics, node.source, record(file, id)}.quoted(token, kind == TokenKind::Character, expected);
                 if (token == "void") {
-                    if (result.table[expected].form == TypeForm::Nullable) return expected;
+                    if (result.table[expected].form == TypeForm::Nullable) {
+                        record(file, id).constantBits = 0;
+                        return expected;
+                    }
                     if (expected == deferred) return deferred;
                     return fail(node.source, "type.null-context", "The null value requires a nullable pointer or closure type.");
                 }
@@ -1753,6 +2161,11 @@ namespace AOO {
                             auto bits = TypeTable::width(result.table[type].name);
                             if (bits || result.table[type].name == "bool") {
                                 record(file, id).constantBits = bits ? bits / 8 : 1;
+                                return result.table.primitive("usize");
+                            }
+                            if (concreteType(type)) {
+                                record(file, id).layoutType = type;
+                                record(file, id).builtin = item;
                                 return result.table.primitive("usize");
                             }
                         }
@@ -1809,9 +2222,12 @@ namespace AOO {
                     }
                 }
                 if (const auto* entry = use(file, id); entry && entry->target.binding) {
-                    const auto at = *entry->target.binding;
-                    const auto it = constantsByBinding.find({current && current->contains(at) ? current : nullptr, {at.file, at.begin}});
-                    if (it != constantsByBinding.end()) record(file, id).constantBits = it->second;
+                    if (const auto value = valueBinding(entry); value != deferred) {
+                        if (result.table[value].form == TypeForm::ValueArgument) setConstant(file, id, value);
+                        record(file, id).builtin = "comptime-value";
+                        return result.table[value].parts.front();
+                    }
+                    setConstant(file, id, bindingValue(*entry));
                 }
                 if (const auto* ref = identity(use(file, id))) {
                     record(file, id).target = *ref;
@@ -1826,15 +2242,21 @@ namespace AOO {
                         if (entry && entry->name && !members.fieldVisible(*entry->name, node.source, interner))
                             return fail(node.source, "type.private-field", "This member is private here.");
                     }
-                    if (const auto* vars = std::get_if<VariableDecl>(&ast(ref->file).decls[ref->declaration.index].syntax);
-                        vars && result.table[declarationType(*ref)].form != TypeForm::Mutable)
-                        record(file, id).constantBits = record(ref->file, vars->declarators[ref->declarator].initializer).constantBits;
                 }
-                return resolved(use(file, id), false, expected);
+                const auto type = resolved(use(file, id), false, expected);
+                const auto target = record(file, id).target;
+                if (target && result.table[type].form == TypeForm::Closure &&
+                    std::holds_alternative<FunctionDecl>(ast(target->file).decls[target->declaration.index].syntax)) {
+                    SemanticType value{TypeForm::ValueArgument, {}, {type}};
+                    value.function = ConstantFunction{target->file, target->declaration.index, false, record(file, id).instance};
+                    record(file, id).constantValue = result.table.intern(std::move(value));
+                }
+                return type;
             }
             if (const auto* group = std::get_if<GroupExpr>(&syntax)) {
                 const auto value = expression(file, group->expression, expected, false, context);
                 record(file, id).constantBits = record(file, group->expression).constantBits;
+                record(file, id).constantValue = record(file, group->expression).constantValue;
                 return value;
             }
             if (const auto* call = std::get_if<CallExpr>(&syntax)) return callType(file, id, *call, expected);
@@ -1875,6 +2297,14 @@ namespace AOO {
                 wrapping = saved;
                 controls = std::move(savedControls);
                 returnType = savedReturn;
+                if (lambda->captures.items.empty()) {
+                    SemanticType function{TypeForm::ValueArgument, {}, {callable}};
+                    ConstantFunction target{file, id.index, true};
+                    if (current && currentID < result.instances.size() && &result.instances[currentID] == current && current->contains(node.source))
+                        target.instance = currentID;
+                    function.function = target;
+                    record(file, id).constantValue = result.table.intern(std::move(function));
+                }
                 return callable;
             }
             if (const auto* iteration = std::get_if<IterationExpr>(&syntax)) {
@@ -1964,10 +2394,25 @@ namespace AOO {
                 if (pointer && !pointerOffset(file, subscript->index, key)) return error;
                 const auto value = record(file, subscript->index).constantBits;
                 if (shape.length && value && *value >= *shape.length) return fail(node.source, "type.index-bounds", "The index exceeds the array bounds.");
+                if (shape.form == TypeForm::Array && value) {
+                    const auto array = record(file, subscript->operand).constantValue;
+                    if (array && *value < result.table[*array].elements.size())
+                        setConstant(file, id, result.table[*array].elements.at(*value));
+                }
                 return element;
             }
-            if (const auto* member = std::get_if<MemberExpr>(&syntax))
-                return memberType(file, id, expression(file, member->operand), *member);
+            if (const auto* member = std::get_if<MemberExpr>(&syntax)) {
+                const auto owner = expression(file, member->operand);
+                const auto part = memberType(file, id, owner, *member);
+                const auto* fields = membersOf(owner);
+                const auto value = record(file, member->operand).constantValue;
+                const auto target = record(file, id).target;
+                if (value && target && fields && !fields->enumeration && !member->dereference) {
+                    const auto it = std::ranges::find_if(fields->fields, [&](const auto& f) { return f == *target; });
+                    if (it != fields->fields.end()) setConstant(file, id, result.table[*value].elements.at(it - fields->fields.begin()));
+                }
+                return part;
+            }
             if (const auto* postfix = std::get_if<PostfixExpr>(&syntax)) {
                 const auto op = interner.text(postfix->operation);
                 const auto value = expression(file, postfix->operand, deferred, false,
@@ -1998,7 +2443,13 @@ namespace AOO {
                         return fail(node.source, "type.address-place", "Taking an address requires a place.");
                     const auto* post = std::get_if<PostfixExpr>(&ast(file).exprs[ungroup(file, prefix->operand).index].syntax);
                     if (post && interner.text(post->operation) == "!") value = result.table.wrap(TypeForm::Mutable, value);
-                    return result.table.wrap(TypeForm::Pointer, value);
+                    const auto pointer = result.table.wrap(TypeForm::Pointer, value);
+                    if (pointer.index > inferred.index) if (auto place = staticPlace(file, prefix->operand)) {
+                        SemanticType address{TypeForm::ValueArgument, {}, {pointer}};
+                        address.address = std::move(place);
+                        record(file, id).constantValue = result.table.intern(std::move(address));
+                    }
+                    return pointer;
                 }
                 if (op == "*") {
                     const auto pointer = expression(file, prefix->operand);
@@ -2054,6 +2505,10 @@ namespace AOO {
                             return fail(node.source, "type.integer-operation", "This constant negation exceeds its integer range.");
                         record(file, id).constantBits = op == "-" ? (std::uint64_t{0} - *bits) & integer.mask() : *bits;
                     }
+                    else if (bits && shape.name.starts_with('f')) {
+                        const auto sign = std::uint64_t{1} << (TypeTable::width(shape.name) - 1);
+                        record(file, id).constantBits = op == "-" ? *bits ^ sign : *bits;
+                    }
                     return value;
                 }
                 return deferred;
@@ -2061,9 +2516,11 @@ namespace AOO {
             if (const auto* cast = std::get_if<ConversionExpr>(&syntax)) return conversion(file, id, *cast, expected);
             if (const auto* construct = std::get_if<ConstructionExpr>(&syntax)) {
                 auto target = typeArgument(file, construct->constructor);
-                return expression(file, construct->initializer, target);
+                const auto value = expression(file, construct->initializer, target);
+                record(file, id).constantValue = record(file, construct->initializer).constantValue;
+                return value;
             }
-            if (const auto* init = std::get_if<InitializerExpr>(&syntax)) return initializer(file, node.source, *init, expected);
+            if (const auto* init = std::get_if<InitializerExpr>(&syntax)) return initializer(file, id, *init, expected);
             if (const auto* assign = std::get_if<AssignmentExpr>(&syntax)) {
                 const auto op = interner.text(assign->operation);
                 const auto left = expression(file, assign->left, deferred, false, ExpressionUse::MutablePlace);
@@ -2150,7 +2607,7 @@ namespace AOO {
             std::optional<SpelledName> label, const std::vector<DeclarationRef>* failures = nullptr) {
             if (source == error || source == deferred || result.table[source].name == "^") return source;
             const auto* members = membersOf(source);
-            if (members && !members->complete) return deferred;
+            if (members && (!members->completeBody || !concreteType(source))) return deferred;
             const bool enumeration = members && members->enumeration;
             if ((!integerType(source) && !enumeration) || (enumeration && enumTag(*members) == result.table.primitive("void")))
                 return fail(body.at.source, "type.match-source", "Match an integer or a tagged enum.");
@@ -2258,8 +2715,24 @@ namespace AOO {
             const auto& handler = unwrap.handler;
             if (handler.match) {
                 if (result.table[source].form == TypeForm::Nullable)
-                    return fail(handler.match->arms.empty() ? handler.at.source : handler.match->arms.front().at.source, "type.unwrap-match", "A nullable value has no failure variants to match.");
+                    return fail(handler.match->arms.empty() ? handler.at.source : handler.match->arms.front().at.source, "type.unwrap-match", "A nullable value has no failure variants to match. Write a block handler after 'else'.");
                 if (matchType(file, id, *handler.match, source, payload, result.table[payload].name == "void", {}, &failures) == error) return error;
+            }
+            else if (handler.block) {
+                const bool hasPayload = result.table[payload].name != "void";
+                controls.push_back({hasPayload ? ControlKind::Value : ControlKind::PayloadlessHandler, {}, {id}, payload});
+                const bool fallsThrough = statement(file, *handler.block, returnType);
+                const auto value = controls.back().value;
+                finishBranches(file, payload);
+                if (hasPayload && fallsThrough) {
+                    const auto name = result.table.spelling(payload);
+                    auto message = "Every path through this block handler must leave or supply a " + name + " with 'break value;'.";
+                    const auto& block = std::get<BlockStmt>(ast(file).stmts[handler.block->index].syntax);
+                    if (block.statements.empty() && result.table[payload].form == TypeForm::Nominal)
+                        message += " To use an empty initializer, write '" + name + " {}'.";
+                    return fail(closing(handler.at.source), "type.unwrap-block-value", std::move(message));
+                }
+                if (value == error) return error;
             }
             else if (handler.action) {
                 const auto op = interner.text(*handler.action);
@@ -2408,8 +2881,14 @@ namespace AOO {
             auto name = id;
             if (const auto* call = std::get_if<CallExpr>(&node)) {
                 name = ungroup(file, call->callee);
-                if (const auto* ref = identity(use(file, name)); ref && generics.contains({ref->file, ref->declaration.index}))
-                    return ArgumentKind::GenericCall;
+                if (const auto* entry = use(file, name)) {
+                    if (const auto* ref = identity(entry)) {
+                        const Site site{ref->file, ref->declaration.index};
+                        const auto owner = owners.find(site);
+                        if (generics.contains(site) || (entry->target.kind == "variant" && typeParameters.contains(site)) ||
+                            (owner != owners.end() && typeParameters.contains(owner->second))) return ArgumentKind::GenericCall;
+                    }
+                }
             }
             if (std::holds_alternative<NameExpr>(ast(file).exprs[name.index].syntax)) {
                 const auto* entry = use(file, name);
@@ -2418,28 +2897,25 @@ namespace AOO {
             return ArgumentKind::Typed;
         }
 
-        inline ID attachInstance(FileID file, ExprID id, ExprID callee, DeclarationRef ref, const std::vector<ID>& args, ID signature) {
+        inline std::optional<std::size_t> functionInstance(SourceRange site, DeclarationRef ref, const std::vector<ID>& args, ID signature, std::optional<ID> owner) {
             const auto key = std::make_pair(Site{ref.file, ref.declaration.index}, args);
             auto found = instanceIDs.find(key);
             if (found == instanceIDs.end()) {
-                const auto site = ast(file).exprs[id.index].source;
                 std::optional<std::size_t> parent;
-                if (current && current->contains(site)) parent = currentID;
+                if (current && currentID < result.instances.size() && current == &result.instances[currentID] && current->contains(site)) parent = currentID;
                 std::size_t recursiveDepth = 0;
                 for (auto ancestor = parent; ancestor; ancestor = result.instances[*ancestor].parent) {
                     const auto& caller = result.instances[*ancestor];
-                    if (caller.source.file == ref.file && caller.declaration == ref.declaration && ++recursiveDepth == 64)
-                        return fail(site, "type.instantiation-depth", "This recursive call keeps creating distinct function instantiations.");
+                    if (caller.source.file == ref.file && caller.declaration == ref.declaration && ++recursiveDepth == 64) {
+                        fail(site, "type.instantiation-depth", "This recursive call keeps creating distinct function instantiations.");
+                        return {};
+                    }
                 }
                 found = instanceIDs.emplace(key, result.instances.size()).first;
                 result.instances.push_back({ast(ref.file).decls[ref.declaration.index].source, ref.declaration, args, signature, parent});
+                result.instances.back().owner = owner;
             }
-            record(file, callee) = {signature, {}, {}, found->second};
-            record(file, callee).target = ref;
-            record(file, callee).category = ValueCategory::Prvalue;
-            record(file, id).target = ref;
-            record(file, id).instance = found->second;
-            return result.table[signature].parts.front();
+            return found->second;
         }
 
         inline ID nestedCallType(FileID file, ExprID id, DeductionMode mode) {
@@ -2450,30 +2926,42 @@ namespace AOO {
             return actual;
         }
 
-        inline ID genericCall(FileID file, ExprID id, const CallExpr& call, ID expected, DeclarationRef ref,
-            const FunctionDecl& fn, const GenericFunction& generic, DeductionMode mode) {
-            if (generic.signature == deferred || generic.signature == error) return generic.signature;
+        inline std::optional<ID> explicitArguments(FileID file, const ComptimeArgumentList& list, const ComptimeParameterList& params,
+            const GenericFunction& generic, std::vector<ID>& types, std::vector<bool>& fixed) {
+            bool named = false;
+            for (std::size_t i = 0; i < list.items.size(); ++i) {
+                const auto* arg = std::get_if<ComptimeArgument>(&list.items[i]);
+                if (!arg || arg->expansion) return deferred;
+                if (!i) named = arg->name.has_value();
+                const auto slot = argumentSlot(*arg, i, named, &params, fixed);
+                if (!slot) return error;
+                if (arg->useDefault) {
+                    if (params.items[*slot].defaults.empty())
+                        return fail(arg->at.source, "type.argument-default", "This compile-time parameter has no default.");
+                }
+                else if (arg->value) {
+                    types[*slot] = comptimeArgument(file, *arg->value, generic.parameters[*slot]);
+                    if (types[*slot] == error || types[*slot] == deferred) return types[*slot];
+                }
+            }
+            return {};
+        }
+
+        inline ID genericCall(FileID file, ExprID id, const CallExpr& call, ID expected, DeclarationRef ref, const FunctionDecl& fn,
+            const ComptimeParameterList& params, const GenericFunction& generic, DeductionMode mode, std::optional<ID> ownerPattern = {}, ID explicitOwner = deferred) {
+            if (generic.signature.index <= inferred.index) return generic.signature;
             const auto callee = ungroup(file, call.callee);
-            const auto& params = *fn.comptimeParameters;
             std::vector<ID> types(params.items.size(), deferred);
             std::vector<bool> fixed(types.size());
+            if (explicitOwner != deferred) {
+                if (explicitOwner == error) return error;
+                if (result.table[explicitOwner].parts.size() != types.size()) return deferred;
+                types = result.table[explicitOwner].parts;
+                fixed.assign(types.size(), true);
+            }
             if (const auto* list = typeArguments(file, callee)) {
-                bool named = false;
-                for (std::size_t i = 0; i < list->items.size(); ++i) {
-                    const auto* arg = std::get_if<ComptimeArgument>(&list->items[i]);
-                    if (!arg || arg->expansion) return deferred;
-                    if (!i) named = arg->name.has_value();
-                    const auto slot = argumentSlot(*arg, i, named, &params, fixed);
-                    if (!slot) return error;
-                    if (arg->useDefault) {
-                        if (params.items[*slot].defaults.empty())
-                            return fail(arg->at.source, "type.argument-default", "This type parameter has no default.");
-                    }
-                    else if (arg->value) {
-                        types[*slot] = typeArgument(file, *arg->value);
-                        if (types[*slot] == error || types[*slot] == deferred) return types[*slot];
-                    }
-                }
+                if (ownerPattern) return fail(list->at.source, "type.argument-count", "This member takes no compile-time arguments.");
+                if (auto issue = explicitArguments(file, *list, params, generic, types, fixed)) return *issue;
             }
 
             std::vector<std::size_t> slots;
@@ -2527,15 +3015,19 @@ namespace AOO {
                     return fail(ast(file).exprs[id.index].source, "type.deduction-conflict", "The expected return type gives conflicting type arguments.");
             }
             // Explicit auto selects a default even when the call has another source of type information.
-            for (std::size_t i = 0; i < types.size(); ++i)
-                if (fixed[i] && types[i] == deferred) types[i] = generic.substitute(result.table, generic.defaults[i], types);
+            for (std::size_t i = 0; i < types.size(); ++i) {
+                if (types[i] != deferred) continue;
+                if (!fixed[i]) break;
+                types[i] = defaultArgument(params, generic, types, i);
+                if (types[i] == error) return error;
+            }
             const auto contextualTypes = types;
             for (std::size_t i = 0; i < types.size(); ++i) locked[i] = fixed[i] || types[i] != deferred;
             for (auto& input : inputs) {
                 if (input.kind != ArgumentKind::Quoted || generic.substitute(result.table, input.pattern, contextualTypes) != deferred) continue;
                 const auto actual = expression(file, input.id);
                 if (!deduce(input, actual, locked)) return error;
-                input.actual = actual;
+                if (generic.substitute(result.table, input.pattern, types) == actual) input.actual = actual;
             }
             for (auto& input : inputs) {
                 if (input.kind != ArgumentKind::GenericCall || input.actual || generic.substitute(result.table, input.pattern, types) != deferred) continue;
@@ -2546,12 +3038,12 @@ namespace AOO {
                 if (!deduce(input, actual, locked)) return error;
             }
             for (std::size_t i = 0; i < types.size(); ++i) {
-                if (types[i] == deferred) types[i] = generic.substitute(result.table, generic.defaults[i], types);
+                if (types[i] == deferred) types[i] = defaultArgument(params, generic, types, i);
                 if (types[i] == error) return error;
                 if (types[i] == deferred && mode != DeductionMode::Final) return deferred;
                 if (types[i] == deferred)
                     return fail(ast(file).exprs[id.index].source, "type.deduction-missing",
-                        "Supply a type argument for '" + std::string(interner.text(params.items[i].name->symbol)) + "'.");
+                        "Supply a compile-time argument for '" + std::string(interner.text(params.items[i].name->symbol)) + "'.");
             }
             const auto signature = generic.substitute(result.table, generic.signature, types);
             bool valid = true;
@@ -2560,7 +3052,17 @@ namespace AOO {
                 const auto actual = input.actual ? finish(file, input.id, *input.actual, want, true) : expression(file, input.id, want, true, input.use);
                 if (actual == error) valid = false;
             }
-            return valid ? attachInstance(file, id, call.callee, ref, types, signature) : error;
+            if (!valid || signature.index <= inferred.index) return valid ? signature : error;
+            std::optional<ID> owner;
+            if (ownerPattern) owner = generic.substitute(result.table, *ownerPattern, types);
+            const auto instance = functionInstance(ast(file).exprs[id.index].source, ref, types, signature, owner);
+            if (!instance) return error;
+            record(file, call.callee) = {signature, {}, {}, instance};
+            record(file, call.callee).target = ref;
+            record(file, call.callee).category = ValueCategory::Prvalue;
+            record(file, id).target = ref;
+            record(file, id).instance = instance;
+            return result.table[signature].parts.front();
         }
 
         inline bool cCompatible(ID id) const {
@@ -2569,9 +3071,13 @@ namespace AOO {
             if (shape.form == TypeForm::Pointer) return true;
             if (shape.form == TypeForm::Nominal)
                 return shape.declaration && index.cImports.translatedFiles.contains(shape.declaration->first) && !incompleteCType(id);
-            if (shape.form == TypeForm::Closure)
-                return shape.captures.empty() && std::ranges::all_of(shape.transfers, [](bool transfer) { return transfer; }) && std::ranges::all_of(shape.parts, [&](ID part) { return cCompatible(part); });
-            return shape.form == TypeForm::Primitive;
+            if (shape.form == TypeForm::Closure) {
+                const auto& returns = result.table[shape.parts.front()];
+                if (returns.name != "void" && returns.name != "^" && !cCompatible(shape.parts.front())) return false;
+                return shape.captures.empty() && std::ranges::all_of(shape.transfers, [](bool transfer) { return transfer; })
+                    && std::all_of(shape.parts.begin() + 1, shape.parts.end(), [&](ID part) { return cCompatible(part); });
+            }
+            return shape.form == TypeForm::Primitive && (TypeTable::width(shape.name) || shape.name == "bool" || shape.name == "f32" || shape.name == "f64");
         }
 
         inline ID cArgument(FileID file, ExprID id, ID expected, bool variadic) {
@@ -2696,11 +3202,12 @@ namespace AOO {
                     return value;
                 }
             }
-            if (const auto constructed = variant(file, calleeID, expected, &call.arguments)) {
+            if (const auto constructed = variant(file, calleeID, expected, &call.arguments, mode != DeductionMode::Independent)) {
                 record(file, call.callee).category = ValueCategory::Prvalue;
                 record(file, call.callee).type = *constructed;
                 record(file, call.callee).expected = expected;
                 record(file, id).target = record(file, calleeID).target;
+                record(file, id).constantValue = record(file, calleeID).constantValue;
                 return *constructed;
             }
             if (std::ranges::any_of(call.arguments.items, [](const Argument& a) { return a.expansion; })) return deferred;
@@ -2709,10 +3216,24 @@ namespace AOO {
                 const auto& decl = ast(ref->file).decls[ref->declaration.index].syntax;
                 if (const auto* fn = std::get_if<FunctionDecl>(&decl)) {
                     const auto generic = generics.find({ref->file, ref->declaration.index});
-                    if (generic != generics.end()) return genericCall(file, id, call, expected, *ref, *fn, generic->second, mode);
+                    if (generic != generics.end()) return genericCall(file, id, call, expected, *ref, *fn, *fn->comptimeParameters, generic->second, mode);
                     if (auto it = owners.find({ref->file, ref->declaration.index}); it != owners.end() && typeParameters.contains(it->second)) {
-                        // Static member deduction with type parameters belongs to the comptime phase.
-                        return deferred;
+                        const auto* path = std::get_if<PathExpr>(&ast(file).exprs[calleeID.index].syntax);
+                        if (!path || fn->comptimeParameters || fn->condition) return deferred;
+                        if (entry->name && !index.members.at(it->second).fieldVisible(*entry->name, entry->range, interner))
+                            return fail(entry->range, "type.private-field", "This member is private here.");
+                        const auto [source, decl] = it->second;
+                        const auto& node = ast(source).decls[decl].syntax;
+                        const auto* rec = std::get_if<TypeDecl>(&node);
+                        const auto& name = rec ? rec->name : std::get<EnumDecl>(node).name;
+                        const auto& params = rec ? *rec->parameters : *std::get<EnumDecl>(node).parameters;
+                        if (!name) return deferred;
+                        auto pattern = typeParameters.at(it->second);
+                        auto shape = result.table[nominal({source, DeclID{decl}}, *name)];
+                        shape.parts = pattern.parameters;
+                        const auto owner = result.table.intern(std::move(shape));
+                        pattern.signature = methodSignature(*ref, *fn, owner);
+                        return genericCall(file, id, call, expected, *ref, *fn, params, pattern, mode, owner, typeArgument(file, path->base));
                     }
                     if (!fn->comptimeParameters && typeArguments(file, calleeID))
                         return fail(ast(file).exprs[calleeID.index].source, "type.argument-count", "This function has no compile-time parameters.");
@@ -2750,7 +3271,7 @@ namespace AOO {
             record(file, id).target = selected.target;
             if (selected.instance) record(file, id).instance = selected.instance;
             record(file, id).receiver = selected.receiver;
-            record(file, id).builtin = selected.builtin;
+            if (selected.builtin != "comptime-value") record(file, id).builtin = selected.builtin;
             if (selected.target && index.cImports.external(*selected.target) && index.cImports.external(*selected.target)->function)
                 return cCall(file, call, *selected.target, shape);
             if (selected.target) function = std::get_if<FunctionDecl>(&ast(selected.target->file).decls[selected.target->declaration.index].syntax);
@@ -2835,6 +3356,10 @@ namespace AOO {
                 const auto frame = controls[n - 1];
                 if (label) {
                     if (!frame.label || frame.label->symbol != label->symbol) continue;
+                }
+                else if (value && frame.kind == ControlKind::PayloadlessHandler) {
+                    fail(at, "type.unwrap-block-value", "The success variant has no payload, so this block handler cannot supply a value.");
+                    return {};
                 }
                 else if (frame.kind != (value ? ControlKind::Value : ControlKind::Loop)) continue;
                 if ((value && frame.kind != ControlKind::Value) || (continuing && frame.kind != ControlKind::Loop) || (!value && frame.kind == ControlKind::Value)) {
@@ -3071,7 +3596,7 @@ namespace AOO {
         inline void checkEnum(DeclarationRef declaration, const EnumDecl& decl, ID enumType) {
             const auto file = declaration.file;
             const auto* members = membersOf(enumType);
-            if (!members || !members->complete || decl.body.variants.empty()) return;
+            if (!members || !members->completeBody || decl.body.variants.empty()) return;
             const auto tag = enumTag(*members);
             auto& layout = result.enums[enumType];
             layout.tag = tag;
@@ -3209,7 +3734,18 @@ namespace AOO {
         inline void declaration(FileID file, DeclID id, bool body) {
             const auto& syntax = ast(file).decls[id.index].syntax;
             const DeclarationRef ref{file, id};
-            if (const auto* exported = std::get_if<ExportDecl>(&syntax)) declaration(file, exported->declaration, body);
+            if (const auto* exported = std::get_if<ExportDecl>(&syntax)) {
+                const DeclarationRef target{file, exported->declaration};
+                const auto* fn = std::get_if<FunctionDecl>(&ast(file).decls[target.declaration.index].syntax);
+                if (body && exported->cLinkage && fn && fn->name) {
+                    const auto sig = declarationType(target);
+                    if (fn->comptimeParameters || !cCompatible(sig))
+                        fail(fn->name->at.source, "type.c-export-signature", "A C export requires a non-generic C-compatible closure signature.");
+                    else if (!result.cExports.emplace(fn->name->symbol, target).second)
+                        fail(fn->name->at.source, "type.c-export-duplicate", "Another function exports this C symbol.");
+                }
+                declaration(file, exported->declaration, body);
+            }
             else if (const auto* member = std::get_if<MemberDecl>(&syntax)) declaration(file, member->declaration, body);
             else if (const auto* alias = std::get_if<AliasDecl>(&syntax)) bind(alias->name, declarationType(ref));
             else if (const auto* record = std::get_if<TypeDecl>(&syntax)) {
@@ -3288,10 +3824,13 @@ namespace AOO {
                     bind(item.name, declaredType);
                     if (index.cImports.external(ref)) continue;
                     if (body && scope(ast(file).decls[id.index].source).initialized.insert({file, id.index, i}).second && declaredType != deferred)
-                        expression(file, item.initializer, declaredType);
+                        constantExpression(file, item.initializer, declaredType);
                     if (body && item.name && result.table[declaredType].form != TypeForm::Mutable) {
-                        const auto bits = this->record(file, item.initializer).constantBits;
-                        if (bits) constantsByBinding[{current, {file, item.name->at.source.begin}}] = *bits;
+                        const Site site{file, item.name->at.source.begin};
+                        if (!exposedBindings.contains(site)) {
+                            const auto value = knownValue(file, item.initializer, declaredType);
+                            if (value != deferred && !needsRelocation(value)) constantsByBinding[{current, site}] = value;
+                        }
                     }
                 }
             }

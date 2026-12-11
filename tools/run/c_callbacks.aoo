@@ -1,0 +1,26 @@
+module callbacks;
+
+import "C":{Vector, Point, Transform, Handlers, apply, translate, plusOne};
+
+[]Vector(~Vector, ~Point) saved = translate;
+
+export "C" Transform imported() => saved;
+
+export "C" Transform localCallback() => fromAOO;
+
+export "C" u8 narrow(~u8 x) => x + 1;
+
+export "C" Vector fromAOO(~Vector value, ~Point delta) {
+    return apply(value, delta, [] Vector (~Vector v, ~Point d) => translate(v, d));
+}
+
+export "C" i32 callbacks(~Transform callback) {
+    auto f = callback else return 0;
+    Vector v = {x = 10.0, y = 20.0, z = 1.0};
+    Point p = {x = 4, y = 6};
+    Handlers handlers = {run = f};
+    if handlers.extra != void { return 1; }
+    auto result = handlers.run??(v, p);
+    auto increment = plusOne as i32(~i32);
+    return increment((result.x + result.y + result.z) as i32);
+}

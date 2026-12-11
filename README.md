@@ -56,7 +56,11 @@ Whether a program compiles doesn't depend on how clever the compiler is: what is
 
 ## Status
 
-The frontend is a header-only C++23 library under `src/frontend/`, entered through `frontend.hpp`. `syntax/` lexes, parses and lowers to an AST, `resolve/` resolves modules, imports and names across files, and `types/` runs type checking for signatures, initializers, calls and returns. Free functions with ordinary `type` parameters accept explicit type arguments and deduce omitted ones from runtime arguments and the expected return type. Each concrete signature and checked body appears in `--emit types` under the defining file’s `instances`. Unsuffixed numeric literals are evaluated exactly and converted once their context supplies a type. Comptime value parameters, trait constraints, ownership analysis and code generation come later. The specification lives in [specs/](specs/README.md).
+The frontend is a header-only C++23 library under `src/frontend/`, entered through `frontend.hpp`. `syntax/` lexes, parses and lowers to an AST, `resolve/` resolves modules, imports and names across files, and `types/` runs type checking for signatures, initializers, calls and returns. Free functions with ordinary `type` parameters accept explicit type arguments and deduce omitted ones from runtime arguments and the expected return type. Each concrete signature and checked body appears in `--emit types` under the defining file’s `instances`. Unsuffixed numeric literals are evaluated exactly and converted once their context supplies a type. MIR supports ownership analysis and native code generation for Windows x64. The specification lives in [specs/](specs/README.md).
+
+Use `export "C"` on a top-level function to expose its name to a C caller. For example, `export "C" i32 twice(~i32 value) => value + value;` can be compiled with `aooc -c twice.aoo` and linked with a C file declaring `int twice(int);`. Captureless functions and lambdas with C-compatible signatures can also be passed as callbacks.
+
+The development compiler loads [std/](std/) automatically. An installation places these same files under `lib/aoo/std/` beside the `bin/` directory. The library provides string output through `std:io`, user panics through `std:panic`, allocation through `std:mem`, and the `std:iterator:Step` enum.
 
 Exact arithmetic uses imath from the LLVM submodule, which CMake builds into `aooc`. Unicode identifiers and NFC validation use ICU: the Windows SDK's copy on Windows, the `uc` development package elsewhere.
 

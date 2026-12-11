@@ -82,6 +82,12 @@ namespace AOO {
                 return element;
             }
             record.stringUnits = std::move(codeUnits);
+            if (!cString) {
+                const auto valueType = slice ? container : table.wrap(TypeForm::Array, element, units);
+                SemanticType value{TypeForm::ValueArgument, {}, {valueType}};
+                for (auto unit : *record.stringUnits) value.elements.append(table.valueArgument(table.valueType(element), unit));
+                record.constantValue = table.intern(std::move(value));
+            }
             if (slice) {
                 record.stringSliceLength = units;
                 return container;

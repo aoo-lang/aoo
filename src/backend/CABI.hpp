@@ -16,6 +16,7 @@
 #include <clang/Frontend/ASTUnit.h>
 #include <clang/Lex/Preprocessor.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/GlobalAlias.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Linker/Linker.h>
 
@@ -26,6 +27,18 @@ namespace AOO::Backend {
     // Emit the call in Clang's module so that internal and inline definitions,
     // DLL imports and target attributes are handled by the same code generator.
     struct CABI {
+        struct Part {
+            llvm::Type* memory;
+            llvm::Type* direct;
+            bool indirect;
+            llvm::Attribute::AttrKind extension;
+        };
+        struct Signature {
+            llvm::FunctionType* type;
+            llvm::AttributeList attributes;
+            Part result;
+            std::vector<Part> arguments;
+        };
     private:
         using Site = CNativeDeclarations::Site;
         const CNativeDeclarations& native;
@@ -34,6 +47,8 @@ namespace AOO::Backend {
         std::map<FileID, std::unique_ptr<clang::CodeGenerator>> generators;
         std::map<std::pair<Site, std::vector<SemanticTypeID>>, llvm::FunctionCallee> calls;
         std::map<Site, llvm::FunctionCallee> globals;
+        std::map<Site, llvm::Constant*> addresses;
+        std::map<SemanticTypeID, Signature> signatures;
 
         inline clang::CodeGenerator& generator(FileID file) {
             auto& gen = generators[file];
@@ -49,17 +64,41 @@ namespace AOO::Backend {
             return *gen;
         }
 
-        inline clang::QualType extraType(FileID file, SemanticTypeID id) const {
+        inline clang::QualType clangType(FileID file, SemanticTypeID id) const {
             auto& ctx = native.units.at(file)->getASTContext();
             const auto& t = types[types.valueType(id)];
             if (t.form == TypeForm::Nullable || t.form == TypeForm::Pointer || t.form == TypeForm::Closure) return ctx.VoidPtrTy;
             if (t.name == "f64") return ctx.DoubleTy;
+            if (t.name == "f32") return ctx.FloatTy;
+            if (t.name == "bool") return ctx.BoolTy;
+            if (t.name == "void" || t.name == "^") return ctx.VoidTy;
             if (auto width = TypeTable::width(t.name)) return ctx.getIntTypeForBitwidth(width, t.name.starts_with('i'));
             if (t.declaration) {
                 if (auto record = native.records.find({file, *t.declaration}); record != native.records.end())
                     return ctx.getCanonicalTagType(record->second);
             }
-            throw std::runtime_error("could not classify variadic C argument " + types.spelling(id));
+            throw std::runtime_error("could not classify C type " + types.spelling(id));
+        }
+
+        // Windows x64 classifies each slot independently. Use the record's own
+        // ASTContext even when a signature mixes public and private headers.
+        inline Part classify(SemanticTypeID id, bool result) {
+            const auto& t = types[types.valueType(id)];
+            auto file = t.declaration ? t.declaration->first : native.units.begin()->first;
+            auto& ctx = native.units.at(file)->getASTContext();
+            auto& gen = generator(file);
+            auto qt = clangType(file, id);
+            std::vector<clang::QualType> args;
+            if (!result) args.push_back(qt);
+            auto proto = ctx.getFunctionType(result ? qt : ctx.VoidTy, args, {}).getCanonicalType();
+            auto& abi = clang::CodeGen::arrangeFreeFunctionType(gen.CGM(), ctx.getCanonicalType(proto).castAs<clang::FunctionProtoType>());
+            const auto& info = result ? abi.getReturnInfo() : abi.arguments().front().info;
+            if (!info.isIgnore() && !info.isIndirect() && !info.isDirect() && !info.isExtend())
+                throw std::runtime_error("unsupported Windows x64 C signature");
+            auto ext = llvm::Attribute::None;
+            if (info.isExtend()) ext = info.isSignExt() ? llvm::Attribute::SExt : llvm::Attribute::ZExt;
+            return {qt->isVoidType() ? nullptr : clang::CodeGen::convertTypeForMemory(gen.CGM(), qt),
+                    info.isDirect() || info.isExtend() ? info.getCoerceToType() : nullptr, info.isIndirect(), ext};
         }
 
         inline llvm::Function* bridge(clang::CodeGenerator& gen, llvm::FunctionType* signature, const std::string& name) {
@@ -69,6 +108,52 @@ namespace AOO::Backend {
     public:
         inline CABI(const CNativeDeclarations& native, llvm::Module& module, const TypeTable& types)
             : native(native), module(module), types(types) {}
+
+        inline const Signature& signature(SemanticTypeID id) {
+            if (auto it = signatures.find(id); it != signatures.end()) return it->second;
+            auto& ctx = module.getContext();
+            const auto& parts = types[id].parts;
+            Signature sig{nullptr, {}, classify(parts.front(), true), {}};
+            std::vector<llvm::Type*> args;
+            auto ptr = llvm::PointerType::getUnqual(ctx);
+            if (sig.result.indirect) {
+                args.push_back(ptr);
+                sig.attributes = sig.attributes.addParamAttribute(ctx, 0, llvm::Attribute::getWithStructRetType(ctx, sig.result.memory));
+            }
+            if (sig.result.extension != llvm::Attribute::None)
+                sig.attributes = sig.attributes.addRetAttribute(ctx, sig.result.extension);
+            if (types[parts.front()].name == "^")
+                sig.attributes = sig.attributes.addFnAttribute(ctx, llvm::Attribute::NoReturn);
+            for (std::size_t i = 1; i < parts.size(); ++i) {
+                const auto part = classify(parts[i], false);
+                sig.arguments.push_back(part);
+                if (part.extension != llvm::Attribute::None)
+                    sig.attributes = sig.attributes.addParamAttribute(ctx, args.size(), part.extension);
+                if (part.indirect || part.direct) args.push_back(part.indirect ? ptr : part.direct);
+            }
+            sig.type = llvm::FunctionType::get(sig.result.direct ? sig.result.direct : llvm::Type::getVoidTy(ctx), args, false);
+            return signatures.emplace(id, std::move(sig)).first->second;
+        }
+
+        inline bool hasFunction(DeclarationRef ref) const {
+            auto it = native.declarations.find({ref.file, ref.declaration.index});
+            return it != native.declarations.end() && llvm::isa<clang::FunctionDecl>(it->second);
+        }
+
+        inline llvm::Constant* functionAddress(DeclarationRef ref) {
+            Site site{ref.file, ref.declaration.index};
+            auto& entry = addresses[site];
+            if (entry) return entry;
+            auto& gen = generator(ref.file);
+            auto* decl = llvm::cast<clang::FunctionDecl>(native.declarations.at(site));
+            auto* fn = llvm::cast<llvm::Function>(gen.GetAddrOfGlobal(decl, false)->stripPointerCasts());
+            std::string name = fn->getName().str();
+            if (!decl->isExternallyVisible()) {
+                name = "aoo.c.address." + std::to_string(ref.file) + "." + std::to_string(ref.declaration.index);
+                llvm::GlobalAlias::create(llvm::GlobalValue::ExternalLinkage, name, fn);
+            }
+            return entry = llvm::cast<llvm::Constant>(module.getOrInsertFunction(name, fn->getFunctionType()).getCallee());
+        }
 
         inline bool hasGlobal(DeclarationRef ref) const {
             auto it = native.declarations.find({ref.file, ref.declaration.index});
@@ -103,9 +188,7 @@ namespace AOO::Backend {
             auto* prototype = decl->getType()->castAs<clang::FunctionProtoType>();
             std::vector<clang::CanQualType> argTypes;
             for (std::size_t i = 0; i < arguments.size(); ++i) {
-                if (types[types.withoutOuterAttributes(arguments[i])].form == TypeForm::Closure)
-                    throw std::runtime_error("native C callback arguments require C-compatible closure code generation");
-                argTypes.push_back(ctx.getCanonicalParamType(i < prototype->getNumParams() ? prototype->getParamType(i) : extraType(ref.file, arguments[i])));
+                argTypes.push_back(ctx.getCanonicalParamType(i < prototype->getNumParams() ? prototype->getParamType(i) : clangType(ref.file, arguments[i])));
             }
             const auto& abi = clang::CodeGen::arrangeFreeFunctionCall(gen.CGM(), ctx.getCanonicalType(prototype->getReturnType()),
                                                                       argTypes, prototype->getExtInfo(), clang::CodeGen::RequiredArgs::forPrototypePlus(prototype, 0));

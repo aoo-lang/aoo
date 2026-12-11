@@ -1,0 +1,11 @@
+module std;
+
+import std:io:{eprint, eprintln};
+import "C":{abort, fflush, aoo_stderr};
+
+export ^ panic(u8[] message) {
+    eprint("panic: ");
+    eprintln(message);
+    fflush(aoo_stderr());
+    abort();
+}

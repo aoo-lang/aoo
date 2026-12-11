@@ -1,0 +1,26 @@
+type Buffer<type T := u8, usize N := 2> { public T[N] data; }
+type Scaled<f64 Factor> {}
+type Flag<bool Enabled> {}
+
+usize count<type T, usize N>(T[N] items) => N;
+u8 configured<u8 A := 3, u8 B := A + 2>(u8 value := B) => value;
+u8 forwarded<u8 N>() => configured<N>();
+bool flag<bool B>() => B;
+i32 fromSigned<i32 N>() => N;
+f64 fromFloat<f64 F>() => F;
+
+i32 main() {
+    Buffer<N := 3> buf = {data = [5, 7, 9]};
+    if (Scaled<0.0> == Scaled<-0.0>) return 1;
+    if (Flag<true> == Flag<false>) return 2;
+    if (!flag<true>()) return 3;
+    i32 wide = -3i8;
+    if (fromSigned<wide>() != -3) return 4;
+    if (!flag<(wide < 0)>()) return 5;
+    if (fromFloat<scale * 2>() != 3.0) return 6;
+    if (configured<B := auto>() != 5) return 7;
+    return (count(buf.data) as i32) + (buf.data[2] as i32) +
+        (configured<auto, auto>(auto) as i32) + (forwarded<23>() as i32);
+}
+
+f64 scale = 1.5f32;

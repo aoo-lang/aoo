@@ -21,6 +21,8 @@ EXITS = {
     "generic": 42, "evaluation": 21, "nullable": 42, "equality": 42, "empty_slice": 0, "mutable_view": 42,
     "propagation": 42, "destruction": 42, "transfers": 42, "ownership_views": 42, "partial_contract": 42, "dup_modes": 42,
     "c_keyword_types": 42, "operator_resolution": 42, "reachability": 42,
+    "comptime_values": 42, "parametric_members": 42, "unwrap_blocks": 42,
+    "static_initializers": 42, "aggregate_parameters": 42,
 }
 # Each marker begins at the source location of the operation that must panic.
 PANICS = {
@@ -118,7 +120,7 @@ def stage_outputs(compiler: Path, cwd: Path) -> None:
     data_sections = re.findall(rb"\b(SECT[0-9A-F]+)\s+notype\s+Static\s+\|\s+aoo\.(?:global|argc|argv)\s*$", symbols, re.MULTILINE)
     check(len(data_sections) == len(set(data_sections)) == 3, f"expected three distinct data sections: {data_sections!r}")
 
-    code = ("--literal-code", "i32 main() => 7;")
+    code = ("--no-std", "--literal-code", "i32 main() => 7;")
     compile_ok(compiler, cwd, *code)
     check(invoke(cwd / "a.exe", cwd=cwd).returncode == 7, "implicit executable or literal stem failed")
     compile_ok(compiler, cwd, *code, "--emit", "obj=old.obj", "-c")
@@ -209,6 +211,39 @@ def c_interop(compiler: Path, cwd: Path) -> None:
                   f"{source} {flags} {inputs}: exit {result.returncode}, stderr {result.stderr!r}")
 
 
+def c_exports_and_std(compiler: Path, cwd: Path) -> None:
+    fixtures = CASES.parent / "fixtures/c"
+    library = cwd / "callbacks.obj"
+    image = cwd / "callbacks.exe"
+    for flags in ((), ("-O2",)):
+        compile_ok(compiler, cwd, "--no-std", CASES / "c_callbacks.aoo", fixtures / "callbacks.h",
+                   *flags, "--emit", f"obj={library}")
+        link = subprocess.run(["cl", "/nologo", str(fixtures / "callbacks.c"), f"/Fo{cwd / 'host.obj'}",
+                               str(library), f"/Fe{image}"], cwd=cwd, capture_output=True, check=False)
+        check(link.returncode == 0, (link.stdout + link.stderr).decode(errors="replace"))
+        host = invoke(image, cwd=cwd)
+        check(host.returncode == 42 and not host.stderr and not host.stdout, f"C host {flags}: {host}")
+        compile_ok(compiler, cwd, "--no-std", *flags, "-o", image, "--literal-code", 'export "C" i32 main() => 42;')
+        check(invoke(image, cwd=cwd).returncode == 42, "exported main was not callable by the CRT")
+
+        compile_ok(compiler, cwd, CASES / "standard_library.aoo", *flags, "-o", image)
+        program = invoke(image, cwd=cwd)
+        check(program.returncode == 42 and program.stdout.splitlines() == ["a\0b中".encode()]
+              and program.stdout.endswith(b"\n") and program.stderr.replace(b"\r\n", b"\n") == b"err\n",
+              f"standard library {flags}: {program}")
+        compile_ok(compiler, cwd, *flags, "-o", image, "--literal-code",
+                   'import std:panic; i32 main() { panic("reason"); }')
+        panic = invoke(image, cwd=cwd)
+        check(panic.returncode != 0 and not panic.stdout and panic.stderr.replace(b"\r\n", b"\n") == b"panic: reason\n",
+              f"user panic {flags}: {panic}")
+
+    other = cwd / "other.aoo"
+    other.write_text('module other; export "C" i32 answer() => 1;', encoding="utf-8")
+    duplicate = invoke(compiler, other, "--no-std", "--emit", "types", "--literal-code",
+                       'module first; export "C" i32 answer() => 2;', cwd=cwd)
+    check(duplicate.returncode == 1 and b"type.c-export-duplicate" in duplicate.stderr, "duplicate C export accepted")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -219,9 +254,11 @@ def main() -> int:
         outputs(compiler, cwd)
         stage_outputs(compiler, cwd)
         c_interop(compiler, cwd)
+        c_exports_and_std(compiler, cwd)
         for name, expected in EXITS.items():
             run_case(compiler, cwd, name, expected)
-        optimized = ("destruction", "transfers", "operator_resolution")
+        optimized = ("destruction", "transfers", "operator_resolution", "comptime_values", "parametric_members", "unwrap_blocks",
+                     "static_initializers", "aggregate_parameters")
         for name in optimized:
             run_case(compiler, cwd, name, EXITS[name], "-O2")
         for name, panic in PANICS.items():
@@ -230,7 +267,7 @@ def main() -> int:
         run_case(compiler, cwd, "shift", 4, "--no-wrappable-checks")
         for name in ("division", "bounds", "slice_bounds", "div_overflow"):
             run_case(compiler, cwd, name, PANICS[name], "--no-wrappable-checks", "-O2")
-    print(f"Passed {len(EXITS) + len(optimized) + len(PANICS) + 16} native runs and CLI output checks.")
+    print(f"Passed {len(EXITS) + len(optimized) + len(PANICS) + 24} native runs and CLI output checks.")
     return 0
 
 

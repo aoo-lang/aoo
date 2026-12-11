@@ -11,7 +11,7 @@ from typing import Any, TypeGuard
 SCHEMAS = Path(__file__).resolve().parents[1] / "schemas"
 DRAFT = "https://json-schema.org/draft/2020-12/schema"
 KEYWORDS = {"$schema", "$defs", "$ref", "type", "properties", "required", "items", "const", "enum", "oneOf", "anyOf"}
-TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "null": type(None)}
+TYPES: dict[str, type[object]] = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "null": type(None)}
 Schema = dict[str, Any]
 
 

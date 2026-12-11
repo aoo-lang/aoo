@@ -238,6 +238,11 @@ def check_cases(executable: Path) -> None:
         ("type Exit = i32; Exit main() => 0;", None, ""),
         ("type Exit = u8; Exit main() => 0;", "type.entry-result", "Exit main"),
         ("enum E { A } void f(E e) { match e { 0 {} }; }", "type.variant-pattern", "0 {}"),
+        ("u8 f<type T>(T x) => match x { else => 1; };", "parse.match-only-else", "else"),
+        ("void f(u8*? p) { u8* v = p else match { 0 {} }; }", "type.unwrap-match", "0 {}"),
+        ("enum E { Ok(u8), else: Bad } void f(E e) { u8 v = e else { break true; }; }", "type.mismatch", "true"),
+        ("enum E { Ok, else: Bad } u8 f(E e) => if (true) { e else { break 1; }; break 2; } else 0;",
+         "type.unwrap-block-value", "break 1"),
         ("void f(u8*! p, i8! n, u8 k) { p += 1; p -= n; n <<= k; }", None, ""),
         ("void f(bool x, bool y) { x += y; }", "type.binary-operator", "x +="),
         ("void f(u8 x, u16 y) { x += y; }", "type.mismatch", "x +="),
@@ -255,6 +260,27 @@ def check_cases(executable: Path) -> None:
         ("enum E { A, B(u8) } E f() => B(300);", "type.literal-range", "300"),
         ("enum E { A } E f(u8 A) => A;", "type.ambiguous-variant", "A;"),
         ("type T { public u8 n; } T f() => T { n = 300 };", "type.literal-range", "300"),
+        ("u8 read<u8 N>() => N; u8 f(u8 x) => read<x>();", "type.comptime-value", "x>()"),
+        ("type Buf<u8 N> {} void f(u8 x) { Buf<x> b {}; }", "type.comptime-value", "x> b"),
+        ("type Ptr<u8* P> {} u8[2] data = [1, 2]; void f(usize i) { Ptr<&data[i]> p {}; }",
+         "type.comptime-value", "&data[i]"),
+        ("type Ptr<u8* P> {} u8 data = 3; u8* p = &data; void f() { Ptr<p> x {}; }",
+         "type.comptime-value", "p> x"),
+        ("type Key<u8 N> {} void f() { u8 n = 2; Key<n> k {}; u8* p = &n; }",
+         "type.comptime-value", "n> k"),
+        ("type Pair { public u8 x; } type Key<Pair P> {} void f(u8 n) { Key<Pair {x = n}> k {}; }",
+         "type.comptime-value", "Pair {x"),
+        ("type Ptr<u8* P> {} type R { public u8 n; } R obj {n = 2}; R* p = &obj; void f() { Ptr<&p->n> k {}; }",
+         "type.comptime-value", "&p->n"),
+        ("type Key<Box<u8> P> {} type Box<type T> { public T v; } void f(u8 n) { Key<Box<u8> {v = n}> k {}; }",
+         "type.comptime-value", "Box<u8> {v"),
+        ("void f<usize N>(u8[N + 1] a) {}", None, ""),
+        ("void same<type T, usize N>(T[N] a, T[N] b) {} void f(u8[2] a, u8[3] b) { same(a, b); }",
+         "type.deduction-conflict", "b);"),
+        ("void same<usize N>(u8[N] a) {} void f(u8[2] a) { same<3>(a); }", "type.mismatch", "a);"),
+        ("u8 f<u8 N>() => N; u8 g() => f<256>();", "type.literal-range", "256"),
+        ("type Box<usize N> {} void f() { Box<N := 1, N := 2> b {}; }", "type.duplicate-argument", "N := 2"),
+        ("type Box<type T> { Box<T> make(~T x) => {}; } void f() { Box:make(1u8); }", "type.private-field", "make(1u8)"),
     ]
     for source, code, marker in cases:
         result = run(executable, "--emit", "types", "--literal-code", source)
@@ -519,6 +545,16 @@ def check_generic_instances(executable: Path, root: Path) -> None:
     types = {entry["id"]: entry["spelling"] for entry in caller["types"]}
     check({types[item["arguments"][0]] for item in caller["instances"]} == {"left:Payload", "right:Payload"},
           "same-spelled nominal type arguments must keep their declaration identity")
+    source = ("u8 take<u8 N>() => N; f64 value<f64 F>() => F; void calls() { "
+              "take<1 + 2>(); take<N := 3>(); take<4>(); value<0.0>(); value<-0.0>(); }")
+    result = run(executable, "--literal-code", source, "--emit", "types")
+    check(result.returncode == 0, result.stderr.decode())
+    dump = cast(Dump, records("types", result.stdout)[0])
+    call_instances = {source[e["begin"]:e["end"]]: e["instance"] for e in dump["expressions"] if "instance" in e}
+    check(len(dump["instances"]) == 4 and call_instances["take<1 + 2>()"] == call_instances["take<N := 3>()"]
+          and call_instances["take<4>()"] != call_instances["take<N := 3>()"]
+          and call_instances["value<0.0>()"] != call_instances["value<-0.0>()"],
+          "computed scalar arguments must preserve their bit identity and reuse the matching instance")
     bad = write(root, "bad_generic.aoo", "import api:id; u8 bad = id<u8>(300);")
     result = run(executable, "--emit", "types", lib, api, bad)
     check([(p, c) for p, _, _, _, _, c in diagnostics(result)] == [(str(bad), "type.literal-range")],

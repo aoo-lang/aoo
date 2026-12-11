@@ -139,7 +139,8 @@ def focused(exe: Path) -> None:
     calls = [b["exit"] for b in f["blocks"] if b["exit"]["kind"] == "call"]
     body = seq + "u8 go() => pack(b := first(), a := second());"
     check([body[e["begin"]:].split("(")[0] for e in calls] == ["first", "second", "pack"], "named argument evaluation order")
-    check(calls[-1]["inputs"][1]["place"]["local"] > calls[-1]["inputs"][2]["place"]["local"], "argument slots were not reordered")
+    check(calls[-1]["op"] == "direct" and len(calls[-1]["inputs"]) == 2, "direct call should contain only its two arguments")
+    check(calls[-1]["inputs"][0]["place"]["local"] > calls[-1]["inputs"][1]["place"]["local"], "argument slots were not reordered")
     probe(exe, seq + "u8 go() => pack(4);")
 
     prefix = "type Box { public u8 n; } "

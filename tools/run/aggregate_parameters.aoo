@@ -1,0 +1,32 @@
+type Label<u8[auto] Bytes> {}
+type Device<u32!* Place> {}
+type Pair { public u8 lo; public u8 hi; }
+type Encoded<Pair P> {}
+enum Tag as u8 { Red(u8), Blue(u8) }
+type Mode<Tag T> {}
+type Hooks { public []i32(i32) callback; }
+
+u32! register = 0;
+u32! other = 0;
+Pair limits {lo = 2, hi = 3};
+Hooks hook {callback = add1};
+
+i32 add1(i32 value) => value + 1;
+i32 apply<[]i32(i32) F>(i32 value) => F(value);
+usize width<type T, usize N>(T[N] a) => N;
+usize size<u8[auto] Bytes>() => width(Bytes);
+u8 read<Pair P>() => P.hi;
+bool check<bool B>() => B;
+
+i32 main() {
+    if (Label<u8[3] [97; 3]> != Label<"aaa">) return 1;
+    if (Device<&register!> == Device<&other!>) return 2;
+    if (Encoded<Pair {lo = 7, hi = 2}> != Encoded<Pair {hi = 2, lo = 7}>) return 3;
+    if (Mode<Tag:Red(2)> == Mode<Tag:Blue(2)>) return 4;
+    if (!check<(f32[2] [0.0, -0.0] == f32[2] [-0.0, 0.0])>()) return 5;
+    u8[3] primes = [2, 3, 5];
+    u8[primes[1]] rows = [1; 3];
+    u8[limits.lo] columns = [0; 2];
+    if (width(rows) != 3 || width(columns) != 2 || size<"four">() != 4 || read<limits>() != 3) return 6;
+    return hook.callback(10) + apply<add1>(10) + apply<[] i32 (i32 v) { return v * 2; }>(10);
+}

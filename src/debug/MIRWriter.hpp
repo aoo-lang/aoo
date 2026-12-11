@@ -51,6 +51,7 @@ namespace AOO::Debug {
             if (fn.instance) out << ",\"instance\":" << *fn.instance;
             if (fn.initializer) out << ",\"initializer\":" << fn.initializer->index;
             if (fn.lambda) out << ",\"lambda\":" << fn.lambda->index;
+            if (fn.cExport) out << ",\"cExport\":true";
             out << ",\"complete\":" << (fn.complete ? "true" : "false") << ",\"result\":";
             writeJSONString(out, types.spelling(fn.result));
             out << ",\"locals\":[";
@@ -87,6 +88,7 @@ namespace AOO::Debug {
                     operation(ins.operation, ins.at);
                     operands(ins.inputs);
                     target(ins.target);
+                    if (ins.layoutType) { out << ",\"layoutType\":"; writeJSONString(out, types.spelling(*ins.layoutType)); }
                     if (ins.constant) out << ",\"constant\":{\"file\":" << ins.constant->first << ",\"expr\":" << ins.constant->second.index << '}';
                     out << '}';
                 }

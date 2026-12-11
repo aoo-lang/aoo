@@ -502,6 +502,7 @@ namespace AOO {
             jump(handler.label, handler.action && interner.text(*handler.action) == "continue");
             walk(handler.value);
             walk(handler.match);
+            walk(handler.block);
         }
 
         template<typename If>

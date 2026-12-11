@@ -1,0 +1,7 @@
+module std:iterator;
+
+export enum Step<type Y, type R> {
+    Yielded(Y),
+else:
+    Returned(R),
+}

@@ -651,6 +651,7 @@ namespace AOO {
         std::optional<SpelledName> label;
         std::optional<ExprID> value;
         std::optional<MatchBody> match;
+        std::optional<StmtID> block;
         std::vector<ASTRef> errors;
 
         template<typename Visitor>
@@ -660,6 +661,7 @@ namespace AOO {
             visit("label", label);
             visit("value", value);
             visit("match", match);
+            visit("block", block);
             visit("errors", errors);
         }
     };

@@ -449,9 +449,10 @@
         "label": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
         "value": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
         "match": {"oneOf": [{"$ref": "#/$defs/MatchBody"}, {"type": "null"}]},
+        "block": {"oneOf": [{"$ref": "#/$defs/StmtID"}, {"type": "null"}]},
         "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
       },
-      "required": ["at", "action", "label", "value", "match", "errors"]
+      "required": ["at", "action", "label", "value", "match", "block", "errors"]
     },
     "ErrorSyntax": {
       "type": "object",

@@ -34,7 +34,8 @@
     },
     "instance": {"type": "integer"},
     "initializer": {"type": "integer"},
-    "lambda": {"type": "integer"}
+    "lambda": {"type": "integer"},
+    "cExport": {"type": "boolean"}
   },
   "required": ["file", "fileID", "decl", "function", "complete", "result", "locals", "blocks"],
   "$defs": {
@@ -82,6 +83,7 @@
             "begin": {"type": "integer"},
             "end": {"type": "integer"},
             "op": {"type": "string"},
+            "layoutType": {"type": "string"},
             "inputs": {"type": "array", "items": {"$ref": "#/$defs/operand"}},
             "target": {"$ref": "#/$defs/target"},
             "constant": {

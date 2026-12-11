@@ -1,0 +1,14 @@
+module std:mem;
+
+import "C":malloc;
+import "C":free as release;
+
+export void*? allocRaw(usize size) => malloc(size);
+
+export T!*? alloc<type T>(~T value) {
+    T!* obj = allocRaw(T:type:size) as T!*? else return;
+    *obj := value;
+    return obj;
+}
+
+export void free<type T>(T!* p) { release(p as void*); }

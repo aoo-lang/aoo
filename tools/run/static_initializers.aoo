@@ -1,0 +1,27 @@
+type Config {
+    public u8 prefix;
+    public u32[3] ports;
+    public u16 suffix = 7;
+}
+type Address<u32* P> {}
+type Node { public i32 value; public Node* next; }
+enum Choice as u8 { Empty, Number(i32), Place(u32*) }
+
+Config cfg {ports = [2, 4, 8], prefix = 1};
+u32* port = &cfg.ports[1];
+Choice[2] choices = [Choice:Number(5), Choice:Place(&cfg.ports[2])];
+u32*[2] addresses = [&cfg.ports[0], &cfg.ports[1]];
+Node a {value = 20, next = &b};
+Node b {value = 22, next = &a};
+u8[] title = "a\0b";
+
+i32 read(Choice c) => match c { Place(p) => *p as i32; Number(n) => n; Empty => 0; };
+
+i32 main() {
+    if (*port != 4 || *addresses[0] != 2 || *addresses[1] != 4) return 1;
+    if (cfg.suffix != 7 || read(choices[0]) != 5 || read(choices[1]) != 8) return 2;
+    if (title.len() != 3 || title[1] != 0 || title[2] != 98) return 3;
+    if (Address<&cfg.ports[1]> == Address<&cfg.ports[2]>) return 4;
+    if (Address<&cfg.ports[1]> != Address<&cfg.ports[0 + 1]>) return 5;
+    return a.next->value + b.next->value;
+}
