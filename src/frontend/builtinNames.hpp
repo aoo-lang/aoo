@@ -21,7 +21,8 @@ namespace AOO::detail {
     inline constexpr std::string_view floatSuffixes[] = {"f32", "f64"};
 
     inline bool isPrimitiveTypeName(std::string_view name) {
-        return name == "bool" || std::ranges::find(integerSuffixes, name) != std::end(integerSuffixes)
+        return name == "bool"
+            || std::ranges::find(integerSuffixes, name) != std::end(integerSuffixes)
             || std::ranges::find(floatSuffixes, name) != std::end(floatSuffixes);
     }
 } // namespace AOO::detail

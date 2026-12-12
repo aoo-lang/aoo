@@ -24,8 +24,29 @@ namespace AOO {
     };
 
     enum struct TypeForm {
-        Deferred, Error, Auto, Literal, Primitive, Nominal, Parameter, Mutable, Pointer, Nullable, Slice, Array, Range, InclusiveRange, Iterator, Function, Closure, TraitImplementation,
-        ValueParameter, ValueArgument
+        Deferred,
+        Error,
+        Auto,
+        Literal,
+        Primitive,
+        Nominal,
+        Parameter,
+        Mutable,
+        Pointer,
+        Nullable,
+        Slice,
+        Array,
+        Range,
+        InclusiveRange,
+        Iterator,
+        Function,
+        Closure,
+        Trait,
+        TraitSelf,
+        TraitCombination,
+        TraitImplementation,
+        ValueParameter,
+        ValueArgument
     };
 
     using ConstantTarget = std::tuple<FileID, std::size_t, std::size_t>;
@@ -123,9 +144,17 @@ namespace AOO {
             return type.form == TypeForm::Mutable ? type.parts.front() : id;
         }
 
+        inline SemanticTypeID pointedTrait(SemanticTypeID id) const {
+            id = valueType(id);
+            if (entries[id.index].form == TypeForm::Nullable) id = entries[id.index].parts.front();
+            if (entries[id.index].form != TypeForm::Pointer) return deferred;
+            const auto base = valueType(entries[id.index].parts.front());
+            return entries[base.index].form == TypeForm::Trait ? base : deferred;
+        }
+
         inline std::string spelling(SemanticTypeID id) const {
             const auto& type = (*this)[id];
-            if (type.form == TypeForm::Nominal && !type.parts.empty()) {
+            if ((type.form == TypeForm::Nominal || type.form == TypeForm::Trait) && !type.parts.empty()) {
                 auto result = type.name + "<";
                 for (std::size_t i = 0; i < type.parts.size(); ++i) {
                     if (i) result += ", ";
@@ -133,13 +162,16 @@ namespace AOO {
                 }
                 return result + ">";
             }
+            if (type.form == TypeForm::TraitCombination) {
+                if (type.parts.size() == 1) return spelling(type.parts.front());
+                return "(" + spelling(type.parts[0]) + " " + type.name + " " + spelling(type.parts[1]) + ")";
+            }
             if (!type.name.empty()) return type.name;
             if (type.form == TypeForm::ValueArgument) {
                 const auto& name = (*this)[type.parts.front()].name;
                 if (type.function) {
                     const auto& fn = *type.function;
-                    return std::string(fn.lambda ? "lambda(" : "function(") + std::to_string(fn.file) + "," + std::to_string(fn.index) +
-                        (fn.instance ? "," + std::to_string(*fn.instance) : "") + ")";
+                    return std::string(fn.lambda ? "lambda(" : "function(") + std::to_string(fn.file) + "," + std::to_string(fn.index) + (fn.instance ? "," + std::to_string(*fn.instance) : "") + ")";
                 }
                 if (type.address) {
                     const auto& [file, decl, slot] = type.address->global;
@@ -238,7 +270,9 @@ namespace AOO {
             if (expected == actual) return true;
             const auto& to = (*this)[expected];
             const auto& from = (*this)[actual];
-            return to.form == TypeForm::Array && from.form == TypeForm::Array && (!to.length || to.length == from.length)
+            return to.form == TypeForm::Array
+                && from.form == TypeForm::Array
+                && (!to.length || to.length == from.length)
                 && (!to.lengthParameter || to.lengthParameter == from.lengthParameter)
                 && (!to.lengthExpression || to.lengthExpression == from.lengthExpression)
                 && matchesArray(to.parts.front(), from.parts.front());
@@ -252,8 +286,12 @@ namespace AOO {
             if (left == right) return true;
             const auto& a = (*this)[left];
             const auto& b = (*this)[right];
-            return a.form == b.form && (a.form == TypeForm::Array || a.form == TypeForm::Pointer || a.form == TypeForm::Slice)
-                && a.length == b.length && a.lengthParameter == b.lengthParameter && a.lengthExpression == b.lengthExpression && sameShape(a.parts.front(), b.parts.front());
+            return a.form == b.form
+                && (a.form == TypeForm::Array || a.form == TypeForm::Pointer || a.form == TypeForm::Slice)
+                && a.length == b.length
+                && a.lengthParameter == b.lengthParameter
+                && a.lengthExpression == b.lengthExpression
+                && sameShape(a.parts.front(), b.parts.front());
         }
 
         inline SemanticTypeID withoutOuterAttributes(SemanticTypeID id) const {
@@ -276,8 +314,15 @@ namespace AOO {
         inline bool accepts(SemanticTypeID expected, SemanticTypeID actual, bool exact) const {
             expected = valueType(expected);
             actual = valueType(actual);
-            if (expected == actual || expected == deferred || expected == inferred || actual == deferred
-                || expected == error || actual == error) return true;
+            if (entries[actual.index].form == TypeForm::TraitImplementation && entries[expected.index].name == "bool") return true;
+            if (
+                expected == actual
+                || expected == deferred
+                || expected == inferred
+                || actual == deferred
+                || expected == error
+                || actual == error
+            ) return true;
             const auto& to = (*this)[expected];
             const auto& from = (*this)[actual];
             if (matchesArray(expected, actual)) return true;
@@ -320,6 +365,13 @@ namespace AOO {
         std::optional<ControlTarget> target{};
     };
 
+    struct PrintPart {
+        DeclarationRef writer;
+        SemanticTypeID signature;
+        std::optional<ExprID> value{};
+        std::vector<std::uint32_t> text{};
+    };
+
     struct TypedExpression {
         SemanticTypeID type{};
         SemanticTypeID expected{};
@@ -333,6 +385,7 @@ namespace AOO {
         std::string_view receiver{};
         std::string_view builtin{};
         std::optional<DeclarationRef> condition{};
+        std::optional<std::size_t> conditionInstance{};
         std::optional<DeclarationRef> equalityOperator{};
         std::optional<DeclarationRef> iterationOperator{};
         std::vector<DeclarationRef> failures{};
@@ -344,6 +397,19 @@ namespace AOO {
         std::optional<SemanticTypeID> layoutType{};
         std::optional<SemanticTypeID> constantValue{};
         std::optional<bool> compileTimeBranch{};
+        std::optional<ExprID> traitReceiver{};
+        std::optional<std::size_t> dispatchSlot{};
+        std::optional<SemanticTypeID> trait{};
+        std::optional<SemanticTypeID> traitOwner{};
+        std::optional<SemanticTypeID> pathOwner{};
+        std::optional<DeclarationRef> traitDeclaration{};
+        std::optional<std::size_t> equalityInstance{};
+        std::vector<std::pair<std::size_t, SemanticTypeID>> traitDefaults{};
+        std::optional<DeclarationRef> sliceLength{};
+        std::optional<std::size_t> lengthInstance{};
+        SemanticTypeID rangeType{};
+        std::vector<PrintPart> printParts{};
+        bool errorStream = false;
     };
 
     struct TypedBinding {
@@ -369,6 +435,8 @@ namespace AOO {
         std::vector<TypedBinding> declarations{};
 
         std::optional<SemanticTypeID> owner{};
+        std::optional<SemanticTypeID> trait{};
+        bool defaultMethod = false;
         std::map<std::pair<std::size_t, std::size_t>, bool> checkedBranches{};
 
         inline bool contains(SourceRange at) const {
@@ -422,7 +490,19 @@ namespace AOO {
         }
     };
 
+    struct TraitTarget {
+        DeclarationRef declaration;
+        std::size_t instance;
+    };
+
+    struct DispatchTable {
+        std::vector<std::string> fields;
+        std::vector<TraitTarget> methods;
+    };
+
     struct ProgramTypes {
+        std::map<std::pair<SemanticTypeID, SemanticTypeID>, DispatchTable> dispatchTables;
+        std::map<std::size_t, std::vector<std::optional<TraitTarget>>> forwarding;
         std::map<FileID, FileBranches> checkedBranches;
         inline bool discarded(SourceRange at) const {
             const auto file = checkedBranches.find(at.file);

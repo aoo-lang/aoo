@@ -35,9 +35,12 @@ namespace AOO {
             inline bool fieldVisible(Symbol field, SourceRange use, const Interner& interner) const {
                 const auto visibility = fieldVisibility.find(field);
                 if (visibility == fieldVisibility.end() ? enumeration : interner.text(visibility->second) == "public") return true;
-                return std::ranges::any_of(typeBodies, [&](SourceRange body) {
-                    return body.file == use.file && body.begin <= use.begin && use.end <= body.end;
-                });
+                return std::ranges::any_of(
+                    typeBodies,
+                    [&](SourceRange body) {
+                        return body.file == use.file && body.begin <= use.begin && use.end <= body.end;
+                    }
+                );
             }
         };
         std::map<std::pair<FileID, std::size_t>, TypeMembers> members;
@@ -61,7 +64,7 @@ namespace AOO {
                             addMembers(table, ast, type->body.members);
                         }
                         if (const auto* enumeration = std::get_if<EnumDecl>(&syntax)) {
-                            table.completeBody &= !enumeration->body.hole && enumeration->body.errors.empty() && !enumeration->trait;
+                            table.completeBody &= !enumeration->body.hole && enumeration->body.errors.empty();
                             table.complete &= !enumeration->parameters;
                             table.enumeration = true;
                             table.typeBodies.push_back(enumeration->body.at.source);
@@ -89,11 +92,16 @@ namespace AOO {
         }
 
     private:
-        static inline void add(SymbolTable<NameTarget>& table, const std::optional<SpelledName>& name,
-            DeclarationRef ref, std::string_view kind) {
+        static inline void add(
+            SymbolTable<NameTarget>& table,
+            const std::optional<SpelledName>& name,
+            DeclarationRef ref,
+            std::string_view kind
+        ) {
             if (name) table.emplace(name->symbol, NameTarget{NameStatus::Declaration, kind, ref, name->at.source});
         }
 
+    public:
         static inline void addMembers(TypeMembers& table, const AST& ast, const std::vector<DeclID>& ids) {
             std::optional<Symbol> section;
             for (auto id : ids) {
@@ -111,6 +119,11 @@ namespace AOO {
                         add(table.names, name, {ast.file, id, i}, "field");
                         if (name && visibility) table.fieldVisibility.emplace(name->symbol, *visibility);
                     }
+                }
+                else if (const auto* field = std::get_if<FieldRequirementDecl>(&syntax)) {
+                    table.fields.push_back({ast.file, id});
+                    add(table.names, field->name, {ast.file, id}, "requirement");
+                    if (field->name && visibility) table.fieldVisibility.emplace(field->name->symbol, *visibility);
                 }
                 else if (const auto* method = std::get_if<FunctionDecl>(&syntax)) {
                     add(table.names, method->name, {ast.file, id}, "method");

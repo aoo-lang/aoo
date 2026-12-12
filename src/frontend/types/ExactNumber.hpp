@@ -101,8 +101,13 @@ namespace AOO {
                 else if (op == "<<" || op == ">>") shift(other, op == "<<");
                 else bitwise(other, op);
             }
-            negativeZero = !sign() && ((op == "*" || op == "/") ? negativeLeft != negativeRight
-                : op == "+" ? negativeLeft && negativeRight : op == "-" ? negativeLeft && !negativeRight : false);
+            negativeZero = !sign() && ((op == "*" || op == "/") ?
+                negativeLeft != negativeRight
+                : op == "+" ?
+                    negativeLeft && negativeRight
+                    : op == "-" ?
+                        negativeLeft && !negativeRight
+                        : false);
         }
 
         inline std::optional<std::uint64_t> integerBits(unsigned width, bool signedType) const {

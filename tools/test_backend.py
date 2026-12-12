@@ -24,6 +24,12 @@ EXITS = {
     "comptime_values": 42, "parametric_members": 42, "unwrap_blocks": 42,
     "static_initializers": 42, "aggregate_parameters": 42, "parametric_constants": 42, "dependent_array_lengths": 42,
     "comptime_conditions": 42, "callable_defaults": 42, "lambda_comptime": 42, "call_results": 42,
+    "trait_methods": 42, "trait_forwarding": 42, "trait_generic": 42, "trait_dispatch": 42, "trait_slices": 42,
+    "trait_self": 42, "trait_query_order": 42, "trait_private": 42, "trait_dependent": 42,
+    "trait_conversions": 42, "trait_parameters": 42, "trait_linked": 42,
+    "trait_default_arguments": 42, "trait_declaration_order": 42, "trait_member_paths": 42, "trait_default_queries": 42,
+    "trait_value_arguments": 42, "trait_generic_operators": 42, "trait_function_constants": 42, "trait_self_constraints": 42,
+    "operator_candidates": 42, "operator_paths": 42,
 }
 # Each marker begins at the source location of the operation that must panic.
 PANICS = {
@@ -161,9 +167,17 @@ def stage_outputs(compiler: Path, cwd: Path) -> None:
     bad = invoke(compiler, *broken, "--emit", "ast", "--emit", "ir=bad.ll", cwd=cwd)
     check(bad.returncode and b"type.unknown-name" in bad.stderr and records("ast", bad.stdout)
           and not (cwd / "bad.ll").exists(), "diagnostic lost the AST or published native output")
-    warned = invoke(compiler, "--literal-code", "i32 main() => 42i32 as i32;", "--emit", "types", "--emit", "ir=warn.ll", cwd=cwd)
+    warned = invoke(compiler, "--literal-code", "i32 main() { u16 a = 1; u16 b = a as u16; return 3; }",
+                    "--emit", "types", "--emit", "ir=warn.ll", "--emit", "exe=warn.exe", cwd=cwd)
     check(warned.returncode == 0 and b"warning[type.redundant-cast]" in warned.stderr and records("types", warned.stdout)
-          and not (cwd / "warn.ll").exists(), "warning lost its JSON output or published native output")
+          and (cwd / "warn.ll").stat().st_size > 0 and (cwd / "warn.exe").is_file(), f"warning suppressed output: {warned.stderr!r}")
+    check(invoke(cwd / "warn.exe", cwd=cwd).returncode == 3, "wrong exit code after an AOO warning")
+    header = cwd / "warning.h"
+    header.write_text("#warning diagnostic from C header", encoding="utf-8")
+    warned = invoke(compiler, header, "--literal-code", "i32 main() => 42;", "-o", "header-warning.exe", cwd=cwd)
+    check(warned.returncode == 0 and b"diagnostic from C header" in warned.stderr and (cwd / "header-warning.exe").is_file(),
+          f"C warning suppressed output: {warned.stderr!r}")
+    check(invoke(cwd / "header-warning.exe", cwd=cwd).returncode == 42, "wrong exit code after a C header warning")
     bad = invoke(compiler, "--literal-code", "u8 unused() => 300; i32 main() => 42;", "--emit", "ir", cwd=cwd)
     check(bad.returncode and b"type.literal-range" in bad.stderr and not bad.stdout, "unreachable type error was pruned")
 
@@ -264,16 +278,37 @@ def main() -> int:
             run_case(compiler, cwd, name, expected)
         optimized = ("destruction", "transfers", "operator_resolution", "comptime_values", "parametric_members", "unwrap_blocks",
                      "static_initializers", "aggregate_parameters", "parametric_constants", "dependent_array_lengths", "comptime_conditions",
-                     "lambda_comptime", "call_results")
+                     "lambda_comptime", "call_results", "trait_methods", "trait_forwarding", "trait_generic",
+                     "trait_dispatch", "trait_slices", "trait_self", "trait_query_order", "trait_private",
+                     "trait_dependent", "trait_conversions", "trait_parameters", "trait_linked",
+                     "trait_default_arguments", "trait_declaration_order", "trait_member_paths", "trait_default_queries",
+                     "trait_value_arguments", "trait_generic_operators", "trait_function_constants", "trait_self_constraints",
+                     "operator_candidates", "operator_paths")
         for name in optimized:
             run_case(compiler, cwd, name, EXITS[name], "-O2")
+        client = CASES / "trait_order_client.aoo"
+        library = CASES / "trait_order_library.aoo"
+        for inputs in ((client, library), (library, client)):
+            for flags in ((), ("-O2",)):
+                image = cwd / "order.exe"
+                compile_ok(compiler, cwd, *inputs, *flags, "-o", image)
+                program = invoke(image, cwd=cwd)
+                check(program.returncode == 6 and not program.stdout and not program.stderr,
+                      f"trait constraints {inputs} {flags}: {program}")
+        example = CASES.parents[1] / "examples" / "trait_pointer.aoo"
+        for flags in ((), ("-O2",)):
+            image = cwd / "vehicles.exe"
+            compile_ok(compiler, cwd, example, *flags, "-o", image)
+            program = invoke(image, cwd=cwd)
+            check(program.returncode == 0 and not program.stderr and program.stdout.replace(b"\r\n", b"\n") ==
+                  b"Car drives 160 km.\nBoat sails 60 km.\nPlane flies 1800 km.\n", f"trait dispatch {flags}: {program}")
         for name, panic in PANICS.items():
             run_case(compiler, cwd, name, panic)
         run_case(compiler, cwd, "wrapping", 1, "--no-wrappable-checks", "-O2")
         run_case(compiler, cwd, "shift", 4, "--no-wrappable-checks")
         for name in ("division", "bounds", "slice_bounds", "div_overflow"):
             run_case(compiler, cwd, name, PANICS[name], "--no-wrappable-checks", "-O2")
-    print(f"Passed {len(EXITS) + len(optimized) + len(PANICS) + 16 + c_runs} native runs and CLI output checks.")
+    print(f"Passed {len(EXITS) + len(optimized) + len(PANICS) + 24 + c_runs} native runs and CLI output checks.")
     return 0
 
 

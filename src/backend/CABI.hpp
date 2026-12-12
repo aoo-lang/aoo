@@ -54,8 +54,15 @@ namespace AOO::Backend {
             auto& gen = generators[file];
             if (!gen) {
                 auto& unit = *native.units.at(file);
-                gen = clang::CreateLLVMCodeGen(unit.getDiagnostics(), "C headers", unit.getVirtualFileSystemPtr(),
-                                               unit.getPreprocessor().getHeaderSearchInfo().getHeaderSearchOpts(), unit.getPreprocessor().getPreprocessorOpts(), unit.getCodeGenOpts(), module.getContext());
+                gen = clang::CreateLLVMCodeGen(
+                    unit.getDiagnostics(),
+                    "C headers",
+                    unit.getVirtualFileSystemPtr(),
+                    unit.getPreprocessor().getHeaderSearchInfo().getHeaderSearchOpts(),
+                    unit.getPreprocessor().getPreprocessorOpts(),
+                    unit.getCodeGenOpts(),
+                    module.getContext()
+                );
                 gen->Initialize(unit.getASTContext());
                 for (auto* decl : unit.getASTContext().getTranslationUnitDecl()->decls())
                     if (auto* fn = llvm::dyn_cast<clang::FunctionDecl>(decl); fn && fn->doesThisDeclarationHaveABody())
@@ -97,8 +104,12 @@ namespace AOO::Backend {
                 throw std::runtime_error("unsupported Windows x64 C signature");
             auto ext = llvm::Attribute::None;
             if (info.isExtend()) ext = info.isSignExt() ? llvm::Attribute::SExt : llvm::Attribute::ZExt;
-            return {qt->isVoidType() ? nullptr : clang::CodeGen::convertTypeForMemory(gen.CGM(), qt),
-                    info.isDirect() || info.isExtend() ? info.getCoerceToType() : nullptr, info.isIndirect(), ext};
+            return {
+                qt->isVoidType() ? nullptr : clang::CodeGen::convertTypeForMemory(gen.CGM(), qt),
+                info.isDirect() || info.isExtend() ? info.getCoerceToType() : nullptr,
+                info.isIndirect(),
+                ext
+            };
         }
 
         inline llvm::Function* bridge(clang::CodeGenerator& gen, llvm::FunctionType* signature, const std::string& name) {
@@ -106,8 +117,11 @@ namespace AOO::Backend {
         }
 
     public:
-        inline CABI(const CNativeDeclarations& native, llvm::Module& module, const TypeTable& types)
-            : native(native), module(module), types(types) {}
+        inline CABI(const CNativeDeclarations& native, llvm::Module& module, const TypeTable& types) :
+            native(native),
+            module(module),
+            types(types)
+        {}
 
         inline const Signature& signature(SemanticTypeID id) {
             if (auto it = signatures.find(id); it != signatures.end()) return it->second;
@@ -192,8 +206,14 @@ namespace AOO::Backend {
             for (std::size_t i = 0; i < arguments.size(); ++i) {
                 argTypes.push_back(ctx.getCanonicalParamType(i < prototype->getNumParams() ? prototype->getParamType(i) : clangType(ref.file, arguments[i])));
             }
-            const auto& abi = clang::CodeGen::arrangeFreeFunctionCall(gen.CGM(), ctx.getCanonicalType(prototype->getReturnType()),
-                                                                      argTypes, prototype->getExtInfo(), clang::CodeGen::RequiredArgs::forPrototypePlus(prototype, 0), nullptr);
+            const auto& abi = clang::CodeGen::arrangeFreeFunctionCall(
+                gen.CGM(),
+                ctx.getCanonicalType(prototype->getReturnType()),
+                argTypes,
+                prototype->getExtInfo(),
+                clang::CodeGen::RequiredArgs::forPrototypePlus(prototype, 0),
+                nullptr
+            );
             auto* callee = llvm::cast<llvm::Function>(gen.GetAddrOfGlobal(decl, false)->stripPointerCasts());
             auto* fnType = clang::CodeGen::convertFreeFunctionType(gen.CGM(), decl);
             if (!fnType) throw std::runtime_error("incomplete C function ABI");
@@ -230,8 +250,13 @@ namespace AOO::Backend {
             value->setCallingConv(callee->getCallingConv());
             value->setAttributes(callee->getAttributes());
             if (indirectResult)
-                ir.CreateMemCpy(fn->getArg(0), llvm::Align(1), indirectResult, indirectResult->getAlign(),
-                                ctx.getTypeSizeInChars(prototype->getReturnType()).getQuantity());
+                ir.CreateMemCpy(
+                    fn->getArg(0),
+                    llvm::Align(1),
+                    indirectResult,
+                    indirectResult->getAlign(),
+                    ctx.getTypeSizeInChars(prototype->getReturnType()).getQuantity()
+                );
             else if (!fnType->getReturnType()->isVoidTy()) ir.CreateAlignedStore(value, fn->getArg(0), llvm::Align(1));
             if (decl->isNoReturn()) ir.CreateUnreachable();
             else ir.CreateRetVoid();

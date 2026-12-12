@@ -1,0 +1,18 @@
+trait Convert {
+    op i32(~self);
+    op u8(~self);
+}
+type Value {
+    public i32 n;
+    trait Convert {
+        op u8(~self) => (self.n + 2) as u8;
+        op i32(~self) => self.n;
+    }
+}
+enum Forward for Convert { Item(Value) }
+i32 main() {
+    if (Value {n = 7} as i32 != 7) { return 1; }
+    auto first = Forward:Item(Value {n = 20});
+    auto second = Forward:Item(Value {n = 20});
+    return (first as i32) + ((second as u8) as i32);
+}

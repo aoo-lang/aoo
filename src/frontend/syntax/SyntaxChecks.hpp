@@ -100,15 +100,31 @@ namespace AOO::detail {
                     || (kind == K::IteratorType && index == 2)
                     || (kind == K::ClosureType && index + 1 < parent.children.size() && tree.nodes[parent.children[index + 1]].kind == K::CallableParameters);
                 if (result) return;
-                if (index == 0 && (kind == K::MutableType || kind == K::PointerType || kind == K::NullableType
-                    || kind == K::SliceType || kind == K::ArrayType || kind == K::QualifiedType)) {
+                if (
+                    index == 0
+                    && (
+                        kind == K::MutableType
+                        || kind == K::PointerType
+                        || kind == K::NullableType
+                        || kind == K::SliceType
+                        || kind == K::ArrayType
+                        || kind == K::QualifiedType
+                    )
+                ) {
                     report(token, "parse.noreturn-postfix", "A postfix type construct cannot be applied to NoReturn.");
                 }
                 else report(token, "parse.noreturn-context", "Use NoReturn only as a direct return type of a function, closure or iterator.");
             }
             else if (spelling(token) == "void") {
-                if (kind == K::VariableDecl || kind == K::Parameter || kind == K::CallableParameter || kind == K::FieldDecl
-                    || kind == K::FieldRequirement || kind == K::VariantDecl || (kind == K::ArrayType && index == 0)) {
+                if (
+                    kind == K::VariableDecl
+                    || kind == K::Parameter
+                    || kind == K::CallableParameter
+                    || kind == K::FieldDecl
+                    || kind == K::FieldRequirement
+                    || kind == K::VariantDecl
+                    || (kind == K::ArrayType && index == 0)
+                ) {
                     report(token, "parse.void-storage", "A variable, field, parameter, array element or variant payload cannot be declared with the type 'void'.");
                 }
             }

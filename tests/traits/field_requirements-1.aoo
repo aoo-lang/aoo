@@ -154,3 +154,30 @@ enum Entry {
 }
 
 trait HasId in Entry {} // Error: An enum can't meet `HasId`, because `HasId` has field requirements and an enum has no fields.
+
+trait Linked {
+    type(self)*? next; // OK: A pointer to the type that implements the trait.
+}
+
+type Task {
+    public Task*? next;
+
+    trait Linked {} // OK
+}
+
+type WronglyLinked {
+    public Task*? next;
+
+    trait Linked {} // Error: Field `next` must have exact type `WronglyLinked*?` required by trait `Linked`, but has type `Task*?`.
+}
+
+void link<Linked T>(T! node, T* other) {
+    (Linked in node).next = other; // OK: The type of `next` is `T*?`.
+}
+
+void linkTasks() {
+    Task second {next = void};
+    Task! first {next = void};
+
+    link(first!, &second); // OK
+}

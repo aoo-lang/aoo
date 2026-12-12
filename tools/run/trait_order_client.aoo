@@ -1,0 +1,9 @@
+import requirements:{H, D, Q};
+type T {
+    trait D<Q> { i32 g(self, Q u) => u.h(); }
+}
+i32 main() {
+    T t {};
+    Q q {};
+    return t.g(q);
+}

@@ -1,0 +1,24 @@
+usize! calls = 0;
+type Buffer {
+    public u8!* data;
+    public usize count;
+    public usize len(self) {
+        calls += 1;
+        return self.count;
+    }
+    u8* op[](self, usize i) => self.data + i;
+    u8!* op[]!(self!, usize i) => self.data + i;
+    u8[] op[..](self, usize..usize r) => self.data[r.start..r.end];
+    u8![] op[..]!(self!, usize..usize r) => self.data[r.start..r.end];
+}
+i32 main() {
+    u8[4]! bytes = [1, 2, 3, 4];
+    Buffer! b {data = &bytes[0]!, count = 4};
+    u8[] all = b[..];
+    u8[] tail = b[2..];
+    u8![] part = b[1..=2];
+    if calls != 2 || part.len() != 2 || all.len() != 4 || tail.len() != 2 { return 1; }
+    b[1] += 1;
+    part[1] = 39;
+    return (b[1] as i32) + (tail[0] as i32);
+}

@@ -329,6 +329,18 @@ def check_disambiguation(executable: Path) -> None:
             value_if = next(index for index, node in enumerate(tree.nodes) if node.kind == "IfExpression")
             child_of_kind(tree, value_if, "BinaryExpression")
 
+    source = ("type B { bool op<< /* bound */ type V>(self, V v) => true; "
+              "i32 op<<<type V>(self, V v) => 2; } type P { i32 op<<(self, u8 n) => 3; } "
+              "void f(B b, P p) { B:op<<u8>(b, 1); b:op<<<u8>(b, 2); P:op<<(p, 3); }")
+    _, codes, leaves = literal(executable, source)
+    check(not codes, f"operator name disambiguation reported {codes}")
+    parts: defaultdict[int, list[bytes]] = defaultdict(list)
+    for piece in leaves:
+        parts[piece.token].append(source.encode()[slice(*piece.span)])
+    shifts = [pieces for pieces in parts.values() if b"".join(pieces) == b"<<"]
+    check(shifts == [[b"<", b"<"], [b"<<"], [b"<<"]] * 2,
+          f"only a generic less-than operator should split the shift token: {shifts}")
+
 
 def check_prior_deferrals(executable: Path) -> None:
     now_syntax = {

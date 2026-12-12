@@ -1,0 +1,36 @@
+type T {
+    public i32 f() => 42;
+    public U id<type U>(U u) => u;
+}
+type Box<type U> {
+    public i32 run(self) => U:f();
+    public U echo(U x) => x;
+}
+enum Choice { A, B }
+enum Result<type U> { Some(U), None }
+i32 call<type U>() => U:f();
+i32 fromValue<type U>(U u) => u:f() + type(u):f();
+i32 generic<type U>() => U:id<i32>(42);
+i32 specialized<type U>() => U:echo(42);
+U first<enum U>() => U:A;
+U some<enum U>() => U:Some(42);
+
+trait D {
+    i32 answer() => 42;
+    i32 read(self) => (D in type(self)):answer();
+}
+trait D in T {}
+
+i32 main() {
+    T t {};
+    Box<T> box {};
+    if call<T>() != 42 || box.run() != 42 { return 1; }
+    if t:f() != 42 || fromValue(t) != 84 { return 2; }
+    if generic<T>() != 42 || specialized<Box<i32>>() != 42 { return 3; }
+    if match first<Choice>() { A => false; B => true; } { return 4; }
+    i32 n = match some<Result<i32>>() { Some(v) => v; None => 0; };
+    if n != 42 { return 5; }
+    T*? missing = void;
+    if ((*(missing??)):f() != 42) { return 6; }
+    return t.read();
+}

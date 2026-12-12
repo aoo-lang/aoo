@@ -50,7 +50,9 @@ namespace AOO {
                 }
                 case TypeForm::Nullable: return get(t.parts.front());
                 case TypeForm::Literal: return {8, 8};
-                case TypeForm::Pointer: return {8, 8};
+                case TypeForm::Pointer:
+                    if (types.pointedTrait(id) != TypeTable::deferred) return {16, 8, {0, 8}};
+                    return {8, 8};
                 case TypeForm::Closure: {
                     Layout closure{8, 8, {0}};
                     for (const auto capture : t.captures) append(closure, get(capture));
@@ -100,8 +102,10 @@ namespace AOO {
         }
 
     public:
-        inline TargetLayouts(const TypeTable& types, std::function<std::optional<LayoutMembers>(SemanticTypeID)> members)
-            : members(std::move(members)), types(types) {}
+        inline TargetLayouts(const TypeTable& types, std::function<std::optional<LayoutMembers>(SemanticTypeID)> members) :
+            members(std::move(members)),
+            types(types)
+        {}
         inline const Layout& get(SemanticTypeID id) {
             id = types.valueType(id);
             if (auto it = known.find(id); it != known.end()) return it->second;

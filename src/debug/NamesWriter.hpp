@@ -17,9 +17,13 @@ namespace AOO::Debug {
         inline void write(const SourceFile& file, const FileNames& names, const Interner& interner) {
             std::vector<const NameUse*> ordered;
             for (const auto& use : names.uses) ordered.push_back(&use);
-            std::stable_sort(ordered.begin(), ordered.end(), [](const auto* left, const auto* right) {
-                return left->range.begin < right->range.begin;
-            });
+            std::stable_sort(
+                ordered.begin(),
+                ordered.end(),
+                [](const auto* left, const auto* right) {
+                    return left->range.begin < right->range.begin;
+                }
+            );
             output << "{\"file\":";
             writeJSONString(output, file.path());
             output << ",\"fileID\":" << file.id() << ",\"uses\":[";
@@ -31,11 +35,14 @@ namespace AOO::Debug {
                 if (use->name) writeJSONString(output, interner.text(*use->name));
                 else output << "null";
                 output << ",\"begin\":" << use->range.begin << ",\"end\":" << use->range.end;
-                std::visit([&](auto id) {
-                    output << ",\"node\":{\"category\":";
-                    writeJSONString(output, id.category);
-                    output << ",\"index\":" << id.index << '}';
-                }, use->node);
+                std::visit(
+                    [&](auto id) {
+                        output << ",\"node\":{\"category\":";
+                        writeJSONString(output, id.category);
+                        output << ",\"index\":" << id.index << '}';
+                    },
+                    use->node
+                );
                 if (use->declarator) output << ",\"inDeclarator\":" << *use->declarator;
                 output << ",\"status\":";
                 writeJSONString(output, statusName(use->target.status));
@@ -70,8 +77,13 @@ namespace AOO::Debug {
             return {};
         }
         inline void writeIdentity(DeclarationRef decl, const Interner&) {
-            output << ",\"declaration\":{\"fileID\":" << decl.file << ",\"index\":" << decl.declaration.index
-                   << ",\"declarator\":" << decl.declarator;
+            output
+                << ",\"declaration\":{\"fileID\":"
+                << decl.file
+                << ",\"index\":"
+                << decl.declaration.index
+                << ",\"declarator\":"
+                << decl.declarator;
             if (auto origin = headers.origins.find({decl.file, decl.declaration.index}); origin != headers.origins.end()) {
                 output << ",\"file\":";
                 writeJSONString(output, origin->second.file);

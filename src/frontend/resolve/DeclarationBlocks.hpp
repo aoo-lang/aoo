@@ -128,8 +128,12 @@ namespace AOO {
                 unknown |= body.hole.has_value() || !body.errors.empty() || files.at(ref.file)->hasError(body.at.source);
                 const bool sameTraits = matchesHeader(ref.file, enumeration.trait, traits);
                 const bool sameTag = matchesHeader(ref.file, enumeration.tagType, tag);
-                if (first.trait.has_value() != enumeration.trait.has_value() ||
-                    first.tagType.has_value() != enumeration.tagType.has_value() || !sameTraits || !sameTag) {
+                if (
+                    first.trait.has_value() != enumeration.trait.has_value()
+                    || first.tagType.has_value() != enumeration.tagType.has_value()
+                    || !sameTraits
+                    || !sameTag
+                ) {
                     error(enumeration.name->at.source, "resolve.enum-header", "Every block of an enum must specify the same traits and tag type.");
                 }
                 for (const auto& entry : body.variants) {

@@ -71,8 +71,11 @@ namespace AOO::Backend {
                         function.addFnAttr(llvm::Attribute::OptimizeForSize);
                         if (options.optimization == 3) function.addFnAttr(llvm::Attribute::MinSize);
                     }
-            auto level = options.optimization == 1 ? llvm::OptimizationLevel::O1 : options.optimization == 2 ? llvm::OptimizationLevel::O2
-                                                                                                             : llvm::OptimizationLevel::O3;
+            auto level = options.optimization == 1 ?
+                llvm::OptimizationLevel::O1
+                : options.optimization == 2 ?
+                    llvm::OptimizationLevel::O2
+                    : llvm::OptimizationLevel::O3;
             builder.buildPerModuleDefaultPipeline(level).run(module, modules);
         }
 
@@ -106,8 +109,20 @@ namespace AOO::Backend {
             auto obj = folder / "program.obj", exe = folder / "program.exe";
             publish(object, obj);
             auto input = utf8(obj), output = "/out:" + utf8(exe);
-            std::vector<std::string> arguments{"lld-link", "/machine:x64", "/opt:noicf", "/OPT:REF", "/subsystem:console", "/entry:mainCRTStartup", "/defaultlib:libcmt",
-                                               "/defaultlib:libvcruntime", "/defaultlib:libucrt", "/defaultlib:kernel32", output, input};
+            std::vector<std::string> arguments{
+                "lld-link",
+                "/machine:x64",
+                "/opt:noicf",
+                "/OPT:REF",
+                "/subsystem:console",
+                "/entry:mainCRTStartup",
+                "/defaultlib:libcmt",
+                "/defaultlib:libvcruntime",
+                "/defaultlib:libucrt",
+                "/defaultlib:kernel32",
+                output,
+                input
+            };
             for (const auto& path : options.libraryPaths) arguments.push_back("/libpath:" + path);
             for (const auto& path : options.objects) arguments.push_back(utf8(std::filesystem::absolute(path)));
             for (const auto& name : options.libraries) arguments.push_back(name + ".lib");
@@ -125,8 +140,16 @@ namespace AOO::Backend {
 
     // The initial target is x86_64-windows-msvc. Output files are published
     // only after emission and (for executables) successful linking.
-    inline bool emit(const MIR::Program& program, const TypeTable& types, const SourceManager& sources,
-                     const CNativeDeclarations& native, const Outputs& outputs, const Options& options, std::ostream& dump, std::ostream& errors) {
+    inline bool emit(
+        const MIR::Program& program,
+        const TypeTable& types,
+        const SourceManager& sources,
+        const CNativeDeclarations& native,
+        const Outputs& outputs,
+        const Options& options,
+        std::ostream& dump,
+        std::ostream& errors
+    ) {
         try {
             LLVMInitializeX86TargetInfo();
             LLVMInitializeX86Target();

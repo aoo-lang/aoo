@@ -213,3 +213,12 @@ type Truthy {
 void logicalNotFirst(Truthy truthy) {
     bool inverted = !truthy; // OK: The logical `!` of a type with `op if` counts as its own, so `Complement`'s `op!` isn't used.
 }
+
+void traitMethodPaths() {
+    HasOneTraitMethod one_trait {};
+
+    u8 from_instance = (SourceA in one_trait).source(); // OK: 2
+    u8 from_type = (SourceA in HasOneTraitMethod):source(one_trait); // OK: 2
+    u8 from_trait = SourceA:source(one_trait); // Error: The name of a trait doesn't lead to its methods. Write `(SourceA in one_trait).source()`.
+    u8 from_type_name = HasOneTraitMethod:source(one_trait); // Error: `HasOneTraitMethod` declares no method `source` itself. Write `(SourceA in HasOneTraitMethod):source(one_trait)`.
+}

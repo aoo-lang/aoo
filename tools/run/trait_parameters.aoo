@@ -1,0 +1,41 @@
+trait Scale { i32 scaled(self, i32 factor := 2); }
+type Square {
+    public i32 side;
+    trait Scale { i32 scaled(self, i32 k) => self.side * k; }
+}
+i32 generic<Scale T>(T value) => value.scaled(factor := 2);
+enum Figure for Scale { Box(Square) }
+trait DefaultFactor<i32 N> {
+    i32 scale(self, i32 factor := N);
+    i32 twice(self) => self.scale() * 2;
+}
+trait Offset {
+    i32 add<i32 N := 2>(self, i32 x := N);
+}
+type Base {
+    trait DefaultFactor<21> { i32 scale(self, i32 k) => k; }
+    trait Offset {
+        i32 add<i32 M>(self, i32 y) => y + M;
+    }
+}
+type Separate {
+    public i32 scaled(self, i32 own := 3) => own;
+    trait Scale { i32 scaled(self, i32 k) => k + 40; }
+}
+i32 main() {
+    Square s {side = 21};
+    Scale* p = &s as Scale*;
+    Figure shape = Figure:Box(Square {side = 21});
+    if s.scaled() != 42 || s.scaled(factor := 2) != 42 { return 1; }
+    if ((Scale in s).scaled(factor := 2) != 42) { return 2; }
+    if ((Scale in Square):scaled(s) != 42) { return 3; }
+    if p->scaled() != 42 || p->scaled(factor := 2) != 42 { return 4; }
+    if generic(s) != 42 || shape.scaled() != 42 { return 5; }
+    Separate obj {};
+    if obj.scaled() != 3 || obj.scaled(own := 1) != 1 { return 7; }
+    if ((Scale in obj).scaled() != 42) { return 8; }
+    Base base {};
+    if base.scale() != 21 || base.twice() != 42 { return 9; }
+    if base.add() != 4 || base.add<N := 21>() != 42 { return 6; }
+    return (Offset in base).add<N := 2>(x := 40);
+}

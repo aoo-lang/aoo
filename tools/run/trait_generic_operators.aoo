@@ -1,0 +1,70 @@
+trait Read { i32 read(self); }
+type Item {
+    public i32 n;
+    trait Read { i32 read(self) => self.n; }
+}
+
+type B { i32 op+<type V>(self, V v) => 5; }
+
+trait Accepts<type U> {}
+type Left {
+    trait Accepts<u8> {}
+    i32 op+<type V>(self, V* v) => 1;
+}
+type Right<type U> {
+    i32 op+<Accepts<U> V>(V v, self) if U == u8 => 2;
+}
+
+type Box<type U> {
+    public U value;
+    i32 op+<type V>(self, V v) => (self.value as i32) + (v as i32);
+    i32 op+<type V>(V v, self) => (v as i32) - (self.value as i32);
+    bool op==<type V>(self, V v) => self.value == v;
+    bool op><type V>(self, V v) => self.value > v;
+    i32 op*<Read V>(self, V v) => (self.value as i32) * v.read();
+    i32 op-<usize N>(self, u8[N] values) => (self.value as i32) - (N as i32);
+    U* op[]<type I>(self, I i) => &self.value;
+    U!* op[]!<type I>(self!, I i) => &self.value!;
+    bool op if<bool Enabled := true>(self) => Enabled;
+}
+
+trait Ops {
+    i32 op+<type V>(self, V v);
+    i32 op+<type V>(V v, self) => 2 * (v as i32);
+    bool op==<type V>(self, V v) => v == 4;
+    i32* op[]<type I>(self, I i);
+    i32 twice(self) => self + 2u8;
+}
+type Cell {
+    public i32 n;
+    trait Ops {
+        i32 op+<type X>(self, X x) => self.n + (x as i32);
+        i32* op[]<type Index>(self, Index i) => &self.n;
+    }
+}
+enum Wrapper for Ops { Held(Cell) }
+
+i32 main() {
+    B plain {};
+    if plain + 1u8 != 5 || B:op+(plain, 1u8) != 5 { return 11; }
+    Box<u8>! b {value = 5};
+    if b + 1u8 != 6 || b + 300u16 != 305 || 8u16 + b != 3 { return 1; }
+    if b != 5u8 || b == 3u8 || b >= 6u8 { return 2; }
+    if Box<u8>:op+(b, 4u16) != 9 || Box<u8>:op+(8u16, b) != 3 { return 3; }
+    Item item {n = 3};
+    if b * item != 15 { return 4; }
+    u8[3] a = [1, 2, 3];
+    if b - a != 2 || b[0] != 5 { return 5; }
+    b[0] = 7;
+    if b[0] != 7 || b != 7u8 { return 6; }
+    Cell c {n = 9};
+    Wrapper w = Wrapper:Held(Cell {n = 10});
+    if c + 2u8 != 11 || 4u16 + c != 8 || c[0] != 9 || c != 4u8 { return 7; }
+    if w + 3u16 != 13 || 6u8 + w != 12 || w[0] != 10 || !(Ops in Wrapper):op==(w, 4u16) { return 8; }
+    if ((Ops in Cell):op+(c, 5u8) != 14 || c.twice() != 11 || w.twice() != 12) { return 9; }
+    Left l {};
+    Right<u8> r {};
+    if l + r != 2 { return 12; }
+    if b { return 42; }
+    return 10;
+}

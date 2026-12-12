@@ -40,8 +40,14 @@ namespace AOO::Debug {
                     if (i) output << ',';
                     output << "{\"pattern\":" << pattern.pattern.index << ",\"arm\":" << pattern.arm;
                     if (pattern.variant) { output << ",\"variant\":"; writeTarget(*pattern.variant); }
-                    if (pattern.binding) output << ",\"binding\":{\"begin\":" << pattern.binding->begin << ",\"end\":" << pattern.binding->end
-                        << ",\"type\":" << pattern.payload.index << '}';
+                    if (pattern.binding) output
+                        << ",\"binding\":{\"begin\":"
+                        << pattern.binding->begin
+                        << ",\"end\":"
+                        << pattern.binding->end
+                        << ",\"type\":"
+                        << pattern.payload.index
+                        << '}';
                     output << '}';
                 }
                 output << ']';
@@ -73,9 +79,12 @@ namespace AOO::Debug {
         }
 
         inline void writeControl(ControlTarget target) {
-            std::visit([&](auto node) {
-                output << "{\"category\":\"" << decltype(node)::category << "\",\"index\":" << node.index << '}';
-            }, target.node);
+            std::visit(
+                [&](auto node) {
+                    output << "{\"category\":\"" << decltype(node)::category << "\",\"index\":" << node.index << '}';
+                },
+                target.node
+            );
         }
 
         inline void writeStatements(const std::map<std::size_t, TypedStatement>& statements) {
@@ -145,7 +154,13 @@ namespace AOO::Debug {
                 if (instance.source.file != ast.file) continue;
                 if (!first) output << ',';
                 first = false;
-                output << "{\"id\":" << i << ",\"declaration\":" << instance.declaration.index << ",\"signature\":" << instance.signature.index
+                output
+                    << "{\"id\":"
+                    << i
+                    << ",\"declaration\":"
+                    << instance.declaration.index
+                    << ",\"signature\":"
+                    << instance.signature.index
                     << ",\"arguments\":[";
                 for (std::size_t j = 0; j < instance.arguments.size(); ++j) {
                     if (j) output << ',';

@@ -37,13 +37,20 @@ namespace AOO::Debug {
         writeJSONString(output, source.path());
         output << ",\"kind\":";
         writeJSONString(output, AOO::tokenKindName(token.kind));
-        output << ",\"begin\":" << token.range.begin
-               << ",\"end\":" << token.range.end
-               << ",\"leadingBegin\":" << token.leadingTrivia.begin
-               << ",\"leadingEnd\":" << token.leadingTrivia.end
-               << ",\"trailingBegin\":" << token.trailingTrivia.begin
-               << ",\"trailingEnd\":" << token.trailingTrivia.end
-               << ",\"spelling\":";
+        output
+            << ",\"begin\":"
+            << token.range.begin
+            << ",\"end\":"
+            << token.range.end
+            << ",\"leadingBegin\":"
+            << token.leadingTrivia.begin
+            << ",\"leadingEnd\":"
+            << token.leadingTrivia.end
+            << ",\"trailingBegin\":"
+            << token.trailingTrivia.begin
+            << ",\"trailingEnd\":"
+            << token.trailingTrivia.end
+            << ",\"spelling\":";
         writeJSONString(output, source.bytes().substr(token.range.begin, token.range.end - token.range.begin));
         output << "}\n";
     }
@@ -59,13 +66,21 @@ namespace AOO::Debug {
             output << "{\"kind\":";
             writeJSONString(output, cstKindName(node.kind));
             if (const auto& leaf = node.leaf) {
-                output << ",\"token\":" << leaf->token
-                       << ",\"begin\":" << leaf->range.begin
-                       << ",\"end\":" << leaf->range.end
-                       << ",\"leadingBegin\":" << leaf->leadingTrivia.begin
-                       << ",\"leadingEnd\":" << leaf->leadingTrivia.end
-                       << ",\"trailingBegin\":" << leaf->trailingTrivia.begin
-                       << ",\"trailingEnd\":" << leaf->trailingTrivia.end;
+                output
+                    << ",\"token\":"
+                    << leaf->token
+                    << ",\"begin\":"
+                    << leaf->range.begin
+                    << ",\"end\":"
+                    << leaf->range.end
+                    << ",\"leadingBegin\":"
+                    << leaf->leadingTrivia.begin
+                    << ",\"leadingEnd\":"
+                    << leaf->leadingTrivia.end
+                    << ",\"trailingBegin\":"
+                    << leaf->trailingTrivia.begin
+                    << ",\"trailingEnd\":"
+                    << leaf->trailingTrivia.end;
             }
             else {
                 output << ",\"children\":[";

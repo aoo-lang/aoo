@@ -92,7 +92,7 @@ The chapters report some text that the lexical grammar reads as two tokens as a 
 The productions below are context-free, but some tokens can only be classified, and some productions only chosen, with the rules of the chapters. The grammar relies on these rules:
 
 1. A `*` token is classified as `PTR_STAR`, the pointer type constructor, `DEREF_STAR`, the prefix dereference operator, or `MUL_STAR`, binary multiplication, by the procedure of [The `*` token](expressions.md#the--token). In a type expression, `*` is always `PTR_STAR`. After `op`, every operator is the name of an operator function ([Operator overloading](expressions.md#operator-overloading)).
-2. A `<` directly after a name is classified as `ARGS_LT`, which begins a comptime argument list, or as the relational `<`, by the procedure of [The `<` token](expressions.md#the--token-1). In a type expression that isn't part of a value expression, a `<` after a name is always `ARGS_LT`. The `>` that matches an `ARGS_LT` is `ARGS_GT`, and a `>>` or `>>=` token is split where its first `>` is an `ARGS_GT` ([Operators and punctuation](lexical.md#operators-and-punctuation)).
+2. A `<` directly after a name is classified as `ARGS_LT`, which begins a comptime argument list, or as the relational `<`, by the procedure of [The `<` token](expressions.md#the--token-1). In a type expression that isn't part of a value expression, a `<` after a name is always `ARGS_LT`. The `>` that matches an `ARGS_LT` is `ARGS_GT`, and a `>>` or `>>=` token is split where its first `>` is an `ARGS_GT` ([Operators and punctuation](lexical.md#operators-and-punctuation)). The name of an operator function counts as a name here, and a `<<` after `op` is split into the name `<` and an `ARGS_LT` unless the next token is `(` or `<`.
 3. Where both a declaration and an expression can begin, such as at the start of a statement or in the head of an `if`, the tokens are a declaration if they begin with a complete type expression followed by a declaration name, and an expression otherwise ([Grouping and disambiguation](types.md#grouping-and-disambiguation), [Unwrapping declarations](statements.md#unwrapping-declarations)).
 4. A `{` where a block can be written always begins a block, and a `{` where only an expression can be written always begins an initializer list ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)). A head that is directly followed by a block, such as the head of `if ready {`, ends at the `{` of the block, so a `{` at its top level never begins the initializer list of a value construction.
 5. The `(` of a call and the `[` of indexing directly follow their operand, and a `[` after trivia that follows a type begins a positional initializer list ([Postfix operators](expressions.md#postfix-operators)).
@@ -220,7 +220,7 @@ OperatorName    = "+" | "-" | "*" | "/" | "%" | "++" | "--" | "<<" | ">>"
                 | "[" ".." "]" "!"?
                 | "in" "!"?
                 | "if"
-                | Type ;                                (* a conversion operator *)
+                | Type ;                                (* a conversion operator, which has no ComptimeParams *)
 VoidContracts   = PartialVoid ( "," PartialVoid )* ;
 PartialVoid     = "~" · ( IDENT | "self" ) ( "." IDENT )+ ;
 DeclCondition   = "if" Expr ;
@@ -412,6 +412,7 @@ PostfixOp       = · "(" List(Argument)? ")"
                 | "." Member
                 | "->" Member
                 | · ":" · PathPart ( · ComptimeArgs )?
+                | · ":" · "op" OperatorName ( · ComptimeArgs )? (* not a conversion operator *)
                 | · "!"
                 | · "??"
                 | · "++" | · "--"
@@ -437,7 +438,7 @@ Argument        = ( IDENT ":=" )? ( IfLevel | "auto" )
                 | FSTRING ;
 ```
 
-See [Member access](expressions.md#member-access), [Indexing and slicing](expressions.md#indexing-and-slicing), [Paths](program.md#paths), [Reflection items](reflection.md#reflection-items), [Field handles](reflection.md#field-handles), [Mutability](ownership.md#mutability), [Nullable pointers](types.md#nullable-pointers), [Named arguments](functions.md#named-arguments), [Formatted string arguments](functions.md#formatted-string-arguments) and [Expansion](compile-time.md#expansion).
+See [Member access](expressions.md#member-access), [Indexing and slicing](expressions.md#indexing-and-slicing), [Paths](program.md#paths), [Operator overloading](expressions.md#operator-overloading), [Reflection items](reflection.md#reflection-items), [Field handles](reflection.md#field-handles), [Mutability](ownership.md#mutability), [Nullable pointers](types.md#nullable-pointers), [Named arguments](functions.md#named-arguments), [Formatted string arguments](functions.md#formatted-string-arguments) and [Expansion](compile-time.md#expansion).
 
 ### Initializer lists and lambdas
 

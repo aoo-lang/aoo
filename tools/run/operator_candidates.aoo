@@ -1,0 +1,36 @@
+trait N = u8 | u16;
+
+type A {
+    i32 op+<N V>(self, V v) => 5;
+    i32 op-<type V>(self, B b) => 1;
+    i32 op*<type V>(self, V v) => 7;
+}
+type B {
+    i32 op+(A a, self) => 6;
+    i32 op-<type V>(V a, self) => 8;
+    i32 op*(A a, self) => 9;
+}
+
+trait AddLeft { i32 op+<N V>(self, V v) => 10; }
+trait AddRight { i32 op+<AddLeft V>(V v, self) => 11; }
+type Left { trait AddLeft {} }
+type Right { trait AddRight {} }
+
+type Both {
+    i32 op+<N V>(self, V v) => 12;
+    i32 op+(Both v, self) => 13;
+}
+
+i32 main() {
+    A a {};
+    B b {};
+    if a + b != 6 || a + 1u8 != 5 || a + 1u16 != 5 { return 1; }
+    if a - b != 8 || a * b != 7 { return 2; }
+    Left l {};
+    Right r {};
+    if l + r != 11 || l + 1u8 != 10 { return 3; }
+    Both x {};
+    Both y {};
+    if x + y != 13 || Both:op+(x, y) != 13 { return 4; }
+    return 42;
+}

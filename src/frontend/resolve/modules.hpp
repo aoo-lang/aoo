@@ -41,9 +41,17 @@ namespace AOO {
     inline ModuleBinding cImportBinding(ModuleID module, Symbol name, const Interner& interner) {
         // The current target is x86_64-windows-msvc (LLP64), including when cross-compiling.
         static constexpr CKeywordType keywords[] = {
-            {"char", "u8"}, {"signed_char", "i8"}, {"unsigned_char", "u8"},
-            {"short", "i16"}, {"unsigned_short", "u16"}, {"int", "i32"}, {"unsigned_int", "u32"},
-            {"long", "i32"}, {"unsigned_long", "u32"}, {"long_long", "i64"}, {"unsigned_long_long", "u64"},
+            {"char", "u8"},
+            {"signed_char", "i8"},
+            {"unsigned_char", "u8"},
+            {"short", "i16"},
+            {"unsigned_short", "u16"},
+            {"int", "i32"},
+            {"unsigned_int", "u32"},
+            {"long", "i32"},
+            {"unsigned_long", "u32"},
+            {"long_long", "i64"},
+            {"unsigned_long_long", "u64"},
         };
         const auto spelling = interner.text(name);
         for (const auto& keyword : keywords)
@@ -157,9 +165,12 @@ namespace AOO {
         std::vector<SourceRange> syntaxErrors;
 
         inline bool hasError(SourceRange at) const {
-            return std::ranges::any_of(syntaxErrors, [&](SourceRange error) {
-                return error.begin < at.end && (error.end > at.begin || error.begin == at.begin);
-            });
+            return std::ranges::any_of(
+                syntaxErrors,
+                [&](SourceRange error) {
+                    return error.begin < at.end && (error.end > at.begin || error.begin == at.begin);
+                }
+            );
         }
     };
 } // namespace AOO

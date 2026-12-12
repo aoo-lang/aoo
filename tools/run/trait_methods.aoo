@@ -1,0 +1,40 @@
+trait Read {
+    i32 n;
+    i32 read(self) => self.n;
+    i32 twice(self) => self.read() * 2;
+}
+trait Write {
+    i32 n;
+    void set(self!, i32 value) => self.n = value;
+}
+trait Access = Read & Write;
+trait Small = u8 | u16;
+trait Byte = u8;
+i32 widen<Byte T>(T value) => value as i32;
+
+type Cell {
+    i32 n = 0;
+    public i32 read(self) => -1;
+    trait Read {}
+    trait Write {}
+}
+trait Into<type U> { U get(self); }
+trait Into<i32> in Cell { i32 get(self) => (Read in self).n; }
+trait Into<u64> in Cell { u64 get(self) => 7; }
+
+i32 readTwice<Access T>(T value) => value.twice();
+bool meets<trait R, type T>() => R in T;
+
+i32 main() {
+    Cell! cell {};
+    cell.set(20);
+    (Write in cell).n += 1;
+    if cell.read() != -1 { return 1; }
+    if ((Read in cell).read() != 21) { return 2; }
+    if ((Read in Cell):read(cell) != 21) { return 3; }
+    if !(Access in Cell) || !(Small in u16) || (Small in u32) { return 4; }
+    if ((Into<u64> in cell).get() != 7 || (Into<i32> in cell).get() != 21) { return 5; }
+    if !meets<Access, Cell>() { return 6; }
+    if !meets<Byte, u8>() || widen(9u8) != 9 { return 7; }
+    return readTwice(cell);
+}

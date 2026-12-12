@@ -299,7 +299,7 @@ The following are tokens:
 | Operators | `+` `-` `*` `/` `%` `++` `--` `<<` `>>` `<` `<=` `>` `>=` `==` `!=` `&` `\|` `^` `&&` `\|\|` `!` `~` `~>` `=` `+=` `-=` `*=` `/=` `%=` `<<=` `>>=` `&=` `^=` `\|=` `??` `?` `->` `.` `..` `..=` `...` |
 | Punctuation | `(` `)` `[` `]` `{` `}` `,` `;` `:` `:=` `=>` |
 
-The lexer reads the longest token that the remaining text starts with, so `a+++b` is `a ++ + b`. The parser can split a `>>` or `>>=` token into its characters where `>` closes a comptime parameter or argument list ([The `<` token](expressions.md#the--token-1)), and it combines two directly adjacent `*` tokens into a recursive import ([Imports](program.md#imports)).
+The lexer reads the longest token that the remaining text starts with, so `a+++b` is `a ++ + b`. The parser can split a `>>` or `>>=` token into its characters where `>` closes a comptime parameter or argument list, and a `<<` token after `op` where its second `<` begins one ([The `<` token](expressions.md#the--token-1)). It also combines two directly adjacent `*` tokens into a recursive import ([Imports](program.md#imports)).
 
 `#` and `'` aren't tokens on their own. `#` begins a compiler identifier ([Compiler identifiers](#compiler-identifiers)) or the fence of a raw string ([Raw strings](#raw-strings)), and `'` begins a label name ([Labels](#labels)) or a character literal, or separates digits ([Digit separators](#digit-separators)).
 

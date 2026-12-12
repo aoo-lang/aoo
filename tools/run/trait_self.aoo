@@ -1,0 +1,66 @@
+trait D {
+    i32 n;
+    i32 f(self) => self.n;
+    i32 op+(self, type(self) other);
+    i32 op-(self);
+    bool op==(self, type(self) other);
+
+    i32 check(self, type(self) other) {
+        auto p = &self;
+        if other.f() != 7 || p->f() != 7 { return 1; }
+        if self.n + other.n + p->n != 21 { return 2; }
+        if self + self != 14 || -self != 7 || !(self == other) { return 3; }
+        if constrained(self) != 7 || unconstrained(self) != 7 { return 4; }
+        return other.f() + p->f();
+    }
+}
+
+i32 constrained<D U>(U value) => (D in value).f();
+i32 unconstrained<type U>(U value) => (D in value).f();
+
+trait Dynamic {
+    i32 read(self);
+    i32 throughPointer(self) {
+        Dynamic* p = &self as Dynamic*;
+        return p->read();
+    }
+}
+
+trait ReadAs<type N> {
+    N f(self);
+    N readOther<type U>(self, type(self) other, U extra) {
+        return other.f();
+    }
+}
+
+trait Select<type U> {
+    i32 value(self);
+    i32 op-(self) => self.value();
+    i32 selected(self) => -self;
+}
+
+type Value {
+    i32 n = 7;
+    public i32 f(self) => 1;
+    i32 op+(self, Value other) => 1;
+    i32 op-(self) => 2;
+    bool op==(self, Value other) => false;
+
+    trait D {
+        i32 op+(self, Value other) => self.n + other.n;
+        i32 op-(self) => self.n;
+        bool op==(self, Value other) => self.n == other.n;
+    }
+    trait Select<u8> { i32 value(self) => 2; }
+    trait Select<u16> { i32 value(self) => 40; }
+    trait ReadAs<i32> { i32 f(self) => self.n; }
+    trait Dynamic { i32 read(self) => self.n * 4; }
+}
+
+i32 main() {
+    Value value {};
+    if value.f() != 1 || value + value != 1 || -value != 2 || value == value { return 5; }
+    if value.readOther(value, 1u8) != 7 { return 6; }
+    if ((Select<u8> in value).selected() + (Select<u16> in value).selected() != 42) { return 7; }
+    return value.check(value) + value.throughPointer();
+}

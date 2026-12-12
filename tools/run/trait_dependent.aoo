@@ -1,0 +1,19 @@
+trait Into<type U> { U get(self); }
+type Value { trait Into<i32> { i32 get(self) => 21; } }
+X conv<type X, Into<X> U>(U u) => u.get();
+i32 read<trait R, R U>(U u) => u.get();
+type Pair<type X, Into<X> U> {
+    public U item;
+    public X get(self) => self.item.get();
+}
+type Wrap<trait R, R U> {
+    public U item;
+    public i32 get(self) => self.item.get();
+}
+i32 main() {
+    Value v {};
+    Pair<i32, Value> a {item = Value {}};
+    Wrap<Into<i32>, Value> b {item = Value {}};
+    if a.get() != 21 || b.get() != 21 { return 1; }
+    return conv<i32>(v) + read<Into<i32>>(v);
+}

@@ -1,0 +1,54 @@
+trait E { i32 e(self); }
+trait Edit { void increment(self!); }
+i32 useE<E U>(U u) => u.e();
+type W<E U> { public i32 read(U u) => u.e(); }
+trait Linked<E U> { i32 linked(self, U other) => other.e(); }
+
+trait D {
+    i32 g(self) {
+        if E in self {
+            E* p = &self as E*;
+            return useE(self) + p->e();
+        }
+        return 0;
+    }
+    i32 viaType(self) {
+        if E in type(self) {
+            W<type(self)> w {};
+            if Linked<type(self)> in self {
+                return w:read(self) + (Linked<type(self)> in self).linked(self);
+            }
+        }
+        return 0;
+    }
+    void update(self!) {
+        if Edit in self {
+            Edit!* p = &self! as Edit!*;
+            p->increment();
+        }
+    }
+}
+trait Always {
+    i32 read(self) => useE(self);
+}
+
+type Present {
+    public i32 n = 1;
+    trait D {}
+    trait Always {}
+    trait E { i32 e(self) => self.n; }
+    trait Edit { void increment(self!) => self.n += 1; }
+    trait Linked<Present> {}
+}
+type Absent { trait D {} }
+
+i32 main() {
+    Present! a {};
+    Absent! b {};
+    if a.g() != 2 || a.read() != 1 || b.g() != 0 { return 1; }
+    if a.viaType() != 2 || b.viaType() != 0 { return 2; }
+    a.update();
+    b.update();
+    if a.n != 2 || a.g() != 4 || b.g() != 0 { return 3; }
+    return 42;
+}

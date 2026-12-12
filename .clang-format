@@ -2,6 +2,30 @@ Language: Cpp
 IndentWidth: 4
 AccessModifierOffset: -4
 ColumnLimit: 0
+# Rely on editor wrapping for long lines. Wrap lists one item per line.
+ContinuationIndentWidth: 4
+AlignAfterOpenBracket: false
+AlignOperands: DontAlign
+AllowAllArgumentsOnNextLine: false
+AllowAllParametersOfDeclarationOnNextLine: false
+AllowShortEnumsOnASingleLine: false
+BinPackArguments: false
+BinPackParameters: OnePerLine
+BinPackLongBracedList: false
+BreakAfterOpenBracketFunction: true
+BreakBeforeCloseBracketFunction: true
+BreakAfterOpenBracketBracedList: true
+BreakBeforeCloseBracketBracedList: true
+BreakBeforeTemplateCloser: true
+BreakConstructorInitializers: AfterColon
+# Give each condition and each stream insertion its own line when wrapped.
+BreakAfterOpenBracketIf: true
+BreakBeforeCloseBracketIf: true
+BreakBeforeBinaryOperators: NonAssignment
+BreakBinaryOperations: RespectPrecedence
+# Keep '?' at the end of the condition and move ':' to the start of the
+# false branch by hand. clang-format places both operators on the same side.
+BreakBeforeTernaryOperators: false
 PointerAlignment: Left
 ReferenceAlignment: Left
 NamespaceIndentation: All

@@ -1649,34 +1649,91 @@ namespace AOO {
     };
 
     using DeclSyntax = std::variant<
-        ErrorDecl, ExportDecl, ImportDecl, FunctionDecl,
-        OperatorDecl, VariableDecl, FieldDecl, FieldRequirementDecl,
-        TypeDecl, EnumDecl, TraitDecl, AliasDecl,
-        TraitImplementationDecl, MemberDecl, VisibilityDecl, DupDecl,
-        DestructorDecl>;
+        ErrorDecl,
+        ExportDecl,
+        ImportDecl,
+        FunctionDecl,
+        OperatorDecl,
+        VariableDecl,
+        FieldDecl,
+        FieldRequirementDecl,
+        TypeDecl,
+        EnumDecl,
+        TraitDecl,
+        AliasDecl,
+        TraitImplementationDecl,
+        MemberDecl,
+        VisibilityDecl,
+        DupDecl,
+        DestructorDecl
+    >;
 
     using StmtSyntax = std::variant<
-        ErrorStmt, BlockStmt, ExpressionBodyStmt, ExpressionStmt,
-        DeclarationStmt, ReturnStmt, YieldStmt, BreakStmt,
-        ContinueStmt, IfStmt, ForStmt, DestructuringStmt>;
+        ErrorStmt,
+        BlockStmt,
+        ExpressionBodyStmt,
+        ExpressionStmt,
+        DeclarationStmt,
+        ReturnStmt,
+        YieldStmt,
+        BreakStmt,
+        ContinueStmt,
+        IfStmt,
+        ForStmt,
+        DestructuringStmt
+    >;
 
     using ExprSyntax = std::variant<
-        ErrorExpr, NameExpr, LiteralExpr, GroupExpr,
-        BinaryExpr, PrefixExpr, PostfixExpr, AssignmentExpr,
-        ComparisonExpr, TraitQueryExpr, RangeExpr, IterationExpr,
-        ConversionExpr, CallExpr, IndexExpr, MemberExpr,
-        PathExpr, ConstructionExpr, InitializerExpr, FormatExpr,
-        LambdaExpr, IfExpr, MatchExpr, UnwrapExpr,
-        TypeOperandExpr, FoldExpr>;
+        ErrorExpr,
+        NameExpr,
+        LiteralExpr,
+        GroupExpr,
+        BinaryExpr,
+        PrefixExpr,
+        PostfixExpr,
+        AssignmentExpr,
+        ComparisonExpr,
+        TraitQueryExpr,
+        RangeExpr,
+        IterationExpr,
+        ConversionExpr,
+        CallExpr,
+        IndexExpr,
+        MemberExpr,
+        PathExpr,
+        ConstructionExpr,
+        InitializerExpr,
+        FormatExpr,
+        LambdaExpr,
+        IfExpr,
+        MatchExpr,
+        UnwrapExpr,
+        TypeOperandExpr,
+        FoldExpr
+    >;
 
     using TypeSyntax = std::variant<
-        ErrorType, NamedType, BuiltinType, GroupType,
-        QualifierType, ArrayType, SliceType, FunctionType,
-        ClosureType, PathType, TypeOf, IteratorType,
-        RangeType, TraitCombinationType, TraitFoldType>;
+        ErrorType,
+        NamedType,
+        BuiltinType,
+        GroupType,
+        QualifierType,
+        ArrayType,
+        SliceType,
+        FunctionType,
+        ClosureType,
+        PathType,
+        TypeOf,
+        IteratorType,
+        RangeType,
+        TraitCombinationType,
+        TraitFoldType
+    >;
 
     using PatternSyntax = std::variant<
-        ErrorPattern, OperandPattern>;
+        ErrorPattern,
+        OperandPattern
+    >;
 
     template<typename Syntax>
     struct ASTNode {

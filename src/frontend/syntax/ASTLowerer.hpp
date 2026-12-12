@@ -16,9 +16,14 @@
 
 namespace AOO::detail {
     struct ASTLowerer {
-        inline ASTLowerer(const SourceFile& source, const LexResult& lexed, const ParseResult& parsed, Interner& interner)
-            : source(source), lexed(lexed), parsed(parsed), interner(interner),
-              ast{source.id(), {}, {}, {}, {}, {}, {}, {}}, ranges(parsed.nodes.size()) {
+        inline ASTLowerer(const SourceFile& source, const LexResult& lexed, const ParseResult& parsed, Interner& interner) :
+            source(source),
+            lexed(lexed),
+            parsed(parsed),
+            interner(interner),
+            ast{source.id(), {}, {}, {}, {}, {}, {}, {}},
+            ranges(parsed.nodes.size())
+        {
             for (NodeID id = 0; id < parsed.nodes.size(); ++id) {
                 const auto& node = parsed.nodes[id];
                 if (node.leaf) ranges[id] = node.leaf->range;
@@ -100,8 +105,12 @@ namespace AOO::detail {
             const std::vector<NodeID>& children;
             std::vector<bool> used;
 
-            inline Parts(ASTLowerer& lower, NodeID owner)
-                : lower(lower), owner(owner), children(lower.parsed.nodes[owner].children), used(children.size()) {}
+            inline Parts(ASTLowerer& lower, NodeID owner) :
+                lower(lower),
+                owner(owner),
+                children(lower.parsed.nodes[owner].children),
+                used(children.size())
+            {}
 
             template<typename Predicate>
             inline std::optional<NodeID> find(Predicate matches) {
@@ -202,22 +211,74 @@ namespace AOO::detail {
         };
 
         static inline bool isDecl(K kind) {
-            return among(kind, {K::Export, K::ImportDecl, K::ReExport, K::FunctionDecl, K::OperatorDecl,
-                K::VariableDecl, K::FieldDecl, K::FieldRequirement, K::TypeDecl, K::EnumDecl, K::TraitDecl,
-                K::TypeAlias, K::TraitAlias, K::TraitImpl, K::InlineTraitImpl, K::Member, K::VisibilitySection,
-                K::DupDecl, K::Destructor});
+            return among(
+                kind,
+                {
+                    K::Export,
+                    K::ImportDecl,
+                    K::ReExport,
+                    K::FunctionDecl,
+                    K::OperatorDecl,
+                    K::VariableDecl,
+                    K::FieldDecl,
+                    K::FieldRequirement,
+                    K::TypeDecl,
+                    K::EnumDecl,
+                    K::TraitDecl,
+                    K::TypeAlias,
+                    K::TraitAlias,
+                    K::TraitImpl,
+                    K::InlineTraitImpl,
+                    K::Member,
+                    K::VisibilitySection,
+                    K::DupDecl,
+                    K::Destructor
+                }
+            );
         }
 
         static inline bool isStmt(K kind) {
-            return among(kind, {K::Block, K::ExpressionBody, K::ExprStmt, K::ReturnStmt, K::YieldStmt,
-                K::BreakStmt, K::ContinueStmt, K::IfStmt, K::ForStmt, K::Destructuring});
+            return among(
+                kind,
+                {
+                    K::Block,
+                    K::ExpressionBody,
+                    K::ExprStmt,
+                    K::ReturnStmt,
+                    K::YieldStmt,
+                    K::BreakStmt,
+                    K::ContinueStmt,
+                    K::IfStmt,
+                    K::ForStmt,
+                    K::Destructuring
+                }
+            );
         }
 
         static inline bool isType(K kind) {
-            return among(kind, {K::NamedType, K::BuiltinType, K::GroupedType, K::GroupedTrait, K::PointerType,
-                K::NullableType, K::MutableType, K::ArrayType, K::SliceType, K::ArrayOrSliceType,
-                K::FunctionType, K::ClosureType, K::QualifiedType, K::TypeOf, K::IteratorType, K::RangeType,
-                K::TraitUnion, K::TraitIntersection});
+            return among(
+                kind,
+                {
+                    K::NamedType,
+                    K::BuiltinType,
+                    K::GroupedType,
+                    K::GroupedTrait,
+                    K::PointerType,
+                    K::NullableType,
+                    K::MutableType,
+                    K::ArrayType,
+                    K::SliceType,
+                    K::ArrayOrSliceType,
+                    K::FunctionType,
+                    K::ClosureType,
+                    K::QualifiedType,
+                    K::TypeOf,
+                    K::IteratorType,
+                    K::RangeType,
+                    K::TraitUnion,
+                    K::TraitIntersection
+                }
+            );
         }
 
         inline bool isTypeNode(NodeID id) const {
@@ -230,12 +291,37 @@ namespace AOO::detail {
         }
 
         static inline bool isExpr(K kind) {
-            return among(kind, {K::NameExpression, K::LiteralExpression, K::GroupedExpression, K::BinaryExpression,
-                K::PrefixExpression, K::PostfixExpression, K::AssignmentExpression, K::ComparisonExpression,
-                K::TraitQueryExpression, K::RangeExpression, K::IterationExpression, K::ConversionExpression,
-                K::CallExpression, K::IndexExpression, K::SliceExpression, K::MemberExpression, K::PathExpression,
-                K::ConstructionExpression, K::FieldInitializerList, K::PositionalInitializerList, K::FormatArgument,
-                K::LambdaExpression, K::IfExpression, K::MatchExpression, K::UnwrapExpression, K::FoldExpansion});
+            return among(
+                kind,
+                {
+                    K::NameExpression,
+                    K::LiteralExpression,
+                    K::GroupedExpression,
+                    K::BinaryExpression,
+                    K::PrefixExpression,
+                    K::PostfixExpression,
+                    K::AssignmentExpression,
+                    K::ComparisonExpression,
+                    K::TraitQueryExpression,
+                    K::RangeExpression,
+                    K::IterationExpression,
+                    K::ConversionExpression,
+                    K::CallExpression,
+                    K::IndexExpression,
+                    K::SliceExpression,
+                    K::MemberExpression,
+                    K::PathExpression,
+                    K::ConstructionExpression,
+                    K::FieldInitializerList,
+                    K::PositionalInitializerList,
+                    K::FormatArgument,
+                    K::LambdaExpression,
+                    K::IfExpression,
+                    K::MatchExpression,
+                    K::UnwrapExpression,
+                    K::FoldExpansion
+                }
+            );
         }
 
         template<typename ID, typename Syntax, typename Arena>
@@ -375,8 +461,14 @@ namespace AOO::detail {
                 const bool useDefault = argument.has("auto");
                 std::optional<TypeOrExpr> value;
                 if (auto item = argument.operand()) value = operand(*item);
-                items.emplace_back(ComptimeArgument{origin(*child), name, value, useDefault,
-                    category(*child) == K::PackExpansion, recovery(argument, ASTCategory::Expr)});
+                items.emplace_back(ComptimeArgument{
+                    origin(*child),
+                    name,
+                    value,
+                    useDefault,
+                    category(*child) == K::PackExpansion,
+                    recovery(argument, ASTCategory::Expr)
+                });
             }
             return {origin(id), std::move(items), recovery(parts, ASTCategory::Expr)};
         }
@@ -392,8 +484,15 @@ namespace AOO::detail {
             const bool pack = parts.has("...");
             std::vector<TypeOrExpr> defaults;
             while (auto child = parts.operand()) defaults.push_back(operand(*child));
-            return {origin(id), name, category, constraint, pack, std::move(defaults),
-                recovery(parts, ASTCategory::Type)};
+            return {
+                origin(id),
+                name,
+                category,
+                constraint,
+                pack,
+                std::move(defaults),
+                recovery(parts, ASTCategory::Type)
+            };
         }
 
         inline ComptimeParameterList comptimeParameters(NodeID id) {
@@ -431,8 +530,17 @@ namespace AOO::detail {
                 const bool pack = parameter.has("...");
                 std::vector<ExprID> defaults;
                 while (auto value = optionalExpr(parameter)) defaults.push_back(*value);
-                items.push_back({origin(*child), name, type, receiver, transfer, mutability, pack,
-                    std::move(defaults), recovery(parameter, ASTCategory::Type)});
+                items.push_back({
+                    origin(*child),
+                    name,
+                    type,
+                    receiver,
+                    transfer,
+                    mutability,
+                    pack,
+                    std::move(defaults),
+                    recovery(parameter, ASTCategory::Type)
+                });
             }
             return {origin(id), std::move(items), recovery(parts, ASTCategory::Type)};
         }
@@ -445,8 +553,29 @@ namespace AOO::detail {
 
         inline OperatorName operatorName(Parts& parts, std::optional<TypeID> conversion = {}) {
             std::string spelling;
-            while (auto token = parts.token({"+", "-", "*", "/", "%", "++", "--", "<<", ">>",
-                "|", "&", "^", "!", "==", "<", ">", "[", "]", "..", "in", "if"})) {
+            while (auto token = parts.token({
+                "+",
+                "-",
+                "*",
+                "/",
+                "%",
+                "++",
+                "--",
+                "<<",
+                ">>",
+                "|",
+                "&",
+                "^",
+                "!",
+                "==",
+                "<",
+                ">",
+                "[",
+                "]",
+                "..",
+                "in",
+                "if"
+            })) {
                 spelling += text(*token);
             }
             std::optional<AOO::Symbol> name;
@@ -529,8 +658,8 @@ namespace AOO::detail {
                 }
                 case K::RangeType: {
                     const auto first = firstElement(parts);
-                    const auto lower = first && category(*first) == K::Missing
-                        ? std::get<TypeID>(errorNode(*parts.take(K::Missing), ASTCategory::Type))
+                    const auto lower = first && category(*first) == K::Missing ?
+                        std::get<TypeID>(errorNode(*parts.take(K::Missing), ASTCategory::Type))
                         : needType(parts);
                     const auto inclusive = parts.has("..=");
                     return store(RangeType{lower, inclusive, needType(parts)});
@@ -571,8 +700,14 @@ namespace AOO::detail {
                 Parts argument(*this, child);
                 const auto name = kind == K::NamedArgument ? argument.name() : std::nullopt;
                 const auto useDefault = argument.has("auto");
-                items.push_back({origin(child), name, optionalExpr(argument), useDefault,
-                    kind == K::PackExpansion, recovery(argument, ASTCategory::Expr)});
+                items.push_back({
+                    origin(child),
+                    name,
+                    optionalExpr(argument),
+                    useDefault,
+                    kind == K::PackExpansion,
+                    recovery(argument, ASTCategory::Expr)
+                });
             }
             return {origin(id), std::move(items), recovery(parts, ASTCategory::Expr)};
         }
@@ -581,8 +716,16 @@ namespace AOO::detail {
             const auto marker = hole(parts);
             std::vector<InitializerItem> items;
             while (const auto child = parts.find([&](NodeID child) {
-                return among(category(child), {K::FieldInitializer, K::PositionalInitializer, K::RepeatInitializer,
-                    K::Spread, K::PackExpansion});
+                return among(
+                    category(child),
+                    {
+                        K::FieldInitializer,
+                        K::PositionalInitializer,
+                        K::RepeatInitializer,
+                        K::Spread,
+                        K::PackExpansion
+                    }
+                );
             })) {
                 Parts item(*this, *child);
                 const auto kind = category(*child);
@@ -590,8 +733,16 @@ namespace AOO::detail {
                 const bool useDefault = item.has("auto");
                 const auto value = optionalExpr(item);
                 const auto repeat = kind == K::RepeatInitializer ? optionalExpr(item) : std::nullopt;
-                items.push_back({origin(*child), field, value, repeat, useDefault, kind == K::Spread,
-                    kind == K::PackExpansion, recovery(item, ASTCategory::Expr)});
+                items.push_back({
+                    origin(*child),
+                    field,
+                    value,
+                    repeat,
+                    useDefault,
+                    kind == K::Spread,
+                    kind == K::PackExpansion,
+                    recovery(item, ASTCategory::Expr)
+                });
             }
             return {named, marker, std::move(items)};
         }
@@ -605,8 +756,11 @@ namespace AOO::detail {
                 Parts piece(*this, *child);
                 if (category(*child) == K::FormatText) {
                     const auto token = piece.anyToken();
-                    pieces.emplace_back(FormatText{origin(*child), symbol(token ? text(*token) : ""),
-                        recovery(piece, ASTCategory::Expr)});
+                    pieces.emplace_back(FormatText{
+                        origin(*child),
+                        symbol(token ? text(*token) : ""),
+                        recovery(piece, ASTCategory::Expr)
+                    });
                 }
                 else {
                     const auto value = needExpr(piece);
@@ -708,8 +862,12 @@ namespace AOO::detail {
                     const auto token = parts.anyToken();
                     const bool cRoot = token && text(*token) == "\"C\"";
                     const bool compiler = token && tokenKind(*token) == TokenKind::CompilerIdentifier;
-                    return store(NameExpr{token.transform([this](NodeID leaf) { return spelledName(leaf); }),
-                        compiler, cRoot, optionalComptimeArguments(parts)});
+                    return store(NameExpr{
+                        token.transform([this](NodeID leaf) { return spelledName(leaf); }),
+                        compiler,
+                        cRoot,
+                        optionalComptimeArguments(parts)
+                    });
                 }
                 case K::LiteralExpression: {
                     const auto token = parts.anyToken();
@@ -793,8 +951,12 @@ namespace AOO::detail {
                     const auto types = needType(parts);
                     auto params = requiredParameters(parts);
                     auto body = bodySyntax(parts);
-                    return store(LambdaExpr{captures ? captureList(*captures) : CaptureList{origin(id), {}, {}},
-                        types, std::move(params), body});
+                    return store(LambdaExpr{
+                        captures ? captureList(*captures) : CaptureList{origin(id), {}, {}},
+                        types,
+                        std::move(params),
+                        body
+                    });
                 }
                 case K::IfExpression: {
                     const auto label = parts.label();
@@ -844,7 +1006,8 @@ namespace AOO::detail {
                     const auto conditionChild = parts.find([&](NodeID child) {
                         return (isExpr(category(child)) || isType(category(child))) && origin(child).source.begin <= endCondition;
                     });
-                    const auto condition = conditionChild ? expression(*conditionChild)
+                    const auto condition = conditionChild ?
+                        expression(*conditionChild)
                         : std::get<ExprID>(errorNode(fallback(parts), ASTCategory::Expr));
                     const auto step = optionalExpr(parts);
                     return CStyleFor{origin(id), initializer, condition, step, recovery(parts, ASTCategory::Expr)};
@@ -876,7 +1039,8 @@ namespace AOO::detail {
                     const auto marker = hole(parts);
                     std::vector<StmtID> statements;
                     const auto children = parts.takeAll([&](NodeID child) {
-                        return isDecl(category(child)) || isStmt(category(child))
+                        return isDecl(category(child))
+                            || isStmt(category(child))
                             || among(category(child), {K::Error, K::Missing});
                     });
                     statements.reserve(children.size());
@@ -1148,8 +1312,15 @@ namespace AOO::detail {
                 case K::ReExport:
                     return appendDecl(importDecl(parts));
                 case K::FunctionDecl: {
-                    FunctionDecl function{needType(parts), parts.name(), optionalComptimeParameters(parts),
-                        requiredParameters(parts), voidContracts(parts), declarationCondition(parts), {}};
+                    FunctionDecl function{
+                        needType(parts),
+                        parts.name(),
+                        optionalComptimeParameters(parts),
+                        requiredParameters(parts),
+                        voidContracts(parts),
+                        declarationCondition(parts),
+                        {}
+                    };
                     function.bodyExpressions.first = ast.exprs.size();
                     function.body = optionalStmt(parts);
                     function.bodyExpressions.second = ast.exprs.size();
@@ -1158,8 +1329,14 @@ namespace AOO::detail {
                 case K::OperatorDecl: {
                     const auto result = operatorType(parts, false);
                     const auto conversion = operatorType(parts, true);
-                    return appendDecl(OperatorDecl{result, operatorName(parts, conversion), optionalComptimeParameters(parts),
-                        requiredParameters(parts), declarationCondition(parts), optionalStmt(parts)});
+                    return appendDecl(OperatorDecl{
+                        result,
+                        operatorName(parts, conversion),
+                        optionalComptimeParameters(parts),
+                        requiredParameters(parts),
+                        declarationCondition(parts),
+                        optionalStmt(parts)
+                    });
                 }
                 case K::VariableDecl: {
                     const auto variableType = needType(parts);
@@ -1172,8 +1349,12 @@ namespace AOO::detail {
                 case K::FieldRequirement:
                     return appendDecl(FieldRequirementDecl{needType(parts), parts.name()});
                 case K::TypeDecl:
-                    return appendDecl(TypeDecl{parts.name(), optionalComptimeParameters(parts),
-                        declarationCondition(parts), declarationBody(parts)});
+                    return appendDecl(TypeDecl{
+                        parts.name(),
+                        optionalComptimeParameters(parts),
+                        declarationCondition(parts),
+                        declarationBody(parts)
+                    });
                 case K::EnumDecl: {
                     const auto name = parts.name();
                     auto parameters = optionalComptimeParameters(parts);
@@ -1197,19 +1378,31 @@ namespace AOO::detail {
                     const bool nested = category(id) == K::InlineTraitImpl;
                     auto trait = traitReference(parts);
                     const auto target = nested ? std::nullopt : std::optional{needType(parts)};
-                    return appendDecl(TraitImplementationDecl{nested, std::move(trait), target,
-                        declarationCondition(parts), declarationBody(parts)});
+                    return appendDecl(TraitImplementationDecl{
+                        nested,
+                        std::move(trait),
+                        target,
+                        declarationCondition(parts),
+                        declarationBody(parts)
+                    });
                 }
                 case K::Member:
                     return appendDecl(MemberDecl{parts.keyword({"public", "private"}), needDecl(parts)});
                 case K::VisibilitySection:
                     return appendDecl(VisibilityDecl{parts.keyword({"public", "private"})});
                 case K::DupDecl:
-                    return appendDecl(DupDecl{parts.keyword({"auto", "void"}), declarationCondition(parts),
-                        parts.keyword({"public", "private"})});
+                    return appendDecl(DupDecl{
+                        parts.keyword({"auto", "void"}),
+                        declarationCondition(parts),
+                        parts.keyword({"public", "private"})
+                    });
                 case K::Destructor:
-                    return appendDecl(DestructorDecl{parts.receiver(), parts.has("!"), needStmt(parts),
-                        parts.keyword({"public", "private"})});
+                    return appendDecl(DestructorDecl{
+                        parts.receiver(),
+                        parts.has("!"),
+                        needStmt(parts),
+                        parts.keyword({"public", "private"})
+                    });
                 default:
                     return std::get<DeclID>(errorNode(id, ASTCategory::Decl, true));
             }

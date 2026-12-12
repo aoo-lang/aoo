@@ -1,0 +1,45 @@
+enum Flag { Off, On }
+i32 widen<type U, U X>() => X as i32;
+U value<type U, U X>() => X;
+i32 flag<enum U, U X>() => match X { Off => 0; On => 3; };
+i32 sum<type U, U[2] X>() => X[0] + X[1];
+U choose<type U := i32, U X := 7>() => X;
+U inferred<type U, U X>(U other) => X + other;
+
+type Calculations<type U> {
+    public i32 sum<U N>(U a) => (N + a) as i32;
+}
+i32 length<type U, U N>(u8[N] a, U other) => N as i32;
+
+type Box<type U, U X> {
+    public U get(self) => X;
+    public U pick<U Y>(self) => Y;
+}
+trait Constant<type U, U X> {
+    U read(self) => X;
+}
+trait Factory<type U> {
+    i32 take<U X>(self);
+    U make<U X>(self) => X;
+}
+type Example {
+    trait Constant<i32, 9> {}
+    trait Factory<i32> {
+        i32 take<i32 Y>(self) => Y;
+    }
+}
+
+i32 main() {
+    if widen<u8, 5>() != 5 || value<i32, 5>() != 5 { return 1; }
+    if !value<bool, true>() || value<X := false, U := bool>() { return 2; }
+    if flag<Flag, Flag:On>() != 3 || sum<i32, [4, 5]>() != 9 { return 3; }
+    if choose<i32>() != 7 || choose<X := 6>() != 6 { return 4; }
+    if inferred<X := 4>(3i32) != 7 { return 5; }
+    Box<u16, 8> box {};
+    if box.get() != 8 || box.pick<10>() != 10 { return 6; }
+    Example e {};
+    if e.read() != 9 || e.take<11>() != 11 || e.make<12>() != 12 { return 7; }
+    u8[3] a = [1, 2, 3];
+    if Calculations:sum<2>(3u8) != 5 || length(a, 0u16) != 3 { return 8; }
+    return 42;
+}

@@ -1,0 +1,30 @@
+trait Measure {
+    i32 measure(self);
+    i32 op-(self) => self.measure();
+    i32 doubled(self) => self.measure() * 2;
+}
+trait Grow { void grow(self!, i32 n); }
+type A {
+    public i32 n;
+    trait Measure { i32 measure(self) => self.n; }
+    trait Grow { void grow(self!, i32 n) => self.n += n; }
+}
+type B {
+    public i32 n;
+    trait Measure {
+        i32 measure(self) => self.n;
+        i32 doubled(self) => self.n + 1;
+    }
+    trait Grow { void grow(self!, i32 n) => self.n += n; }
+}
+enum Choice for Measure & Grow { First(A), Second(B) }
+enum Optional<type T> for Grow { Some(T), None }
+i32 main() {
+    Choice! first = Choice:First(A {n = 10});
+    Choice second = Choice:Second(B {n = 17});
+    Optional<A>! empty = Optional<A>:None;
+    empty.grow(4);
+    first.grow(2);
+    if -first != 12 { return 1; }
+    return first.doubled() + second.doubled();
+}

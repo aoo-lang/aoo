@@ -74,6 +74,7 @@ namespace AOO::Backend {
                 else if (t.name == "void" || t.name == "^") result = bytes(0);
             }
             else if (t.form == TypeForm::Literal) result = t.name.find("float") != std::string::npos ? ir.getDoubleTy() : ir.getInt64Ty();
+            else if (types.pointedTrait(id) != TypeTable::deferred) result = llvm::StructType::get(ir.getPtrTy(), ir.getPtrTy());
             else if (t.form == TypeForm::Pointer || t.form == TypeForm::Nullable || (t.form == TypeForm::Closure && t.captures.empty())) result = ir.getPtrTy();
             else if (t.form == TypeForm::Slice) result = llvm::StructType::get(ir.getPtrTy(), ir.getInt64Ty());
             else if (t.form == TypeForm::Function) result = llvm::StructType::get(ir.getPtrTy(), ir.getPtrTy());
@@ -114,8 +115,14 @@ namespace AOO::Backend {
             return llvm::FunctionType::get(unit(result) ? ir.getVoidTy() : type(result), std::vector<T*>(count, ir.getPtrTy()), false);
         }
         inline void saveProcessArgument(llvm::IRBuilder<>& builder, V* arg, const char* name) {
-            auto* global = new llvm::GlobalVariable(mod, arg->getType(), false, llvm::GlobalValue::InternalLinkage,
-                                                     llvm::Constant::getNullValue(arg->getType()), name);
+            auto* global = new llvm::GlobalVariable(
+                mod,
+                arg->getType(),
+                false,
+                llvm::GlobalValue::InternalLinkage,
+                llvm::Constant::getNullValue(arg->getType()),
+                name
+            );
             builder.CreateStore(arg, global);
         }
         // MIR bodies receive addresses. A closure passed across the C boundary
@@ -126,8 +133,12 @@ namespace AOO::Backend {
             if (!mir.cClosures.contains(fn.signature)) return impl;
             if (auto it = callbacks.find(index); it != callbacks.end()) return it->second;
             const auto& abi = cABI.signature(fn.signature);
-            auto* wrapper = llvm::Function::Create(abi.type, fn.cExport ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage,
-                fn.cExport ? fn.name : (impl->getName() + ".callback").str(), mod);
+            auto* wrapper = llvm::Function::Create(
+                abi.type,
+                fn.cExport ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage,
+                fn.cExport ? fn.name : (impl->getName() + ".callback").str(),
+                mod
+            );
             wrapper->setAttributes(abi.attributes);
             llvm::IRBuilder<> bridge(llvm::BasicBlock::Create(mod.getContext(), "entry", wrapper));
             if (fn.entry && fn.cExport) {
@@ -203,18 +214,29 @@ namespace AOO::Backend {
         inline V* address(const MIR::Place& p) {
             auto addr = slot(p.local);
             auto id = body->locals[p.local].type;
+            V* table = nullptr;
             for (const auto& part : p.path) {
                 const auto& t = shape(id);
                 if (part.kind == MIR::ProjectionKind::Field) {
+                    if (part.dispatchSlot) {
+                        auto field = read(ir.getInt64Ty(), offset(table, *part.dispatchSlot * 8));
+                        addr = ir.CreateGEP(ir.getInt8Ty(), addr, field);
+                        id = part.type;
+                        continue;
+                    }
                     const auto idx = t.form == TypeForm::Range || t.form == TypeForm::InclusiveRange ? std::size_t(part.member == "end") : fieldIndex(id, part.member);
                     addr = offset(addr, layout.get(id).offsets.at(idx));
                 }
                 else if (part.kind == MIR::ProjectionKind::Payload) addr = offset(addr, layout.get(id).offsets.at(1));
-                else if (part.kind == MIR::ProjectionKind::Dereference) addr = read(ir.getPtrTy(), addr);
+                else if (part.kind == MIR::ProjectionKind::Dereference) {
+                    if (types.pointedTrait(id) != TypeTable::deferred) table = read(ir.getPtrTy(), offset(addr, 8));
+                    addr = read(ir.getPtrTy(), addr);
+                }
                 else {
                     const auto indexType = part.index ? body->locals.at(*part.index).type : ID{};
-                    auto idx = part.index ? ir.CreateIntCast(read(type(indexType), slot(*part.index)), ir.getInt64Ty(), signedType(indexType))
-                                          : static_cast<V*>(ir.getInt64(part.constantIndex.value()));
+                    auto idx = part.index ?
+                        ir.CreateIntCast(read(type(indexType), slot(*part.index)), ir.getInt64Ty(), signedType(indexType))
+                        : static_cast<V*>(ir.getInt64(part.constantIndex.value()));
                     addr = element(addr, part.type, idx);
                 }
                 id = part.type;
@@ -225,11 +247,41 @@ namespace AOO::Backend {
         inline V* truth(V* v) {
             if (v->getType()->isIntegerTy(1)) return v;
             if (v->getType()->isPointerTy() || v->getType()->isIntegerTy()) return ir.CreateIsNotNull(v);
+            if (v->getType()->isStructTy()) return ir.CreateIsNotNull(ir.CreateExtractValue(v, 0));
             fail("unsupported condition type");
         }
+        std::map<std::pair<ID, ID>, llvm::GlobalVariable*> tables;
+        inline llvm::GlobalVariable* dispatchTable(ID owner, ID trait) {
+            const auto identity = std::pair{owner, trait};
+            if (auto it = tables.find(identity); it != tables.end()) return it->second;
+            const auto& dispatch = mir.dispatchTables.at(identity);
+            std::vector<llvm::Constant*> entries;
+            for (const auto& name : dispatch.fields)
+                entries.push_back(ir.getInt64(layout.get(owner).offsets.at(fieldIndex(owner, name))));
+            for (const auto& method : dispatch.methods)
+                entries.push_back(reference(targets.at(key(method.declaration, method.instance))));
+            // Table identity is observable, even for two empty implementations.
+            if (entries.empty()) entries.push_back(ir.getInt64(0));
+            auto* data = llvm::ConstantStruct::getAnon(mod.getContext(), entries);
+            auto* global = new llvm::GlobalVariable(mod, data->getType(), true, llvm::GlobalValue::PrivateLinkage, data, "trait.table");
+            tables.emplace(identity, global);
+            return global;
+        }
+
         inline V* cast(V* v, ID from, ID to) {
             auto a = v->getType(), b = type(to);
             if (a == b) return v;
+            if (types.pointedTrait(from) != TypeTable::deferred) {
+                auto* address = ir.CreateExtractValue(v, 0);
+                return b->isIntegerTy() ? ir.CreatePtrToInt(address, b) : address;
+            }
+            if (const auto trait = types.pointedTrait(to); trait != TypeTable::deferred) {
+                const auto pointer = types.withoutOuterAttributes(from);
+                const auto owner = types.valueType(types[pointer].parts.front());
+                auto* pair = ir.CreateInsertValue(llvm::Constant::getNullValue(b), v, 0);
+                auto* result = ir.CreateInsertValue(pair, dispatchTable(owner, trait), 1);
+                return ir.CreateSelect(ir.CreateIsNull(v), llvm::Constant::getNullValue(b), result);
+            }
             if (shape(from).form == TypeForm::Closure && shape(to).form == TypeForm::Function) {
                 if (!shape(from).captures.empty()) fail("converting a capturing closure to a function requires a later language phase");
                 auto empty = llvm::Constant::getNullValue(b);
@@ -303,10 +355,12 @@ namespace AOO::Backend {
             if (unit(id)) return ir.getTrue();
             if (repr->isIntegerTy() || repr->isPointerTy()) return ir.CreateICmpEQ(read(repr, left), read(repr, right));
             if (repr->isFloatingPointTy()) return ir.CreateFCmpOEQ(read(repr, left), read(repr, right));
-            if (t.form == TypeForm::Function) {
+            if (t.form == TypeForm::Function || types.pointedTrait(id) != TypeTable::deferred) {
                 auto a = read(repr, left), b = read(repr, right);
-                return ir.CreateAnd(ir.CreateICmpEQ(ir.CreateExtractValue(a, 0), ir.CreateExtractValue(b, 0)),
-                                    ir.CreateICmpEQ(ir.CreateExtractValue(a, 1), ir.CreateExtractValue(b, 1)));
+                return ir.CreateAnd(
+                    ir.CreateICmpEQ(ir.CreateExtractValue(a, 0), ir.CreateExtractValue(b, 0)),
+                    ir.CreateICmpEQ(ir.CreateExtractValue(a, 1), ir.CreateExtractValue(b, 1))
+                );
             }
 
             auto start = ir.GetInsertBlock();
@@ -356,9 +410,9 @@ namespace AOO::Backend {
             if (in.empty()) fail("missing operand for " + std::string(op));
             ID leftID = in[0].place.type;
             if ((op == "==" || op == "!=") && type(leftID)->isAggregateType()) {
-                auto same = shape(leftID).form == TypeForm::Array && shape(leftID).length != shape(in[1].place.type).length
-                                ? static_cast<V*>(ir.getFalse())
-                                : equal(leftID, address(in[0].place), address(in[1].place));
+                auto same = shape(leftID).form == TypeForm::Array && shape(leftID).length != shape(in[1].place.type).length ?
+                    static_cast<V*>(ir.getFalse())
+                    : equal(leftID, address(in[0].place), address(in[1].place));
                 return op == "!=" ? ir.CreateNot(same) : same;
             }
             V* a = load(in[0].place);
@@ -378,6 +432,7 @@ namespace AOO::Backend {
                 else b = cast(b, in[1].place.type, leftID);
             }
             bool fp = a->getType()->isFloatingPointTy(), sign = signedType(compare ? leftID : dst);
+            if (op == "!" && types.pointedTrait(leftID) != TypeTable::deferred) return ir.CreateNot(truth(a));
             if (op == "!") return a->getType()->isPointerTy() ? ir.CreateIsNull(a) : ir.CreateNot(a);
             if (op == "++" || op == "--") {
                 V* one = fp ? static_cast<V*>(llvm::ConstantFP::get(a->getType(), 1)) : llvm::ConstantInt::get(a->getType(), 1);
@@ -390,29 +445,50 @@ namespace AOO::Backend {
             if (op == "+") return fp ? ir.CreateFAdd(a, b) : ir.CreateAdd(a, b);
             if (op == "-") return fp ? ir.CreateFSub(a, b) : ir.CreateSub(a, b);
             if (op == "*") return fp ? ir.CreateFMul(a, b) : ir.CreateMul(a, b);
-            if (op == "/") return fp ? ir.CreateFDiv(a, b) : sign ? ir.CreateSDiv(a, b)
-                                                                  : ir.CreateUDiv(a, b);
-            if (op == "%") return fp ? ir.CreateFRem(a, b) : sign ? ir.CreateSRem(a, b)
-                                                                  : ir.CreateURem(a, b);
+            if (op == "/") return fp ?
+                ir.CreateFDiv(a, b)
+                : sign ?
+                    ir.CreateSDiv(a, b)
+                    : ir.CreateUDiv(a, b);
+            if (op == "%") return fp ?
+                ir.CreateFRem(a, b)
+                : sign ?
+                    ir.CreateSRem(a, b)
+                    : ir.CreateURem(a, b);
             if (op == "&") return ir.CreateAnd(a, b);
             if (op == "|") return ir.CreateOr(a, b);
             if (op == "^") return ir.CreateXor(a, b);
             if (op == "<<" || op == ">>") {
                 auto amount = ir.CreateAnd(b, a->getType()->getIntegerBitWidth() - 1);
-                return op == "<<" ? ir.CreateShl(a, amount) : sign ? ir.CreateAShr(a, amount)
-                                                                   : ir.CreateLShr(a, amount);
+                return op == "<<" ?
+                    ir.CreateShl(a, amount)
+                    : sign ?
+                        ir.CreateAShr(a, amount)
+                        : ir.CreateLShr(a, amount);
             }
             if (!a->getType()->isIntegerTy() && !a->getType()->isPointerTy() && !fp) fail("unsupported aggregate operator " + std::string(op));
             if (op == "==") return fp ? ir.CreateFCmpOEQ(a, b) : ir.CreateICmpEQ(a, b);
             if (op == "!=") return fp ? ir.CreateFCmpUNE(a, b) : ir.CreateICmpNE(a, b);
-            if (op == "<") return fp ? ir.CreateFCmpOLT(a, b) : sign ? ir.CreateICmpSLT(a, b)
-                                                                     : ir.CreateICmpULT(a, b);
-            if (op == "<=") return fp ? ir.CreateFCmpOLE(a, b) : sign ? ir.CreateICmpSLE(a, b)
-                                                                      : ir.CreateICmpULE(a, b);
-            if (op == ">") return fp ? ir.CreateFCmpOGT(a, b) : sign ? ir.CreateICmpSGT(a, b)
-                                                                     : ir.CreateICmpUGT(a, b);
-            if (op == ">=") return fp ? ir.CreateFCmpOGE(a, b) : sign ? ir.CreateICmpSGE(a, b)
-                                                                      : ir.CreateICmpUGE(a, b);
+            if (op == "<") return fp ?
+                ir.CreateFCmpOLT(a, b)
+                : sign ?
+                    ir.CreateICmpSLT(a, b)
+                    : ir.CreateICmpULT(a, b);
+            if (op == "<=") return fp ?
+                ir.CreateFCmpOLE(a, b)
+                : sign ?
+                    ir.CreateICmpSLE(a, b)
+                    : ir.CreateICmpULE(a, b);
+            if (op == ">") return fp ?
+                ir.CreateFCmpOGT(a, b)
+                : sign ?
+                    ir.CreateICmpSGT(a, b)
+                    : ir.CreateICmpUGT(a, b);
+            if (op == ">=") return fp ?
+                ir.CreateFCmpOGE(a, b)
+                : sign ?
+                    ir.CreateICmpSGE(a, b)
+                    : ir.CreateICmpUGE(a, b);
             fail("unsupported MIR operation " + std::string(op));
         }
         inline V* check(const MIR::Exit& e) {
@@ -462,6 +538,7 @@ namespace AOO::Backend {
             return ir.CreateNot(ir.CreateExtractValue(ir.CreateBinaryIntrinsic(intrinsic, a, b), 1));
         }
         inline V* bits(T* t, std::uint64_t raw) {
+            if (!raw && t->isStructTy()) return llvm::Constant::getNullValue(t);
             if (t->isPointerTy()) return llvm::ConstantExpr::getIntToPtr(ir.getInt64(raw), t);
             if (t->isFloatingPointTy()) return llvm::ConstantExpr::getBitCast(llvm::ConstantInt::get(ir.getIntNTy(t->getPrimitiveSizeInBits().getFixedValue()), raw), t);
             if (!t->isIntegerTy()) fail("invalid scalar constant");
@@ -711,7 +788,8 @@ namespace AOO::Backend {
             auto it = mir.records.find(types.valueType(id));
             if (it == mir.records.end()) return false;
             const auto& r = it->second;
-            return r.destructor || std::ranges::any_of(r.fields, [&](const auto& f) { return needsDrop(f.type); })
+            return r.destructor
+                || std::ranges::any_of(r.fields, [&](const auto& f) { return needsDrop(f.type); })
                 || std::ranges::any_of(r.variants, [&](const auto& v) { return needsDrop(v.payload); });
         }
         // Static exceptions to a parent's liveness descend with the field or element they describe.
@@ -900,8 +978,9 @@ namespace AOO::Backend {
             else if (op == "enum-tag") v = read(T, address(args.at(0).place));
             else if (op == "success") {
                 const auto& source = args.at(0).place;
-                v = shape(source.type).form == TypeForm::Nullable ? load(source)
-                                                                  : read(T, offset(address(source), layout.get(source.type).offsets[1]));
+                v = shape(source.type).form == TypeForm::Nullable ?
+                    load(source)
+                    : read(T, offset(address(source), layout.get(source.type).offsets[1]));
             }
             else if (op == "propagate-failure") {
                 propagate(args.at(0).place, dst);
@@ -1026,7 +1105,7 @@ namespace AOO::Backend {
             auto tag = rec != mir.records.end() && rec->second.tag ? read(type(*rec->second.tag), addr) : load(p);
             if (e.operation == "unwrap") {
                 V* valid{};
-                if (form == TypeForm::Nullable) valid = ir.CreateIsNotNull(tag);
+                if (form == TypeForm::Nullable) valid = truth(tag);
                 else if (rec != mir.records.end()) {
                     valid = ir.getFalse();
                     for (const auto& variant : rec->second.variants)
@@ -1053,10 +1132,13 @@ namespace AOO::Backend {
                 auto constant = [&](std::uint64_t n) { return llvm::ConstantInt::get(tag->getType(), n); };
                 if (label.starts_with("variant.")) {
                     if (rec == mir.records.end()) fail("variant switch has no tag");
-                    auto v = std::ranges::find_if(rec->second.variants, [&](const auto& member) {
-                        const auto ref = member.declaration;
-                        return label == "variant." + std::to_string(ref.file) + "." + std::to_string(ref.declaration.index) + "." + std::to_string(ref.declarator);
-                    });
+                    auto v = std::ranges::find_if(
+                        rec->second.variants,
+                        [&](const auto& member) {
+                            const auto ref = member.declaration;
+                            return label == "variant." + std::to_string(ref.file) + "." + std::to_string(ref.declaration.index) + "." + std::to_string(ref.declarator);
+                        }
+                    );
                     if (v == rec->second.variants.end()) fail("unknown match variant");
                     isMatch = ir.CreateICmpEQ(tag, constant(v->tag));
                 }
@@ -1091,6 +1173,14 @@ namespace AOO::Backend {
                     arguments.push_back(input.place.type);
                 }
                 ir.CreateCall(cABI.call(*e.target, arguments), addresses);
+            }
+            else if (e.operation == "dispatch") {
+                const auto& receiver = e.inputs.front().place;
+                auto* table = read(ir.getPtrTy(), offset(slot(receiver.local), 8));
+                auto* method = read(ir.getPtrTy(), offset(table, *e.dispatchSlot * 8));
+                std::vector<V*> args;
+                for (const auto& input : e.inputs) args.push_back(address(input.place));
+                value = ir.CreateCall(signature(result, args.size()), method, args);
             }
             else if (e.operation == "len" || e.operation == "ptr") {
                 const auto& p = e.inputs.at(0).place;
@@ -1140,10 +1230,15 @@ namespace AOO::Backend {
                     break;
                 case MIR::ExitKind::Panic: {
                     auto& op = e.operation;
-                    abortAt(op == "index-bounds" ? "index out of bounds" : op == "slice-bounds"   ? "slice out of bounds"
-                                                                       : op == "/" || op == "%"   ? "division by zero"
-                                                                       : op == "<<" || op == ">>" ? "shift out of range"
-                                                                                                  : "integer overflow");
+                    abortAt(op == "index-bounds" ?
+                        "index out of bounds"
+                        : op == "slice-bounds" ?
+                            "slice out of bounds"
+                            : op == "/" || op == "%" ?
+                                "division by zero"
+                                : op == "<<" || op == ">>" ?
+                                    "shift out of range"
+                                    : "integer overflow");
                     break;
                 }
                 case MIR::ExitKind::Unreachable: ir.CreateUnreachable(); break;
@@ -1206,8 +1301,15 @@ namespace AOO::Backend {
         }
 
     public:
-        inline Emitter(const MIR::Program& mir, const TypeTable& types, const SourceManager& sources, llvm::Module& mod, CABI& cABI)
-            : mir(mir), types(types), sources(sources), mod(mod), ir(mod), layout(mir, types), cABI(cABI) {}
+        inline Emitter(const MIR::Program& mir, const TypeTable& types, const SourceManager& sources, llvm::Module& mod, CABI& cABI) :
+            mir(mir),
+            types(types),
+            sources(sources),
+            mod(mod),
+            ir(mod),
+            layout(mir, types),
+            cABI(cABI)
+        {}
         inline void run(bool executable) {
             llvm::Function* main{};
             bool exportedEntry = false;

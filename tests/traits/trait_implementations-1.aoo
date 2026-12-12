@@ -67,8 +67,8 @@ enum Person as u8 { // No `for`: `Dave` and `None` get behavior of their own, so
     trait Greets {
         void greet(self) => match self {
             Alice(data) => data.greet(); // This also works, but this may make it ambiguous if there are multiple traits with the same method name. We need to suggest developers to always use the fully qualified syntax to avoid footguns. We compiler has no way to know if the developers' intention is to call the method from the current trait or from another trait that has the same method name, but consider raising a warning.
-            Bob(data) => Greets:greet(data);
-            Charlie(data) => Greets:greet(data);
+            Bob(data) => (Greets in data).greet();
+            Charlie(data) => (Greets in data).greet();
             Dave => print("Dave says hi!");
             None => print("There's no one to greet!");
         };
@@ -77,9 +77,9 @@ enum Person as u8 { // No `for`: `Dave` and `None` get behavior of their own, so
 
 trait Ages in Person {
     void age(self!) => match self! {
-        Alice(data) => Ages:age(data!);
-        Bob(data) => Ages:age(data!);
-        Charlie(data) => Ages:age(data!);
+        Alice(data) => (Ages in data).age();
+        Bob(data) => (Ages in data).age();
+        Charlie(data) => (Ages in data).age();
         else => print("This person cannot age.");
     };
 }
@@ -186,4 +186,36 @@ trait Convert<type U> in Plain {...} // Error: An implementation can't declare t
 
 trait Convert<T*> in Wrapper<type T> { // OK: One instantiation of `Convert` for each `Wrapper<T>`.
     T* convert(self) => &self.value;
+}
+
+trait Scale {
+    i32 scaled(self, i32 factor := 1);
+}
+
+type Renamed {
+    public i32 side;
+
+    trait Scale {
+        i32 scaled(self, i32 k) => self.side * k; // OK: The name `k` is only used in this body.
+    }
+}
+
+type Redefaulted {
+    trait Scale {
+        i32 scaled(self, i32 factor := 10) => factor; // Error: A parameter in an implementation can't have a default value.
+    }
+}
+
+i32 triple<Scale T>(T x) => x.scaled(factor := 3); // OK: The name comes from `Scale`.
+
+void traitParameters() {
+    Renamed renamed {side = 2};
+
+    renamed.scaled(); // OK: `factor` is `1`, the default value of `Scale`.
+    renamed.scaled(factor := 2); // OK
+    (Scale in renamed).scaled(factor := 2); // OK
+    (Scale in Renamed):scaled(renamed); // OK: `factor` is `1`.
+    (&renamed as Scale*)->scaled(factor := 2); // OK
+    triple(renamed); // OK
+    renamed.scaled(k := 2); // Error: `Scale` declares no parameter `k`. Write `factor := 2`.
 }

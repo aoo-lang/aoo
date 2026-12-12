@@ -49,8 +49,11 @@ namespace AOO {
             if (op == "+" || op == "-") {
                 const bool add = op == "+";
                 const auto bits = (add ? a + b : a - b) & max;
-                const bool overflow = signedType ? (negA == (add ? negB : !negB) && negA != negative(bits))
-                    : add ? a > max - b : a < b;
+                const bool overflow = signedType ?
+                    (negA == (add ? negB : !negB) && negA != negative(bits))
+                    : add ?
+                        a > max - b
+                        : a < b;
                 return overflow && !wrapping ? std::nullopt : std::optional{bits};
             }
             const auto limit = signedType ? (negA == negB ? sign() - 1 : sign()) : max;

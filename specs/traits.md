@@ -18,6 +18,28 @@ trait HasBuffer {
 }
 ```
 
+A default implementation can still ask which other traits the type implements, with a trait query ([Trait queries](#trait-queries)). A query about `self` or `type(self)` is answered for the type that implements the trait, separately for each implementation, and the members of the other trait are reached through the trait implementation object, as in `(Named in self).name()`. If a type doesn't implement `Named`, using the object this way is a compile error for that type, unless it's in a branch that a compile-time `if` discards ([Compile-time `if`](compile-time.md#compile-time-if)). The query doesn't add any members to `self`: `self.name()` is a compile error even in a branch where `Named in self` is `true`.
+
+```aoo
+trait Named {
+    u8[] name(self);
+}
+
+trait Described {
+    u8[] describe(self) {
+        if Named in self {
+            return (Named in self).name(); // OK: Only compiled for the types that implement `Named`.
+        }
+
+        return "unnamed";
+    }
+}
+```
+
+Two other uses that name a trait explicitly are also checked for the type that implements the trait, like a query: `type(self)` as the argument for a comptime parameter that requires the other trait, whether it's written or deduced, as in `show(self)` for a function `void show<Named T>(T value)` ([Comptime parameters](compile-time.md#comptime-parameters)), and the conversion of `&self` to a pointer to the other trait, as in `&self as Named*` ([Trait pointers](#trait-pointers)). They're compile errors for a type that doesn't implement `Named`, unless they're in a discarded branch.
+
+The comptime parameters of the trait and of the function aren't restricted this way. Their arguments are known in each instantiation, as in any other parametric declaration.
+
 ## Trait implementations
 
 A type meets a trait through an implementation, which is written in one of two ways:
@@ -26,6 +48,25 @@ A type meets a trait through an implementation, which is written in one of two w
 2. Out of line, at the top level of a file, as `trait Trait in Type { ... }`.
 
 The body of an implementation defines the member functions of the trait for the type: every required function, and any function with a default implementation that the type replaces. A field requirement is met by the field of the type with the same name, so it isn't written in the implementation, and an implementation with nothing to define is written `trait Trait {}`. Defining a function that the trait doesn't declare is a compile error. A type has at most one implementation of a trait. Each instantiation of a parametric trait is a trait of its own ([Type identity](types.md#type-identity)), so a type can implement both `Into<u8>` and `Into<u16>`, with at most one implementation of each.
+
+A function defined by an implementation can name its parameters differently from the trait, but these names are only used in its own body. A call of the function uses the parameter names and the default values of the trait's declaration ([Named arguments](functions.md#named-arguments), [Default values](functions.md#default-values)), however the call is written: on an instance, through a trait implementation object ([Trait queries](#trait-queries)) or through a trait pointer ([Trait pointers](#trait-pointers)). So the meaning of a call that only relies on the trait doesn't depend on the type that implements it. A parameter in an implementation can't have a default value, and writing one is a compile error. These rules apply to runtime and comptime parameters.
+
+```aoo
+trait Scale {
+    i32 scaled(self, i32 factor := 1);
+}
+
+type Square {
+    public i32 side;
+
+    trait Scale {
+        i32 scaled(self, i32 k) => self.side * k; // OK: `k` is only used in this body.
+    }
+}
+
+i32 triple<Scale T>(T x) => x.scaled(factor := 3); // OK: The name comes from `Scale`.
+i32 same(Square square) => square.scaled(); // OK: `factor` is `1`.
+```
 
 Either form can have a condition, as in `trait Clone if Clone in T { ... }`, and then it exists only if the condition is `true` ([Conditional declarations](compile-time.md#conditional-declarations)).
 
@@ -110,6 +151,8 @@ Field requirements' visibility is public by default (same as methods) and is ind
 
 Field requirements must have exact type of the field they require, including mutability, nullability and pointer type. For example, if a trait has a field requirement `Type* fieldName`, the type implementing the trait must have a field named `fieldName` with the exact type `Type*`, not `Type`, `Type*!` or `Type!*?`.
 
+The type of a field requirement can mention `type(self)`, which is the type that implements the trait, as in `type(self)*? next;`. A type `Task` meets this requirement with a field `next` of the type `Task*?`. A trait with such a requirement can't be the pointee of a pointer ([Trait pointers](#trait-pointers)).
+
 Field requirements cannot have default values.
 
 A field requirement can be met by a private field of the type, also by an implementation written in another module than the type, such as an out-of-line implementation in the module of the trait ([Trait implementations](#trait-implementations)). The field is then reached through the trait with the visibility of the trait. This is intended: a programmer who deliberately reaches a private field of a type from another module can do it through a trait, instead of computing an address with pointer arithmetic ([Design principles](introduction.md#design-principles)).
@@ -119,6 +162,8 @@ A field requirement can be met by a private field of the type, also by an implem
 Methods in traits are independent from methods in types, even if they have the same name and signature. They don't override each other and can coexist without conflict. This includes operator overloads.
 
 If there is a conflict between a trait method and a type method, using `Type:method()` syntax will always try to call the type method, while `(Trait in Type):method()` syntax will always try to call the trait method.
+
+A path keeps the two kinds of methods apart. `Type:method` only names a method that the type declares itself, and a method of a trait is only named from a trait implementation object, `(Trait in Type):method` or `(Trait in instance).method` ([Trait queries](#trait-queries)). The name of a trait alone doesn't lead to its methods, so `Trait:method(instance)` is a compile error.
 
 Calling the method from an instance like `instance.method()` will try to call the type's method if it exists. Otherwise, it looks for the method among the traits implemented for the type that are names in scope where the call is written ([Scopes](program.md#scopes)): the traits declared in the module, the traits imported by name, and the trait aliases in scope, which stand for their traits ([Trait aliases](#trait-aliases)). A trait that can only be reached through a path, such as `m:Trait` after `import module m;`, isn't one of them ([Imports](program.md#imports)), so an implementation added in another module never changes what such a call means in a file that doesn't import that trait. The traits are found by the name of the method alone, not by its parameters, because there's no overloading ([Function declarations](functions.md#function-declarations)). If exactly one of them has a method with that name, the call will try to call that method. If more than one has, it's an ambiguity error, which is resolved by naming the trait, as in `(Trait in instance).method()`. If none has, it's a compile error.
 
@@ -170,7 +215,7 @@ A trait can be the pointee of a pointer only if every function it declares:
 2. Has no comptime parameters.
 3. Doesn't mention `type(self)` outside of its receiver.
 
-Using a trait that doesn't meet these requirements as a pointee is a compile error naming the offending function. Through a `Trait*`, only functions with a `self` receiver can be called; functions with a `self!` receiver need a `Trait!*`.
+The types of its field requirements can't mention `type(self)` either, because the type of `p->next` would depend on a type that is only known at runtime. Using a trait that doesn't meet these requirements as a pointee is a compile error naming the offending function or field requirement. Through a `Trait*`, only functions with a `self` receiver can be called; functions with a `self!` receiver need a `Trait!*`.
 
 A field requirement of the trait can be reached through a trait pointer with `->`, as in `p->buffer`. The dispatch table holds the offset of the field in the concrete type, so `p->buffer` is the place at the address of the value plus that offset, and its type is the type of the requirement ([Field requirements](#field-requirements)). The place is mutable only through a `Trait!*`, its visibility is the visibility of the requirement in the trait, and like any place reached through a pointer, it can't be voided ([Pointer safety](ownership.md#pointer-safety)).
 

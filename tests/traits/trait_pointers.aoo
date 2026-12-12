@@ -111,3 +111,9 @@ void tryResize(Sized* s) {
 void tryVoid(Sized!* s) {
     ~s->length; // Error: A place reached through a pointer can't be voided.
 }
+
+trait Linked {
+    type(self)*? next;
+}
+
+void useLinked(Linked* linked) {} // Error: `Linked` cannot be the pointee of a pointer, because the type of its field requirement `next` mentions `type(self)`.

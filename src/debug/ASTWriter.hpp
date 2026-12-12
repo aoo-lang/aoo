@@ -106,19 +106,25 @@ namespace AOO::Debug {
             for (const auto& node : arena) {
                 if (!first) output.put(',');
                 first = false;
-                std::visit([this, &node](const auto& syntax) {
-                    output << "{\"kind\":";
-                    writeJSONString(output, syntax.kind);
-                    output << ",\"origin\":" << node.origin
-                           << ",\"begin\":" << node.source.begin
-                           << ",\"end\":" << node.source.end
-                           << ",\"errors\":";
-                    writeValue(node.errors);
-                    output << ",\"fields\":";
-                    writeValue(syntax);
-                    output.put('}');
-                },
-                           node.syntax);
+                std::visit(
+                    [this, &node](const auto& syntax) {
+                        output << "{\"kind\":";
+                        writeJSONString(output, syntax.kind);
+                        output
+                            << ",\"origin\":"
+                            << node.origin
+                            << ",\"begin\":"
+                            << node.source.begin
+                            << ",\"end\":"
+                            << node.source.end
+                            << ",\"errors\":";
+                        writeValue(node.errors);
+                        output << ",\"fields\":";
+                        writeValue(syntax);
+                        output.put('}');
+                    },
+                    node.syntax
+                );
             }
             output.put(']');
         }

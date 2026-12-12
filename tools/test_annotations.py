@@ -28,11 +28,9 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # A design line can depend on more than one phase. Record the first phase
 # that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
-    "compile-time/comptime_parameters.aoo": {7: {11, 23, 50}, 8: {88}},
+    "compile-time/comptime_parameters.aoo": {8: {88}},
     "compile-time/conditional_declarations.aoo": {8: {29}},
     "compile-time/parameter_packs.aoo": {8: {23, 37, 47, 56, 57, 58, 67, 69, 73, 75, 79, 80, 81, 89, 100, 110, 113, 126, 134, 135, 149, 156}},
-    "expressions/indexing_and_slicing.aoo": {7: {78, 79, 83, 87, 91, 98, 106}},
-    "expressions/operator_precedence.aoo": {7: {28}},
     "functions/formatted_string_arguments.aoo": {8: {22, 24, 26, 27, 28, 45}},
     "functions/generator_functions.aoo": {8: {32, 41, 49, 57, 66, 76, 86, 92, 97, 98, 106, 124, 135, 147, 150, 161, 193, 203, 207}},
     "functions/lambdas_and_captures.aoo": {8: {17, 19, 21, 23, 25, 30, 31, 39, 47, 65, 71}},
@@ -43,20 +41,9 @@ DEFERRED: dict[str, dict[int, set[int]]] = {
     "reflection/reflection_items.aoo": {9: {22, 23, 24, 25, 26, 36, 37}},
     "reflection/type_items.aoo": {9: {23, 27, 29, 41, 59, 84, 109, 110, 111, 123, 129, 130, 137}},
     "statements/loops.aoo": {8: {123, 127, 132, 147, 149, 150, 173, 186, 214}},
-    "traits/field_requirements-1.aoo": {7: {44, 64, 72, 88, 94, 100, 106, 122, 146, 156}},
-    "traits/field_requirements-2.aoo": {7: {12}},
-    "traits/method_resolution.aoo": {7: {51, 77, 78, 94}},
-    "traits/trait_aliases.aoo": {7: {14}},
-    "traits/trait_declarations.aoo": {7: {32, 38}},
-    "traits/trait_implementations-1.aoo": {7: {112, 118, 127, 135, 145, 161, 165, 182}},
-    "traits/trait_implementations-2.aoo": {7: {6}},
-    "traits/trait_pointers.aoo": {7: {24, 35, 39, 41, 45, 71, 77, 83, 89, 108, 112}},
-    "traits/unions_and_intersections.aoo": {7: {7}},
     "types/callable_types.aoo": {8: {25, 41, 42, 47, 61, 129, 179, 180, 197}},
     "types/enums.aoo": {9: {262}},
     "types/noreturn_type.aoo": {8: {40}},
-    "types/pointers.aoo": {7: {81, 82}},
-    "types/visibility.aoo": {7: {40, 41}},
 }
 # An unlisted Error in the checking core must be diagnosed by the type checker.
 FAMILIES: dict[str, dict[str, set[int]]] = {
@@ -73,7 +60,10 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "expressions/conversions.aoo": {"own.": {19, 21, 95}},
     "expressions/enum_variant_construction.aoo": {"own.": {24, 28}},
     "expressions/indexing_and_slicing.aoo": {"parse.": {47, 102}, "own.immutable": {34, 50}, "type.index": {37}},
-    "expressions/operator_overloading.aoo": {"parse.": {148, 152, 156, 160, 161, 191, 199, 207, 211, 212, 213}, "parse.operator-visibility": {218, 219, 233}},
+    "expressions/operator_overloading.aoo": {
+        "parse.": {148, 152, 156, 160, 161, 191, 199, 207, 211, 212, 213}, "parse.operator-visibility": {218, 219, 233},
+        "type.deduction-missing": {251}, "type.conversion-path": {259},
+    },
     "expressions/operator_precedence.aoo": {"parse.": {12, 13, 15, 45, 47}},
     "expressions/ranges.aoo": {"parse.": {3, 4, 5, 13, 14}},
     "expressions/value_construction.aoo": {"parse.": {78, 152, 160}, "own.": {69, 72, 89}},
@@ -117,12 +107,17 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "statements/match.aoo": {"parse.": {114, 121, 321}, "parse.match-only-else": {373, 376}, "resolve.": {177, 181}, "own.": {125, 132, 136, 152, 205, 212, 217, 223, 246, 255, 268, 276}},
     "statements/return.aoo": {"own.": {26, 30}},
     "statements/unwrapping_with_else.aoo": {"parse.": {121, 125, 127, 130}, "parse.unwrap-initializer": {157}, "parse.match-only-else": {145, 171}, "type.unwrap-block-value": {169, 190, 194}, "own.": {117}},
-    "traits/field_requirements-1.aoo": {"parse.": {126}},
+    "traits/field_requirements-1.aoo": {"parse.": {126}, "type.trait-field": {72, 88, 94, 100, 106, 122, 146, 156, 171}},
+    "traits/trait_pointers.aoo": {"own.immutable": {24, 108}, "own.indirect-move": {112}, "type.trait-pointer": {71, 77, 83, 89, 119}},
+    "traits/field_requirements-2.aoo": {"type.private-field": {12}},
+    "traits/trait_implementations-2.aoo": {"type.trait-module": {6}},
     "traits/trait_aliases.aoo": {"parse.": {24}},
-    "traits/trait_declarations.aoo": {"parse.": {39}},
-    "traits/trait_implementations-1.aoo": {"parse.": {156, 185}},
+    "traits/trait_declarations.aoo": {
+        "parse.": {39}, "type.unknown-member": {70}, "type.trait-missing": {78}, "type.constraint": {119}, "type.trait-cast": {124},
+    },
+    "traits/trait_implementations-1.aoo": {"parse.": {156, 185}, "type.trait-default": {205}, "type.argument-name": {220}},
     "types/arrays.aoo": {"parse.": {7}, "own.": {23}},
-    "traits/method_resolution.aoo": {"type.ambiguous-operator": {149}, "type.operator-operand": {197}},
+    "traits/method_resolution.aoo": {"resolve.type-member": {223}, "type.trait-path": {222}, "type.ambiguous-method": {51, 77, 78}, "type.ambiguous-operator": {149}, "type.operator-operand": {197}},
     "types/callable_types.aoo": {"parse.": {85, 130}, "own.": {20, 38, 49, 91, 138, 142, 144, 145, 152, 165}},
     "types/compound_types.aoo": {"parse.": {125}, "resolve.": {17, 71}, "own.": {28, 29}},
     "types/enums.aoo": {"parse.": {12, 121, 211}, "resolve.": {149, 152, 165, 268}, "own.": {250, 264}},
@@ -231,7 +226,12 @@ def main() -> None:
     parser.add_argument("executable", type=Path)
     options = parser.parse_args(namespace=Options())
     with TemporaryDirectory() as temporary:
-        failures = check_annotations(options.executable.resolve(), module_fixtures(Path(temporary)))
+        fixtures = module_fixtures(Path(temporary))
+        # The cross-module trait examples import these declarations without defining their modules.
+        (fixtures / "vault.aoo").write_text("module vault; export type Vault { private u64 secret; }", encoding="utf-8")
+        (fixtures / "geometry.aoo").write_text("module geometry; export type Point {}", encoding="utf-8")
+        (fixtures / "io.aoo").write_text("module io; export trait Show {}", encoding="utf-8")
+        failures = check_annotations(options.executable.resolve(), fixtures)
     if failures:
         raise SystemExit("\n".join(failures))
 

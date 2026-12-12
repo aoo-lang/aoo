@@ -1,0 +1,4 @@
+module requirements;
+export trait H { i32 h(self); }
+export trait D<H U> { i32 g(self, U u); }
+export type Q { trait H { i32 h(self) => 6; } }

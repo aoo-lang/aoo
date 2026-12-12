@@ -1,0 +1,61 @@
+trait E { i32 e(self); }
+trait D {
+    i32 byValue(self) {
+        if E in self { return (E in self).e(); }
+        return 4;
+    }
+    i32 byType(self) {
+        if E in type(self) { return (E in self).e(); }
+        return 4;
+    }
+}
+
+trait OnlyPresent {
+    i32 guarded(self) {
+        if E in self { return 1; }
+        else { return self.missing(); }
+    }
+}
+
+trait Number = i32 | u8;
+trait Numeric {
+    i32 classify(self) {
+        if type(self) in Number { return 2; }
+        return 3;
+    }
+}
+trait Numeric in i32 {}
+
+trait Into<type U> { U get(self); }
+trait Ask<type U> {
+    i32 find(self) {
+        if Into<U> in type(self) { return (Into<U> in self).get() as i32; }
+        return 5;
+    }
+}
+
+type Present {
+    trait E { i32 e(self) => 1; }
+    trait D {}
+    trait Numeric {}
+    trait OnlyPresent {}
+    trait Into<u8> { u8 get(self) => 7; }
+    trait Ask<u8> {}
+    trait Ask<u16> {}
+}
+type Absent {
+    trait D {}
+    trait Ask<u8> {}
+}
+i32 main() {
+    Present p {};
+    Absent a {};
+    i32 n = 0;
+    if p.byValue() != 1 || a.byValue() != 4 { return 1; }
+    if p.byType() != 1 || a.byType() != 4 { return 2; }
+    if n.classify() != 2 || p.classify() != 3 { return 3; }
+    if ((Ask<u8> in p).find() != 7 || (Ask<u16> in p).find() != 5) { return 4; }
+    if a.find() != 5 { return 5; }
+    if p.guarded() != 1 { return 6; }
+    return 42;
+}

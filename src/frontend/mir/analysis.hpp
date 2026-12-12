@@ -121,8 +121,13 @@ namespace AOO::MIR {
                 if (step.kind == ProjectionKind::Dereference) protectedField = false;
                 if (step.kind == ProjectionKind::Field || step.kind == ProjectionKind::Payload) {
                     auto r = program.records.find(types.valueType(id));
-                    if (r != program.records.end() && ((r->second.destructor && !(fn.destructorSelf == p.local && i == 0)) ||
-                        (step.kind == ProjectionKind::Payload && r->second.tag && types[*r->second.tag].name == "void"))) protectedField = true;
+                    if (
+                        r != program.records.end()
+                        && (
+                            (r->second.destructor && !(fn.destructorSelf == p.local && i == 0))
+                            || (step.kind == ProjectionKind::Payload && r->second.tag && types[*r->second.tag].name == "void")
+                        )
+                    ) protectedField = true;
                 }
                 id = step.type;
             }
@@ -130,10 +135,21 @@ namespace AOO::MIR {
             else if (indirect(p)) {
                 if (allowIndirect) return true;
                 error(p, at, "own.indirect-move", "cannot be moved implicitly through a pointer. Use ':='.");
-            } else if (local.owned || std::ranges::any_of(local.contract, [&](const auto& part) {
-                return p.path.size() >= part.path.size() && std::equal(part.path.begin(), part.path.end(), p.path.begin(),
-                    [](const auto& a, const auto& b) { return a.kind == b.kind && a.member == b.member; });
-            })) return true;
+            } else if (
+                local.owned
+                || std::ranges::any_of(
+                    local.contract,
+                    [&](const auto& part) {
+                        return p.path.size() >= part.path.size()
+                            && std::equal(
+                                part.path.begin(),
+                                part.path.end(),
+                                p.path.begin(),
+                                [](const auto& a, const auto& b) { return a.kind == b.kind && a.member == b.member; }
+                            );
+                    }
+                )
+            ) return true;
             else error(p, at, "own.not-owned", "cannot be voided because this scope does not own it.");
             return false;
         }
@@ -147,7 +163,9 @@ namespace AOO::MIR {
                 case InstructionKind::Live: state[op.place.local].set({}, Initialization::Uninitialized); break;
                 case InstructionKind::Dead: state[op.place.local] = {}; break;
                 case InstructionKind::Void:
-                    if (canMove(op.place, op.at, true)) access(state, op.place, op.at, Access::Move);
+                    if (std::ranges::any_of(op.place.path, [](const auto& part) { return part.dispatchSlot.has_value(); }))
+                        error(op.place, op.at, "own.indirect-move", "cannot be voided through a trait pointer.");
+                    else if (canMove(op.place, op.at, true)) access(state, op.place, op.at, Access::Move);
                     break;
                 case InstructionKind::Observe: {
                     if (op.region) break;
@@ -165,16 +183,24 @@ namespace AOO::MIR {
                     const bool empty = !indirect(p) && local.at(path) == Initialization::Voided && !local.partial(path);
                     if (op.operation == "transfer-destination" && !indirect(p) && !empty)
                         error(p, op.at, "own.transfer-live", "must be wholly voided before transferring into it.");
-                    if ((op.operation == "mutate" || op.operation == "grant" || (destination && !empty)) && !writable && fn.locals[p.local].type.index > TypeTable::inferred.index &&
-                        (op.operation != "mutate" || local.at(path) == initialized))
+                    if (
+                        (op.operation == "mutate" || op.operation == "grant" || (destination && !empty))
+                        && !writable
+                        && fn.locals[p.local].type.index > TypeTable::inferred.index
+                        && (op.operation != "mutate" || local.at(path) == initialized)
+                    )
                         error(p, op.at, "own.immutable", "cannot be modified through an immutable place.");
                     if (!destination) access(state, p, op.at, Access::Read);
                     break;
                 }
                 case InstructionKind::Assign:
                     // A compound assignment to a voided place already failed on its input.
-                    if (!op.inputs.empty() && op.inputs.front().place.local == op.place.local &&
-                        op.place.path.empty() && state[op.place.local].base == Initialization::Voided) break;
+                    if (
+                        !op.inputs.empty()
+                        && op.inputs.front().place.local == op.place.local
+                        && op.place.path.empty()
+                        && state[op.place.local].base == Initialization::Voided
+                    ) break;
                     access(state, op.place, op.at, Access::Read, true);
                     break;
                 case InstructionKind::Destroy: break;
@@ -258,9 +284,12 @@ namespace AOO::MIR {
                     }
                     apply(state, op);
                 }
-                std::erase_if(b.instructions, [](const Instruction& op) {
-                    return op.kind == InstructionKind::Destroy && !op.destroyRoot && op.destructionParts.empty();
-                });
+                std::erase_if(
+                    b.instructions,
+                    [](const Instruction& op) {
+                        return op.kind == InstructionKind::Destroy && !op.destroyRoot && op.destructionParts.empty();
+                    }
+                );
                 for (const auto& arg : b.exit->inputs) use(state, arg, b.exit->at);
             }
         }
@@ -315,15 +344,23 @@ namespace AOO::MIR {
                 const auto& sig = types[term.signature];
                 if (sig.form != TypeForm::Function && sig.form != TypeForm::Closure) continue;
                 const bool cCall = term.operation == "c-call" || term.operation == "c-variadic";
-                const std::size_t prefix = cCall || term.operation == "direct" || term.operation == "method" || term.operation == "operator" ? 0 : 1;
+                if (term.operation == "dispatch" && (term.target || !term.dispatchSlot || term.inputs.empty() || !indirect(term.inputs.front().place)))
+                    return failure(term.at, "invalid trait dispatch.");
+                const std::size_t prefix = cCall || term.operation == "dispatch" || term.operation == "direct" || term.operation == "method" || term.operation == "operator" ? 0 : 1;
                 const auto required = prefix + sig.parts.size() - 1;
-                if (!term.result || !types.accepts(sig.parts.front(), term.result->type, true) ||
-                    (term.operation == "c-variadic" ? term.inputs.size() < required : term.inputs.size() != required)) return failure(term.at, "inconsistent call signature.");
+                if (
+                    !term.result
+                    || !types.accepts(sig.parts.front(), term.result->type, true)
+                    || (term.operation == "c-variadic" ? term.inputs.size() < required : term.inputs.size() != required)
+                ) return failure(term.at, "inconsistent call signature.");
                 if (term.operation == "invoke" && !types.accepts(term.signature, term.inputs.front().place.type, true))
                     return failure(term.at, "callee does not have the recorded signature.");
                 for (std::size_t i = 1; i < sig.parts.size(); ++i)
-                    if (!(cCall ? types.sameCType(sig.parts[i], term.inputs[prefix + i - 1].place.type)
-                                : types.accepts(sig.parts[i], term.inputs[prefix + i - 1].place.type, true)))
+                    if (
+                        !(cCall ?
+                            types.sameCType(sig.parts[i], term.inputs[prefix + i - 1].place.type)
+                            : types.accepts(sig.parts[i], term.inputs[prefix + i - 1].place.type, true))
+                    )
                         return failure(term.at, "inconsistent call argument.");
             }
         }

@@ -44,3 +44,100 @@ void use(Packet! packet, Frame frame) {
     packet.clear(); // OK
     u8[] b = frame.bytes(); // OK: From the definition in `Frame`.
 }
+
+trait Named {
+    usize nameLength(self);
+}
+
+trait Described {
+    usize describe(self) {
+        if Named in self {
+            return (Named in self).nameLength(); // OK: Only compiled for the types that implement `Named`.
+        }
+
+        return 0;
+    }
+
+    bool named(self) {
+        if Named in type(self) { return true; } // OK: The same query.
+        return false;
+    }
+}
+
+trait Misdescribed {
+    usize describe(self) {
+        if Named in self {
+            return self.nameLength(); // Error: `Misdescribed` doesn't declare `nameLength`. Write `(Named in self).nameLength()`.
+        }
+
+        return 0;
+    }
+}
+
+trait AlwaysNamed {
+    usize always(self) => (Named in self).nameLength(); // Error: `Anonymous` implements `AlwaysNamed`, but not `Named`.
+}
+
+type Person {
+    trait Named {
+        usize nameLength(self) => 5;
+    }
+
+    trait Described {} // OK: `describe` returns `5`.
+    trait Misdescribed {}
+    trait AlwaysNamed {} // OK
+}
+
+type Anonymous {
+    trait Described {} // OK: `describe` returns `0`.
+    trait AlwaysNamed {}
+}
+
+trait Widen<type T> {
+    u64 widen(self, T value) => value as u64; // OK: `T` is known in each instantiation.
+}
+
+type Widener {
+    trait Widen<u8> {} // OK
+    trait Widen<u16> {} // OK
+}
+
+usize lengthOf<Named T>(T value) => value.nameLength();
+
+trait Forwarded {
+    usize forward(self) {
+        if Named in self {
+            Named* named = &self as Named*; // OK: Only compiled for the types that implement `Named`.
+            return lengthOf(self) + named->nameLength(); // OK
+        }
+
+        return 0;
+    }
+}
+
+trait AlwaysForwarded {
+    usize always(self) => lengthOf(self); // Error: `Unnamed` implements `AlwaysForwarded`, but not `Named`.
+}
+
+trait AlwaysConverted {
+    usize always(self) {
+        Named* named = &self as Named*; // Error: `Unnamed` implements `AlwaysConverted`, but not `Named`.
+        return named->nameLength();
+    }
+}
+
+type Labeled {
+    trait Named {
+        usize nameLength(self) => 3;
+    }
+
+    trait Forwarded {} // OK: `forward` returns `6`.
+    trait AlwaysForwarded {} // OK
+    trait AlwaysConverted {} // OK
+}
+
+type Unnamed {
+    trait Forwarded {} // OK: `forward` returns `0`.
+    trait AlwaysForwarded {}
+    trait AlwaysConverted {}
+}

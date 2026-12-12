@@ -91,9 +91,11 @@ namespace AOO::Boot {
         app.add_flag("--no-wrappable-checks", unchecked, "Use wrapping arithmetic for runtime wrappable operations.");
 
         std::vector<std::string> requests, literals;
-        app.add_option_function<std::string>("--emit", [&](const std::string& spec) { requests.push_back(spec); },
-            "Emit token, cst, ast, names, types, mir, ir, asm, obj or exe. Repeat for multiple outputs.")
-            ->type_name("KIND[=PATH]")->trigger_on_parse();
+        app.add_option_function<std::string>(
+            "--emit",
+            [&](const std::string& spec) { requests.push_back(spec); },
+            "Emit token, cst, ast, names, types, mir, ir, asm, obj or exe. Repeat for multiple outputs."
+        )->type_name("KIND[=PATH]")->trigger_on_parse();
         app.add_flag_callback("-c", [&] { requests.emplace_back("obj"); }, "Short for --emit obj.")->trigger_on_parse();
         repeated("--literal-code", literals, "Join source text from each occurrence with a newline.", "CODE");
         std::vector<std::string> inputFiles;
@@ -170,9 +172,7 @@ namespace AOO::Boot {
             return 1;
         }
         const auto last = outputs.paths.rbegin()->first;
-        bool hasDiagnostics = false;
         auto report = [&](const std::vector<Diagnostic>& diagnostics, const CImports* imports = nullptr) {
-            hasDiagnostics |= !diagnostics.empty();
             for (const auto& diagnostic : diagnostics) failed |= reportDiagnostic(sources, diagnostic, imports);
         };
         Interner programNames;
@@ -226,7 +226,6 @@ namespace AOO::Boot {
                     if (files.empty()) return true;
                     auto unit = parseHeaders(files, includePaths, definitions, "x86_64-pc-windows-msvc", executable);
                     if (!unit) return false;
-                    hasDiagnostics |= unit->getDiagnostics().getNumWarnings() != 0;
                     HeaderTranslator(unit->getASTContext()).append(requested, table, imports, cNative, *unit, sources, programNames, program);
                     headers.push_back(std::move(unit));
                     return true;
@@ -268,17 +267,29 @@ namespace AOO::Boot {
                     report(mir.diagnostics, &imports);
                     if (outputs.paths.contains(Stage::MIR)) for (const auto& fn : mir.functions)
                         Debug::MIRWriter{outputs.stream(Stage::MIR), types.table}.write(sources.file(fn.source.file), fn);
-                    if (!failed && !hasDiagnostics && last >= Stage::IR) {
+                    if (!failed && last >= Stage::IR) {
                         if (cNative.units.empty() && !mir.cClosures.empty()) {
                             auto unit = parseHeaders({}, {}, {}, "x86_64-pc-windows-msvc", executable);
                             if (!unit) return 1;
                             cNative.units.emplace(0, unit.get());
                             headers.push_back(std::move(unit));
                         }
-                        const Backend::Outputs nativeOutputs{outputs.destination(Stage::IR), outputs.destination(Stage::Assembly),
-                            outputs.destination(Stage::Object), outputs.destination(Stage::Executable)};
-                        failed = !Backend::emit(mir, types.table, sources, cNative, nativeOutputs,
-                            {optimization, preference == "size", paths.objects, libraryPaths, libraries}, std::cout, std::cerr);
+                        const Backend::Outputs nativeOutputs{
+                            outputs.destination(Stage::IR),
+                            outputs.destination(Stage::Assembly),
+                            outputs.destination(Stage::Object),
+                            outputs.destination(Stage::Executable)
+                        };
+                        failed = !Backend::emit(
+                            mir,
+                            types.table,
+                            sources,
+                            cNative,
+                            nativeOutputs,
+                            {optimization, preference == "size", paths.objects, libraryPaths, libraries},
+                            std::cout,
+                            std::cerr
+                        );
                     }
                 }
             }

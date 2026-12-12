@@ -17,8 +17,11 @@
 
 namespace AOO {
     struct ModuleResolver {
-        inline ModuleResolver(std::span<const ProgramFile> inputs, const Interner& interner, const CImports* headers = nullptr)
-            : inputs(inputs), interner(interner), headers(headers) {}
+        inline ModuleResolver(std::span<const ProgramFile> inputs, const Interner& interner, const CImports* headers = nullptr) :
+            inputs(inputs),
+            interner(interner),
+            headers(headers)
+        {}
 
         inline ModuleGraph resolve() && {
             graph.modules.emplace_back();
@@ -126,9 +129,12 @@ namespace AOO {
                     declare(module, variables->declarators[i].name, {ast.file, id, i}, exported);
                 }
             }
-            else std::visit([&](const auto& decl) {
-                if constexpr (requires { decl.name; }) declare(module, decl.name, ref, exported);
-            }, node.syntax);
+            else std::visit(
+                [&](const auto& decl) {
+                    if constexpr (requires { decl.name; }) declare(module, decl.name, ref, exported);
+                },
+                node.syntax
+            );
         }
 
         inline void declare(Module& module, const std::optional<SpelledName>& name, DeclarationRef ref, bool exported) {
@@ -171,8 +177,14 @@ namespace AOO {
             }
         }
 
-        inline void addRule(DeclID id, const ImportDecl& use, std::span<const SpelledName> path,
-            std::optional<SpelledName> alias, const ImportWildcard* star, SourceRange at) {
+        inline void addRule(
+            DeclID id,
+            const ImportDecl& use,
+            std::span<const SpelledName> path,
+            std::optional<SpelledName> alias,
+            const ImportWildcard* star,
+            SourceRange at
+        ) {
             if (path.empty()) return;
             const auto bound = alias ? std::optional{alias->symbol} : std::nullopt;
             if (alias) at = alias->at.source;
@@ -203,8 +215,16 @@ namespace AOO {
                     binding = found->second;
                 }
                 useName(path.back(), binding);
-                rules.push_back({at.file, file.module, Selection::CItem,
-                                 path.back().symbol, bound, use.reexport, at, path.back().at.source.begin});
+                rules.push_back({
+                    at.file,
+                    file.module,
+                    Selection::CItem,
+                    path.back().symbol,
+                    bound,
+                    use.reexport,
+                    at,
+                    path.back().at.source.begin
+                });
                 return;
             }
             const bool item = !star && !use.module;
@@ -228,15 +248,31 @@ namespace AOO {
             }
             if (!star) {
                 if (item) useName(path.back(), {});
-                rules.push_back({at.file, target, item ? Selection::Item : Selection::Module,
-                    path.back().symbol, bound, use.reexport, at, item ? std::optional{path.back().at.source.begin} : std::nullopt});
+                rules.push_back({
+                    at.file,
+                    target,
+                    item ? Selection::Item : Selection::Module,
+                    path.back().symbol,
+                    bound,
+                    use.reexport,
+                    at,
+                    item ? std::optional{path.back().at.source.begin} : std::nullopt
+                });
                 return;
             }
             std::vector<ModuleID> pending{target};
             for (std::size_t i = 0; i < pending.size(); ++i) {
                 const auto current = pending[i];
-                rules.push_back({at.file, current, use.module ? Selection::Modules : Selection::Items,
-                    {}, {}, use.reexport, at, {}});
+                rules.push_back({
+                    at.file,
+                    current,
+                    use.module ? Selection::Modules : Selection::Items,
+                    {},
+                    {},
+                    use.reexport,
+                    at,
+                    {}
+                });
                 if (star->recursive) {
                     for (const auto& child : graph.modules[current.index].children) pending.push_back(child.second);
                 }
@@ -328,8 +364,11 @@ namespace AOO {
                 const auto [it, added] = names.emplace(key, binding);
                 if (added) (rule.reexport ? owner.nameSites : scope.importSites).emplace(key, rule.at);
                 if (!added && it->second != binding) {
-                    error(rule.at, rule.reexport ? "resolve.duplicate-export" : "resolve.import-conflict",
-                        "Two different bindings for '" + spelling(key) + "'.");
+                    error(
+                        rule.at,
+                        rule.reexport ? "resolve.duplicate-export" : "resolve.import-conflict",
+                        "Two different bindings for '" + spelling(key) + "'."
+                    );
                 }
             };
             switch (rule.selection) {

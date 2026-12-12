@@ -9,8 +9,22 @@
 
 namespace AOO::detail {
     enum struct ExpressionPrecedence {
-        None, Assignment, If, Iteration, Range, LogicalOr, LogicalAnd,
-        BitOr, BitXor, BitAnd, Equality, Relational, Shift, Add, Multiply, Cast
+        None,
+        Assignment,
+        If,
+        Iteration,
+        Range,
+        LogicalOr,
+        LogicalAnd,
+        BitOr,
+        BitXor,
+        BitAnd,
+        Equality,
+        Relational,
+        Shift,
+        Add,
+        Multiply,
+        Cast
     };
 
 
@@ -129,7 +143,9 @@ namespace AOO::detail {
         }
 
         inline bool boundary() const {
-            return eof() || kind() == TokenKind::InterpolationEnd || kind() == TokenKind::FormatEnd
+            return eof()
+                || kind() == TokenKind::InterpolationEnd
+                || kind() == TokenKind::FormatEnd
                 || oneOf(text(), {")", "]", "}", ";", ",", "else", "=>"});
         }
 
@@ -162,7 +178,8 @@ namespace AOO::detail {
 
         inline bool typeStart(std::size_t offset = 0) const {
             const auto token = text(offset);
-            return kind(offset) == TokenKind::Identifier || token == "\"C\""
+            return kind(offset) == TokenKind::Identifier
+                || token == "\"C\""
                 || oneOf(token, {"void", "auto", "^", "type", "(", "["});
         }
 
@@ -170,9 +187,14 @@ namespace AOO::detail {
             const auto token = text();
             if (context.beforeBlock && token == "{") return false;
             const auto category = kind();
-            return typeStart() || category == TokenKind::Integer || category == TokenKind::Float
-                || category == TokenKind::String || category == TokenKind::Character || category == TokenKind::Label
-                || category == TokenKind::CompilerIdentifier || category == TokenKind::FormatStart
+            return typeStart()
+                || category == TokenKind::Integer
+                || category == TokenKind::Float
+                || category == TokenKind::String
+                || category == TokenKind::Character
+                || category == TokenKind::Label
+                || category == TokenKind::CompilerIdentifier
+                || category == TokenKind::FormatStart
                 || oneOf(token, {"+", "-", "!", "~", "*", "&", "dup", "self", "match", "if", "in", "{"});
         }
 
@@ -244,8 +266,27 @@ namespace AOO::detail {
         static inline bool comptimeFollower(std::string_view next, bool nested) {
             if (nested && (next.starts_with('>') || next == "..." || next == "?")) return true;
             const auto level = precedence(next);
-            return level >= Range || oneOf(next, {"(", ")", "[", "]", "{", "}", ".", ":", "->",
-                ";", ",", "!", "?", "??", "else"});
+            return level >= Range
+                || oneOf(
+                    next,
+                    {
+                        "(",
+                        ")",
+                        "[",
+                        "]",
+                        "{",
+                        "}",
+                        ".",
+                        ":",
+                        "->",
+                        ";",
+                        ",",
+                        "!",
+                        "?",
+                        "??",
+                        "else"
+                    }
+                );
         }
 
         inline bool valueComptimeArgs(Context context) const {
@@ -269,13 +310,19 @@ namespace AOO::detail {
                     while (part < token.size() && token[part] == '>') {
                         ++part;
                         if (--depth == 0) {
-                            return comptimeFollower(part == token.size() ? text(i + 1) : token.substr(part),
-                                context.comptime);
+                            return comptimeFollower(
+                                part == token.size() ? text(i + 1) : token.substr(part),
+                                context.comptime
+                            );
                         }
                     }
                 }
-                else if (token == ":=" && kind(i - 1) == TokenKind::Identifier
-                    && i >= 2 && oneOf(text(i - 2), {"<", ","})) {
+                else if (
+                    token == ":="
+                    && kind(i - 1) == TokenKind::Identifier
+                    && i >= 2
+                    && oneOf(text(i - 2), {"<", ","})
+                ) {
                     continue;
                 }
                 else if (assignmentOperator(token) || oneOf(token, {";", "=>", "&&", "||", ")", "]", "}"})) {
@@ -302,14 +349,14 @@ namespace AOO::detail {
                 operatorReference();
             } else {
                 name(true);
-                namedComptime(context, forced);
             }
+            namedComptime(context, forced);
         }
 
         inline void operatorReference() {
             const auto start = mark();
             if (oneOf(text(), {"if", "+", "-", "*", "/", "%", "++", "--", "<<", ">>", "|", "&", "^", "!", "==", "<", ">"})) {
-                bump();
+                bumpOperatorSymbol();
             } else if (eat("in")) {
                 if (adjacent()) eat("!");
             } else if (eat("[")) {
@@ -363,12 +410,15 @@ namespace AOO::detail {
         inline void callableParameters() {
             const auto start = mark();
             if (expect("(") && !at(")")) {
-                list([this] {
-                    const auto param = mark();
-                    directPrefix("~");
-                    typeExpression();
-                    finish(param, CSTKind::CallableParameter);
-                }, [this] { return at(")"); });
+                list(
+                    [this] {
+                        const auto param = mark();
+                        directPrefix("~");
+                        typeExpression();
+                        finish(param, CSTKind::CallableParameter);
+                    },
+                    [this] { return at(")"); }
+                );
             }
             expect(")");
             finish(start, CSTKind::CallableParameters);
@@ -587,8 +637,17 @@ namespace AOO::detail {
                     left = {};
                     continue;
                 }
-                if (context.comptime && (level == Assignment || level == Equality || level == Relational
-                    || level == LogicalAnd || level == LogicalOr || hasGreater())) return left;
+                if (
+                    context.comptime
+                    && (
+                        level == Assignment
+                        || level == Equality
+                        || level == Relational
+                        || level == LogicalAnd
+                        || level == LogicalOr
+                        || hasGreater()
+                    )
+                ) return left;
                 if (last == level && (level == Relational || level == Equality || level == Assignment)) {
                     error("parse.chained-operator", "This operator cannot be chained without grouping.");
                 }
@@ -616,8 +675,14 @@ namespace AOO::detail {
                 } else {
                     value(left);
                     value(right);
-                    finish(start, level == Assignment ? CSTKind::AssignmentExpression
-                        : level == Relational ? CSTKind::ComparisonExpression : CSTKind::BinaryExpression);
+                    finish(
+                        start,
+                        level == Assignment ?
+                            CSTKind::AssignmentExpression
+                            : level == Relational ?
+                                CSTKind::ComparisonExpression
+                                : CSTKind::BinaryExpression
+                    );
                     left = {};
                 }
             }
@@ -669,8 +734,14 @@ namespace AOO::detail {
                     }
                     finish(start, CSTKind::MemberExpression);
                     left = {};
-                } else if (at(":") && adjacent() && (kind(1) == TokenKind::Identifier
-                    || oneOf(text(1), {"type", "trait", "enum", "module", "op"}))) {
+                } else if (
+                    at(":")
+                    && adjacent()
+                    && (
+                        kind(1) == TokenKind::Identifier
+                        || oneOf(text(1), {"type", "trait", "enum", "module", "op"})
+                    )
+                ) {
                     pathPart(context, false);
                     finish(start, CSTKind::PathExpression);
                     left = {true, false};
@@ -687,8 +758,10 @@ namespace AOO::detail {
                     }
                     bump();
                     finish(start, op == "*" ? CSTKind::PointerType : op == "?" ? CSTKind::NullableType : CSTKind::PostfixExpression);
-                } else if (left.canBeType
-                    && ((!context.beforeBlock && at("{")) || (!context.beforeDeclarationBody && at("[") && !adjacent()))) {
+                } else if (
+                    left.canBeType
+                    && ((!context.beforeBlock && at("{")) || (!context.beforeDeclarationBody && at("[") && !adjacent()))
+                ) {
                     parseInitializer(at("{"));
                     finish(start, CSTKind::ConstructionExpression);
                     left = {};
@@ -709,8 +782,13 @@ namespace AOO::detail {
                 finish(start, CSTKind::NameExpression);
                 return {type, false};
             }
-            if (category == TokenKind::String || category == TokenKind::Character || category == TokenKind::Integer
-                || category == TokenKind::Float || oneOf(text(), {"void", "self"})) {
+            if (
+                category == TokenKind::String
+                || category == TokenKind::Character
+                || category == TokenKind::Integer
+                || category == TokenKind::Float
+                || oneOf(text(), {"void", "self"})
+            ) {
                 const bool type = at("void");
                 bump();
                 finish(start, CSTKind::LiteralExpression);
@@ -836,30 +914,33 @@ namespace AOO::detail {
             bool typeOnly = false;
             expect("(");
             if (!at(")")) {
-                list([this, &canBeType, &typeOnly] {
-                    const auto argument = mark();
-                    if (kind() == TokenKind::FormatStart) {
-                        formatArgument();
-                        canBeType = false;
-                        return;
-                    }
-                    const bool named = kind() == TokenKind::Identifier && text(1) == ":=";
-                    if (named) {
-                        bump();
-                        bump();
-                    }
-                    Shape shape{};
-                    if (!eat("auto")) shape = parseExpression(If, {});
-                    canBeType = canBeType && !named && shape.canBeType;
-                    typeOnly = typeOnly || shape.typeOnly;
-                    if (!named && at("...") && adjacent()) {
-                        bump();
-                        canBeType = false;
-                        finish(argument, CSTKind::PackExpansion);
-                    } else {
-                        finish(argument, named ? CSTKind::NamedArgument : CSTKind::Argument);
-                    }
-                }, [this] { return at(")"); });
+                list(
+                    [this, &canBeType, &typeOnly] {
+                        const auto argument = mark();
+                        if (kind() == TokenKind::FormatStart) {
+                            formatArgument();
+                            canBeType = false;
+                            return;
+                        }
+                        const bool named = kind() == TokenKind::Identifier && text(1) == ":=";
+                        if (named) {
+                            bump();
+                            bump();
+                        }
+                        Shape shape{};
+                        if (!eat("auto")) shape = parseExpression(If, {});
+                        canBeType = canBeType && !named && shape.canBeType;
+                        typeOnly = typeOnly || shape.typeOnly;
+                        if (!named && at("...") && adjacent()) {
+                            bump();
+                            canBeType = false;
+                            finish(argument, CSTKind::PackExpansion);
+                        } else {
+                            finish(argument, named ? CSTKind::NamedArgument : CSTKind::Argument);
+                        }
+                    },
+                    [this] { return at(")"); }
+                );
             }
             expect(")");
             finish(start, CSTKind::Arguments);
@@ -902,15 +983,18 @@ namespace AOO::detail {
             expect(named ? "{" : "[");
             if (at("...") && text(1) == close) takeHole();
             else if (!at(close)) {
-                list([this, named] {
-                    initializerItem(named);
-                    if (named && at(";") && text(1) == "}") {
-                        const auto bad = mark();
-                        error("parse.initializer-separator", "Separate field initializers with a comma.");
-                        bump();
-                        finish(bad, CSTKind::Error);
-                    }
-                }, [this, close] { return at(close); });
+                list(
+                    [this, named] {
+                        initializerItem(named);
+                        if (named && at(";") && text(1) == "}") {
+                            const auto bad = mark();
+                            error("parse.initializer-separator", "Separate field initializers with a comma.");
+                            bump();
+                            finish(bad, CSTKind::Error);
+                        }
+                    },
+                    [this, close] { return at(close); }
+                );
             }
             expect(close);
             finish(start, named ? CSTKind::FieldInitializerList : CSTKind::PositionalInitializerList);

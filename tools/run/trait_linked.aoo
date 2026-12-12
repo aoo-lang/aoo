@@ -1,0 +1,19 @@
+trait Linked {
+    type(self)*? next;
+    bool hasNext(self) => self.next != void;
+}
+type Task {
+    public Task*? next;
+    public i32 n;
+    trait Linked {}
+}
+void link<Linked T>(T! node, T* other) { (Linked in node).next = other; }
+i32 main() {
+    Task second {next = void, n = 42};
+    Task! first {next = void, n = 0};
+    if first.hasNext() { return 1; }
+    link(first!, &second);
+    if !first.hasNext() { return 2; }
+    Task* p = (Linked in first).next else return 3;
+    return p->n;
+}

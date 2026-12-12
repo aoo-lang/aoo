@@ -14,8 +14,12 @@
 
 namespace AOO {
     struct NameResolver {
-        inline NameResolver(const ProgramFile& input, const NameIndex& declarations, const Interner& names)
-            : file(input), index(declarations), interner(names), scope(index.graph.files.at(file.ast.file)) {}
+        inline NameResolver(const ProgramFile& input, const NameIndex& declarations, const Interner& names) :
+            file(input),
+            index(declarations),
+            interner(names),
+            scope(index.graph.files.at(file.ast.file))
+        {}
 
         inline FileNames resolve() && {
             result.expressions.resize(file.ast.exprs.size());
@@ -38,6 +42,7 @@ namespace AOO {
         FileNames result;
         std::vector<SymbolTable<NameTarget>> locals;
         std::size_t lambdaBoundary = 0;
+        bool traitBody = false;
         std::vector<SymbolTable<NameTarget>> labels;
         ASTRef owner = DeclID{0};
         std::optional<std::size_t> declarator;
@@ -212,8 +217,11 @@ namespace AOO {
                 }
                 const auto reason = std::get<ModulePathError>(step);
                 if (reason == ModulePathError::Ambiguous) {
-                    error(name.at.source, "resolve.ambiguous-path", "'" + spelling(name.symbol) +
-                        "' names both a submodule and a visible declaration. Use 'import module' or 'import' with an alias to select one.");
+                    error(
+                        name.at.source,
+                        "resolve.ambiguous-path",
+                        "'" + spelling(name.symbol) + "' names both a submodule and a visible declaration. Use 'import module' or 'import' with an alias to select one."
+                    );
                 }
                 else if (reason == ModulePathError::Missing) {
                     error(name.at.source, "resolve.path-item", "The module has no visible declaration or submodule named '" + spelling(name.symbol) + "'.");
@@ -221,8 +229,11 @@ namespace AOO {
                 return {NameStatus::Error};
             }
             if (base.kind == "field" || base.kind == "variant" || base.kind == "method") {
-                const bool reflection = (word == "type" && base.kind == "method") || (base.kind == "field" &&
-                    (word == "Type" || word == "name" || word == "index" || word == "offset" || word == "is_public"))
+                const bool reflection = (word == "type" && base.kind == "method")
+                    || (
+                        base.kind == "field"
+                        && (word == "Type" || word == "name" || word == "index" || word == "offset" || word == "is_public")
+                    )
                     || (base.kind == "variant" && (word == "PayloadType" || word == "tag" || word == "name"));
                 if (reflection) return {NameStatus::Deferred, "reflection"};
                 error(name.at.source, "resolve.member-path", "A " + std::string(base.kind) + " has no declaration named '" + spelling(name.symbol) + "'.");
@@ -247,11 +258,38 @@ namespace AOO {
 
         static inline bool typeReflectionItem(std::string_view name) {
             static constexpr std::string_view items[] = {
-                "size", "align", "dup_auto", "dup_void", "needs_destroy", "is_named", "name", "module", "args",
-                "is_mutable", "is_nullable", "is_array", "is_slice", "is_pointer", "is_enum", "is_compound",
-                "is_closure", "is_function", "is_iterator", "is_trait_pointer", "is_range", "is_inclusive",
-                "ElementType", "len", "fields", "ReturnType", "is_noreturn", "params", "captures", "YieldType",
-                "ElementTrait", "is_element_mutable"
+                "size",
+                "align",
+                "dup_auto",
+                "dup_void",
+                "needs_destroy",
+                "is_named",
+                "name",
+                "module",
+                "args",
+                "is_mutable",
+                "is_nullable",
+                "is_array",
+                "is_slice",
+                "is_pointer",
+                "is_enum",
+                "is_compound",
+                "is_closure",
+                "is_function",
+                "is_iterator",
+                "is_trait_pointer",
+                "is_range",
+                "is_inclusive",
+                "ElementType",
+                "len",
+                "fields",
+                "ReturnType",
+                "is_noreturn",
+                "params",
+                "captures",
+                "YieldType",
+                "ElementTrait",
+                "is_element_mutable"
             };
             return std::ranges::find(items, name) != std::end(items);
         }
@@ -267,8 +305,12 @@ namespace AOO {
                         error(base.range, "resolve.path-start", "No name '" + spelling(*base.name) + "' is visible at the start of this path.");
                         target = {NameStatus::Error};
                     }
-                    else if (base.target.kind == "reflection" && base.name && interner.text(*base.name) == "type"
-                             && !typeReflectionItem(interner.text(value.segment.name->symbol))) {
+                    else if (
+                        base.target.kind == "reflection"
+                        && base.name
+                        && interner.text(*base.name) == "type"
+                        && !typeReflectionItem(interner.text(value.segment.name->symbol))
+                    ) {
                         error(value.segment.name->at.source, "resolve.reflection-item", "The type reflection namespace has no item named '" + spelling(value.segment.name->symbol) + "'.");
                         target = {NameStatus::Error};
                     }
@@ -333,18 +375,14 @@ namespace AOO {
         template<typename Fn>
         inline void callable(const Fn& fn) {
             nested([&] {
-                if constexpr (requires { fn.operation; })
-                    for (const auto& param : fn.parameters.items)
-                        if (param.receiver) bind(param.name, "receiver");
+                for (const auto& param : fn.parameters.items)
+                    if (param.receiver) bind(param.name, "receiver");
                 walk(fn.comptimeParameters);
                 walk(fn.result);
                 if constexpr (requires { fn.operation; }) walk(fn.operation);
                 walk(fn.condition);
-                if constexpr (requires { fn.operation; }) {
-                    for (const auto& param : fn.parameters.items)
-                        if (!param.receiver) walk(param);
-                }
-                else walk(fn.parameters);
+                for (const auto& param : fn.parameters.items)
+                    if (!param.receiver) walk(param);
                 if constexpr (requires { fn.contracts; }) walk(fn.contracts);
                 walk(fn.body);
             });
@@ -355,7 +393,9 @@ namespace AOO {
                 const auto& type = file.ast.types[fn.result.index];
                 const auto* named = std::get_if<NamedType>(&type.syntax);
                 const auto* builtin = std::get_if<BuiltinType>(&type.syntax);
-                const bool wrongPrimitive = named && named->name && detail::isPrimitiveTypeName(interner.text(named->name->symbol))
+                const bool wrongPrimitive = named
+                    && named->name
+                    && detail::isPrimitiveTypeName(interner.text(named->name->symbol))
                     && interner.text(named->name->symbol) != "i32";
                 if ((builtin && interner.text(builtin->spelling) != "i32") || wrongPrimitive) error(type.source, "resolve.entry-result", "The entry point must return i32.");
             }
@@ -383,8 +423,20 @@ namespace AOO {
         inline void walk(const EnumDecl& type) {
             nested([&] { walk(type.parameters); walk(type.trait); walk(type.tagType); walk(type.condition); walk(type.body); });
         }
+        inline void walk(const TypeOf& type) {
+            const auto& node = file.ast.exprs[type.expression.index];
+            const auto* literal = std::get_if<LiteralExpr>(&node.syntax);
+            if (traitBody && literal && interner.text(literal->spelling) == "self" && lookup(literal->spelling).status == NameStatus::None) {
+                const auto outer = std::exchange(owner, type.expression);
+                primary({{node.source, node.origin}, literal->spelling}, {NameStatus::Deferred, "type-dependent"});
+                owner = outer;
+            }
+            else walk(type.expression);
+        }
         inline void walk(const TraitDecl& trait) {
+            const auto saved = std::exchange(traitBody, true);
             nested([&] { walk(trait.parameters); walk(trait.body); });
+            traitBody = saved;
         }
         inline void walk(const AliasDecl& alias) {
             nested([&] { walk(alias.parameters); walk(alias.target); });
@@ -507,12 +559,16 @@ namespace AOO {
 
         template<typename If>
         inline void branches(const If& choice) {
-            labeled(choice.label, "if-label", [&] {
-                walk(choice.head.type);
-                walk(choice.head.condition);
-                nested([&] { bind(choice.head.name, "unwrap"); walk(choice.thenBranch); });
-                nested([&] { walk(choice.otherwise); });
-            });
+            labeled(
+                choice.label,
+                "if-label",
+                [&] {
+                    walk(choice.head.type);
+                    walk(choice.head.condition);
+                    nested([&] { bind(choice.head.name, "unwrap"); walk(choice.thenBranch); });
+                    nested([&] { walk(choice.otherwise); });
+                }
+            );
         }
         inline void walk(const IfStmt& stmt) { branches(stmt); }
         inline void walk(const IfExpr& expr) { branches(expr); }

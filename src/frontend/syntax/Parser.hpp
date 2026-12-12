@@ -119,14 +119,18 @@ namespace AOO::detail {
         }
 
     private:
-        enum struct DeclContext { Top,
-                                  Type,
-                                  Enum,
-                                  Trait,
-                                  Impl };
-        enum struct ReceiverPosition { None,
-                                       First,
-                                       EitherOperand };
+        enum struct DeclContext {
+            Top,
+            Type,
+            Enum,
+            Trait,
+            Impl
+        };
+        enum struct ReceiverPosition {
+            None,
+            First,
+            EitherOperand
+        };
 
         inline void advanceOnFailure(const Cursor& before) {
             if (eof() || position() != before) return;
@@ -749,7 +753,7 @@ namespace AOO::detail {
                 eat("!");
             }
             else {
-                if (symbolic) bump();
+                if (symbolic) bumpOperatorSymbol();
                 else conversionType();
             }
             if (at("<") && adjacent()) comptimeParameters();

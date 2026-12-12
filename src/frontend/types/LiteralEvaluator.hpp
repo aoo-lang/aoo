@@ -107,8 +107,20 @@ namespace AOO {
             }
             if (const auto* binary = std::get_if<BinaryExpr>(&syntax)) {
                 const auto op = names.text(binary->operation);
-                return (op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "<<" || op == ">>"
-                    || op == "&" || op == "|" || op == "^") && matches(binary->left) && matches(binary->right);
+                return (
+                    op == "+"
+                    || op == "-"
+                    || op == "*"
+                    || op == "/"
+                    || op == "%"
+                    || op == "<<"
+                    || op == ">>"
+                    || op == "&"
+                    || op == "|"
+                    || op == "^"
+                )
+                    && matches(binary->left)
+                    && matches(binary->right);
             }
             return false;
         }

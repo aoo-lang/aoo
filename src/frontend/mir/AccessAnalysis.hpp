@@ -81,8 +81,14 @@ namespace AOO::MIR {
         }
         inline bool carriesAddress(SemanticTypeID id) const {
             const auto form = types[types.valueType(id)].form;
-            return form == TypeForm::Pointer || form == TypeForm::Slice || form == TypeForm::Nullable ||
-                form == TypeForm::Iterator || form == TypeForm::Function || form == TypeForm::Closure || form == TypeForm::Nominal || form == TypeForm::Array;
+            return form == TypeForm::Pointer
+                || form == TypeForm::Slice
+                || form == TypeForm::Nullable
+                || form == TypeForm::Iterator
+                || form == TypeForm::Function
+                || form == TypeForm::Closure
+                || form == TypeForm::Nominal
+                || form == TypeForm::Array;
         }
         inline void access(State& state, const Location& p, SourceRange at, bool write, bool move = false) {
             if (state.ended.contains(p.root)) error(at, "own.ended-binding", "This payload view ended when its matched place was accessed.");
@@ -154,8 +160,15 @@ namespace AOO::MIR {
                 access(state, src, op.at, arg.access == Access::Move, arg.access == Access::Move);
                 if (indirect(arg.place)) for (const auto& place : referenced(state, arg.place)) access(state, place, op.at, false);
                 if (!tracks) continue;
-                if (op.operation == "&" || ((op.operation == "slice" || op.operation == "iterator") && &arg == &op.inputs.front() &&
-                    types[types.valueType(arg.place.type)].form != TypeForm::Pointer && types[types.valueType(arg.place.type)].form != TypeForm::Slice)) {
+                if (
+                    op.operation == "&"
+                    || (
+                        (op.operation == "slice" || op.operation == "iterator")
+                        && &arg == &op.inputs.front()
+                        && types[types.valueType(arg.place.type)].form != TypeForm::Pointer
+                        && types[types.valueType(arg.place.type)].form != TypeForm::Slice
+                    )
+                ) {
                     if (indirect(arg.place)) {
                         auto known = referenced(state, arg.place);
                         for (const auto& target : known) if (target != src) sources.insert(target);
@@ -165,8 +178,14 @@ namespace AOO::MIR {
                             if (local.parameter && local.name != "self") error(op.at, "own.parameter-address", "Take a pointer parameter to access its address.");
                             state.exposed.insert(src);
                         }
-                        if (!local.iterationView && (op.operation != "iterator" || types[types.valueType(arg.place.type)].form == TypeForm::Nominal ||
-                                types[types.valueType(arg.place.type)].form == TypeForm::Array)) sources.insert(src);
+                        if (
+                            !local.iterationView
+                            && (
+                                op.operation != "iterator"
+                                || types[types.valueType(arg.place.type)].form == TypeForm::Nominal
+                                || types[types.valueType(arg.place.type)].form == TypeForm::Array
+                            )
+                        ) sources.insert(src);
                         continue;
                     }
                 }
@@ -183,8 +202,12 @@ namespace AOO::MIR {
             if (op.operation == "global-place" || op.operation == "parameter") return;
             // Retain each field's origin independently so overwriting it kills precisely that origin.
             std::map<Location, Locations> projected;
-            const bool copy = op.operation == "copy" || op.operation == "read" || op.operation == "move" ||
-                op.operation == "capture-value" || op.operation == "dup" || op.operation == "as";
+            const bool copy = op.operation == "copy"
+                || op.operation == "read"
+                || op.operation == "move"
+                || op.operation == "capture-value"
+                || op.operation == "dup"
+                || op.operation == "as";
             const auto copyOrigins = [&](const Place& source, const Location& target) {
                 for (const auto& src : referenced(state, source)) for (const auto& [part, refs] : state.origins) {
                     if (!overlaps(part, src)) continue;
@@ -222,10 +245,14 @@ namespace AOO::MIR {
                 }
                 // An assignment through one known address replaces the old value. A branch-dependent
                 // address may leave any individual target untouched, so retain its previous origins.
-                if (destinations.size() == 1) std::erase_if(state.origins, [&](const auto& entry) {
-                    return target.root == entry.first.root && target.path.size() <= entry.first.path.size() &&
-                        std::equal(target.path.begin(), target.path.end(), entry.first.path.begin());
-                });
+                if (destinations.size() == 1) std::erase_if(
+                    state.origins,
+                    [&](const auto& entry) {
+                        return target.root == entry.first.root
+                            && target.path.size() <= entry.first.path.size()
+                            && std::equal(target.path.begin(), target.path.end(), entry.first.path.begin());
+                    }
+                );
                 if (projected.empty()) {
                     if (!sources.empty()) state.origins[target].insert(sources.begin(), sources.end());
                 } else for (const auto& [part, refs] : projected) {
@@ -246,8 +273,12 @@ namespace AOO::MIR {
             return before != dst;
         }
     public:
-        inline AccessAnalysis(const Function& fn, Program& program, const TypeTable& types)
-            : fn(fn), types(types), program(program), diagnostics(program.diagnostics) {
+        inline AccessAnalysis(const Function& fn, Program& program, const TypeTable& types) :
+            fn(fn),
+            types(types),
+            program(program),
+            diagnostics(program.diagnostics)
+        {
             std::map<std::tuple<FileID, std::size_t, std::size_t>, LocalID> globals;
             for (LocalID i = 0; i < fn.locals.size(); ++i) {
                 const auto& global = fn.locals[i].global;

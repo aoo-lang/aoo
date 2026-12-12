@@ -1,0 +1,70 @@
+enum Choice { A, B }
+type Record { public i32 q; }
+i32 add(i32 n) => n + 37;
+usize amount<usize N>() => N;
+usize length<usize N>(u8[N] bytes) => N;
+
+trait ByTrait<type Byte, type U, type Int, type Truth, type Tag, type Fn, type Ptr, type Ref, type Maybe, usize N> {
+    i32 widen(self, Byte u) => u as i32;
+    Int literal(self) => 5;
+    i32 branch(self, Truth u) { if u { return 6; } return 0; }
+    i32 choose(self, Tag u) => match u { A => 7; B => 0; };
+    i32 invoke(self, Fn u) => u(5);
+    i32 load(self, Ptr u) => *u;
+    i32 field(self, Ref u) => u->q;
+    i32 unwrap(self, Maybe u) => *(u??);
+    i32 array(self) { i32[N] a = [1, 2, 3]; return a[N - 1]; }
+    usize bytes(self) => amount<U:type:size>();
+    usize repeat(self) { u8[U:type:size] a = [0; U:type:size]; return length(a); }
+}
+
+trait ByMethod {
+    i32 widenM<type U>(self, U u) => u as i32;
+    U literalM<type U>(self) => 5;
+    i32 branchM<type U>(self, U u) { if u { return 6; } return 0; }
+    i32 chooseM<type U>(self, U u) => match u { A => 7; B => 0; };
+    i32 invokeM<type U>(self, U u) => u(5);
+    i32 loadM<type U>(self, U u) => *u;
+    i32 fieldM<type U>(self, U u) => u->q;
+    i32 unwrapM<type U>(self, U u) => *(u??);
+    i32 arrayM<usize N>(self) { i32[N] a = [1, 2, 3]; return a[N - 1]; }
+    usize bytesM<type U>(self) => amount<U:type:size>();
+    usize repeatM<type U>(self) { u8[U:type:size] a = [0; U:type:size]; return length(a); }
+}
+
+trait Layout {
+    usize width(self) => amount<type(self):type:size>();
+    usize count(self) {
+        u8[type(self):type:size] a = [0; type(self):type:size];
+        return length(a);
+    }
+}
+trait Layout in u32 {}
+trait Layout in u64 {}
+
+type T {
+    trait ByTrait<u8, u32, i32, bool, Choice, []i32(i32), i32*, Record*, i32*?, 3> {}
+    trait ByMethod {}
+}
+
+i32 main() {
+    T t {};
+    i32 n = 8;
+    Record r {q = 9};
+    i32*? p = &n;
+    if t.widen(3u8) != 3 || t.widenM(3u8) != 3 { return 1; }
+    if t.literal() != 5 || t.literalM<i32>() != 5 { return 2; }
+    if t.branch(true) != 6 || t.branchM(true) != 6 { return 3; }
+    if t.choose(Choice:A) != 7 || t.chooseM(Choice:A) != 7 { return 4; }
+    if t.invoke(add) != 42 || t.invokeM<[]i32(i32)>(add) != 42 { return 5; }
+    if t.load(&n) != 8 || t.loadM(&n) != 8 { return 6; }
+    if t.field(&r) != 9 || t.fieldM(&r) != 9 { return 7; }
+    if t.unwrap(p) != 8 || t.unwrapM(p) != 8 { return 8; }
+    if t.array() != 3 || t.arrayM<3>() != 3 { return 9; }
+    if t.bytes() != 4 || t.bytesM<u32>() != 4 { return 10; }
+    if t.repeat() != 4 || t.repeatM<u32>() != 4 { return 11; }
+    u32 x = 0;
+    u64 y = 0;
+    if x.width() != 4 || x.count() != 4 || y.width() != 8 || y.count() != 8 { return 12; }
+    return 42;
+}

@@ -1,0 +1,20 @@
+trait Number = u8 | u16 | i32;
+trait Byte = u8;
+trait A {}
+trait B {}
+trait Both = A & B;
+type Pair { trait A {} trait B {} }
+type Single { trait A {} }
+
+i32 describe<type T>(T v) {
+    if T in Number { return 2; }
+    else { return 3; }
+}
+
+i32 main() {
+    if describe(1i32) != 2 || describe(1u64) != 3 { return 1; }
+    if !(u8 in Byte) || !(Byte in u8) || (u16 in Byte) { return 2; }
+    if !(Pair in Both) || !(Both in Pair) || (Single in Both) { return 3; }
+    if !(Number in i32) || (u64 in Number) { return 4; }
+    return 42;
+}

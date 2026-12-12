@@ -1,0 +1,22 @@
+type T { public i32 f() => 6; }
+trait D { i32 f(); }
+trait D in T { i32 f() => 7; }
+type Holder<type U> { public []i32() g = U:f; }
+type Sized<type U> { public i32 f() => U:type:size as i32; }
+
+i32 apply<[]i32() F>() => F();
+i32 viaType<type U>() => apply<U:f>();
+i32 byDefault<type U>([]i32() g := U:f) => g();
+[]i32() constant<type U> = U:f;
+[]i32() small = Sized<u8>:f;
+[]i32() large = Sized<u64>:f;
+
+i32 main() {
+    T t {};
+    Holder<T> h {};
+    if viaType<T>() != 6 || apply<t:f>() != 6 { return 1; }
+    if apply<(D in T):f>() != 7 { return 2; }
+    if byDefault<T>() != 6 || h.g() != 6 { return 3; }
+    if constant<T>() != 6 || small() != 1 || large() != 8 { return 4; }
+    return 42;
+}

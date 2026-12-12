@@ -1,0 +1,41 @@
+trait H { i32 h(self); }
+trait D<H U> { i32 g(self, U u) => u.h(); }
+
+type T {}
+type Q {}
+trait D<Q> in T { i32 g(self, Q u) => u.h(); }
+type Inline { trait D<Later> {} }
+type Later { trait H { i32 h(self) => 7; } }
+type External { trait D<Q> {} }
+type Primitive { trait D<i32> {} }
+type Same {
+    trait D<Same> {}
+    trait H { i32 h(self) => 8; }
+}
+trait DQ = D<Q>;
+type Alias { trait DQ {} }
+type W<H U> { public U value; }
+trait P<type U> { i32 read(self, U u) => u.value.h(); }
+type Nested { trait P<W<Q>> {} }
+trait Target { i32 read(self); }
+trait Target in W<Q> { i32 read(self) => self.value.h(); }
+
+trait H in Q { i32 h(self) => 6; }
+trait H in i32 { i32 h(self) => self; }
+
+i32 main() {
+    Q q {};
+    T t {};
+    Inline a {};
+    External b {};
+    Primitive c {};
+    Same d {};
+    Alias e {};
+    Nested f {};
+    W<Q> w {value = Q {}};
+    if t.g(q) != 6 || a.g(Later {}) != 7 { return 1; }
+    if b.g(q) != 6 || c.g(9) != 9 { return 2; }
+    if d.g(d) != 8 || e.g(q) != 6 { return 3; }
+    if f.read(w) != 6 || w.read() != 6 { return 4; }
+    return 42;
+}

@@ -32,8 +32,11 @@ namespace AOO::detail {
         const SourceFile& source;
         const LexResult& lexed;
 
-        inline ParserCore(const SourceFile& source, const LexResult& lexed)
-            : source(source), lexed(lexed), previous{source.id(), 0, 0} {}
+        inline ParserCore(const SourceFile& source, const LexResult& lexed) :
+            source(source),
+            lexed(lexed),
+            previous{source.id(), 0, 0}
+        {}
 
         [[nodiscard]] inline Cursor position() const { return cursor; }
 
@@ -98,6 +101,13 @@ namespace AOO::detail {
                 missing(spelling);
             }
             return false;
+        }
+
+        // Keep both leaves of op<<T> on the original token, just like a
+        // nested closing >>. Only op<<(...) and op<<<...> name a shift.
+        inline void bumpOperatorSymbol() {
+            if (at("<<") && text(1) != "(" && text(1) != "<") consumeThrough(currentRange().begin + 1);
+            else bump();
         }
 
         inline bool takeGreater() {

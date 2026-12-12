@@ -22,6 +22,7 @@ namespace AOO::MIR {
         std::optional<LocalID> index{};
         std::optional<std::uint64_t> constantIndex{};
         std::optional<std::uint64_t> endIndex{}; // Exclusive end of a positional expansion.
+        std::optional<std::size_t> dispatchSlot{};
     };
     struct Place {
         LocalID local;
@@ -82,6 +83,7 @@ namespace AOO::MIR {
         // Switch labels are parallel to edges. An empty label denotes the fallback.
         std::vector<std::string> labels{};
         std::optional<SemanticTypeID> checkedType{};
+        std::optional<std::size_t> dispatchSlot{};
     };
     struct Block {
         std::vector<Instruction> instructions{};
@@ -121,6 +123,7 @@ namespace AOO::MIR {
         std::optional<std::size_t> destructorInstance{};
     };
     struct Program {
+        std::map<std::pair<SemanticTypeID, SemanticTypeID>, DispatchTable> dispatchTables;
         std::set<SemanticTypeID> cClosures;
         std::vector<Function> functions;
         std::vector<Diagnostic> diagnostics;

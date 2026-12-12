@@ -19,3 +19,19 @@ export void eprintln(u8[] text) {
     eprint(text);
     eprint("\n");
 }
+
+void writeUnsigned(u64 n, bool errorStream) {
+    if n >= 10 { writeUnsigned(n / 10, errorStream); }
+    u8[1] digit = [(n % 10) as u8 + 48];
+    if errorStream { eprint(digit[..]); }
+    else { print(digit[..]); }
+}
+
+void writeSigned(i64 n, bool errorStream) {
+    if n < 0 {
+        if errorStream { eprint("-"); }
+        else { print("-"); }
+        writeUnsigned(((-(n + 1)) as u64) + 1, errorStream);
+    }
+    else { writeUnsigned(n as u64, errorStream); }
+}

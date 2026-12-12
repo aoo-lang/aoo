@@ -58,7 +58,7 @@ At the call site, an argument for a void contract parameter, including a partial
 
 ## Default values
 
-Functions can have default parameter values. The syntax is `Type paramName := defaultValue`. The default value must be a compile-time known expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)); declaring it does not copy or void a runtime object.
+Functions can have default parameter values. The syntax is `Type paramName := defaultValue`. The default value must be a compile-time known expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)); declaring it does not copy or void a runtime object. A call of a method of a trait uses the default values of the trait's declaration, and an implementation can't write any ([Trait implementations](traits.md#trait-implementations)).
 
 Parameters with default values don't have to appear after parameters without default values. For example, `void func(Type1 param1 := defaultValue1, Type2 param2)` is valid.
 
@@ -70,7 +70,7 @@ In a call with positional arguments, the arguments for a run of parameters with 
 
 Arguments in function calls can be passed by position or by name. Only one style is allowed in each function call. The syntax for named arguments is `paramName := argValue`. For example, `func(param1 := arg1, param2 := arg2)`.
 
-The name before `:=` identifies a parameter of the called function. Naming an argument only changes parameter matching: `:=` itself neither copies nor voids the argument. Runtime mutability and void contracts follow [View parameters](#view-parameters) and [Void contracts](#void-contracts) exactly as for positional arguments. An explicit copy can be passed with `func(param := dup value)`, and an argument for a void contract parameter is written `func(param := ~value)`. `=` does not introduce a named argument.
+The name before `:=` identifies a parameter of the called function. For a method of a trait, it's the name in the trait's declaration, even if an implementation names the parameter differently ([Trait implementations](traits.md#trait-implementations)). Naming an argument only changes parameter matching: `:=` itself neither copies nor voids the argument. Runtime mutability and void contracts follow [View parameters](#view-parameters) and [Void contracts](#void-contracts) exactly as for positional arguments. An explicit copy can be passed with `func(param := dup value)`, and an argument for a void contract parameter is written `func(param := ~value)`. `=` does not introduce a named argument.
 
 When using named arguments, parameters with default values can be omitted or written as `auto`, and parameters can be passed in any order. For example, `func(Type1 param1 := defaultValue1, Type2 param2, Type3 param3)` can be called with `func(param3 := arg3, param2 := arg2)` or `func(param1 := auto, param2 := arg2, param3 := arg3)` to use the default value for `param1`.
 

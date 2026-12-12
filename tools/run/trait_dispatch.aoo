@@ -1,0 +1,40 @@
+trait Value {
+    i32 n;
+    void add(self!, i32 amount) => self.n += amount;
+    i32 read(self);
+}
+
+type Number {
+    public i32 n;
+    trait Value { i32 read(self) => self.n; }
+}
+type Pair {
+    public Number first;
+    public i32 n;
+    trait Value { i32 read(self) => self.n + 2; }
+}
+
+i32 read(Value* p) => p->read();
+void update(Value!* p) {
+    p->add(2);
+    p->n += 1;
+}
+i32 nullable(Value*? p) {
+    Value* view = p else return 0;
+    return view->read();
+}
+
+i32 main() {
+    Pair! pair {first = Number {n = 17}, n = 20};
+    Value!* writer = &pair! as Value!*;
+    Value* outer = writer;
+    Value* inner = &pair.first as Value*;
+    if outer == inner || outer != &pair as Value* { return 1; }
+    if outer as void* != inner as void* || outer as usize != &pair as usize { return 2; }
+    Number*? absent = void;
+    Value*? empty = absent as Value*?;
+    if empty != void || nullable(empty) != 0 || nullable(outer as Value*?) != 22 { return 3; }
+    update(writer);
+    if outer->n != 23 || pair.n != 23 { return 4; }
+    return read(inner) + read(outer);
+}

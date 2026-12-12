@@ -1,0 +1,28 @@
+trait R { i32 f(self); }
+type Item {
+    i32 n = 40;
+    i32 p(self) => 2;
+}
+trait R in Item {
+    i32 f(self) {
+        Item other {n = self.n};
+        return other.n + self.p();
+    }
+}
+type Box<type T> {
+    T n;
+    T get(self) => self.n;
+    public Box<T> make(T value) => Box<T> {n = value};
+}
+trait R in Box<type U> if U == i32 {
+    i32 f(self) {
+        Box<U> other {n = self.n};
+        return other.get();
+    }
+}
+i32 main() {
+    Item a {};
+    Box<i32> b = Box<i32>:make(42);
+    if a.f() != 42 { return 1; }
+    return b.f();
+}

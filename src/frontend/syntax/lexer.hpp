@@ -235,9 +235,11 @@ namespace AOO::detail {
             if (nameEnd > nameBegin) {
                 checkIdentifier(nameBegin, nameEnd);
                 const auto word = input.substr(nameBegin, nameEnd - nameBegin);
-                const auto kind = compilerIdentifier        ? TokenKind::CompilerIdentifier
-                                  : isKeyword(word) ? TokenKind::Keyword
-                                                    : TokenKind::Identifier;
+                const auto kind = compilerIdentifier ?
+                    TokenKind::CompilerIdentifier
+                    : isKeyword(word) ?
+                        TokenKind::Keyword
+                        : TokenKind::Identifier;
                 pos = nameEnd;
                 emit(kind, begin, pos);
                 return;
@@ -362,8 +364,12 @@ namespace AOO::detail {
                     }
                     const auto count = pos - digits;
                     if (pos == input.size() || input[pos] != '}') {
-                        error("lex.unicode-escape", "A Unicode escape requires one to six hexadecimal digits and a closing brace.",
-                              begin, pos);
+                        error(
+                            "lex.unicode-escape",
+                            "A Unicode escape requires one to six hexadecimal digits and a closing brace.",
+                            begin,
+                            pos
+                        );
                     }
                     else {
                         ++pos;
@@ -404,8 +410,12 @@ namespace AOO::detail {
                         }
                         else {
                             if (character && units != 1) {
-                                error("lex.character-size", "A character literal must hold exactly one character or escape.",
-                                      begin, close);
+                                error(
+                                    "lex.character-size",
+                                    "A character literal must hold exactly one character or escape.",
+                                    begin,
+                                    close
+                                );
                             }
                             emit(kind, begin, close);
                         }
@@ -432,8 +442,12 @@ namespace AOO::detail {
                     continue;
                 }
                 else if (lineBreak != 0 && nonRawInterpolation) {
-                    error("lex.interpolation-line-break",
-                          "A line break is allowed in an interpolation only inside a raw formatted string.", pos, pos + lineBreak);
+                    error(
+                        "lex.interpolation-line-break",
+                        "A line break is allowed in an interpolation only inside a raw formatted string.",
+                        pos,
+                        pos + lineBreak
+                    );
                     pos += lineBreak;
                     continue;
                 }
@@ -490,16 +504,24 @@ namespace AOO::detail {
                     // fence can recover a missing interpolation brace.
                     const auto close = raw ? literals::fenceEnd(input, pos + 1) : pos + 1;
                     if (close - pos - 1 == fence && literals::looksLikeLiteralEnd(input, close) && literals::findQuoteOnLine(input, pos + 1, '"') == std::string_view::npos) {
-                        error("lex.unterminated-interpolation", "Expected a closing brace before the formatted string ends.",
-                              begin, close);
+                        error(
+                            "lex.unterminated-interpolation",
+                            "Expected a closing brace before the formatted string ends.",
+                            begin,
+                            close
+                        );
                         return true;
                     }
                 }
                 if (input[pos] == '}') {
                     if (depth == 0) {
                         if (!hasTokens) {
-                            error("lex.empty-interpolation", "A formatted string interpolation must contain an expression.",
-                                  begin, pos + 1);
+                            error(
+                                "lex.empty-interpolation",
+                                "A formatted string interpolation must contain an expression.",
+                                begin,
+                                pos + 1
+                            );
                         }
                         emit(TokenKind::InterpolationEnd, pos, pos + 1);
                         ++pos;
@@ -545,9 +567,12 @@ namespace AOO::detail {
                             const auto tail = input.substr(hexEnd);
                             const auto exponentStart = byteAt(input, hexEnd + 1);
                             const bool hasExponent = (tail.starts_with('p') || tail.starts_with('P')) && (isDecimal(exponentStart) || exponentStart == '+' || exponentStart == '-');
-                            const bool hasSuffix = std::ranges::any_of(integerSuffixes, [&](std::string_view suffix) {
-                                return tail.starts_with(suffix);
-                            });
+                            const bool hasSuffix = std::ranges::any_of(
+                                integerSuffixes,
+                                [&](std::string_view suffix) {
+                                    return tail.starts_with(suffix);
+                                }
+                            );
                             resemblesLiteral = resemblesLiteral || hexEnd >= identifier || hasExponent || hasSuffix;
                         }
                         if (resemblesLiteral) {
@@ -709,8 +734,14 @@ namespace AOO::detail {
             std::vector<UChar> utf16(spelling.size());
             int32_t length = 0;
             UErrorCode status = U_ZERO_ERROR;
-            u_strFromUTF8(utf16.data(), static_cast<int32_t>(utf16.size()), &length,
-                          spelling.data(), static_cast<int32_t>(spelling.size()), &status);
+            u_strFromUTF8(
+                utf16.data(),
+                static_cast<int32_t>(utf16.size()),
+                &length,
+                spelling.data(),
+                static_cast<int32_t>(spelling.size()),
+                &status
+            );
             if (U_FAILURE(status)) {
                 error("lex.identifier-normalization", "Could not decode the identifier for NFC validation.", begin, end);
                 return;

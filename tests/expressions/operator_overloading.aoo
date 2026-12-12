@@ -232,3 +232,29 @@ void sectionOperator(SectionOperator operand) {
 trait PrivateTraitOperator {
     private type(self) op+(self, type(self) other); // Error: Operator functions have no visibility.
 }
+
+type Generic {
+    i32 op+<type V>(self, V other) => 1; // OK: `V` is deduced from the right operand.
+    i32 op-(self) => 2;
+    bool op<<type V>(self, V other) => true; // OK: `op<` with a comptime parameter.
+    i32 op<<<type V>(self, V other) => 3; // OK: `op<<` with a comptime parameter.
+    bool op><type V>(self, V other) => true; // OK
+    op i32(~self) => 4;
+}
+
+type PlainShift {
+    i32 op<<(self, u8 amount) => 1; // OK: `op<<` without comptime parameters.
+}
+
+void genericOperators(Generic generic, PlainShift plain) {
+    i32 sum = generic + 1u8; // OK: `V` is `u8`.
+    i32 untyped = generic + 1; // Error: The literal `1` has no type to deduce `V` from.
+    i32 path = Generic:op+<u8>(generic, 1); // OK: A path can be followed by the comptime arguments.
+    i32 value_path = generic:op-(generic); // OK: The same as `Generic:op-(generic)`.
+    bool less = generic < 1u8; // OK
+    bool less_path = Generic:op<<u8>(generic, 1); // OK: Calls `op<`.
+    i32 shifted = generic << 1u8; // OK
+    i32 shifted_path = Generic:op<<<u8>(generic, 1); // OK: Calls `op<<`.
+    i32 plain_path = PlainShift:op<<(plain, 1); // OK
+    i32 converted = Generic:op i32(Generic {}); // Error: A conversion operator is only called by `as`. Write `Generic {} as i32`.
+}

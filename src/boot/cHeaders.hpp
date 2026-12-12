@@ -38,9 +38,13 @@
 #include "frontend.hpp"
 
 namespace AOO::Boot {
-    inline std::unique_ptr<clang::ASTUnit> parseHeaders(const std::vector<std::filesystem::path>& headers,
-                                                        const std::vector<std::string>& includes, const std::vector<std::string>& definitions,
-                                                        const std::string& target, const std::filesystem::path& executable) {
+    inline std::unique_ptr<clang::ASTUnit> parseHeaders(
+        const std::vector<std::filesystem::path>& headers,
+        const std::vector<std::string>& includes,
+        const std::vector<std::string>& definitions,
+        const std::string& target,
+        const std::filesystem::path& executable
+    ) {
         auto memory = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
         const auto main = SourceInputs::utf8(std::filesystem::absolute("<aoo-c-imports>.c"));
         memory->addFile(main, 0, llvm::MemoryBuffer::getMemBuffer(""));
@@ -48,8 +52,18 @@ namespace AOO::Boot {
         fs->pushOverlay(memory);
         auto options = std::make_shared<clang::DiagnosticOptions>();
         auto diagnostics = clang::CompilerInstance::createDiagnostics(*fs, *options);
-        std::vector<std::string> args{"-x", "c", "-std=c17", "-triple", target, "-fsyntax-only",
-                                      "-fno-builtin", "-fms-extensions", "-fms-compatibility-version=19.40", "-D_MT"};
+        std::vector<std::string> args{
+            "-x",
+            "c",
+            "-std=c17",
+            "-triple",
+            target,
+            "-fsyntax-only",
+            "-fno-builtin",
+            "-fms-extensions",
+            "-fms-compatibility-version=19.40",
+            "-D_MT"
+        };
         for (const auto& path : includes) args.push_back("-I" + path);
         for (const auto& macro : definitions) args.push_back("-D" + macro);
         // In a source checkout the Clang resource headers have not been installed.
@@ -86,8 +100,13 @@ namespace AOO::Boot {
         auto invocation = std::make_shared<clang::CompilerInvocation>();
         if (!clang::CompilerInvocation::CreateFromArgs(*invocation, argv, *diagnostics)) return {};
         auto files = llvm::makeIntrusiveRefCnt<clang::FileManager>(invocation->getFileSystemOpts(), fs);
-        auto unit = clang::ASTUnit::LoadFromCompilerInvocation(std::move(invocation),
-                                                               std::make_shared<clang::PCHContainerOperations>(), options, diagnostics, files);
+        auto unit = clang::ASTUnit::LoadFromCompilerInvocation(
+            std::move(invocation),
+            std::make_shared<clang::PCHContainerOperations>(),
+            options,
+            diagnostics,
+            files
+        );
         return diagnostics->hasErrorOccurred() ? nullptr : std::move(unit);
     }
 
@@ -129,8 +148,9 @@ namespace AOO::Boot {
         inline std::string record(const clang::RecordDecl* tag) {
             tag = llvm::cast<clang::RecordDecl>(tag->getCanonicalDecl());
             if (auto it = records.find(tag); it != records.end()) return it->second;
-            auto name = tag->getName().empty() ? unique("anonymous_record" + std::to_string(records.size()), reserved)
-                                               : (tag->isUnion() ? "union_" : "struct_") + tag->getNameAsString();
+            auto name = tag->getName().empty() ?
+                unique("anonymous_record" + std::to_string(records.size()), reserved)
+                : (tag->isUnion() ? "union_" : "struct_") + tag->getNameAsString();
             records.emplace(tag, name);
             auto* definition = tag->getDefinition();
             generated[name] = definition ? definition : tag;
@@ -209,8 +229,12 @@ namespace AOO::Boot {
                 const auto pointee = p->getPointeeType();
                 if (auto* fn = pointee->getAs<clang::FunctionProtoType>()) {
                     auto result = type(fn->getReturnType());
-                    if (result.empty() || incomplete.contains(result) || fn->isVariadic()
-                        || (fn->getCallConv() != clang::CC_C && fn->getCallConv() != clang::CC_Win64)) return {};
+                    if (
+                        result.empty()
+                        || incomplete.contains(result)
+                        || fn->isVariadic()
+                        || (fn->getCallConv() != clang::CC_C && fn->getCallConv() != clang::CC_Win64)
+                    ) return {};
                     std::string signature = "[]" + result + "(";
                     for (auto arg : fn->param_types()) {
                         auto t = type(arg);
@@ -288,8 +312,11 @@ namespace AOO::Boot {
             else {
                 auto* td = llvm::dyn_cast<clang::TypedefNameDecl>(decl);
                 auto* en = llvm::dyn_cast<clang::EnumDecl>(decl);
-                auto t = td ? type(context.getTypedefType(clang::ElaboratedTypeKeyword::None, std::nullopt, td)) : en ? type(en->getIntegerType())
-                                                                                                                      : "";
+                auto t = td ?
+                    type(context.getTypedefType(clang::ElaboratedTypeKeyword::None, std::nullopt, td))
+                    : en ?
+                        type(en->getIntegerType())
+                        : "";
                 if (t.empty()) return false;
                 emit(decl, "type " + name + " = " + t + ";\n");
             }
@@ -320,8 +347,16 @@ namespace AOO::Boot {
             for (const auto& [name, decl] : renamed) items[unique(name, reserved)] = decl;
         }
 
-        inline void append(const std::set<std::string>& requested, CNamespace& table, CImports& imports,
-                           Backend::CNativeDeclarations& native, clang::ASTUnit& unit, SourceManager& sources, Interner& names, std::vector<ProgramFile>& program) {
+        inline void append(
+            const std::set<std::string>& requested,
+            CNamespace& table,
+            CImports& imports,
+            Backend::CNativeDeclarations& native,
+            clang::ASTUnit& unit,
+            SourceManager& sources,
+            Interner& names,
+            std::vector<ProgramFile>& program
+        ) {
             std::set<std::string> available;
             for (const auto& name : requested)
                 if (auto it = items.find(name); it != items.end()) {
@@ -344,12 +379,14 @@ namespace AOO::Boot {
             auto tree = lowerAST(file, lexed, parsed, names);
             tree.module->segments.front().symbol = names.intern("<C" + std::to_string(file.id()) + ">");
             for (auto id : tree.declarations) {
-                const auto binding = std::visit([](const auto& d) -> std::optional<SpelledName> {
-                    if constexpr (requires { d.name; }) return d.name;
-                    else if constexpr (std::is_same_v<std::decay_t<decltype(d)>, VariableDecl>) return d.declarators.front().name;
-                    else return {};
-                },
-                                                tree.decls[id.index].syntax);
+                const auto binding = std::visit(
+                    [](const auto& d) -> std::optional<SpelledName> {
+                        if constexpr (requires { d.name; }) return d.name;
+                        else if constexpr (std::is_same_v<std::decay_t<decltype(d)>, VariableDecl>) return d.declarators.front().name;
+                        else return {};
+                    },
+                    tree.decls[id.index].syntax
+                );
                 if (!binding) continue;
                 auto key = std::string(names.text(binding->symbol));
                 const auto origin = location(generated.at(key));

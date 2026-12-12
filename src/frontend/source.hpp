@@ -28,8 +28,12 @@ namespace AOO {
     };
 
     struct SourceFile {
-        inline SourceFile(FileID id, std::string path, std::string bytes)
-            : fileID(id), sourcePath(std::move(path)), sourceBytes(std::move(bytes)), lineStarts{0} {
+        inline SourceFile(FileID id, std::string path, std::string bytes) :
+            fileID(id),
+            sourcePath(std::move(path)),
+            sourceBytes(std::move(bytes)),
+            lineStarts{0}
+        {
             for (std::size_t offset = 0; offset < sourceBytes.size();) {
                 if (const auto width = lineBreakWidth(sourceBytes, offset)) {
                     offset += width;

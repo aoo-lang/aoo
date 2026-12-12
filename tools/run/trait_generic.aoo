@@ -1,0 +1,15 @@
+trait Get<type U> {
+    U get(self);
+    U repeat<type V>(self, V other) => self.get();
+}
+type Wrap<type T> { public T n; }
+trait Get<T> in Wrap<type T> if T == i32 {
+    T get(self) => self.n;
+}
+enum Choice<type T> for Get<i32> { Some(T) }
+i32 main() {
+    Wrap<i32> v {n = 21};
+    Choice<Wrap<i32>> c = Choice:Some(Wrap<i32> {n = 21});
+    if (Get<u16> in Wrap<u16>) { return 1; }
+    return v.repeat(3u8) + c.repeat<u16>(1);
+}
