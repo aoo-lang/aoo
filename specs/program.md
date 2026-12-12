@@ -60,7 +60,7 @@ A name can't be declared where the same name is already visible, so no declarati
 
 Fields, member functions and enum variants aren't names in any scope, so a local variable or a parameter can have the name of a field. They're reached through a value or a path ([Paths](#paths), [Methods and receivers](functions.md#methods-and-receivers)). Labels aren't names in these scopes either ([`break` and `continue`](statements.md#break-and-continue)).
 
-The body of a lambda doesn't see the local variables and parameters of the enclosing scopes ([Lambdas and captures](functions.md#lambdas-and-captures)), so they don't count in it: a capture, a parameter or a local variable of a lambda can have the name of a local variable or a parameter outside the lambda, as the capture `[x]` does. The captures, the parameters and the local variables of one lambda can't have the same name as each other, and none of them can have the name of an imported name or a top-level declaration.
+The body of a lambda doesn't see the local variables, receivers and runtime parameters of the enclosing scopes ([Lambdas and captures](functions.md#lambdas-and-captures)), so they don't count in it: a capture, a parameter or a local variable of a lambda can have the name of a local variable or a runtime parameter outside the lambda, as the capture `[x]` does. The comptime parameters of the enclosing declarations are visible in the body. The captures, the parameters and the local variables of one lambda can't have the same name as each other, and none of them can have the name of a comptime parameter of an enclosing declaration, an imported name or a top-level declaration.
 
 ```aoo
 import std:io:print;

@@ -85,3 +85,19 @@ void captureNames(u64 base) {
     };
     auto capped = [] u64 (u64 limit) => limit; // Error: `limit` is a top-level declaration of the module.
 }
+
+[]usize(usize) addSize<type T>() {
+    return [] usize (usize n) => n + T:type:size; // OK: The comptime parameter `T` is used without capturing it.
+}
+
+void comptimeNames<usize Count>(usize start) {
+    auto total = [start] usize () => start + Count; // OK: Only `start` is captured.
+    auto renamed = [] usize (usize Count) => Count; // Error: The comptime parameter `Count` is visible in the body of the lambda.
+    auto captured = [Count] usize () => Count; // Error: A capture can't have the name of the comptime parameter `Count`.
+}
+
+void comptimeInLambdas() {
+    addSize<u8>()(1); // OK: Returns 2.
+    addSize<u32>()(1); // OK: Returns 5.
+    comptimeNames<3>(1);
+}
