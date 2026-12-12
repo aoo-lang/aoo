@@ -150,9 +150,11 @@ An imported C function used as a value is a value of a C-compatible closure type
 
 ## Exporting functions to C
 
-`export "C"` written before a top-level function gives C code a symbol for it, named after the function, as in `export "C" i32 compare(~void*? a, ~void*? b) {...}`. The closure type of the function must be C-compatible ([C-compatible closure types](#c-compatible-closure-types)), so every parameter is `~T`, and the function can't have comptime parameters or be a generator function ([Generator functions](functions.md#generator-functions)). `export "C"` also exports the function to other modules, as `export` does ([Exports](program.md#exports)).
+`export "C"` written before a top-level function gives C code a symbol for it, named after the function without the path of its module, as in `export "C" i32 compare(~void*? a, ~void*? b) {...}`. The closure type of the function must be C-compatible ([C-compatible closure types](#c-compatible-closure-types)), so every parameter is `~T`, and the function can't have comptime parameters or be a generator function ([Generator functions](functions.md#generator-functions)). `export "C"` also exports the function to other modules, as `export` does ([Exports](program.md#exports)).
 
-`export "C"` can only be written before a top-level function, not before a member, a type, a global variable or anything else. Two functions exported to C with the same name in one program are a compile error.
+`export "C"` can only be written before a top-level function, not before a member, a type, a global variable or anything else. Two functions exported to C with the same name in one program are a compile error, even if they're in different modules.
+
+A function exported to C can be part of a prebuilt library ([Entry point](program.md#entry-point)), and then any code that can call C functions can call it.
 
 ```aoo
 export "C" i32 compare(~void*? a, ~void*? b) {...} // OK

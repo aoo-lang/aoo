@@ -36,6 +36,8 @@ The entry point of an executable is a function declared as `i32 main()` in the f
 
 `main` takes no parameters. The command-line arguments and the environment variables of the process are provided by the standard library, which only reads them when the program asks for them.
 
+A program can also be built as a static or dynamic prebuilt library instead of an executable. A prebuilt library has no entry point, so every file of the program needs a module declaration. Code outside the program calls it through functions exported to C ([Exporting functions to C](c-interop.md#exporting-functions-to-c)).
+
 ```aoo
 i32 main() { // OK
     return 0;
