@@ -310,6 +310,7 @@ namespace AOO::MIR {
             if (term.kind == ExitKind::Return && !term.inputs.empty() && !types.accepts(fn.result, term.inputs.front().place.type, true))
                 return failure(term.at, "inconsistent return type.");
             if (term.kind == ExitKind::Call) {
+                if (term.operation == "invoke" && term.target) return failure(term.at, "indirect call has a declaration target.");
                 if (term.signature.index >= types.entries.size() || term.edges.size() > 1) return failure(term.at, "invalid call signature or continuation.");
                 const auto& sig = types[term.signature];
                 if (sig.form != TypeForm::Function && sig.form != TypeForm::Closure) continue;

@@ -2713,7 +2713,7 @@ namespace AOO {
                     item == "dup_auto" || item == "dup_void") return false;
             }
             return target && (target->target.kind == "TypeDecl" || target->target.kind == "EnumDecl" || target->target.kind == "AliasDecl"
-                || target->target.kind == "CKeywordType"
+                || target->target.kind == "alias" || target->target.kind == "CKeywordType"
                 || target->target.kind == "TraitDecl" || (target->target.kind == "comptime-parameter" && valueBinding(target) == deferred) || target->target.kind == "reflection"
                 || (target->target.status == NameStatus::Builtin && target->name && detail::isPrimitiveTypeName(interner.text(*target->name))));
         }
@@ -3029,6 +3029,7 @@ namespace AOO {
                 if (const auto ref = parametricConstant(use(file, id))) return constantInstance(file, id, *ref);
                 if (const auto* args = typeArguments(file, id)) {
                     const auto* name = use(file, id);
+                    if (name && name->target.status == NameStatus::None) return resolved(name, false, deferred);
                     if (name && name->target.kind == "CKeywordType") return appliedType(file, name, *args);
                     return deferred;
                 }
@@ -4162,7 +4163,8 @@ namespace AOO {
                     function = fn;
                 }
             }
-            const auto* path = std::get_if<PathExpr>(&ast(file).exprs[calleeID.index].syntax);
+            const auto& syntax = ast(file).exprs[calleeID.index].syntax;
+            const auto* path = std::get_if<PathExpr>(&syntax);
             const auto callee = path && path->segment.operation ? qualifiedOperator(file, calleeID, *path, call.arguments)
                                                                : expression(file, call.callee, deferred, false, ExpressionUse::Callee);
             if (path && path->segment.name && !identity(entry) && record(file, calleeID).target) {
@@ -4213,21 +4215,26 @@ namespace AOO {
             if (shape.form != TypeForm::Function && shape.form != TypeForm::Closure)
                 return fail(ast(file).exprs[call.callee.index].source, "type.not-callable", "A value of type " + result.table.spelling(callee) + " cannot be called.");
             std::vector<std::size_t> slots;
-            const auto& selected = record(file, calleeID);
-            record(file, id).target = selected.target;
-            if (selected.instance) record(file, id).instance = selected.instance;
-            record(file, id).receiver = selected.receiver;
-            if (selected.builtin != "comptime-value") record(file, id).builtin = selected.builtin;
-            if (selected.target && index.cImports.external(*selected.target) && index.cImports.external(*selected.target)->function)
-                return cCall(file, call, *selected.target, shape);
-            if (selected.target) function = std::get_if<FunctionDecl>(&ast(selected.target->file).decls[selected.target->declaration.index].syntax);
-            const bool bound = function && !selected.receiver.empty();
+            auto& checked = record(file, id);
+            if (path || std::holds_alternative<NameExpr>(syntax) || std::holds_alternative<MemberExpr>(syntax)) {
+                const auto& selected = record(file, calleeID);
+                if (selected.target) function = std::get_if<FunctionDecl>(&ast(selected.target->file).decls[selected.target->declaration.index].syntax);
+                if (function || (path && path->segment.operation) || !selected.receiver.empty()) {
+                    checked.target = selected.target;
+                    checked.instance = selected.instance;
+                    checked.receiver = selected.receiver;
+                    checked.builtin = selected.builtin;
+                    if (checked.target && index.cImports.external(*checked.target) && index.cImports.external(*checked.target)->function)
+                        return cCall(file, call, *checked.target, shape);
+                }
+            }
+            const bool bound = function && !checked.receiver.empty();
             if (function && !bound && !function->parameters.items.empty() && function->parameters.items.front().receiver) {
                 const auto& self = function->parameters.items.front();
-                record(file, id).receiver = self.transfer ? "~self" : self.mutableReceiver ? "self!" : "self";
+                checked.receiver = self.transfer ? "~self" : self.mutableReceiver ? "self!" : "self";
             }
             if (!distribute(call.arguments, function ? &function->parameters : nullptr, shape.parts.size() - 1, slots, bound)) return error;
-            record(file, id).argumentSlots = slots;
+            checked.argumentSlots = slots;
             bool argumentsOK = true;
             for (std::size_t i = 0; i < slots.size(); ++i)
                 if (const auto value = call.arguments.items[i].value)

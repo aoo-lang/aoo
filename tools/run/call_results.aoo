@@ -1,0 +1,23 @@
+[]i32() id() => [] i32 () => 5;
+[]i32(i32) pick(i32 a := 3) => [] i32 (i32 n) => n;
+[i32]i32(i32) plus(i32 base) => [base] i32 (i32 n) => base + n;
+i32 twice(i32 n) => n * 2;
+i32(i32) getFunction() => twice as i32(i32);
+
+type Counter {
+    public i32 value;
+    public []i32(i32) id() => [] i32 (i32 n) => n + 1;
+    public []i32() m(self) => [] i32 () => 7;
+    public [u8, i32]i32() read(self) => [u8 extra = 2, i32 base = self.value] i32 () => base + (extra as i32);
+}
+
+i32 main() {
+    if (id()() != 5 || (id())() != 5) return 1;
+    if (pick(1)(5) != 5 || pick()(6) != 6) return 2;
+    if (Counter:id()(5) != 6) return 3;
+    if (plus(37)(5) != 42) return 4;
+    Counter c {value = 40};
+    if (c.m()() != 7 || c.read()() != 42) return 5;
+    if (getFunction()(21) != 42) return 6;
+    return 42;
+}

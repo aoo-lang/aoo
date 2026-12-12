@@ -345,6 +345,68 @@ def check_cases(executable: Path) -> None:
         check(bool(records("types", result.stdout)), "type analysis produced no file record")
 
 
+def check_lambda_comptime(executable: Path) -> None:
+    body = """{
+        type Outer = T;
+        usize size = Outer:type:size;
+        auto cb = [] usize (T n) {
+            T value = id<T>(n);
+            type Inner = T;
+            auto nested = [] usize () => T:type:size + N;
+            if T == u8 { return Inner:type:size + nested(); }
+            else { return Outer:type:size + N; }
+        };
+    }"""
+    for definition in (
+        "void probe<type T, usize N>() " + body + " void use() { probe<u8, 3>(); probe<u16, 5>(); }",
+        "type Box<type T, usize N> { public void probe(self) " + body + " }"
+        " void use(Box<u8, 3> a, Box<u16, 5> b) { a.probe(); b.probe(); }",
+        "type Box<type T> { public void probe<usize N>(self) " + body + " }"
+        " void use(Box<u8> a, Box<u16> b) { a.probe<3>(); b.probe<5>(); }",
+    ):
+        source = "T id<type T>(T x) => x; " + definition
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        check(not diagnostics(result), result.stderr.decode())
+        file = cast(Dump, records("types", result.stdout)[0])
+        types = {entry["id"]: entry["spelling"] for entry in file["types"]}
+        instances: list[tuple[str, str | None, str | None, bool | None]] = []
+        for instance in file["instances"]:
+            expressions = {source[expr["begin"]:expr["end"]]: expr for expr in instance["expressions"]}
+            if "id<T>(n)" not in expressions:
+                continue
+            size = expressions["T:type:size"].get("constantBits")
+            check(expressions["Outer:type:size"].get("constantBits") == size, "wrong local alias layout")
+            instances.append((types[expressions["id<T>(n)"]["type"]], size, expressions["N"].get("constantBits"),
+                              expressions["T == u8"].get("compileTimeBranch")))
+        check(sorted(instances) == [("u16", "0x2", "0x5", False), ("u8", "0x1", "0x3", True)], str(instances))
+
+    pick = "[]i32(i32) pick(i32 a := 3) => [] i32 (i32 n) => n; "
+    cases: list[tuple[str, str | None, str]] = [
+        ("void f() { type A = u8; usize size = A:type:size; }", None, ""),
+        ("void f() { auto cb = [] usize () { type A = u8; return A:type:size; }; }", None, ""),
+        ("void f<usize N>() { auto cb = [N] usize () => N; } void g() { f<3>(); }", "resolve.shadowing", "N]"),
+        ("void f<usize N>() { auto cb = [] usize (usize N) => N; } void g() { f<3>(); }", "resolve.shadowing", "N)"),
+        ("void f<type T>() { auto cb = [] void () { usize T = 1; }; } void g() { f<u8>(); }", "resolve.shadowing", "T ="),
+        ("void f() { usize n = 1; auto cb = [] usize () => n; }", "type.unknown-name", "n;"),
+        ("void f(usize n) { auto cb = [] usize () => n; }", "type.unknown-name", "n;"),
+        ("type C { public usize n; public void f(self) { auto cb = [] usize () => self.n; } }", "resolve.receiver", "self.n"),
+        ("void f(usize n) { usize x = 1; auto a = [x] usize (usize n) => x + n;"
+         " auto b = [] usize () { usize x = 2; return x; }; }", None, ""),
+        ("void f() { usize k<usize N> = N; auto cb = [] usize () => k<2>; }", "type.unknown-name", "k<2>"),
+        (pick + "i32 f() => pick()(a := 5);", "type.argument-name", "a := 5"),
+        (pick + "i32 f() => pick()();", "type.argument-count", "();"),
+    ]
+    for value in ("zz<2>", "zz<2>()"):
+        for context in ("usize n = %s;", "void f() { usize n = %s; }", "void f() { auto cb = [] usize () => %s; }"):
+            cases.append((context % value, "type.unknown-name", "zz"))
+    for source, code, marker in cases:
+        for stage in ("types", "mir"):
+            result = run(executable, "--emit", stage, "--literal-code", source)
+            actual = [(line, col, diagnostic) for _, line, col, _, _, diagnostic in diagnostics(result)]
+            expected = [] if code is None else [(1, source.index(marker) + 1, code)]
+            check(actual == expected, f"{stage} {source}: expected {expected}, got {result.stderr.decode()}")
+
+
 def check_defaults(executable: Path) -> None:
     twice = "usize twice(usize n) => n * 2; "
     constant = "type.default-constant"
@@ -745,6 +807,7 @@ def main() -> None:
     parser.add_argument("executable", type=Path)
     executable = parser.parse_args(namespace=Options()).executable.resolve()
     check_cases(executable)
+    check_lambda_comptime(executable)
     check_defaults(executable)
     check_audited_examples(executable)
     check_lowering_inputs(executable)

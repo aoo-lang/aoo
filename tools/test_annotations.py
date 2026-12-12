@@ -80,7 +80,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "functions/default_values.aoo": {"parse.": {33}},
     "functions/formatted_string_arguments.aoo": {"parse.": {29, 31, 32}},
     "functions/function_declarations.aoo": {"resolve.": {4, 6, 7}},
-    "functions/lambdas_and_captures.aoo": {"resolve.": {81, 83, 86}},
+    "functions/lambdas_and_captures.aoo": {"resolve.": {81, 83, 86, 95, 96}},
     "functions/methods_and_receivers.aoo": {"parse.": {45, 46}, "own.": {16, 22, 24}},
     "functions/named_arguments.aoo": {"parse.": {24}, "own.": {43, 55, 57}},
     "functions/void_contracts.aoo": {"parse.": {46, 49}, "own.": {22, 26, 42, 66, 101}},

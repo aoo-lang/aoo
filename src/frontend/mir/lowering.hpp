@@ -494,14 +494,16 @@ namespace AOO::MIR {
                 for (const auto& c : lambda->captures.items) {
                     if (c.initializer) inputs.push_back(take(captured(*c.initializer, true)));
                     else if (c.name) {
-                        for (auto i : resolved.expressions[id.index]) {
-                            const auto& u = resolved.uses[i];
-                            if (u.range.begin == c.name->at.source.begin && u.target.binding && locals.contains(u.target.binding->begin))
-                                inputs.push_back(take(snapshot(root(locals.at(u.target.binding->begin)), c.at.source, true)));
+                        for (const auto& entry : resolved.uses) {
+                            if (entry.node != ASTRef{id} || entry.range.begin != c.name->at.source.begin || !entry.target.binding) continue;
+                            const auto location = *entry.target.binding;
+                            if (const auto found = locals.find(location.begin); location.file == ast.file && found != locals.end())
+                                inputs.push_back(take(snapshot(root(found->second), c.at.source, true)));
+                            break;
                         }
                     }
                 }
-                if (!lambda->captures.items.empty()) fn.complete = false;
+                if (inputs.size() != lambda->captures.items.size()) fn.complete = false;
                 return value(type, "lambda." + std::to_string(id.index), at, std::move(inputs));
             }
             if (t.constantBits) return value(type, std::to_string(*t.constantBits), at);
@@ -658,6 +660,7 @@ namespace AOO::MIR {
             const auto* target = declaration ? std::get_if<FunctionDecl>(declaration) : nullptr;
             const bool cCall = target && index.cImports.external(*t.target);
             const bool variant = declaration && std::holds_alternative<EnumDecl>(*declaration);
+            const bool qualifiedOperator = declaration && std::holds_alternative<OperatorDecl>(*declaration);
             const auto* member = std::get_if<MemberExpr>(&ast.exprs[calleeID.index].syntax);
             const bool bound = member && !callee.receiver.empty();
             const bool direct = target && !bound && !cCall && t.builtin.empty()
@@ -679,13 +682,17 @@ namespace AOO::MIR {
                 }
                 else args.push_back({p});
             }
-            else if (!variant && !cCall && !direct) {
+            else if (!variant && !cCall && !direct && !qualifiedOperator) {
                 auto p = expression(calleeID);
-                if (std::ranges::any_of(sig.captures, [&](auto c) { return types.table[c].form == TypeForm::Mutable; }))
-                    emit({InstructionKind::Observe, p, at, "grant"});
                 if (!t.target && types.table[types.table.valueType(t.type)].form == TypeForm::Iterator) frameSource = p;
                 if (sig.form == TypeForm::Iterator) emit({InstructionKind::Observe, p, at, "resume"});
-                args.push_back({snapshot(p, at)});
+                if (sig.captures.empty()) args.push_back({snapshot(p, at)});
+                else {
+                    const bool writable = std::ranges::any_of(sig.captures, [&](auto capture) { return types.table[capture].form == TypeForm::Mutable; });
+                    if (writable) emit({InstructionKind::Observe, p, at, "grant"});
+                    hold(p, region, writable ? "borrow-mut" : "borrow", at);
+                    args.push_back({p});
+                }
             }
             for (std::size_t i = 0; i < call.arguments.items.size(); ++i) {
                 const auto& arg = call.arguments.items[i];
@@ -748,6 +755,7 @@ namespace AOO::MIR {
             std::vector<BlockID> edges;
             if (!never) edges.push_back(block());
             end({ExitKind::Call, at, edges, std::move(args), cCall ? (index.cImports.external(*t.target)->variadic ? "c-variadic" : "c-call") : !t.builtin.empty() ? std::string(t.builtin)
+                                                                                                                                            : qualifiedOperator    ? "operator"
                                                                                                                                             : direct               ? "direct"
                                                                                                                                             : bound                ? "method"
                                                                                                                                                                    : "invoke",
@@ -1134,7 +1142,6 @@ namespace AOO::MIR {
             if (lambda) for (const auto& c : std::get<LambdaExpr>(ast.exprs[lambda->index].syntax).captures.items) if (c.name) {
                 auto p = declare(*c.name, 0, false);
                 assign(p, "capture", c.at.source);
-                fn.complete = false;
             }
             if (params) for (const auto& p : params->items) if (p.name) {
                 auto parameter = declare(*p.name, 0, p.transfer);

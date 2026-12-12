@@ -1,0 +1,27 @@
+[]usize(usize) addSize<type T>() => [] usize (usize n) => n + T:type:size;
+
+type Sizer<type T> {
+    public []usize(usize) add = [] usize (usize n) => n + T:type:size;
+
+    public []usize() make<usize N>(self) => [] usize () {
+        auto nested = [] usize () => N + T:type:size;
+        return nested();
+    };
+}
+
+usize apply<type T>([]usize(usize) add := [] usize (usize n) => n + T:type:size) => add(10);
+
+i32 main() {
+    auto small = addSize<u8>();
+    auto again = addSize<u8>();
+    auto large = addSize<u32>();
+    if (small(2) != 3 || large(2) != 6) return 1;
+    if (small != again || small == large) return 2;
+    if (addSize<u8>()(1) != 2 || addSize<u32>()(1) != 5) return 3;
+    Sizer<u8> first = {};
+    Sizer<u32> second = {};
+    if (first.add(5) != 6 || second.add(5) != 9) return 4;
+    if (apply<u8>() != 11 || apply<u32>() != 14) return 5;
+    if (first.make<3>()() != 4 || second.make<5>()() != 9) return 6;
+    return 42;
+}

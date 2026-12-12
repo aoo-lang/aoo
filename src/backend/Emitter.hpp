@@ -42,6 +42,7 @@ namespace AOO::Backend {
         std::map<MIR::LocalID, ID> iterationSources;
         std::map<MIR::LocalID, std::pair<bool, bool>> rangeEnds;
         std::size_t parameter = 0;
+        std::size_t capture = 0;
         SourceRange site{};
 
         [[noreturn]] inline void fail(std::string message) const {
@@ -73,15 +74,14 @@ namespace AOO::Backend {
                 else if (t.name == "void" || t.name == "^") result = bytes(0);
             }
             else if (t.form == TypeForm::Literal) result = t.name.find("float") != std::string::npos ? ir.getDoubleTy() : ir.getInt64Ty();
-            else if (t.form == TypeForm::Pointer || t.form == TypeForm::Closure || t.form == TypeForm::Nullable) result = ir.getPtrTy();
+            else if (t.form == TypeForm::Pointer || t.form == TypeForm::Nullable || (t.form == TypeForm::Closure && t.captures.empty())) result = ir.getPtrTy();
             else if (t.form == TypeForm::Slice) result = llvm::StructType::get(ir.getPtrTy(), ir.getInt64Ty());
             else if (t.form == TypeForm::Function) result = llvm::StructType::get(ir.getPtrTy(), ir.getPtrTy());
             else if (t.form == TypeForm::Iterator) result = llvm::StructType::get(ir.getPtrTy(), ir.getInt64Ty(), ir.getInt64Ty(), ir.getInt64Ty());
             else if (t.form == TypeForm::Range || t.form == TypeForm::InclusiveRange) result = llvm::StructType::get(type(t.parts.front()), type(t.parts.front()));
             else if (t.form == TypeForm::Array && t.length) result = llvm::ArrayType::get(type(t.parts.front()), *t.length);
-            else if (t.form == TypeForm::Nominal) {
+            else if (t.form == TypeForm::Nominal || t.form == TypeForm::Closure) {
                 const auto& spec = layout.get(id);
-                const auto& rec = mir.records.at(id);
                 std::vector<T*> members;
                 std::uint64_t offset = 0;
                 auto place = [&](T* field, std::uint64_t at, std::uint64_t size) {
@@ -89,7 +89,12 @@ namespace AOO::Backend {
                     members.push_back(field);
                     offset = at + size;
                 };
-                if (rec.tag) {
+                if (t.form == TypeForm::Closure) {
+                    place(ir.getPtrTy(), 0, 8);
+                    for (std::size_t i = 0; i < t.captures.size(); ++i)
+                        place(type(t.captures[i]), spec.offsets[i + 1], layout.get(t.captures[i]).size);
+                }
+                else if (const auto& rec = mir.records.at(id); rec.tag) {
                     place(type(*rec.tag), 0, layout.get(*rec.tag).size);
                     place(bytes(spec.size - spec.offsets[1]), spec.offsets[1], spec.size - spec.offsets[1]);
                 }
@@ -226,6 +231,7 @@ namespace AOO::Backend {
             auto a = v->getType(), b = type(to);
             if (a == b) return v;
             if (shape(from).form == TypeForm::Closure && shape(to).form == TypeForm::Function) {
+                if (!shape(from).captures.empty()) fail("converting a capturing closure to a function requires a later language phase");
                 auto empty = llvm::Constant::getNullValue(b);
                 return ir.CreateInsertValue(empty, v, 0);
             }
@@ -701,6 +707,7 @@ namespace AOO::Backend {
         using DropParts = decltype(MIR::Instruction::destructionParts);
         inline bool needsDrop(ID id) const {
             if (shape(id).form == TypeForm::Array) return needsDrop(shape(id).parts.front());
+            if (shape(id).form == TypeForm::Closure) return std::ranges::any_of(shape(id).captures, [&](ID capture) { return needsDrop(capture); });
             auto it = mir.records.find(types.valueType(id));
             if (it == mir.records.end()) return false;
             const auto& r = it->second;
@@ -718,6 +725,11 @@ namespace AOO::Backend {
         }
         inline void drop(ID id, V* addr, bool live, const DropParts& parts, bool fieldsOnly = false) {
             if ((!live && parts.empty()) || !needsDrop(id)) return;
+            if (shape(id).form == TypeForm::Closure) {
+                const auto& captures = shape(id).captures;
+                for (auto i = captures.size(); i > 0; --i) drop(captures[i - 1], offset(addr, layout.get(id).offsets[i]), live, {});
+                return;
+            }
             if (shape(id).form == TypeForm::Array) {
                 const auto count = *shape(id).length;
                 const auto item = shape(id).parts.front();
@@ -827,6 +839,11 @@ namespace AOO::Backend {
                 write(globalStorage(key, id), slots.at(dst.local));
                 return;
             }
+            if (op == "capture") {
+                const auto& offsets = layout.get(body->signature).offsets;
+                write(offset(function->getArg(0), offsets.at(++capture) - offsets[1]), slots[dst.local]);
+                return;
+            }
             if (op == "parameter") {
                 auto incoming = function->getArg(parameter++);
                 if (!body->locals[dst.local].owned || body->destructorSelf == dst.local) {
@@ -896,7 +913,18 @@ namespace AOO::Backend {
                 aggregate(ins);
                 return;
             }
-            else if (op.starts_with("lambda.")) v = closureAddress(lambdas.at({body->source.file, number(std::string_view(op).substr(7)), body->instance}));
+            else if (op.starts_with("lambda.")) {
+                v = closureAddress(lambdas.at({body->source.file, number(std::string_view(op).substr(7)), body->instance}));
+                if (!t.captures.empty()) {
+                    auto storage = address(dst);
+                    write(v, storage);
+                    for (std::size_t i = 0; i < t.captures.size(); ++i) {
+                        const auto& source = args.at(i).place;
+                        write(cast(load(source), source.type, t.captures[i]), offset(storage, layout.get(id).offsets[i + 1]));
+                    }
+                    return;
+                }
+            }
             else if (op == "constant" && ins.constant) v = ir.CreateCall(reference(constants.at({ins.constant->first, ins.constant->second.index})));
             else if (op.starts_with("range")) {
                 bool start = op.find("open-start") != op.npos, end = op.find("open-end") != op.npos;
@@ -1080,10 +1108,10 @@ namespace AOO::Backend {
                 if (direct) value = ir.CreateCall(direct, args);
                 else if (skip) {
                     const auto& callee = e.inputs[0].place;
-                    auto callable = load(callee);
                     auto sig = types.valueType(callee.type);
-                    if (callable->getType()->isStructTy()) {
-                        callable = ir.CreateExtractValue(callable, 0);
+                    auto callable = read(ir.getPtrTy(), address(callee));
+                    if (!types[sig].captures.empty()) args.insert(args.begin(), offset(address(callee), layout.get(sig).offsets[1]));
+                    else if (types[sig].form == TypeForm::Function) {
                         auto closure = types[sig];
                         closure.form = TypeForm::Closure;
                         if (auto it = types.ids.find(closure); it != types.ids.end()) sig = it->second;
@@ -1127,7 +1155,7 @@ namespace AOO::Backend {
         inline llvm::Function* reference(std::size_t i) {
             if (functions[i]) return functions[i];
             const auto& f = mir.functions[i];
-            std::size_t count = 0;
+            std::size_t count = f.lambda && !shape(f.signature).captures.empty();
             for (const auto& op : f.blocks.front().instructions)
                 if (op.kind == MIR::InstructionKind::Assign && op.operation == "parameter") ++count;
             auto name = "aoo." + std::to_string(f.source.file) + "." + std::to_string(f.source.declaration.index) + "." + f.name;
@@ -1140,7 +1168,8 @@ namespace AOO::Backend {
         inline void emitBody(std::size_t i) {
             body = &mir.functions[i];
             function = functions[i];
-            parameter = 0;
+            parameter = body->lambda && !shape(body->signature).captures.empty();
+            capture = 0;
             blocks.clear();
             slots.clear();
             liveFlags.clear();

@@ -50,8 +50,13 @@ namespace AOO {
                 }
                 case TypeForm::Nullable: return get(t.parts.front());
                 case TypeForm::Literal: return {8, 8};
-                case TypeForm::Pointer:
-                case TypeForm::Closure: return {8, 8};
+                case TypeForm::Pointer: return {8, 8};
+                case TypeForm::Closure: {
+                    Layout closure{8, 8, {0}};
+                    for (const auto capture : t.captures) append(closure, get(capture));
+                    closure.size = align(closure.size, closure.alignment);
+                    return closure;
+                }
                 case TypeForm::Slice:
                 case TypeForm::Function: return {16, 8, {0, 8}};
                 case TypeForm::Iterator: return {32, 8, {0, 8, 16, 24}};

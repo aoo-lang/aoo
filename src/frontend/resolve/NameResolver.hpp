@@ -49,7 +49,7 @@ namespace AOO {
             for (std::size_t i = locals.size(); i > 0; --i) {
                 const auto& frame = locals[i - 1];
                 if (const auto found = frame.find(name); found != frame.end()) {
-                    if (i > lambdaBoundary || found->second.kind == "alias") return found->second;
+                    if (i > lambdaBoundary || found->second.kind == "alias" || found->second.kind == "comptime-parameter") return found->second;
                     if (!missing.outsideLambda) missing.outsideLambda = found->second.binding;
                 }
             }
