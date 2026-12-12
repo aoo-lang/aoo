@@ -197,10 +197,10 @@ namespace AOO::Backend {
             auto* callee = llvm::cast<llvm::Function>(gen.GetAddrOfGlobal(decl, false)->stripPointerCasts());
             auto* fnType = clang::CodeGen::convertFreeFunctionType(gen.CGM(), decl);
             if (!fnType) throw std::runtime_error("incomplete C function ABI");
-            llvm::IRBuilder<> ir(module.getContext());
+            llvm::IRBuilder<> ir(*gen.GetModule());
             std::vector<llvm::Type*> ptrs(arguments.size() + 1, ir.getPtrTy());
             auto* fn = bridge(gen, llvm::FunctionType::get(ir.getVoidTy(), ptrs, false), "aoo.c.call." + std::to_string(calls.size()));
-            ir.SetInsertPoint(llvm::BasicBlock::Create(module.getContext(), "entry", fn));
+            ir.SetInsertPoint(llvm::BasicBlock::Create(fn->getContext(), "entry", fn));
             std::vector<llvm::Value*> args;
             auto temporary = [&](clang::QualType qt, llvm::Align alignment) {
                 auto* slot = ir.CreateAlloca(clang::CodeGen::convertTypeForMemory(gen.CGM(), qt));

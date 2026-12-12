@@ -23,7 +23,7 @@ EXITS = {
     "c_keyword_types": 42, "operator_resolution": 42, "reachability": 42,
     "comptime_values": 42, "parametric_members": 42, "unwrap_blocks": 42,
     "static_initializers": 42, "aggregate_parameters": 42, "parametric_constants": 42, "dependent_array_lengths": 42,
-    "comptime_conditions": 42,
+    "comptime_conditions": 42, "callable_defaults": 42,
 }
 # Each marker begins at the source location of the operation that must panic.
 PANICS = {

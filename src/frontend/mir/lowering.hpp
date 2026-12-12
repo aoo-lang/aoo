@@ -624,7 +624,11 @@ namespace AOO::MIR {
                     if ((!requestsDefault && supplied.contains(field.name->symbol))
                         || (!init->named && i < init->items.size() && !init->items[i].useDefault)) continue;
                     if (!field.initializer) continue;
-                    auto p = defaultValue(ref, *field.initializer, types.files.at(ref.file).expressions[field.initializer->index].type, at);
+                    const auto init = *field.initializer;
+                    const auto found = types.fieldDefaultInstances.find({types.table.valueType(type), ref.file, init.index});
+                    const auto specialized = found == types.fieldDefaultInstances.end() ? std::nullopt : std::optional{found->second};
+                    const auto element = specialized ? types.instances[*specialized].signature : types.files.at(ref.file).expressions[init.index].type;
+                    auto p = defaultValue(ref, init, element, at, specialized);
                     op += "." + std::string(names.text(field.name->symbol));
                     values.push_back(take(p));
                 }
@@ -1240,7 +1244,8 @@ namespace AOO::MIR {
             const auto& instance = types.instances[i];
             const DeclarationRef ref{instance.source.file, instance.declaration};
             const auto& ast = index.files.at(ref.file)->ast;
-            if (std::holds_alternative<VariableDecl>(ast.decls[ref.declaration.index].syntax)) {
+            const auto& declaration = ast.decls[ref.declaration.index].syntax;
+            if (std::holds_alternative<VariableDecl>(declaration) || std::holds_alternative<FieldDecl>(declaration)) {
                 for (const auto& [expr, checked] : instance.expressions)
                     if (std::holds_alternative<LambdaExpr>(ast.exprs[expr].syntax))
                         if (auto lambda = Lowerer(index, names, types, resolved.at(ref.file), ref, i, options, program).run(ExprID{expr}))

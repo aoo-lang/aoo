@@ -345,6 +345,87 @@ def check_cases(executable: Path) -> None:
         check(bool(records("types", result.stdout)), "type analysis produced no file record")
 
 
+def check_defaults(executable: Path) -> None:
+    twice = "usize twice(usize n) => n * 2; "
+    constant = "type.default-constant"
+    address = "type.default-address"
+
+    def verify(source: str, code: str | None = None, marker: str = "") -> None:
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        actual = [(line, col, diagnostic) for _, line, col, _, _, diagnostic in diagnostics(result)]
+        expected = [] if code is None else [(1, source.index(marker) + 1, code)]
+        check(actual == expected, f"{source}: expected {expected}, got {result.stderr.decode()}")
+
+    cases: list[tuple[str, str, str, str | None]] = [
+        (twice, "usize", "twice(2) + 1", constant),
+        (twice, "usize", "[twice(2), 1][0]", constant),
+        (twice, "usize", "if (twice(2) == 4) 1 else 2", constant),
+        ("usize! M = 2; ", "usize", "M + 1", constant),
+        ("usize g = 2; ", "usize*", "&g", address),
+        ("", "u8[]", '"abc"', address),
+        ("type R { public usize v; ~self {} } ", "R", "R {v = 1}", constant),
+        ("type B { bool op if(self) => true; } B b = {}; ", "usize", "if (b) 1 else 2", constant),
+        ("usize g = 2; usize* p = &g; ", "usize", "g + 1", constant),
+        ("", "u8", "256", "type.literal-range"),
+        (twice, "[]usize(usize)", "twice", None),
+        ("", "[]usize(usize)", "[] usize (usize x) => x + 1", None),
+        ("usize k<usize N> = N; ", "usize", "k<3>", None),
+        ("usize g = 2; ", "usize", "g + 1", None),
+        ("", "u8*?", "void", None),
+        ("", "u8[3]", '"abc"', None),
+        ("type P { public usize v; } ", "P", "P {v = 1}", None),
+        ("enum E { V(usize) } ", "E", "E:V(1)", None),
+        ("enum E as void { V(usize) } ", "E", "E:V(1)", None),
+    ]
+    for prefix, target, value, expected in cases:
+        for header in ("type C", "type C<type T>", "type C<type T> if T != void"):
+            verify(prefix + header + " { public " + target + " a = " + value + "; }", expected, value)
+        for header in ("void f", "void f<type T>"):
+            verify(prefix + header + "(" + target + " a := " + value + ") {}", expected, value)
+
+    choice = "if (T == u8) 1 else twice(2)"
+    for header in ("type C<type T>", "type C<type T> if T != void"):
+        record = twice + header + " { public usize a = " + choice + "; } "
+        verify(record + "void use(C<u8> a) {}")
+        verify(record + "void use(C<u16> a, C<u32> b) {}", constant, choice)
+        verify(record + "C<u16> a = {}; C<u32> b = {};", constant, choice)
+        verify(header + " { public usize a = T:type:size; } C<u8> a = {}; C<u32> b = {};")
+    fn = twice + "void f<type T>(usize n := " + choice + ") {} "
+    verify(fn + "void use() { f<u8>(); }")
+    verify(fn + "void use() { f<u16>(1); f<u32>(1); }", constant, choice)
+    verify(fn + "void use() { f<u16>(); f<u32>(); }", constant, choice)
+    verify("void f<type T>(usize n := T:type:size) {} void use() { f<u8>(); f<u32>(); }")
+    verify("void f([usize]usize() cb := [usize n = 2] usize () => n) {}", constant, "[usize n")
+    verify(twice + "type A { public void f(self, usize a := twice(2) + 1) {} }", constant, "twice(2)")
+    verify(twice + "void f() { auto cb = [] usize (usize n := twice(2) + 1) => n; }", constant, "twice(2)")
+    verify("usize g = 1; type P { public usize* v; } void f(P p := P {v = &g}) {}", address, "&g")
+    verify("usize g = 1; void f(usize n := g) {} usize* p = &g;", constant, "g)")
+    exposure = ("usize g = 1; void f(usize n := g) {} "
+                "void take<type T>() { if T == u16 { auto p = &g; } } ")
+    verify(exposure + "void use() { take<u8>(); f(); }")
+    verify(exposure + "void use() { take<u8>(); take<u16>(); f(); }", constant, "g)")
+    verify("usize g = 1; void f<type T>(usize n := if (T == u8) g else *(&g)) {} void use() { f<u8>(); }")
+    verify("usize g = 1; usize* p = &g; void f([]usize() cb := [] usize () => g) {}")
+    verify("usize g = 1; usize v<usize* P> = 2; void f(usize n := v<&g>) {}")
+    verify("usize g = 1; void f<usize* P := &g>() {} void call() { f<>(); }")
+    verify("type R { public usize v; ~self {} } void f<type T>(T a := R {v = 1}) {}", constant, "R {v")
+    verify("type C<type T> { public T a = 1.25; } void use(C<f32> c) {}")
+    verify("type P {} void f<type T>(T a := {}) {} void use() { f<P>(); }")
+    verify("void f(u8 n := if (true) 1 else 256) {}")
+    verify("void f(u8 n := if (false) 1 else 256) {}", "type.literal-range", "256")
+    verify(twice + "void f<type T>(T a := twice(2) + 1) {}", constant, "twice(2)")
+    verify(twice + "type C<type T> { public T a = twice(2) + 1; }", constant, "twice(2)")
+    verify(twice + "type C<type T> { public usize a = twice(2) + T:type:size; }", constant, "twice(2)")
+    verify("void f<type T>(u8 n := 256) {} void use() { f<u16>(2); f<u32>(2); }", "type.literal-range", "256")
+    verify("enum E { Foo ~self {} } void f(E e := E:Foo) {}", constant, "E:Foo")
+    verify("u8 twice(u8 n) => n * 2; void f<type T>(u8 n := if (T == u8) twice(2) else twice(999)) {}"
+           " void use() { f<u8>(); }", constant, "if (T")
+    verify("type C<type T> { public u8 a = if (T == u8) 1 else 256; } void use(C<u16> a, C<u32> b) {}",
+           "type.literal-range", "256")
+    verify("void f<type T>(u8 n := if (T == u8) 1 else 256) {} void use() { f<u16>(); f<u32>(); }",
+           "type.literal-range", "256")
+
+
 def check_audited_examples(executable: Path) -> None:
     root = Path(__file__).resolve().parents[1]
     cases: dict[str, list[tuple[str, str | None]]] = {
@@ -664,6 +745,7 @@ def main() -> None:
     parser.add_argument("executable", type=Path)
     executable = parser.parse_args(namespace=Options()).executable.resolve()
     check_cases(executable)
+    check_defaults(executable)
     check_audited_examples(executable)
     check_lowering_inputs(executable)
     check_void_types(executable)

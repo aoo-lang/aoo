@@ -434,6 +434,7 @@ namespace AOO {
         std::map<std::pair<FileID, std::size_t>, SemanticTypeID> operatorSignatures;
         std::map<std::tuple<FileID, std::size_t, SemanticTypeID>, std::size_t> operatorInstances;
         std::map<std::tuple<SemanticTypeID, FileID, std::size_t, std::size_t>, SemanticTypeID> fieldTypes;
+        std::map<std::tuple<SemanticTypeID, FileID, std::size_t>, std::size_t> fieldDefaultInstances;
         std::map<SemanticTypeID, DupMode> duplication;
         std::map<SemanticTypeID, std::size_t> destructorInstances;
         TypeTable table;

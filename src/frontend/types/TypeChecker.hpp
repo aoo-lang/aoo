@@ -159,6 +159,13 @@ namespace AOO {
             }
             for (const auto& [file, input] : index.files)
                 for (auto id : input->ast.declarations) declaration(file, id, false);
+            for (const auto& [site, generic] : generics)
+                checkGenericParameters(site.first, std::get<FunctionDecl>(ast(site.first).decls[site.second].syntax).parameters);
+            for (const auto& [site, owner] : owners) {
+                if (!typeParameters.contains(owner) || generics.contains(site)) continue;
+                if (const auto* method = std::get_if<FunctionDecl>(&ast(site.first).decls[site.second].syntax))
+                    checkGenericParameters(site.first, method->parameters);
+            }
             for (const auto& [file, input] : index.files)
                 for (auto id : input->ast.declarations) declaration(file, id, true);
             std::set<ID> inspected, visiting;
@@ -173,12 +180,19 @@ namespace AOO {
                 const ID id{i};
                 duplication(id);
                 const auto* m = membersOf(id);
-                if (!m || result.table[id].parts.empty() || !concreteType(id) || m->destructors.empty()) continue;
-                const auto ref = m->destructors.front();
-                result.destructorInstances[id] = result.instances.size();
-                FunctionInstance specialized{ast(ref.file).decls[ref.declaration.index].source, ref.declaration, result.table[id].parts, {}, {}};
-                specialized.owner = id;
-                result.instances.push_back(std::move(specialized));
+                if (!m || result.table[id].parts.empty() || !concreteType(id)) continue;
+                for (auto field : m->fields) {
+                    if (!fieldBinding(field).initializer) continue;
+                    const auto element = result.fieldTypes.find({id, field.file, field.declaration.index, field.declarator});
+                    if (element != result.fieldTypes.end()) fieldDefault(field, id, element->second);
+                }
+                if (!m->destructors.empty()) {
+                    const auto ref = m->destructors.front();
+                    result.destructorInstances[id] = result.instances.size();
+                    FunctionInstance specialized{ast(ref.file).decls[ref.declaration.index].source, ref.declaration, result.table[id].parts, {}, {}};
+                    specialized.owner = id;
+                    result.instances.push_back(std::move(specialized));
+                }
                 while (checkedInstances < result.instances.size()) checkInstance(checkedInstances++);
             }
             for (std::size_t i = 0; i < result.table.entries.size(); ++i) {
@@ -205,6 +219,12 @@ namespace AOO {
                 }
             }
             checkUninstantiatedConstantUses();
+            // An address taken only in discarded arms does not expose the binding.
+            // All instances have now recorded which arms they selected.
+            for (std::size_t i = 0; i < defaultReads.size(); ++i) {
+                const auto [at, binding] = defaultReads[i];
+                if (addressExposed(binding)) rejectDefault(at);
+            }
             for (const auto& d : guardDiagnostics) {
                 if (std::ranges::none_of(result.diagnostics, [&](const auto& other) {
                     return d.range.file == other.range.file && d.range.begin == other.range.begin && d.range.end == other.range.end &&
@@ -212,9 +232,8 @@ namespace AOO {
                 })) result.diagnostics.push_back(d);
             }
             std::erase_if(result.diagnostics, [&](const Diagnostic& diagnostic) { return result.discarded(diagnostic.range); });
-            // An unconditional runtime input invalidates the default even if no type arguments select its body.
-            for (const auto& [file, begin, end] : invalidFieldDefaults)
-                fail({file, begin, end}, "type.default-constant", "A field default must be known at compile time.");
+            for (auto& [site, diagnostic] : defaultDiagnostics)
+                result.diagnostics.push_back(std::move(diagnostic));
             return std::move(result);
         }
 
@@ -578,7 +597,8 @@ namespace AOO {
 
         inline void checkInstance(std::size_t instanceID) {
             auto& instance = result.instances[instanceID];
-            if (std::holds_alternative<VariableDecl>(ast(instance.source.file).decls[instance.declaration.index].syntax)) return;
+            const auto& declaration = ast(instance.source.file).decls[instance.declaration.index].syntax;
+            if (std::holds_alternative<VariableDecl>(declaration) || std::holds_alternative<FieldDecl>(declaration)) return;
             current = &instance;
             currentID = instanceID;
             const auto file = instance.source.file;
@@ -1417,6 +1437,10 @@ namespace AOO {
             checked.expected = expected;
             checked.category = actual == deferred || actual == error ? ValueCategory::Unknown : category(file, id);
             checked.conversions.clear();
+            if (evaluatingDefault && !evaluatingDefault->address &&
+                (checked.stringSliceLength || (checked.constantValue && result.table[*checked.constantValue].address))) {
+                if (evaluatingDefault->contains(at)) evaluatingDefault->address = at;
+            }
             if (expected != deferred && expected != inferred && actual != expected && actual != error && actual != deferred
                 && result.table[actual].name != "^" && !result.table.matchesArray(expected, actual)) {
                 const auto& to = result.table[expected];
@@ -1513,7 +1537,7 @@ namespace AOO {
             }
             else if (args) return fail(entry->range, "type.variant-payload", "Write a payload-free variant without parentheses.");
             const auto* members = membersOf(owner);
-            if (members && members->destructors.empty() && result.table[enumTag(*members)].name != "void")
+            if (members && members->destructors.empty())
                 record(file, id).constantValue = result.table.intern(std::move(value));
             return owner;
         }
@@ -2120,35 +2144,118 @@ namespace AOO {
             return std::get<FieldDecl>(ast(ref.file).decls[ref.declaration.index].syntax).fields[ref.declarator];
         }
 
-        std::set<Key> invalidFieldDefaults;
+        std::map<Site, Diagnostic> defaultDiagnostics;
+        std::set<Site> defaultErrors;
+        std::vector<std::pair<SourceRange, Site>> defaultReads;
+        struct DefaultEvaluation {
+            SourceRange expression;
+            std::optional<SourceRange> address{};
+            bool pendingCondition = false;
 
-        inline bool invalidGenericFieldDefault(FileID file, ExprID initializer) {
-            const auto at = ast(file).exprs[initializer.index].source;
-            const Key site{file, at.begin, at.end};
-            if (invalidFieldDefaults.contains(site)) return true;
-            if (!runtimeInput(file, initializer)) return false;
-            invalidFieldDefaults.insert(site);
-            return true;
+            inline bool contains(SourceRange at) const {
+                return expression.file == at.file && expression.begin <= at.begin && at.end <= expression.end;
+            }
+        };
+        DefaultEvaluation* evaluatingDefault = nullptr;
+
+        inline ID rejectDefault(SourceRange at, std::optional<SourceRange> address = {}) {
+            const Site site{at.file, at.begin};
+            if (defaultErrors.contains(site)) return error;
+            if (address)
+                defaultDiagnostics.try_emplace(site, "type.default-address", "Field and parameter defaults cannot contain address constants or string slices.", *address);
+            else
+                defaultDiagnostics.try_emplace(site, "type.default-constant", "A field or parameter default must be known at compile time.", at);
+            return error;
         }
+
+        inline ID checkDefault(FileID file, ExprID id, ID expected) {
+            const auto at = ast(file).exprs[id.index].source;
+            const Site site{file, at.begin};
+            const auto first = result.diagnostics.size();
+            const bool contextual = !concreteType(expected);
+            const auto want = contextual ? deferred : expected;
+            DefaultEvaluation evaluation{at};
+            auto* outer = std::exchange(evaluatingDefault, &evaluation);
+            const auto actual = constantExpression(file, id, want);
+            evaluatingDefault = outer;
+
+            const auto inside = [&](const Diagnostic& d) {
+                return d.severity == DiagnosticSeverity::Error && file == d.range.file && at.begin <= d.range.begin && d.range.end <= at.end;
+            };
+            auto begin = result.diagnostics.begin() + first;
+            // A generic target may be needed to type the initializer (e.g. T x = {}).
+            // Its concrete instance will supply the missing context.
+            if (evaluation.pendingCondition || (contextual && (actual == error || (actual == deferred && !runtimeInput(file, id))))) {
+                result.diagnostics.erase(std::remove_if(begin, result.diagnostics.end(), inside), result.diagnostics.end());
+                return deferred;
+            }
+            if (actual == error || std::any_of(begin, result.diagnostics.end(), inside)) {
+                defaultDiagnostics.erase(site);
+                if (!defaultErrors.insert(site).second)
+                    result.diagnostics.erase(std::remove_if(begin, result.diagnostics.end(), inside), result.diagnostics.end());
+                return error;
+            }
+
+            const auto value = knownValue(file, id, want);
+            if (value == deferred && pendingConstant(file, id)) return deferred;
+            if (value != deferred && !needsRelocation(value)) return value;
+            if (std::ranges::any_of(names.at(file).diagnostics, inside)) return error;
+            if (value != deferred && !evaluation.address) evaluation.address = at;
+            return rejectDefault(at, evaluation.address);
+        }
+
+        inline bool dependsOnParameter(SourceRange at) const {
+            const auto& uses = parameterUses.at(at.file);
+            const auto it = std::ranges::lower_bound(uses, at.begin, {}, [](const NameUse* use) { return use->range.begin; });
+            return it != uses.end() && (*it)->range.begin < at.end;
+        }
+
+        // A dependent default normally waits for substitution. An unconditional
+        // runtime input can already be evaluated without a concrete target type.
+        inline void checkGenericDefault(FileID file, ExprID expr, ID expected) {
+            if (expected == error) return;
+            if (dependsOnParameter(ast(file).exprs[expr.index].source) && !runtimeInput(file, expr)) return;
+            checkDefault(file, expr, expected);
+        }
+
+        inline void checkGenericParameters(FileID file, const Parameters& parameters) {
+            for (const auto& param : parameters.items) if (param.type)
+                for (auto expr : param.defaults) checkGenericDefault(file, expr, type(file, *param.type));
+        }
+
+        std::map<std::tuple<ID, FileID, std::size_t>, ID> fieldDefaultValues;
 
         inline ID fieldDefault(DeclarationRef ref, ID owner, ID element) {
             const auto& field = fieldBinding(ref);
             if (result.table[element].name == "void") return result.table.valueArgument(element, 0);
-            if (!field.initializer) return deferred;
-            const auto site = field.at.source;
-            if (!evaluatingDefaults.emplace(site.file, site.begin).second) return deferred;
-            FunctionInstance evaluation{ast(ref.file).decls[ref.declaration.index].source, ref.declaration, {}, {}, {}};
-            evaluation.owner = owner;
-            auto* caller = std::exchange(current, &evaluation);
+            if (!field.initializer || !concreteType(element)) return deferred;
+            const auto expr = *field.initializer;
+            const auto at = ast(ref.file).exprs[expr.index].source;
+            const bool dependent = dependsOnParameter(at) || !concreteType(declarationType(ref));
+            if (dependent && !concreteType(owner)) return deferred;
+            const auto key = std::tuple{dependent ? owner : deferred, ref.file, expr.index};
+            const auto [cached, inserted] = fieldDefaultValues.try_emplace(key, deferred);
+            if (!inserted) return cached->second;
+            if (!evaluatingDefaults.emplace(at.file, at.begin).second)
+                return cached->second = fail(at, "type.declaration-cycle", "This field depends on its own default.");
+
+            // Keep specialized expression records for lowering, including any lambda bodies.
             auto callerScope = std::exchange(local, {});
-            constantExpression(ref.file, *field.initializer, element);
-            auto value = knownValue(ref.file, *field.initializer, element);
-            if (value == deferred && !result.table[owner].parts.empty() && invalidGenericFieldDefault(ref.file, *field.initializer))
-                value = error;
+            constantCallers.push_back({current, currentID, &callerScope});
+            current = nullptr;
+            if (dependent) {
+                currentID = result.instances.size();
+                result.fieldDefaultInstances.emplace(key, currentID);
+                current = &result.instances.emplace_back(FunctionInstance{at, ref.declaration, result.table[owner].parts, element, {}});
+                current->owner = owner;
+            }
+            cached->second = checkDefault(ref.file, expr, element);
+            current = constantCallers.back().instance;
+            currentID = constantCallers.back().id;
+            constantCallers.pop_back();
             local = std::move(callerScope);
-            current = caller;
-            evaluatingDefaults.erase({site.file, site.begin});
-            return value;
+            evaluatingDefaults.erase({at.file, at.begin});
+            return cached->second;
         }
 
         // Holes and reflection items can be valid before their value or layout is available.
@@ -2179,7 +2286,7 @@ namespace AOO {
                 return (word == "+" || word == "-" || word == "!" || word == "~") && !checked.target && pendingConstant(file, op->operand);
             }
             if (const auto* cast = std::get_if<ConversionExpr>(&syntax)) return pendingConstant(file, cast->operand);
-            if (name && name->target.kind == "variant")
+            if (name && name->target.kind == "variant" && checked.type == deferred)
                 if (const auto* ref = identity(name)) return !variantItem(*ref).payload;
             if (const auto* init = std::get_if<InitializerExpr>(&syntax)) return init->hole.has_value();
             if (const auto* make = std::get_if<ConstructionExpr>(&syntax)) return pendingConstant(file, make->initializer);
@@ -2365,9 +2472,17 @@ namespace AOO {
             if (!use.target.binding) return deferred;
             const auto at = *use.target.binding;
             const Site site{at.file, at.begin};
-            if (addressExposed(site)) return deferred;
-            if (const auto param = valueBinding(&use); result.table[param].form == TypeForm::ValueArgument) return param;
             const auto* ref = identity(&use);
+            if (ref && evaluatingDefault && evaluatingDefault->contains(use.range)) {
+                if (const auto found = exposures.find(site); found != exposures.end()) {
+                    // Taking an address for a compile-time argument does not read the stored value.
+                    for (auto place : found->second)
+                        if (place.file == use.range.file && place.begin <= use.range.begin && use.range.end <= place.end) return deferred;
+                    defaultReads.emplace_back(evaluatingDefault->expression, site);
+                }
+            }
+            else if (addressExposed(site)) return deferred;
+            if (const auto param = valueBinding(&use); result.table[param].form == TypeForm::ValueArgument) return param;
             if (!ref) {
                 const auto it = constantsByBinding.find({environment(at).instance, site});
                 return it == constantsByBinding.end() ? deferred : it->second;
@@ -2994,13 +3109,15 @@ namespace AOO {
                     auto bindingType = parts[i + 1];
                     if (param.transfer && param.type) bindingType = type(file, *param.type);
                     bind(param.name, bindingType);
-                    for (auto value : param.defaults) checkParameterDefault(file, value, parts[i + 1]);
+                    for (auto value : param.defaults) checkDefault(file, value, parts[i + 1]);
                 }
                 const auto saved = std::exchange(wrapping, false);
                 const auto savedReturn = std::exchange(returnType, parts.front());
                 auto savedControls = std::exchange(controls, {});
+                auto* savedDefault = std::exchange(evaluatingDefault, nullptr);
                 if (const auto* block = std::get_if<StmtID>(&lambda->body)) statement(file, *block, parts.front());
                 else expression(file, std::get<ExprID>(lambda->body), parts.front());
+                evaluatingDefault = savedDefault;
                 wrapping = saved;
                 controls = std::move(savedControls);
                 returnType = savedReturn;
@@ -3271,6 +3388,12 @@ namespace AOO {
             }
             if (const auto* unwrap = std::get_if<UnwrapExpr>(&syntax)) return unwrapType(file, id, *unwrap);
             if (const auto* branch = std::get_if<IfExpr>(&syntax)) {
+                // At a generic declaration the condition has no concrete arguments yet.
+                // Checking either arm here could diagnose code that all instances discard.
+                if (evaluatingDefault && !current && dependsOnParameter(ast(file).exprs[branch->head.condition.index].source)) {
+                    evaluatingDefault->pendingCondition = true;
+                    return deferred;
+                }
                 const auto known = chooseBranch(file, node.source, branch->head, branch->thenBranch, branch->otherwise);
                 controls.push_back({ControlKind::Value, branch->label, {id}, expected});
                 if (known) {
@@ -4508,34 +4631,6 @@ namespace AOO {
             }
         }
 
-        inline void checkParameterDefault(FileID file, ExprID value, ID expected) {
-            if (expression(file, value, expected) != error) checkDefaultStorage(file, value);
-        }
-
-        inline void checkDefaultStorage(FileID file, ExprID value) {
-            const auto id = ungroup(file, value);
-            const auto& node = ast(file).exprs[id.index];
-            if (record(file, id).stringSliceLength) {
-                fail(node.source, "type.default-address", "A string slice has a static address. A parameter default must be compile-time known.");
-            }
-            else if (const auto* construct = std::get_if<ConstructionExpr>(&node.syntax)) checkDefaultStorage(file, construct->initializer);
-            else if (const auto* init = std::get_if<InitializerExpr>(&node.syntax)) {
-                for (const auto& item : init->items)
-                    if (item.value) checkDefaultStorage(file, *item.value);
-            }
-            else if (const auto* name = use(file, id); name && std::holds_alternative<NameExpr>(node.syntax)
-                && (name->target.kind == "parameter" || name->target.kind == "receiver" || (name->target.binding && mutableStorage(file, id))))
-                fail(node.source, "type.default-constant", "A runtime binding cannot be used in a default value.");
-            else if (const auto* call = std::get_if<CallExpr>(&node.syntax)) {
-                // Variant constructors store their payload as part of the default value.
-                if (result.table[record(file, call->callee).type].form == TypeForm::Nominal)
-                    for (const auto& arg : call->arguments.items) {
-                        if (arg.value) checkDefaultStorage(file, *arg.value);
-                    }
-                else if (record(file, id).target) fail(node.source, "type.default-constant", "Calling a function is not compile-time known.");
-            }
-        }
-
         inline bool containsYield(FileID file, SourceRange body) const {
             const auto inside = [](SourceRange outer, SourceRange inner) {
                 return outer.begin <= inner.begin && inner.end <= outer.end;
@@ -4566,7 +4661,7 @@ namespace AOO {
                 if (param.transfer && (param.mutableReceiver || (param.type && result.table[type(file, *param.type)].form == TypeForm::Mutable)))
                     bindingType = result.table.wrap(TypeForm::Mutable, bindingType);
                 bind(param.name, bindingType);
-                for (auto value : param.defaults) checkParameterDefault(file, value, parts[i + 1]);
+                for (auto value : param.defaults) checkDefault(file, value, parts[i + 1]);
             }
             if (fn.body) {
                 if (result.table[parts.front()].form == TypeForm::Iterator && containsYield(file, ast(file).stmts[fn.body->index].source)) return;
@@ -4607,7 +4702,11 @@ namespace AOO {
                     const auto* members = membersOf(nominal(ref, *record->name));
                     if (members && members->blocks.front() == ref) for (auto field : members->fields) {
                         const auto init = fieldBinding(field).initializer;
-                        if (init) invalidGenericFieldDefault(field.file, *init);
+                        if (!init) continue;
+                        const auto element = declarationType(field);
+                        if (!concreteType(element) || dependsOnParameter(ast(field.file).exprs[init->index].source))
+                            checkGenericDefault(field.file, *init, element);
+                        else fieldDefault(field, deferred, element);
                     }
                 }
             }
@@ -4707,12 +4806,13 @@ namespace AOO {
                 }
             }
             else if (const auto* fields = std::get_if<FieldDecl>(&syntax)) {
-                for (const auto& field : fields->fields) {
+                for (std::size_t i = 0; i < fields->fields.size(); ++i) {
+                    const auto& field = fields->fields[i];
                     auto fieldType = declarationType(ref);
                     bind(field.name, fieldType);
                     if (body && result.table.inferredArray(fieldType)) fail(field.at.source, "type.array-length", "A field needs a fixed array length.");
                     if (body && result.table[fieldType].form == TypeForm::Mutable) fail(field.at.source, "type.field-mutability", "A field takes its mutability from its containing place.");
-                    if (body && field.initializer && fieldType != deferred) checkParameterDefault(file, *field.initializer, fieldType);
+                    if (body && field.initializer) fieldDefault({file, id, i}, deferred, fieldType);
                 }
             }
         }

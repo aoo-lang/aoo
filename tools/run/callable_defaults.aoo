@@ -1,0 +1,17 @@
+i32 twice(i32 n) => n * 2;
+
+type Callbacks {
+    public []i32(i32) scale = twice;
+    public []i32(i32) shift = [] i32 (i32 n) => n + 1;
+}
+
+i32 apply(i32 n, []i32(i32) scale := twice, []i32(i32) shift := [] i32 (i32 x) => x + 3) {
+    return shift(scale(n));
+}
+
+i32 main() {
+    Callbacks callbacks = {};
+    if (callbacks.scale(5) != 10 || callbacks.shift(5) != 6) return 1;
+    if (apply(5) != 13) return 2;
+    return callbacks.shift(callbacks.scale(7)) + apply(12);
+}

@@ -162,7 +162,7 @@ namespace AOO::Backend {
         inline void callClosure(ID sig, V* target, const std::vector<V*>& addresses, V* destination) {
             const auto& abi = cABI.signature(sig);
             std::vector<V*> args;
-            llvm::IRBuilder<> entry(&function->getEntryBlock(), function->getEntryBlock().begin());
+            llvm::IRBuilder<> entry(function->getEntryBlock().begin());
             llvm::AllocaInst* returned{};
             if (abi.result.indirect) {
                 returned = entry.CreateAlloca(abi.result.memory);
@@ -549,7 +549,7 @@ namespace AOO::Backend {
                         owner = mir.records.at(types.valueType(owner)).fields.at(index).type;
                     }
                 }
-                return llvm::ConstantExpr::getGetElementPtr(ir.getInt8Ty(), base, ir.getInt64(displacement));
+                return llvm::ConstantExpr::getPtrAdd(base, ir.getInt64(displacement));
             }
 
             if (t.form == TypeForm::Range || t.form == TypeForm::InclusiveRange)
@@ -587,8 +587,10 @@ namespace AOO::Backend {
             if (value.variant) {
                 const auto [file, decl, slot] = *value.variant;
                 const auto& selected = variant(id, {file, DeclID{decl}, slot});
-                parts.push_back(llvm::ConstantInt::get(type(*rec.tag), selected.tag));
-                position = layout.get(*rec.tag).size;
+                if (!unit(*rec.tag)) {
+                    parts.push_back(llvm::ConstantInt::get(type(*rec.tag), selected.tag));
+                    position = layout.get(*rec.tag).size;
+                }
                 if (value.elements.size()) {
                     pad(spec.offsets.at(1));
                     parts.push_back(constantStorage(value.elements.at(0)));
@@ -1176,7 +1178,7 @@ namespace AOO::Backend {
 
     public:
         inline Emitter(const MIR::Program& mir, const TypeTable& types, const SourceManager& sources, llvm::Module& mod, CABI& cABI)
-            : mir(mir), types(types), sources(sources), mod(mod), ir(mod.getContext()), layout(mir, types), cABI(cABI) {}
+            : mir(mir), types(types), sources(sources), mod(mod), ir(mod), layout(mir, types), cABI(cABI) {}
         inline void run(bool executable) {
             llvm::Function* main{};
             bool exportedEntry = false;
