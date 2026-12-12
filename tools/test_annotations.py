@@ -25,25 +25,25 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
     "statements/return.aoo": {53: (49, "own.pointer-escape"), 56: (49, "own.pointer-escape")},
     "types/noreturn_type.aoo": {19: (17, "parse.noreturn-postfix")},
 }
-# A design line can depend on more than one phase. Record the first phase
-# that can decide its annotated expectation.
+# A design line can depend on more than one round of the roadmap. Record the
+# first round that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
-    "compile-time/comptime_parameters.aoo": {8: {88}},
-    "compile-time/conditional_declarations.aoo": {8: {29}},
-    "compile-time/parameter_packs.aoo": {8: {23, 37, 47, 56, 57, 58, 67, 69, 73, 75, 79, 80, 81, 89, 100, 110, 113, 126, 134, 135, 149, 156}},
-    "functions/formatted_string_arguments.aoo": {8: {22, 24, 26, 27, 28, 45}},
-    "functions/generator_functions.aoo": {8: {32, 41, 49, 57, 66, 76, 86, 92, 97, 98, 106, 124, 135, 147, 150, 161, 193, 203, 207}},
-    "functions/lambdas_and_captures.aoo": {8: {17, 19, 21, 23, 25, 30, 31, 39, 47, 65, 71}},
-    "program/standard_library-2.aoo": {8: {7}},
-    "program/standard_library-3.aoo": {8: {14}},
-    "reflection/enum_items.aoo": {9: {12, 14, 18}},
-    "reflection/reflection_handles.aoo": {9: {25, 41, 42, 47, 58, 59, 60, 63, 77, 124, 125}},
-    "reflection/reflection_items.aoo": {9: {22, 23, 24, 25, 26, 36, 37}},
-    "reflection/type_items.aoo": {9: {23, 27, 29, 41, 59, 84, 109, 110, 111, 123, 129, 130, 137}},
-    "statements/loops.aoo": {8: {123, 127, 132, 147, 149, 150, 173, 186, 214}},
-    "types/callable_types.aoo": {8: {25, 41, 42, 47, 61, 129, 179, 180, 197}},
-    "types/enums.aoo": {9: {262}},
-    "types/noreturn_type.aoo": {8: {40}},
+    "compile-time/comptime_parameters.aoo": {12: {88}},
+    "compile-time/conditional_declarations.aoo": {12: {29}},
+    "compile-time/parameter_packs.aoo": {12: {23, 37, 47, 56, 57, 58, 67, 69, 73, 75, 79, 80, 81, 89, 100, 110, 113, 126, 134, 135, 149, 156}},
+    "functions/formatted_string_arguments.aoo": {12: {22, 24, 26, 27, 28, 45}},
+    "functions/generator_functions.aoo": {13: {32, 41, 49, 57, 66, 76, 86, 92, 97, 98, 106, 124, 135, 147, 150, 161, 193, 203, 207}},
+    "functions/lambdas_and_captures.aoo": {11: {17, 19, 21, 23, 25, 30, 31, 39, 47, 65, 71}},
+    "program/standard_library-2.aoo": {13: {7}},
+    "program/standard_library-3.aoo": {13: {14}},
+    "reflection/enum_items.aoo": {16: {12, 14, 18}},
+    "reflection/reflection_handles.aoo": {16: {25, 41, 42, 47, 58, 59, 60, 63, 77, 124, 125}},
+    "reflection/reflection_items.aoo": {16: {22, 23, 24, 25, 26, 36, 37}},
+    "reflection/type_items.aoo": {16: {23, 27, 29, 41, 59, 84, 109, 110, 111, 123, 129, 130, 137}},
+    "statements/loops.aoo": {13: {123, 127, 132, 147, 149, 150, 173, 186, 214}},
+    "types/callable_types.aoo": {11: {25, 41, 42, 47, 61, 129, 179, 180, 197}},
+    "types/enums.aoo": {16: {262}},
+    "types/noreturn_type.aoo": {13: {40}},
 }
 # An unlisted Error in the checking core must be diagnosed by the type checker.
 FAMILIES: dict[str, dict[str, set[int]]] = {
