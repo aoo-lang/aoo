@@ -193,7 +193,7 @@ namespace AOO::Backend {
                 argTypes.push_back(ctx.getCanonicalParamType(i < prototype->getNumParams() ? prototype->getParamType(i) : clangType(ref.file, arguments[i])));
             }
             const auto& abi = clang::CodeGen::arrangeFreeFunctionCall(gen.CGM(), ctx.getCanonicalType(prototype->getReturnType()),
-                                                                      argTypes, prototype->getExtInfo(), clang::CodeGen::RequiredArgs::forPrototypePlus(prototype, 0));
+                                                                      argTypes, prototype->getExtInfo(), clang::CodeGen::RequiredArgs::forPrototypePlus(prototype, 0), nullptr);
             auto* callee = llvm::cast<llvm::Function>(gen.GetAddrOfGlobal(decl, false)->stripPointerCasts());
             auto* fnType = clang::CodeGen::convertFreeFunctionType(gen.CGM(), decl);
             if (!fnType) throw std::runtime_error("incomplete C function ABI");

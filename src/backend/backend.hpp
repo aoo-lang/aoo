@@ -59,7 +59,7 @@ namespace AOO::Backend {
             llvm::FunctionAnalysisManager functions;
             llvm::CGSCCAnalysisManager callGraph;
             llvm::ModuleAnalysisManager modules;
-            llvm::PassBuilder builder(&machine);
+            llvm::PassBuilder builder(module.getContext(), &machine);
             builder.registerModuleAnalyses(modules);
             builder.registerCGSCCAnalyses(callGraph);
             builder.registerFunctionAnalyses(functions);
