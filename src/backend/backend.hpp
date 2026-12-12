@@ -94,7 +94,7 @@ namespace AOO::Backend {
 
         inline void link(llvm::StringRef object, const std::filesystem::path& destination, const Options& options) {
             llvm::SmallString<128> directory;
-            if (auto error = llvm::sys::fs::createUniqueDirectory("aooc", directory)) throw std::system_error(error);
+            if (auto error = llvm::sys::fs::createUniqueDirectory("aoo", directory)) throw std::system_error(error);
             auto folder = std::filesystem::path(std::u8string(directory.begin(), directory.end()));
             struct Cleanup {
                 std::filesystem::path path;

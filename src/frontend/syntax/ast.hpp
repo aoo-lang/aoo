@@ -770,6 +770,8 @@ namespace AOO {
         std::optional<VoidContracts> contracts;
         std::optional<DeclarationCondition> condition;
         std::optional<StmtID> body;
+        // Half-open interval of expression IDs allocated while lowering the body.
+        std::pair<std::size_t, std::size_t> bodyExpressions{};
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {

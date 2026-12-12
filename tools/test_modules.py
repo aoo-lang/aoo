@@ -1,4 +1,4 @@
-"""Check program inputs, module bindings and merged declarations through aooc."""
+"""Check program inputs, module bindings and merged declarations through aoo."""
 
 import argparse
 import os

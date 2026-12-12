@@ -13,10 +13,10 @@ from test_resolve import ROOT, STD, module_fixtures
 TESTS = ROOT / "tests"
 WAITING: dict[str, set[int]] = {}
 # These OK markers contradict the ownership rules. Verify the specific disagreement.
-CONFLICTS: dict[str, dict[int, str]] = {
-    "reflection/reflection_handles.aoo": {61: "own.parameter-address", 76: "own.immutable"},
-    "statements/loops.aoo": {205: "own.immutable"},
-    "types/range_types.aoo": {16: "own.parameter-address"},
+CONFLICTS: dict[str, dict[int, set[str]]] = {
+    "reflection/reflection_handles.aoo": {61: {"own.parameter-address"}, 76: {"own.immutable", "own.view-marker"}},
+    "statements/loops.aoo": {205: {"own.immutable"}},
+    "types/range_types.aoo": {16: {"own.parameter-address"}},
 }
 # The marker is on the closing brace. Check the diagnostic on the token that
 # actually violates the rule until the designers move the marker there.
@@ -28,27 +28,21 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # A design line can depend on more than one phase. Record the first phase
 # that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
-    "compile-time/compile_time_if.aoo": {6: {37, 58, 66}},
-    "compile-time/compile_time_known_expressions.aoo": {6: {16}},
     "compile-time/comptime_parameters.aoo": {7: {11, 23, 50}, 8: {88}},
-    "compile-time/conditional_declarations.aoo": {6: {13, 14, 21, 29, 31, 35, 36, 37, 47}},
+    "compile-time/conditional_declarations.aoo": {8: {29}},
     "compile-time/parameter_packs.aoo": {8: {23, 37, 47, 56, 57, 58, 67, 69, 73, 75, 79, 80, 81, 89, 100, 110, 113, 126, 134, 135, 149, 156}},
-    "compile-time/parametric_constants.aoo": {6: {10, 11, 12, 25, 32, 36}},
     "expressions/indexing_and_slicing.aoo": {7: {78, 79, 83, 87, 91, 98, 106}},
     "expressions/operator_precedence.aoo": {7: {28}},
     "functions/formatted_string_arguments.aoo": {8: {22, 24, 26, 27, 28, 45}},
     "functions/generator_functions.aoo": {8: {32, 41, 49, 57, 66, 76, 86, 92, 97, 98, 106, 124, 135, 147, 150, 161, 193, 203, 207}},
     "functions/lambdas_and_captures.aoo": {8: {17, 19, 21, 23, 25, 30, 31, 39, 47, 65, 71}},
-    "functions/void_contracts.aoo": {6: {13}},
-    "program/global_variables.aoo": {6: {20, 21, 22, 48, 49, 50}},
     "program/standard_library-2.aoo": {8: {7}},
     "program/standard_library-3.aoo": {8: {14}},
-    "reflection/enum_items.aoo": {9: {12, 14, 18, 19}},
+    "reflection/enum_items.aoo": {9: {12, 14, 18}},
     "reflection/reflection_handles.aoo": {9: {25, 41, 42, 47, 58, 59, 60, 63, 77, 124, 125}},
     "reflection/reflection_items.aoo": {9: {22, 23, 24, 25, 26, 36, 37}},
     "reflection/type_items.aoo": {9: {23, 27, 29, 41, 59, 84, 109, 110, 111, 123, 129, 130, 137}},
     "statements/loops.aoo": {8: {123, 127, 132, 147, 149, 150, 173, 186, 214}},
-    "statements/unwrapping_with_else.aoo": {6: {49, 87, 93}},
     "traits/field_requirements-1.aoo": {7: {44, 64, 72, 88, 94, 100, 106, 122, 146, 156}},
     "traits/field_requirements-2.aoo": {7: {12}},
     "traits/method_resolution.aoo": {7: {51, 77, 78, 94}},
@@ -58,9 +52,8 @@ DEFERRED: dict[str, dict[int, set[int]]] = {
     "traits/trait_implementations-2.aoo": {7: {6}},
     "traits/trait_pointers.aoo": {7: {24, 35, 39, 41, 45, 71, 77, 83, 89, 108, 112}},
     "traits/unions_and_intersections.aoo": {7: {7}},
-    "types/callable_types.aoo": {7: {69}, 8: {25, 41, 42, 47, 61, 129, 179, 180, 197}},
-    "types/compound_types.aoo": {6: {145, 146}},
-    "types/enums.aoo": {6: {196, 197}, 9: {262}},
+    "types/callable_types.aoo": {8: {25, 41, 42, 47, 61, 129, 179, 180, 197}},
+    "types/enums.aoo": {9: {262}},
     "types/noreturn_type.aoo": {8: {40}},
     "types/pointers.aoo": {7: {81, 82}},
     "types/visibility.aoo": {7: {40, 41}},
@@ -71,7 +64,9 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "c-interop/exporting_functions_to_c.aoo": {"parse.": {17, 18, 21}},
     "c-interop/importing_c_declarations.aoo": {"parse.": {10, 11, 12, 15, 23}, "resolve.": {13, 14, 20}},
     "compile-time/comptime_parameters.aoo": {"parse.": {42}},
-    "compile-time/conditional_declarations.aoo": {"parse.": {57}},
+    "compile-time/conditional_declarations.aoo": {"parse.": {57}, "type.declaration-condition": {13, 14, 21, 31, 35, 36, 37, 47}},
+    "compile-time/compile_time_if.aoo": {"type.unknown-member": {37, 58}, "type.array-reflection": {66}},
+    "compile-time/parametric_constants.aoo": {"type.constant-arguments": {25}},
     "compile-time/parameter_packs.aoo": {"parse.": {15, 16, 26, 27, 99}},
     "expressions/assignment.aoo": {"own.": {6, 12, 17, 27}},
     "expressions/conditions.aoo": {"parse.": {55, 59}, "parse.condition-context": {74}, "own.": {32}},
@@ -166,7 +161,7 @@ def line_codes(executable: Path, file: Path, fixtures: Path) -> dict[int, set[st
 
 def check_annotations(executable: Path, fixtures: Path) -> list[str]:
     failures: list[str] = []
-    checked = deferred = waiting = misplaced = conflicts = supplemented = 0
+    checked = deferred = waiting = misplaced = conflicts = supplemented = typed_calls = 0
     for file in sorted(TESTS.rglob("*.aoo")):
         key = file.relative_to(TESTS).as_posix()
         codes = line_codes(executable, file, fixtures)
@@ -177,6 +172,14 @@ def check_annotations(executable: Path, fixtures: Path) -> list[str]:
             with_import = fixtures.parent / file.name
             with_import.write_text(file.read_text(encoding="utf-8") + "\nimport std:container:String;", encoding="utf-8")
             imported = line_codes(executable, with_import, fixtures)
+        typed_call: dict[int, set[str]] = {}
+        if key == "compile-time/compile_time_if.aoo":
+            # The example expects T=u8, but its unsuffixed 5 cannot deduce T.
+            if "type.deduction-missing" not in codes[45]:
+                failures.append(f"{key}:45: expected the unsuffixed argument to require a type")
+            with_type = fixtures.parent / file.name
+            with_type.write_text(file.read_text(encoding="utf-8").replace("mixed(5, true)", "mixed(5u8, true)"), encoding="utf-8")
+            typed_call = line_codes(executable, with_type, fixtures)
         annotations: set[int] = set()
         for number, line_text in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
             if "// Error" not in line_text and "// OK" not in line_text:
@@ -188,9 +191,9 @@ def check_annotations(executable: Path, fixtures: Path) -> list[str]:
                     failures.append(f"{key}:{number}: expected {code} on line {primary}")
                 misplaced += 1
                 continue
-            if code := CONFLICTS.get(key, {}).get(number):
-                if codes[number] != {code} or "// OK" not in line_text:
-                    failures.append(f"{key}:{number}: expected design disagreement {code}, got {sorted(codes[number])}")
+            if conflict := CONFLICTS.get(key, {}).get(number):
+                if codes[number] != conflict or "// OK" not in line_text:
+                    failures.append(f"{key}:{number}: expected design disagreement {sorted(conflict)}, got {sorted(codes[number])}")
                 conflicts += 1
                 continue
             if number in WAITING.get(key, set()):
@@ -202,6 +205,9 @@ def check_annotations(executable: Path, fixtures: Path) -> list[str]:
             if key == "statements/destructuring.aoo" and number in {20, 27, 32, 48, 53, 67}:
                 actual = imported.get(number, set())
                 supplemented += 1
+            elif key == "compile-time/compile_time_if.aoo" and number == 37:
+                actual = typed_call.get(number, set())
+                typed_calls += 1
             else:
                 actual = codes[number] - {"parse.hole"}
                 checked += 1
@@ -216,7 +222,7 @@ def check_annotations(executable: Path, fixtures: Path) -> list[str]:
             if extra := lines - annotations:
                 failures.append(f"{key}: stale annotation entries {sorted(extra)}")
     print(f"{checked} checked, {misplaced} checked at their source token, {supplemented} checked with the missing import, "
-          f"{deferred} deferred, {waiting} waiting on design, {conflicts} conflicting OK markers")
+          f"{typed_calls} checked with a typed argument, {deferred} deferred, {waiting} waiting on design, {conflicts} conflicting OK markers")
     return failures
 
 

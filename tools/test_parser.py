@@ -1,4 +1,4 @@
-"""Check the concrete syntax tree and parser stages through the aooc CLI."""
+"""Check the concrete syntax tree and parser stages through the aoo CLI."""
 
 from __future__ import annotations
 

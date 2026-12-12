@@ -54,6 +54,7 @@ namespace AOO::Debug {
                 }
                 output << ']';
             }
+            if (expr.compileTimeBranch) output << ",\"compileTimeBranch\":" << (*expr.compileTimeBranch ? "true" : "false");
             if (expr.constantBits) {
                 char bits[16];
                 const auto converted = std::to_chars(bits, bits + sizeof(bits), *expr.constantBits, 16);

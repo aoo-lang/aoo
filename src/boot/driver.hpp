@@ -40,7 +40,11 @@ namespace AOO::Boot {
         }
         std::cerr << (diagnostic.severity == DiagnosticSeverity::Error ? ": error[" : ": warning[") << diagnostic.code << "]: " << diagnostic.message;
         if (diagnostic.previous) {
-            std::cerr << " Previous binding at ";
+            if (diagnostic.code == "type.declaration-condition") {
+                const auto at = *diagnostic.previous;
+                const auto text = sources.file(at.file).bytes().substr(at.begin, at.end - at.begin);
+                std::cerr << " Condition '" << text << "' at ";
+            } else std::cerr << " Previous binding at ";
             if (const auto* header = imports ? imports->origin(*diagnostic.previous) : nullptr) std::cerr << header->spelling();
             else {
                 const auto& file = sources.file(diagnostic.previous->file);
@@ -245,11 +249,15 @@ namespace AOO::Boot {
             std::map<FileID, FileNames> resolved;
             for (const auto& file : program) {
                 const auto& names = resolved.emplace(file.ast.file, resolveNames(file, index, programNames)).first->second;
-                report(names.diagnostics, &imports);
+                if (last < Stage::Types) report(names.diagnostics, &imports);
                 if (outputs.paths.contains(Stage::Names) && !imports.translatedFiles.contains(file.ast.file)) Debug::NamesWriter{outputs.stream(Stage::Names), imports}.write(sources.file(file.ast.file), names, programNames);
             }
             if (last >= Stage::Types) {
                 const auto types = checkTypes(index, resolved, programNames);
+                for (auto& [file, names] : resolved) {
+                    std::erase_if(names.diagnostics, [&](const Diagnostic& d) { return types.discarded(d.range); });
+                    report(names.diagnostics, &imports);
+                }
                 report(types.diagnostics, &imports);
                 if (outputs.paths.contains(Stage::Types)) {
                     for (const auto& file : program)

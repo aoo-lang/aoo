@@ -60,6 +60,13 @@ namespace AOO {
         }
     };
 
+    struct ArrayLengthExpression {
+        FileID file;
+        std::size_t expression;
+        std::map<std::size_t, SemanticTypeID> bindings;
+        inline auto operator<=>(const ArrayLengthExpression&) const = default;
+    };
+
     struct SemanticType {
         TypeForm form;
         std::string name{};
@@ -74,6 +81,7 @@ namespace AOO {
         std::optional<StaticAddress> address{};
         std::optional<ConstantTarget> variant{};
         std::optional<ConstantFunction> function{};
+        std::optional<ArrayLengthExpression> lengthExpression{};
         inline std::strong_ordering operator<=>(const SemanticType&) const = default;
     };
 
@@ -173,7 +181,11 @@ namespace AOO {
                 case TypeForm::Range: return base + ".." + base;
                 case TypeForm::InclusiveRange: return base + "..=" + base;
                 case TypeForm::Iterator: return base + "~>" + grouped(type.parts.back());
-                case TypeForm::Array: return base + "[" + (type.length ? std::to_string(*type.length) : type.lengthParameter ? spelling(*type.lengthParameter) : "auto") + "]";
+                case TypeForm::Array: {
+                    if (type.length) return base + "[" + std::to_string(*type.length) + "]";
+                    if (type.lengthParameter) return base + "[" + spelling(*type.lengthParameter) + "]";
+                    return base + (type.lengthExpression ? "[<dependent>]" : "[auto]");
+                }
                 default: break;
             }
             std::string result;
@@ -219,7 +231,7 @@ namespace AOO {
 
         inline bool inferredArray(SemanticTypeID id) const {
             const auto& shape = (*this)[valueType(id)];
-            return shape.form == TypeForm::Array && ((!shape.length && !shape.lengthParameter) || inferredArray(shape.parts.front()));
+            return shape.form == TypeForm::Array && ((!shape.length && !shape.lengthParameter && !shape.lengthExpression) || inferredArray(shape.parts.front()));
         }
 
         inline bool matchesArray(SemanticTypeID expected, SemanticTypeID actual) const {
@@ -228,6 +240,7 @@ namespace AOO {
             const auto& from = (*this)[actual];
             return to.form == TypeForm::Array && from.form == TypeForm::Array && (!to.length || to.length == from.length)
                 && (!to.lengthParameter || to.lengthParameter == from.lengthParameter)
+                && (!to.lengthExpression || to.lengthExpression == from.lengthExpression)
                 && matchesArray(to.parts.front(), from.parts.front());
         }
 
@@ -240,7 +253,7 @@ namespace AOO {
             const auto& a = (*this)[left];
             const auto& b = (*this)[right];
             return a.form == b.form && (a.form == TypeForm::Array || a.form == TypeForm::Pointer || a.form == TypeForm::Slice)
-                && a.length == b.length && a.lengthParameter == b.lengthParameter && sameShape(a.parts.front(), b.parts.front());
+                && a.length == b.length && a.lengthParameter == b.lengthParameter && a.lengthExpression == b.lengthExpression && sameShape(a.parts.front(), b.parts.front());
         }
 
         inline SemanticTypeID withoutOuterAttributes(SemanticTypeID id) const {
@@ -313,6 +326,7 @@ namespace AOO {
         std::optional<std::uint64_t> constantBits{};
         std::optional<std::size_t> instance{};
         std::optional<std::uint64_t> stringSliceLength{};
+        std::optional<ExprID> selectedBranch{};
         ValueCategory category = ValueCategory::Unknown;
         std::vector<ImplicitConversion> conversions{};
         std::optional<DeclarationRef> target{};
@@ -329,6 +343,7 @@ namespace AOO {
         std::optional<std::vector<std::uint32_t>> stringUnits{};
         std::optional<SemanticTypeID> layoutType{};
         std::optional<SemanticTypeID> constantValue{};
+        std::optional<bool> compileTimeBranch{};
     };
 
     struct TypedBinding {
@@ -354,6 +369,7 @@ namespace AOO {
         std::vector<TypedBinding> declarations{};
 
         std::optional<SemanticTypeID> owner{};
+        std::map<std::pair<std::size_t, std::size_t>, bool> checkedBranches{};
 
         inline bool contains(SourceRange at) const {
             return source.file == at.file && source.begin <= at.begin && at.end <= source.end;
@@ -368,7 +384,50 @@ namespace AOO {
 
     enum struct DupMode { Explicit, Implicit, Disabled };
 
+    // Append ranges from one file in start order. An earlier range with a
+    // greater end already contains every query that a later, shorter range could cover.
+    class SourceRangeIndex {
+        using Bounds = std::pair<std::size_t, std::size_t>;
+        std::vector<Bounds> ranges;
+
+    public:
+        inline void append(std::size_t begin, std::size_t end) {
+            if (ranges.empty() || ranges.back().second < end) ranges.emplace_back(begin, end);
+        }
+
+        inline bool contains(SourceRange at) const {
+            const auto next = std::ranges::upper_bound(ranges, at.begin, {}, &Bounds::first);
+            return next != ranges.begin() && (next - 1)->second >= at.end;
+        }
+    };
+
+    class FileBranches {
+        std::map<std::pair<std::size_t, std::size_t>, bool> checked;
+        mutable std::optional<SourceRangeIndex> discardedRanges;
+
+    public:
+        inline void mark(SourceRange at, bool taken) {
+            auto [it, inserted] = checked.try_emplace({at.begin, at.end}, taken);
+            if ((inserted && !taken) || (taken && !it->second)) discardedRanges.reset();
+            it->second |= taken;
+        }
+
+        inline bool discarded(SourceRange at) const {
+            if (!discardedRanges) {
+                discardedRanges.emplace();
+                for (const auto& [range, taken] : checked)
+                    if (!taken) discardedRanges->append(range.first, range.second);
+            }
+            return discardedRanges->contains(at);
+        }
+    };
+
     struct ProgramTypes {
+        std::map<FileID, FileBranches> checkedBranches;
+        inline bool discarded(SourceRange at) const {
+            const auto file = checkedBranches.find(at.file);
+            return file != checkedBranches.end() && file->second.discarded(at);
+        }
         std::map<ConstantTarget, SemanticTypeID> globalConstants;
         std::set<SemanticTypeID> cClosures;
         std::map<Symbol, DeclarationRef, SymbolOrder> cExports;

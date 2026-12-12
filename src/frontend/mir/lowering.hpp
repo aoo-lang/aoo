@@ -474,6 +474,7 @@ namespace AOO::MIR {
                 fn.complete = false;
                 return value(type, "format", at, std::move(parts));
             }
+            if (t.selectedBranch) return expression(*t.selectedBranch);
             if (const auto* c = std::get_if<IfExpr>(&s)) return conditional(id, c->head, c->thenBranch, c->otherwise);
             if (const auto* m = std::get_if<MatchExpr>(&s)) {
                 const bool grants = marker(m->scrutinee, "!");
@@ -635,6 +636,7 @@ namespace AOO::MIR {
         inline Place call(ExprID id, const CallExpr& call) {
             const auto at = ast.exprs[id.index].source;
             const auto& t = info(id);
+            if (t.builtin == "enum-tag") return value(t.type, "enum-tag", at, {{expression(*call.arguments.items.front().value)}});
             if (t.builtin == "wrapping" && !call.arguments.items.empty() && call.arguments.items.front().value) {
                 const auto saved = std::exchange(checkedArithmetic, false);
                 auto result = expression(*call.arguments.items.front().value);
@@ -771,10 +773,22 @@ namespace AOO::MIR {
             if constexpr (std::is_same_v<ID, ExprID>) type = info(id).type;
             auto result = temp(type, at);
             if (types.table[type].name == "void") assign(result, "unit", at);
+            if (const auto chosen = info(head.condition).compileTimeBranch) {
+                const auto done = block();
+                controls.push_back({{id}, done, {}, scopes.size(), result});
+                scopes.emplace_back();
+                if (*chosen) body(yesBody, result, scopes.size() - 2);
+                else if (noBody) body(*noBody, result, scopes.size() - 2);
+                pop(at);
+                jump(done, at);
+                controls.pop_back();
+                current = done;
+                return result;
+            }
             const auto yes = block(), no = block(), done = block();
             auto test = head.name ? captured(head.condition, true) : condition(head.condition);
             if (head.name) end({ExitKind::Switch, at, {yes, no}, {{test}}, "unwrap", {}, {}, {}, {}, {"success", "failure"}});
-            else branch(test, yes, no, at, info(head.condition).constantBits);
+            else branch(test, yes, no, at);
             controls.push_back({{id}, done, {}, scopes.size(), result});
             current = yes;
             scopes.emplace_back();
@@ -912,7 +926,7 @@ namespace AOO::MIR {
         inline void variables(DeclID id, std::size_t scope) {
             if (const auto* vars = std::get_if<VariableDecl>(&ast.decls[id.index].syntax))
                 for (const auto& item : vars->declarators) {
-                    if (!item.name) continue;
+                    if (!item.name || item.comptimeParameters) continue;
                     auto p = declare(*item.name, scope, true);
                     auto v = expression(item.initializer);
                     const bool transfer = item.operation && names.text(*item.operation) == ":=";
@@ -1224,7 +1238,14 @@ namespace AOO::MIR {
         }
         for (std::size_t i = 0; i < types.instances.size(); ++i) {
             const auto& instance = types.instances[i];
-            add({instance.source.file, instance.declaration}, i);
+            const DeclarationRef ref{instance.source.file, instance.declaration};
+            const auto& ast = index.files.at(ref.file)->ast;
+            if (std::holds_alternative<VariableDecl>(ast.decls[ref.declaration.index].syntax)) {
+                for (const auto& [expr, checked] : instance.expressions)
+                    if (std::holds_alternative<LambdaExpr>(ast.exprs[expr].syntax))
+                        if (auto lambda = Lowerer(index, names, types, resolved.at(ref.file), ref, i, options, program).run(ExprID{expr}))
+                            program.functions.push_back(std::move(*lambda));
+            } else add(ref, i);
         }
         // The same checked default can appear at many call sites, including across module boundaries.
         std::set<std::pair<FileID, std::size_t>> constants;

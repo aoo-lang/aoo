@@ -22,7 +22,8 @@ EXITS = {
     "propagation": 42, "destruction": 42, "transfers": 42, "ownership_views": 42, "partial_contract": 42, "dup_modes": 42,
     "c_keyword_types": 42, "operator_resolution": 42, "reachability": 42,
     "comptime_values": 42, "parametric_members": 42, "unwrap_blocks": 42,
-    "static_initializers": 42, "aggregate_parameters": 42,
+    "static_initializers": 42, "aggregate_parameters": 42, "parametric_constants": 42, "dependent_array_lengths": 42,
+    "comptime_conditions": 42,
 }
 # Each marker begins at the source location of the operation that must panic.
 PANICS = {
@@ -184,12 +185,13 @@ def schema_errors() -> None:
         raise AssertionError("unknown keyword in unused definition passed validation")
 
 
-def c_interop(compiler: Path, cwd: Path) -> None:
+def c_interop(compiler: Path, cwd: Path) -> int:
     fixtures = CASES.parent / "fixtures" / "c"
     obj = cwd / "answer.obj"
     lib = cwd / "answer.lib"
     for command in (["cl", "/nologo", "/c", "/TC", "/DWITH_ANSWER", str(fixtures / "answer.c"), f"/Fo{obj}"],
-                    ["lib", "/nologo", f"/OUT:{lib}", str(obj)]):
+                    ["lib", "/nologo", f"/OUT:{lib}", str(obj)],
+                    ["cl", "/nologo", "/LD", "/DDATA_EXPORTS", f"/Tc{fixtures / 'dll_data.h'}", "/link", "/OUT:data.dll", "/IMPLIB:data.lib"]):
         build = subprocess.run(command, cwd=cwd, capture_output=True, check=False)
         check(build.returncode == 0, (build.stdout + build.stderr).decode(errors="replace"))
     # Resolve a nested include through -I. A directory input alone has no C headers.
@@ -200,6 +202,8 @@ def c_interop(compiler: Path, cwd: Path) -> None:
         ("c_answer", [header, "-I", fixtures, "-DWITH_ANSWER=1", "-L", cwd, "-l", "answer"], 42),
         ("c_answer", [header, "-I", fixtures, "-DWITH_ANSWER", lib], 42),
         ("c_strlen", [fixtures / "strings.h"], 7),
+        ("c_static_addresses", [fixtures / "static_address.h", obj], 42),
+        ("c_dll_addresses", [fixtures / "dll_data.h", cwd / "data.lib"], 42),
     ]
     for flags in ((), ("-O2",)):
         for source, inputs, expected in cases:
@@ -209,6 +213,7 @@ def c_interop(compiler: Path, cwd: Path) -> None:
             result = invoke(image, cwd=cwd, env=env)
             check(result.returncode == expected and not result.stdout and not result.stderr,
                   f"{source} {flags} {inputs}: exit {result.returncode}, stderr {result.stderr!r}")
+    return 2 * len(cases)
 
 
 def c_exports_and_std(compiler: Path, cwd: Path) -> None:
@@ -253,12 +258,12 @@ def main() -> int:
         schema_errors()
         outputs(compiler, cwd)
         stage_outputs(compiler, cwd)
-        c_interop(compiler, cwd)
+        c_runs = c_interop(compiler, cwd)
         c_exports_and_std(compiler, cwd)
         for name, expected in EXITS.items():
             run_case(compiler, cwd, name, expected)
         optimized = ("destruction", "transfers", "operator_resolution", "comptime_values", "parametric_members", "unwrap_blocks",
-                     "static_initializers", "aggregate_parameters")
+                     "static_initializers", "aggregate_parameters", "parametric_constants", "dependent_array_lengths", "comptime_conditions")
         for name in optimized:
             run_case(compiler, cwd, name, EXITS[name], "-O2")
         for name, panic in PANICS.items():
@@ -267,7 +272,7 @@ def main() -> int:
         run_case(compiler, cwd, "shift", 4, "--no-wrappable-checks")
         for name in ("division", "bounds", "slice_bounds", "div_overflow"):
             run_case(compiler, cwd, name, PANICS[name], "--no-wrappable-checks", "-O2")
-    print(f"Passed {len(EXITS) + len(optimized) + len(PANICS) + 24} native runs and CLI output checks.")
+    print(f"Passed {len(EXITS) + len(optimized) + len(PANICS) + 16 + c_runs} native runs and CLI output checks.")
     return 0
 
 

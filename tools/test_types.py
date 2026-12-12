@@ -43,6 +43,8 @@ class Expression(TypedDict):
     end: int
     type: int
     constantBits: NotRequired[str]
+    compileTimeBranch: NotRequired[bool]
+    builtin: NotRequired[str]
     stringSliceLength: NotRequired[int]
     category: NotRequired[str]
     receiver: NotRequired[str]
@@ -81,7 +83,28 @@ class Dump(TypedDict):
 
 
 def check_cases(executable: Path) -> None:
+    twice = "usize twice(usize n) => n * 2; "
+    conditional = twice + "type Cond<type T> if T == u8 { public usize a = twice(2); }"
     cases: list[tuple[str, str | None, str]] = [
+        (conditional, "type.default-constant", "twice(2)"),
+        (conditional + " Cond<u8> c = {};", "type.default-constant", "twice(2)"),
+        ("type Cond<type T> if T == u8 { public usize size = T:type:size; } Cond<u8> c = {};", None, ""),
+        (twice + "type Gen<type T> { public usize a = twice(2); }", "type.default-constant", "twice(2)"),
+        (twice + "type Plain { public usize a = twice(2); }", "type.default-constant", "twice(2)"),
+        ("u8 k<u8 N> = N; u8 a<type A>() => k<1>; u8 b<type B>() => if (true) k else k;"
+         " u8 c<type C>() => (k);", "type.constant-arguments", "k);"),
+        ("void f(bool flag) { if flag {} else if true {} else { missing(); } }", "type.unknown-name", "missing"),
+        ("u8 f(bool flag) => if (flag) 1 else if (true) 2 else absent;", "type.unknown-name", "absent"),
+        ("void f() { u8 x = 1; if false { auto p = &x; } if (x == 1) {} else { absent(); } }", None, ""),
+        ("void f<type T>(T x) { u8 a=1; if (a==1) {} else { absent(); } if T:type:is_array { auto p=&a; } }"
+         " void call() { f(1u8); }", None, ""),
+        ("u8*? p = void; void ready() if !p {}", None, ""),
+        ("void bad<type T>() if false { Missing:item(); } void f() { bad<u8>(); }",
+         "type.declaration-condition", "bad<u8>"),
+        ("type X<usize N> if N > 2 { public u8 a; } X<N> make<usize N>() => {a=1}; void f() { make<1>(); }",
+         "type.declaration-condition", "make<1>"),
+        ("type Box<type T> { public T x; public Box<T> wrap(T v) => {x=v}; public Box<T> copy(self) => self:wrap(self.x); }"
+         " u8 f() { Box<u8> a={x=2}; return a.copy().x; }", None, ""),
         ("type T {} bool f() => T:type:is_condition;", "resolve.reflection-item", "is_condition"),
         ("type T { bool op if(self, i32 extra) => true; }", "type.condition-receiver", "bool op"),
         ("trait X {} type T { trait X { bool op if(self) => true; } }", "parse.condition-context", "if("),
@@ -103,43 +126,43 @@ def check_cases(executable: Path) -> None:
         ("type A { public: private u8 key; } void f(A a) { auto {k = key} = a; }", "type.private-field", "key}"),
         ("type A { public u8 get() => 1; } void f(A a) { auto {method = get} = a; }", "type.destructuring-field", "get}"),
         ("void f(u8 a) { auto {o = owner} = a; }", "type.destructuring-source", "a;"),
-        ("T id<type T>(T x) => x; u8 n = id<u8>(300);", "type.literal-range", "300"),
-        ("T id<type T>(T x) => x; u16 n = id<u16>(300); u8 m = id<u8>(255);", None, ""),
-        ("T pick<type T>(T x, T y) => x; auto a = pick(1, 2u16); auto b = pick(2u16, 1);", None, ""),
-        ("T pick<type T>(T x, T y) => x; auto a = pick(1u8, 2u16);", "type.deduction-conflict", "2u16"),
-        ("T pick<type T>(T x, T y) => x; auto a = pick<u16>(1u8, 2u16);", "type.mismatch", "1u8"),
-        ("T id<type T>(T x) => x; auto n = id(1);", "type.deduction-missing", "id(1)"),
-        ("T id<type T>(T x) => x; u8 n = id(1); u64 m = id(1u32);", None, ""),
-        ("T id<type T := u8>(T x) => x; auto n = id(300);", "type.literal-range", "300"),
-        ("T id<type T := u8>(T x) => x; u16 n = id(300);", None, ""),
-        ("T id<type T>(T x) => x; u8 n = id<T := u8>(1);", None, ""),
-        ("T id<type T>(T x) => x; auto n = id<3>(1);", "type.argument-type", "3>"),
-        ("T constant<type T>() { type A = T; A x = 300; return x; } u16 a = constant(); u8 b = constant();", "type.literal-range", "300"),
-        ("T id<type T>(T x) => x; u32 ch = id('A'); auto bytes = id(\"abc\");", None, ""),
-        ("T f<type T>(T x) => f(x); u8 n = f(1);", None, ""),
-        ("T id<type T>(T x) => x; T other<type T>(T x) => id<T>(x); u16 n = other(1);", None, ""),
-        ("T make<type T>() => 1; T id<type T>(T x) => x; u8 n = id(make());", None, ""),
-        ("T id<type T>(T x) => x; auto n = id(id(1u8));", None, ""),
-        ('T id<type T>(T x) => x; auto s = id(id("abc"));', None, ""),
-        ("T make<type T := u16>() => 1; T id<type T>(T x) => x; auto n = id(make());", None, ""),
-        ("T make<type T := u8>() => 300; u16 n = make<auto>();", "type.literal-range", "300"),
-        ("U make<type T := u16, type U := T>() => 300; auto n = make();", None, ""),
+        ("T id<type T>(T x) => x; void probe() { u8 n = id<u8>(300); }", "type.literal-range", "300"),
+        ("T id<type T>(T x) => x; void probe() { u16 n = id<u16>(300); u8 m = id<u8>(255); }", None, ""),
+        ("T pick<type T>(T x, T y) => x; void probe() { auto a = pick(1, 2u16); auto b = pick(2u16, 1); }", None, ""),
+        ("T pick<type T>(T x, T y) => x; void probe() { auto a = pick(1u8, 2u16); }", "type.deduction-conflict", "2u16"),
+        ("T pick<type T>(T x, T y) => x; void probe() { auto a = pick<u16>(1u8, 2u16); }", "type.mismatch", "1u8"),
+        ("T id<type T>(T x) => x; void probe() { auto n = id(1); }", "type.deduction-missing", "id(1)"),
+        ("T id<type T>(T x) => x; void probe() { u8 n = id(1); u64 m = id(1u32); }", None, ""),
+        ("T id<type T := u8>(T x) => x; void probe() { auto n = id(300); }", "type.literal-range", "300"),
+        ("T id<type T := u8>(T x) => x; void probe() { u16 n = id(300); }", None, ""),
+        ("T id<type T>(T x) => x; void probe() { u8 n = id<T := u8>(1); }", None, ""),
+        ("T id<type T>(T x) => x; void probe() { auto n = id<3>(1); }", "type.argument-type", "3>"),
+        ("T constant<type T>() { type A = T; A x = 300; return x; } void probe() { u16 a = constant(); u8 b = constant(); }", "type.literal-range", "300"),
+        ("T id<type T>(T x) => x; void probe() { u32 ch = id('A'); auto bytes = id(\"abc\"); }", None, ""),
+        ("T f<type T>(T x) => f(x); void probe() { u8 n = f(1); }", None, ""),
+        ("T id<type T>(T x) => x; T other<type T>(T x) => id<T>(x); void probe() { u16 n = other(1); }", None, ""),
+        ("T make<type T>() => 1; T id<type T>(T x) => x; void probe() { u8 n = id(make()); }", None, ""),
+        ("T id<type T>(T x) => x; void probe() { auto n = id(id(1u8)); }", None, ""),
+        ('T id<type T>(T x) => x; void probe() { auto s = id(id("abc")); }', None, ""),
+        ("T make<type T := u16>() => 1; T id<type T>(T x) => x; void probe() { auto n = id(make()); }", None, ""),
+        ("T make<type T := u8>() => 300; void probe() { u16 n = make<auto>(); }", "type.literal-range", "300"),
+        ("U make<type T := u16, type U := T>() => 300; void probe() { auto n = make(); }", None, ""),
         ("T* first<type T>(T[] xs) => xs.ptr(); u8!* head(u8![] xs) => first(xs);", None, ""),
         ("T* first<type T>(T[] xs) => xs.ptr(); u8* head(u8[2] xs) => first(xs);", "type.mismatch", "xs);"),
         ("T*? find<type T>(T*? p) => p; void f(u8* p) { find(p); }", "type.mismatch", "p);"),
-        ("T!* make<type T>() { for {} } type Node {} Node*? n = make();", None, ""),
+        ("T!* make<type T>() { for {} } type Node {} void probe() { Node*? n = make(); }", None, ""),
         ("T[2] f<type T>(T[2] x) => x; u16[2] g(u16[2] x) => f(x);", None, ""),
-        ("U apply<type T, type U>(T x, []U(T) f) => f(x); auto n = apply(1u8, [] u16 (u8 v) => v);", None, ""),
-        ("T id<type T>(T x) => dup x; enum E { A, B(u8) } E e = id(B(255));", None, ""),
-        ("T id<type T>(T x) => x; u8[2] xs = id([1, 300]);", "type.literal-range", "300"),
-        ("T shift<type T>(T x) => x << 8; auto a = shift(1u16); auto b = shift(1u8);", "type.literal-shift", "8;"),
-        ("T id<type T>(T x) => x; T wrap<type T := u8>(T x) => x; auto a = wrap(id(1));", None, ""),
+        ("U apply<type T, type U>(T x, []U(T) f) => f(x); void probe() { auto n = apply(1u8, [] u16 (u8 v) => v); }", None, ""),
+        ("T id<type T>(T x) => dup x; enum E { A, B(u8) } void probe() { E e = id(B(255)); }", None, ""),
+        ("T id<type T>(T x) => x; void probe() { u8[2] xs = id([1, 300]); }", "type.literal-range", "300"),
+        ("T shift<type T>(T x) => x << 8; void probe() { auto a = shift(1u16); auto b = shift(1u8); }", "type.literal-shift", "8;"),
+        ("T id<type T>(T x) => x; T wrap<type T := u8>(T x) => x; void probe() { auto a = wrap(id(1)); }", None, ""),
         ("T id<type T>(T x) => x; u8[2] f() => id<u8[2]>([1, 2]);", None, ""),
         ("T id<type T>(T x) => x; u8[2] f() => id<u8[2]>([1, 300]);", "type.literal-range", "300"),
         ("T id<type T>(T x) => x; u8!* f(u8!* x) => id<u8!*>(x);", None, ""),
         ("void f<type T>() {} void g() { f<u16(u8)>(); f<u16..u16>(); }", None, ""),
         ("void f<type T>() { f<T*>(); } void g() { f<u8>(); }", "type.instantiation-depth", "f<T*>"),
-        ("T f<type T>(T x) => g<T>(x); T g<type T>(T x) => f<T>(x); u16 n = f(300);", None, ""),
+        ("T f<type T>(T x) => g<T>(x); T g<type T>(T x) => f<T>(x); void probe() { u16 n = f(300); }", None, ""),
         ("u16 f(u8 v) => v;", None, ""),
         ("u8 f(u8 v) => g(v); u8 g(u8 v) => f(v);", None, ""),
         ("u8 f(u8 v) => v; u16 g() => f(300) + 1;", "type.literal-range", "300"),
@@ -275,6 +298,37 @@ def check_cases(executable: Path) -> None:
         ("type Key<Box<u8> P> {} type Box<type T> { public T v; } void f(u8 n) { Key<Box<u8> {v = n}> k {}; }",
          "type.comptime-value", "Box<u8> {v"),
         ("void f<usize N>(u8[N + 1] a) {}", None, ""),
+        ("void f<usize N>(u8[N + 1] x) {} void g(u8[4] x) { f(x); }",
+         "type.deduction-missing", "f(x)"),
+        ("void f<usize N>(u8[N + 1] x) {} void g(u8[4] x) { f<2>(x); }",
+         "type.mismatch", "x);"),
+        ("void f<usize N>(u8[N + 1] x, u8[N] y) {} void g(u8[2] x, u8[2] y) { f(x, y); }",
+         "type.mismatch", "x, y);"),
+        ("u8[N + 1] f<usize N>() => [0; N + 1]; void g() { u8[2] x = f(); }",
+         "type.deduction-missing", "f();"),
+        ("u8[N + 1] f<usize N>() => [0; N + 1]; void g() { u8[2] x = f<2>(); }",
+         "type.mismatch", "f<2>()"),
+        ("void f<u8 N>(u8[N + 1] x) {} void g(u8[1] x) { f<255>(x); }",
+         "type.integer-operation", "N + 1"),
+        ("void f<usize N>(u8[N == 1] x) {} void g(u8[1] x) { f<1>(x); }",
+         "type.array-length", "N == 1"),
+        ("usize read(usize v) => v; void f<usize N>(u8[read(N)] x) {} void g(u8[1] x) { f<1>(x); }",
+         "type.array-length", "read(N)"),
+        ("type B<usize M> { public u8[M * 2] bytes; } void g() { B<2> b {bytes = [3, 4, 5]}; }",
+         "type.initializer-count", "]};"),
+        ("usize width<usize N>(u8[width<N + 1>([1])] a) => N; void g(u8[1] a) { width<1>(a); }",
+         "type.array-length", "width<N + 1>"),
+        ("u8 f() => 1; u8 unused = f();", "type.global-initializer", "f();"),
+        ("bool f() => true; bool unused = false && f();", "type.global-initializer", "false"),
+        ("u8 a = 1; u8 b = 2; bool same = &a == &b;", "type.global-initializer", "&a"),
+        ("u8 x = 1; usize location = &x as usize;", "type.global-initializer", "&x"),
+        ("u8 x = 1; u8* next = &x + 1;", "type.global-initializer", "&x"),
+        ("u8 k<u8 N> = N; u8 f() => k;", "type.constant-arguments", "k;"),
+        ("u8 k<u8 N, u8 M> = N + M; u8 f() => k<1>;", "type.constant-arguments", "k<1>"),
+        ("u8 k<u8 N> = k<N>; u8 f() => k<2>;", "type.constant-cycle", "k<2>"),
+        ("u8 f() => 1; u8 k<u8 N> = f(); u8 value = k<1>;", "type.constant-initializer", "f();"),
+        ("u8 f(u8 v) => v; u8 k<u8 N> = if (true) f(N) else 0;", "type.constant-initializer", "if (true)"),
+        ("u8 x = 1; u8* alias<type T> = &x;", "type.constant-initializer", "&x"),
         ("void same<type T, usize N>(T[N] a, T[N] b) {} void f(u8[2] a, u8[3] b) { same(a, b); }",
          "type.deduction-conflict", "b);"),
         ("void same<usize N>(u8[N] a) {} void f(u8[2] a) { same<3>(a); }", "type.mismatch", "a);"),
@@ -516,7 +570,8 @@ def check_generic_instances(executable: Path, root: Path) -> None:
     definition = "module lib; export T id<type T>(T x) { type A = T; A local = 7; return x; }"
     lib = write(root, "lib_generic.aoo", definition)
     api = write(root, "api_generic.aoo", "module api; export lib:id;")
-    source = "import api:id as f; import module lib; u8 a = f<u8>(255); u16 b = lib:id<u16>(300); u8 c = f(1); u64 wide = f(1u8);"
+    source = ("import api:id as f; import module lib; void calls() { "
+              "u8 a = f<u8>(255); u16 b = lib:id<u16>(300); u8 c = f(1); u64 wide = f(1u8); }")
     user = write(root, "use_generic.aoo", source)
     for order in ((user, lib, api), (api, lib, user)):
         result = run(executable, "--emit", "types", *order)
@@ -535,6 +590,26 @@ def check_generic_instances(executable: Path, root: Path) -> None:
             body = {definition[e["begin"]:e["end"]]: e for e in instance["expressions"]}
             check(body["7"].get("constantBits") == "0x7" and spellings[body["7"]["type"]] == name, "lost literal context")
             check(spellings[body["x"]["type"]] == name, "an instance lost its parameter binding")
+    arrays = write(root, "arrays.aoo", "module arrays; usize pad = 1; export T[N + pad] filled<type T, usize N>(T x) => [x; N + pad];")
+    consumer = write(root, "array_uses.aoo", "import arrays:filled; usize pad = 9; void use() { "
+                     "u8[3] a = filled<u8, 2>(7); u8[5] b = filled<u8, 4>(8); u8[3] c = filled<u8, 1 + 1>(9); }")
+    for order in ((arrays, consumer), (consumer, arrays)):
+        result = run(executable, "--emit", "types", *order)
+        check(result.returncode == 0, result.stderr.decode())
+        provider = next(f for f in (cast(Dump, row) for row in records("types", result.stdout)) if f["file"] == str(arrays))
+        spellings = {entry["id"]: entry["spelling"] for entry in provider["types"]}
+        signatures = [spellings[item["signature"]] for item in provider["instances"]]
+        check(sorted(signatures) == ["[]u8[3](u8)", "[]u8[5](u8)"], "dependent bounds must use the declaration scope and canonical arguments")
+    constants = write(root, "constants.aoo", "module constants; export u16 doubled<u16 N> = 2 * N;")
+    exports = write(root, "exports.aoo", "module exports; export constants:doubled;")
+    reads = write(root, "reads.aoo", "import exports:doubled as twice; u16 a = twice<1 + 2>; u16 b = twice<N := 3>; u16 c = twice<7>;")
+    for order in ((reads, constants, exports), (exports, constants, reads)):
+        result = run(executable, "--emit", "types", *order)
+        check(result.returncode == 0, result.stderr.decode())
+        files = {f["file"]: f for f in (cast(Dump, row) for row in records("types", result.stdout))}
+        check(len(files[str(constants)]["instances"]) == 2, "equal constant arguments must reuse one instantiation")
+        uses = {e.get("constantBits") for e in files[str(reads)]["expressions"] if e.get("builtin") == "comptime-value"}
+        check(uses == {"0x6", "0xe"}, "constant imports must preserve their values in either file order")
     left = write(root, "left_payload.aoo", "module left; export type Payload {}")
     right = write(root, "right_payload.aoo", "module right; export type Payload {}")
     nominal = write(root, "nominal_calls.aoo", "import left:Payload as A; import right:Payload as B; "
@@ -561,6 +636,29 @@ def check_generic_instances(executable: Path, root: Path) -> None:
           result.stderr.decode())
 
 
+def check_comptime_conditions(executable: Path, root: Path) -> None:
+    source = ("usize size<type T>(T x) { if T:type:is_array { return T:type:len; } else { return 1; } }"
+              " void f(u8[2] x) { size(x); size(7u8); }")
+    result = run(executable, "--emit", "types", "--literal-code", source)
+    check(result.returncode == 0, result.stderr.decode())
+    dump = cast(Dump, records("types", result.stdout)[0])
+    choices = [expr["compileTimeBranch"] for instance in dump["instances"] for expr in instance["expressions"]
+               if "compileTimeBranch" in expr]
+    check(sorted(choices) == [False, True], "each instance must record its own compile-time branch")
+
+    fields = write(root, "ring_fields.aoo", "module rings; export type Ring<type T, usize N> if N > 0 { public T[N] items; }")
+    methods = write(root, "ring_methods.aoo",
+                    "module rings; export type Ring<type T, usize N> if T:type:size <= 4 { public usize length(self) => N; }")
+    good = write(root, "ring_good.aoo", "import rings:Ring; usize f(Ring<u16, 3> r) => r.length();")
+    bad = write(root, "ring_bad.aoo", "import rings:Ring; type Bad = Ring<u64, 1>;")
+    for order in ((fields, methods), (methods, fields)):
+        result = run(executable, "--emit", "mir", good, *order)
+        check(result.returncode == 0, result.stderr.decode())
+        result = run(executable, "--emit", "types", *order, bad)
+        check([(path, code) for path, _, _, _, _, code in diagnostics(result)] == [(str(bad), "type.declaration-condition")]
+              and b"T:type:size <= 4" in result.stderr and str(methods).encode() in result.stderr, result.stderr.decode())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -579,6 +677,7 @@ def main() -> None:
         check_nominal_types(executable, root)
         check_trait_operators(executable, root)
         check_generic_instances(executable, root)
+        check_comptime_conditions(executable, root)
         lib = write(root, "lib.aoo", "module lib; export type Byte = u8; export Byte id(Byte x) => x;")
         provider = write(root, "global.aoo", "module data; export auto n = 255u8;")
         consumer = write(root, "consumer.aoo", "import data:n; auto m = n; u8 read() => m;")

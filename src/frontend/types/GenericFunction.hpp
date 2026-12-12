@@ -15,32 +15,6 @@ namespace AOO {
         ID signature{};
         std::vector<ID> parameters;
 
-        inline ID substitute(TypeTable& table, ID pattern, const std::vector<ID>& arguments) const {
-            const auto found = std::ranges::find(parameters, pattern);
-            if (found != parameters.end()) return arguments[found - parameters.begin()];
-            const auto& original = table[pattern];
-            if (original.parts.empty() && original.captures.empty()) return pattern;
-            auto shape = original;
-            if (shape.lengthParameter) {
-                const auto bound = substitute(table, *shape.lengthParameter, arguments);
-                if (bound == TypeTable::deferred || bound == TypeTable::error) return bound;
-                if (table[bound].bits) {
-                    shape.length = table[bound].bits;
-                    shape.lengthParameter.reset();
-                }
-                else shape.lengthParameter = bound;
-            }
-            for (auto& part : shape.parts) {
-                part = substitute(table, part, arguments);
-                if (part == TypeTable::deferred || part == TypeTable::error) return part;
-            }
-            for (auto& capture : shape.captures) {
-                capture = substitute(table, capture, arguments);
-                if (capture == TypeTable::deferred || capture == TypeTable::error) return capture;
-            }
-            return shape == original ? pattern : table.intern(std::move(shape));
-        }
-
         inline Match match(TypeTable& table, ID pattern, ID actual, std::vector<ID>& arguments,
             const std::vector<bool>& fixed, bool returnContext = false) const {
             if (actual == TypeTable::deferred || actual == TypeTable::inferred || actual == TypeTable::error) return Match::Success;

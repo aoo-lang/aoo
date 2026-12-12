@@ -1,0 +1,36 @@
+trait Sized {}
+type Box<type T> if T:type:size <= 16 {
+    public T data;
+    public Box<T> make<type U>(T value, U extra) if U == u16 => {data = value};
+    public U plus<type U>(self, U extra) => (self.data as U) + extra;
+}
+trait Sized in Box<type T> if T == u8 {}
+
+type Pair { public u8 a; public u32 b; }
+type Byte = u8[3]:type:ElementType;
+enum Choice as u16 { A = 1, B = 4 }
+u16 tag = Choice:enum:tag_of(Choice:B);
+usize bytes = Pair:type:size;
+u16 tagOf(Choice choice) => Choice:enum:tag_of(choice);
+
+usize count<type T>(T value) {
+    if T:type:is_array { return T:type:len; }
+    else { return 1; }
+}
+
+u8 choose<type T>(T value) {
+    if Sized in T { return value.data; }
+    else if T:type:is_array { return value[0]; }
+    else { return value; }
+}
+
+i32 main() {
+    Box<u8> box = Box:make(15u8, 1u16);
+    Box<u16> wide = Box<u16>:make<u16>(7, 2);
+    Byte[3] array = [8, 2, 3];
+    if false { NotVisible:missing(); }
+    u8 head = if (true) { break choose(array); } else absent;
+    if (bytes != 8 || tag != 4 || tagOf(Choice:A) != 1 || count(array) != 3 || count(box) != 1) return 1;
+    if (Sized in Box<u16>) { return wide.missing(); }
+    return box.plus(4i32) + (choose(box) as i32) + (head as i32);
+}

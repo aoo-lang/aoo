@@ -82,6 +82,7 @@
         },
         "failures": {"type": "array", "items": {"$ref": "#/$defs/target"}},
         "constantBits": {"type": "string"},
+        "compileTimeBranch": {"type": "boolean"},
         "stringSliceLength": {"type": "integer"},
         "expected": {"type": "integer"},
         "instance": {"type": "integer"}

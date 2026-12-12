@@ -3,9 +3,11 @@
 #include <charconv>
 #include <tuple>
 
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Module.h>
+#include <llvm/Transforms/Utils/ModuleUtils.h>
 
 #include "CABI.hpp"
 #include "layouts.hpp"
@@ -459,6 +461,52 @@ namespace AOO::Backend {
             if (!t->isIntegerTy()) fail("invalid scalar constant");
             return llvm::ConstantInt::get(t, raw);
         }
+        // COFF fixes a DLL data address through its import table when the image
+        // is loaded. Leave ordinary relocations and all other fields static.
+        llvm::Function* importStartup{};
+
+        inline llvm::Constant* resolveImport(llvm::Constant* initial, V* destination) {
+            auto* type = initial->getType();
+            if (type->isPointerTy()) {
+                auto* base = llvm::dyn_cast<llvm::GlobalVariable>(llvm::getUnderlyingObject(initial));
+                if (!base || !base->hasDLLImportStorageClass()) return initial;
+                if (!importStartup) {
+                    auto* sig = llvm::FunctionType::get(ir.getVoidTy(), false);
+                    importStartup = llvm::Function::Create(sig, llvm::GlobalValue::InternalLinkage, "aoo.resolve.imports", mod);
+                    auto* entry = llvm::BasicBlock::Create(mod.getContext(), "entry", importStartup);
+                    llvm::ReturnInst::Create(mod.getContext(), entry);
+                    llvm::appendToGlobalCtors(mod, importStartup, 0);
+                }
+                llvm::IRBuilder<> startup(importStartup->getEntryBlock().getTerminator());
+                startup.CreateAlignedStore(initial, destination, llvm::Align(1));
+                return llvm::Constant::getNullValue(type);
+            }
+            if (!llvm::isa<llvm::ConstantAggregate>(initial) || !initial->isDLLImportDependent()) return initial;
+            std::vector<llvm::Constant*> fields;
+            bool changed = false;
+            const auto count = initial->getNumOperands();
+            for (unsigned i = 0; i < count; ++i) {
+                auto* child = llvm::cast<llvm::Constant>(initial->getOperand(i));
+                auto* at = ir.CreateConstGEP2_32(type, destination, 0, i);
+                // Repeated AOO array elements are stored as pairs of identical
+                // subarrays. Resolve one half and copy it, preserving compact IR.
+                if (i == 1 && count == 2 && type->isArrayTy() && child == initial->getOperand(0)) {
+                    fields.push_back(fields.front());
+                    if (changed) {
+                        llvm::IRBuilder<> startup(importStartup->getEntryBlock().getTerminator());
+                        startup.CreateMemCpy(at, llvm::Align(1), destination, llvm::Align(1), mod.getDataLayout().getTypeAllocSize(child->getType()));
+                    }
+                } else {
+                    auto* field = resolveImport(child, at);
+                    fields.push_back(field);
+                    changed |= field != child;
+                }
+            }
+            if (!changed) return initial;
+            if (auto* array = llvm::dyn_cast<llvm::ArrayType>(type)) return llvm::ConstantArray::get(array, fields);
+            return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(type), fields);
+        }
+
         inline llvm::GlobalVariable* globalStorage(const ConstantTarget& key, ID id) {
             if (auto it = globals.find(key); it != globals.end()) return it->second;
             const auto init = mir.globalInitializers.find(key);
@@ -466,7 +514,7 @@ namespace AOO::Backend {
             auto* storage = new llvm::GlobalVariable(mod, type(id), false, llvm::GlobalValue::InternalLinkage, nullptr, "aoo.global");
             globals.emplace(key, storage);
             storage->setAlignment(llvm::Align(layout.get(id).alignment));
-            storage->replaceInitializer(constantStorage(init->second));
+            storage->replaceInitializer(resolveImport(constantStorage(init->second), storage));
             return storage;
         }
 
@@ -488,7 +536,9 @@ namespace AOO::Backend {
             }
             if (value.address) {
                 auto owner = value.address->storage;
-                auto* base = globalStorage(value.address->global, owner);
+                const auto [file, declaration, slot] = value.address->global;
+                const DeclarationRef ref{file, DeclID{declaration}, slot};
+                auto* base = cABI.hasGlobal(ref) ? cABI.globalAddress(ref) : globalStorage(value.address->global, owner);
                 std::uint64_t displacement = 0;
                 for (auto index : value.address->path) {
                     if (shape(owner).form == TypeForm::Array) {
@@ -502,6 +552,8 @@ namespace AOO::Backend {
                 return llvm::ConstantExpr::getGetElementPtr(ir.getInt8Ty(), base, ir.getInt64(displacement));
             }
 
+            if (t.form == TypeForm::Range || t.form == TypeForm::InclusiveRange)
+                return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(type(id)), {constantStorage(value.elements.at(0)), constantStorage(value.elements.at(1))});
             std::vector<llvm::Constant*> parts;
             if (t.form == TypeForm::Array || t.form == TypeForm::Slice) {
                 std::uint64_t start = 0;
@@ -766,7 +818,7 @@ namespace AOO::Backend {
             if (op == "global-place" && ins.target) {
                 const auto ref = *ins.target;
                 if (cABI.hasGlobal(ref)) {
-                    write(cABI.global(ir, ref), slots.at(dst.local));
+                    write(cABI.globalAddress(ref), slots.at(dst.local));
                     return;
                 }
                 auto key = std::tuple{ref.file, ref.declaration.index, ref.declarator};
@@ -790,6 +842,10 @@ namespace AOO::Backend {
                 else {
                     auto* storage = new llvm::GlobalVariable(mod, constant->getType(), true, llvm::GlobalValue::PrivateLinkage, constant, "comptime");
                     storage->setAlignment(llvm::Align(layout.get(id).alignment));
+                    if (auto* initial = resolveImport(constant, storage); initial != constant) {
+                        storage->setConstant(false);
+                        storage->setInitializer(initial);
+                    }
                     v = read(T, storage);
                 }
             }
@@ -822,6 +878,7 @@ namespace AOO::Backend {
                 if (iterationSources.contains(p.local)) iterationSources[dst.local] = iterationSources.at(p.local);
                 v = cast(load(p), p.type, id);
             }
+            else if (op == "enum-tag") v = read(T, address(args.at(0).place));
             else if (op == "success") {
                 const auto& source = args.at(0).place;
                 v = shape(source.type).form == TypeForm::Nullable ? load(source)

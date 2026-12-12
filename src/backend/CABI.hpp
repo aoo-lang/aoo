@@ -46,7 +46,7 @@ namespace AOO::Backend {
         const TypeTable& types;
         std::map<FileID, std::unique_ptr<clang::CodeGenerator>> generators;
         std::map<std::pair<Site, std::vector<SemanticTypeID>>, llvm::FunctionCallee> calls;
-        std::map<Site, llvm::FunctionCallee> globals;
+        std::map<Site, llvm::GlobalVariable*> globalDeclarations;
         std::map<Site, llvm::Constant*> addresses;
         std::map<SemanticTypeID, Signature> signatures;
 
@@ -160,22 +160,24 @@ namespace AOO::Backend {
             return it != native.declarations.end() && llvm::isa<clang::VarDecl>(it->second);
         }
 
-        inline llvm::Value* global(llvm::IRBuilder<>& caller, DeclarationRef ref) {
+        inline llvm::Constant* globalAddress(DeclarationRef ref) {
             Site site{ref.file, ref.declaration.index};
-            auto& entry = globals[site];
-            if (!entry) {
-                auto& gen = generator(ref.file);
-                auto* variable = llvm::cast<clang::VarDecl>(native.declarations.at(site));
-                if (variable->isThisDeclarationADefinition() != clang::VarDecl::DeclarationOnly)
-                    gen.HandleTopLevelDecl(clang::DeclGroupRef(const_cast<clang::VarDecl*>(variable)));
-                auto* ptr = gen.GetAddrOfGlobal(variable, false);
-                auto* fn = bridge(gen, llvm::FunctionType::get(caller.getPtrTy(), false),
-                                  "aoo.c.global." + std::to_string(ref.file) + "." + std::to_string(ref.declaration.index));
-                llvm::IRBuilder<> ir(llvm::BasicBlock::Create(module.getContext(), "entry", fn));
-                ir.CreateRet(ptr);
-                entry = module.getOrInsertFunction(fn->getName(), fn->getFunctionType());
+            auto& entry = globalDeclarations[site];
+            if (entry) return entry;
+            auto& gen = generator(ref.file);
+            auto* decl = llvm::cast<clang::VarDecl>(native.declarations.at(site));
+            if (decl->isThisDeclarationADefinition() != clang::VarDecl::DeclarationOnly)
+                gen.HandleTopLevelDecl(clang::DeclGroupRef(const_cast<clang::VarDecl*>(decl)));
+            auto* global = llvm::cast<llvm::GlobalVariable>(gen.GetAddrOfGlobal(decl, false)->stripPointerCasts());
+            auto name = global->getName().str();
+            if (!decl->isExternallyVisible()) {
+                name = "aoo.c.data." + std::to_string(ref.file) + "." + std::to_string(ref.declaration.index);
+                llvm::GlobalAlias::create(llvm::GlobalValue::ExternalLinkage, name, global);
             }
-            return caller.CreateCall(entry);
+            entry = llvm::cast<llvm::GlobalVariable>(module.getOrInsertGlobal(name, global->getValueType()));
+            entry->setDLLStorageClass(global->getDLLStorageClass());
+            entry->setThreadLocalMode(global->getThreadLocalMode());
+            return entry;
         }
 
         inline llvm::FunctionCallee call(DeclarationRef ref, const std::vector<SemanticTypeID>& arguments) {

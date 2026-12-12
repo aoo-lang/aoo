@@ -104,7 +104,7 @@ block()
         set(CMAKE_CROSSCOMPILING FALSE)
     endif()
     set(LLVM_TARGETS_TO_BUILD "X86;AArch64" CACHE STRING "AOO backend targets")
-    set(LLVM_ENABLE_PROJECTS "clang;lld" CACHE STRING "LLVM subprojects used by aooc")
+    set(LLVM_ENABLE_PROJECTS "clang;lld" CACHE STRING "LLVM subprojects used by aoo")
     unset(CLANG_ENABLE_ARCMT CACHE) # Remove the obsolete option from existing build trees.
     foreach(option IN ITEMS LLVM_INCLUDE_TESTS LLVM_INCLUDE_EXAMPLES LLVM_INCLUDE_BENCHMARKS
             LLVM_ENABLE_BINDINGS LLVM_ENABLE_DIA_SDK LLVM_INCLUDE_DOCS
@@ -126,8 +126,8 @@ target_include_directories(aoo_compiler SYSTEM INTERFACE
 )
 target_link_libraries(aoo_compiler INTERFACE aoo_frontend lldCOFF LLVMX86CodeGen LLVMX86AsmParser LLVMPasses clangFrontend clangCodeGen)
 
-add_executable(aooc src/main.cpp)
-target_link_libraries(aooc PRIVATE aoo_compiler)
+add_executable(aoo src/main.cpp)
+target_link_libraries(aoo PRIVATE aoo_compiler)
 
 # Give clangd exact commands for standalone headers and C import fixtures.
 # Otherwise it can infer flags from similarly named LLVM sources.

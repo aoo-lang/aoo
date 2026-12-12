@@ -614,7 +614,7 @@ def check_corpus(executable: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("executable", type=Path, help="Path to the built aooc executable.")
+    parser.add_argument("executable", type=Path, help="Path to the built aoo executable.")
     parser.add_argument("--probes-only", action="store_true", help="Only run the focused AST and CLI probes.")
     options = parser.parse_args(namespace=Options())
     executable = options.executable.resolve()

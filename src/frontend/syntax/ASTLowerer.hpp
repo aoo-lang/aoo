@@ -1147,9 +1147,14 @@ namespace AOO::detail {
                 case K::ImportDecl:
                 case K::ReExport:
                     return appendDecl(importDecl(parts));
-                case K::FunctionDecl:
-                    return appendDecl(FunctionDecl{needType(parts), parts.name(), optionalComptimeParameters(parts),
-                        requiredParameters(parts), voidContracts(parts), declarationCondition(parts), optionalStmt(parts)});
+                case K::FunctionDecl: {
+                    FunctionDecl function{needType(parts), parts.name(), optionalComptimeParameters(parts),
+                        requiredParameters(parts), voidContracts(parts), declarationCondition(parts), {}};
+                    function.bodyExpressions.first = ast.exprs.size();
+                    function.body = optionalStmt(parts);
+                    function.bodyExpressions.second = ast.exprs.size();
+                    return appendDecl(std::move(function));
+                }
                 case K::OperatorDecl: {
                     const auto result = operatorType(parts, false);
                     const auto conversion = operatorType(parts, true);

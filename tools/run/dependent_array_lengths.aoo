@@ -1,0 +1,34 @@
+usize padded<usize N> = N * 2 + 1;
+type Block<usize N> {
+    public u8[padded<N>] data;
+    public u8[padded<N>] copy(self) => self.data;
+}
+enum Packet<usize N> { Data(u8[N + 1]) }
+
+usize length<type T, usize N>(T[N] values) => N;
+T last<type T, usize N>(T[N + 1] values, T[N] prefix) => values[N];
+T[N + 1] repeat<type T, usize N := 2>(T value) => [value; N + 1];
+u8 explicit<usize N>(u8[N + 1] values) => values[N];
+u8 forwarded<usize N>(u8[N] source, u8[N + 1] values) => last(values, source);
+usize bytes<type T>(T value, u8[T:type:size + 1] buffer) => length(buffer);
+u8 resized<usize N>(u8[if (N == 0) 1 else N - 1] input) => input[0];
+
+usize area<usize Rows, usize Cols>(u8[Cols + 1][Rows + 1] matrix) => length(matrix) * length(matrix[0]);
+u8[N] base<usize N>(u8[N + 1] input) => [input[0]; N];
+
+i32 main() {
+    u8[2] prefix = [1, 2];
+    u8[3] values = [3, 4, 5];
+    if (last(values, prefix) != 5 || forwarded(prefix, values) != 5) return 1;
+    if (explicit<2>([1, 2, 9]) != 9 || resized<0>([7]) != 7) return 2;
+    if (bytes(1u16, [1, 2, 3]) != 3) return 3;
+    u8[3] a = repeat(7u8);
+    u8[5] b = repeat<N := 4>(8u8);
+    Block<2> block {data = [2, 3, 5, 7, 11]};
+    if (length(block.copy()) != 5 || area<1, 2>([[1, 2, 3], [4, 5, 6]]) != 6) return 4;
+    u8[2] inferred = base(values);
+    if (inferred[1] != 3) return 5;
+    Packet<2> packet = Packet:Data(values);
+    u8 tail = match packet { Data(v) => v[2]; };
+    return (a[2] + b[4] + block.data[4] + tail + explicit<0>([11])) as i32;
+}

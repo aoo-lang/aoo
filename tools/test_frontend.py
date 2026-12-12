@@ -1,4 +1,4 @@
-"""Check the round 1.1 lexer through the aooc command-line executable."""
+"""Check the round 1.1 lexer through the aoo command-line executable."""
 
 from __future__ import annotations
 
@@ -504,7 +504,7 @@ def check_probes(executable: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("executable", type=Path, help="Path to the built aooc executable")
+    parser.add_argument("executable", type=Path, help="Path to the built aoo executable")
     parser.add_argument("--fixture", action="append", help="Lexical fixture filename or path. Repeat to select multiple.")
     parser.add_argument("--skip-probes", action="store_true", help="Only run the selected design fixtures.")
     options = parser.parse_args(namespace=RunnerOptions())

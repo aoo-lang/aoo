@@ -1,0 +1,12 @@
+import "C":shared_data;
+
+type Entry { public u8 prefix; public i32* p; }
+Entry[4] pointers = [Entry {prefix = 9, p = &shared_data.y}; 4];
+i32* first = &shared_data.x;
+
+i32 main() {
+    shared_data.y = 23;
+    if (pointers[3].prefix != 9 || *pointers[3].p != 23) return 1;
+    shared_data.x = 19;
+    return *first + *pointers[0].p;
+}

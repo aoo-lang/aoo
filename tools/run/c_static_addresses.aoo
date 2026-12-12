@@ -1,0 +1,11 @@
+import "C":{counter, offset, local_number};
+
+i32* first = &counter;
+i32* second = &offset;
+i32* third = &local_number;
+
+i32 main() {
+    counter = 13;
+    local_number = 27;
+    return *first + *second + *third;
+}
