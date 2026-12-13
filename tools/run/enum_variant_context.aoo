@@ -1,0 +1,127 @@
+import std:{container:Array, mem:{alloc, free}};
+
+enum Tok { value(i32), last, removed }
+enum Maybe<type T> { Some(T), None }
+type Cell<type T> {
+    public T item;
+    public Cell<T> new(~T value) => {item = value};
+    public void set(self!, ~T last) { self.item = last; }
+    public T get(self) => dup self.item;
+}
+
+trait Keep<type T> {
+    T keep(self, ~T removed) => removed;
+}
+type Keeper { trait Keep<Tok> {} }
+
+T choose<type T>(T first, T second) => dup second;
+T keep<type T>(~T value) => value;
+Maybe<T> wrap<type T>(~T value) => Some(~value);
+Maybe<T> empty<type T>() => None;
+
+T pass<type T>(~T last) {
+    T! saved = last;
+    T value = keep<T>(~saved);
+    Cell<T>! cell = Cell<T>:new(~value);
+    T removed = cell.get();
+    cell.set(dup removed);
+    Array<T>! items = Array<T>:new();
+    items.push(~removed);
+    return items.pop();
+}
+
+i32 code(Tok t) => match t { value(n) => n; last => 5; removed => 6; };
+
+enum Outcome<type T> { Ok(T), else: Fail }
+
+void matched<type T>(Maybe<T>! m, ~T last) {
+    match m! { Some(x) { x = last; } None { ~last; } };
+}
+
+void head<type T>(T!*? p, ~T last) {
+    if (auto q = p) { *q = last; } else { ~last; }
+}
+
+void unwrapped<type T>(T!*? p, ~T last) {
+    auto q = p else return;
+    *q = last;
+}
+
+T fallback<type T>(~Outcome<T> input, T last) {
+    T v = input else dup last;
+    return v;
+}
+
+T blockFallback<type T>(~Outcome<T> input, T last) {
+    T v = input else { break dup last; };
+    return v;
+}
+
+T loopItem<type T>(~T[2]! s, T last) {
+    for auto! x in s! { x = dup last; }
+    return dup s[1];
+}
+
+T unpack<type T>(T[2] s, T last) {
+    auto! [a, b] = dup s;
+    a = dup last;
+    return a;
+}
+
+T closure<type T>(~T! arg, T replacement) {
+    auto set = [] void (T! a, T last) { a = dup last; };
+    set(arg!, replacement);
+    return arg;
+}
+
+T localCall<type T>(T last) {
+    auto g = [] T (T a) => dup a;
+    return g(last);
+}
+
+T capture<type T>(T last) {
+    auto! g = [T! c = dup last] T () => dup c;
+    return g();
+}
+
+i32 bindingContexts() {
+    Tok! slot = removed;
+    Tok expected = value(42);
+    Maybe<Tok>! m = Some(Tok:removed);
+    matched(m!, dup expected);
+    if m != Maybe<Tok>:Some(dup expected) { return 1; }
+    head<Tok>(&slot! as Tok!*?, dup expected);
+    if slot != expected { return 2; }
+    slot = removed;
+    unwrapped<Tok>(&slot! as Tok!*?, dup expected);
+    if slot != expected { return 3; }
+    if fallback(Outcome<Tok>:Fail, expected) != expected { return 4; }
+    if blockFallback(Outcome<Tok>:Fail, expected) != expected { return 5; }
+    Tok[2] pair = [removed, removed];
+    if loopItem(dup pair, expected) != expected { return 6; }
+    if unpack(pair, expected) != expected { return 7; }
+    if closure(Tok:removed, expected) != expected { return 8; }
+    if capture(expected) != expected || localCall(expected) != expected { return 9; }
+    return 42;
+}
+
+i32 main() {
+    if bindingContexts() != 42 { return 10; }
+    Array<Tok>! a = Array<Tok>:new();
+    a.push(Tok:value(1));
+    a.insert(0, Tok:last);
+    a.insert(1, Tok:removed);
+    if code(a.remove(1)) != 6 || code(a.pop()) != 1 || code(a.pop()) != 5 { return 1; }
+    Tok!* p = alloc(Tok:value(42)) else return 2;
+    Tok t := *p;
+    free(p);
+    if code(pass(dup t)) != 42 || code(choose(t, last)) != 5 { return 3; }
+    Keeper k {};
+    if code(k.keep(dup t)) != 42 { return 4; }
+    if empty<Tok>() != Maybe<Tok>:None { return 8; }
+    if wrap(Tok:value(1)) == wrap(Tok:value(2)) { return 9; }
+    return match wrap(~t) {
+        Some(x) => code(x);
+        None => 7;
+    };
+}

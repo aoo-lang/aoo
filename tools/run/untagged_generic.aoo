@@ -1,0 +1,22 @@
+enum Bits<type T> as void { value(T) }
+enum Block<type T> as void { data(T[2]) }
+enum Link<type T> as void { pointer(T*) }
+
+void inc(i32! x) { x++; }
+
+i32 main() {
+    Bits<i32>! a = value(42);
+    Bits<u8>! b = value(5);
+    if a.value != 42 || b.value != 5 { return 1; }
+    a.value = 30;
+    inc(a.value!);
+    b.value = 11;
+    Block<u8>! bytes = data([2, 3]);
+    bytes.data[1] = b.value;
+    u8[2] pair = bytes.data;
+    i32 n = 9;
+    Link<i32>! p = pointer(&n);
+    if *p.pointer != 9 || pair[0] != 2 { return 2; }
+    p.pointer = &a.value;
+    return *p.pointer + (pair[1] as i32);
+}

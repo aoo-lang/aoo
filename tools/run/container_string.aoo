@@ -1,0 +1,43 @@
+import std:container:{String, Array};
+
+u8[] bytes(String value) => value[..];
+
+i32 main() {
+    String! s = String:new("");
+    if s.len() != 0 || s != "" || s[..].len() != 0 { return 1; }
+    u8[5]! data = [65, 0, 255, 66, 67];
+    s.append(data[..]);
+    if s != data || s.len() != 5 || s[2] != 255 { return 2; }
+    data[0] = 90;
+    if s == data || s[0] != 65 { return 3; }
+    s[0] = 'Z';
+    u8![] middle = s[1..=2];
+    middle[1] = 'x';
+    u8[] expected = "Z\0xBC";
+    if s != expected || s != "Z\0xBC" || s == "Z" { return 4; }
+    u8![] mutable = data[..];
+    if s == mutable || mutable == s || !(mutable != s) || !(data != s) { return 10; }
+    mutable[2] = 'x';
+    if mutable != s || s != mutable || !(mutable == s) || !(s == mutable) { return 11; }
+    if data != s || !(data == s) || expected != s || !(expected == s) { return 12; }
+    if "Z\0xBC" != s || !("Z\0xBC" == s) || "Z" == s { return 13; }
+    String copy = s.clone();
+    if s != copy { return 5; }
+    s.append(bytes(s)[1..]);
+    if s != "Z\0xBC\0xBC" || copy != expected || s == copy { return 6; }
+    s.clear();
+    s.append("中");
+    s.append("");
+    if s.len() != 3 || s != "中" { return 7; }
+    Array<String>! names = Array<String>:new();
+    names.push(~s);
+    names.insert(0, String:new("a"));
+    names[0].append("y");
+    auto saved = names.clone();
+    names[0][0] = 'b';
+    if saved[0] != "ay" || names[0] != "by" { return 8; }
+    String first = names.remove(0);
+    String last = names.pop();
+    if first != "by" || last != "中" { return 9; }
+    return 42;
+}

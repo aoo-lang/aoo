@@ -1,0 +1,74 @@
+import std:container:Array;
+
+type Entry {
+    public i32 n;
+    public void inc(self!) { self.n++; }
+}
+
+void inc(i32! n) { n++; }
+i32! calls = 0;
+usize first() { calls++; return 0; }
+i32[] view(Array<i32> values) => values[..];
+
+i32 main() {
+    Array<i32>! a = Array<i32>:new();
+    if a.len() != 0 || a.capacity() != 0 || a[..].len() != 0 { return 1; }
+    a.reserve(4);
+    usize room = a.capacity();
+    if room < 4 || a.len() != 0 { return 2; }
+    a.push(2);
+    a.insert(0, 1);
+    a.insert(a.len(), 4);
+    a.insert(2, 3);
+    if a.capacity() != room || a.len() != 4 { return 3; }
+    for usize i in 0..4 {
+        if a[i] != (i as i32) + 1 { return 4; }
+    }
+    if a.remove(1) != 2 || a.pop() != 4 || a[1] != 3 { return 5; }
+    a.reserve(a.capacity());
+    if a.capacity() < room + 2 || a.len() != 2 || a[1] != 3 { return 6; }
+    i32![] part = a[1..=1];
+    part[0] = 5;
+    a[0]++;
+    if a[0] != 2 || a[1] != 5 || a[2..].len() != 0 { return 7; }
+    a.append(view(a));
+    if a.len() != 4 || a[2] != 2 || a[3] != 5 { return 8; }
+    usize! changes = 0;
+    for usize i in 0..80 {
+        usize before = a.capacity();
+        a.append(view(a)[..1]);
+        if a.capacity() != before { changes++; }
+        if a.len() != i + 5 || a[i + 4] != 2 { return 9; }
+    }
+    if changes == 0 || changes > 8 { return 10; }
+    usize kept = a.capacity();
+    a.clear();
+    a.reserve(0);
+    if a.capacity() != kept || a.len() != 0 { return 11; }
+    a.push(41);
+    if a.pop() != 41 { return 12; }
+
+    Array<Entry>! entries = Array<Entry>:new();
+    entries.push(Entry {n = 0});
+    entries[first()].n = 39;
+    inc(entries[first()].n!);
+    entries[first()].inc();
+    if calls != 3 || entries[0].n != 41 { return 13; }
+    auto copy = entries.clone();
+    entries[0].n = 1;
+
+    Array<u8[2]>! blocks = Array<u8[2]>:new();
+    blocks.push([1, 2]);
+    u8![] block = blocks[0][..];
+    block[0] = 3;
+    usize..usize tail = 1..2;
+    u8![] suffix = blocks[0][tail];
+    suffix[0] = 4;
+    if blocks[0][0] != 3 || blocks[0][1] != 4 { return 14; }
+
+    Array<Array<i32>>! rows = Array<Array<i32>>:new();
+    rows.push(~a);
+    rows[0].push(0);
+    rows[0][0] = 1;
+    return copy[0].n + rows[0][0];
+}

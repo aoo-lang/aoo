@@ -1,0 +1,47 @@
+import std:{Clone, container:Array};
+
+u64! trace = 0;
+type Item {
+    public u64 digit;
+    ~self { trace = trace * 10 + self.digit; }
+}
+
+type Node {
+    public Array<Node> children;
+    public Item item;
+}
+
+Node node(u64 n) => Node {children = Array<Node>:new(), item = Item {digit = n}};
+
+i32 main() {
+    if (Clone in Array<Item>) { return 1; }
+    {
+        Array<Item>! a = Array<Item>:new();
+        a.push(Item {digit = 1});
+        a.insert(0, Item {digit = 2});
+        a.push(Item {digit = 3});
+        a.reserve(24);
+        a.insert(1, Item {digit = 4});
+        Item removed = a.remove(2);
+        Item popped = a.pop();
+        if trace != 0 || removed.digit != 1 || popped.digit != 3 { return 2; }
+        a[0] = Item {digit = 5};
+        if trace != 2 { return 3; }
+        a.clear();
+        if trace != 245 { return 4; }
+        a.push(~removed);
+        a.push(~popped);
+        auto moved = a;
+    }
+    if trace != 24531 { return 5; }
+    trace = 0;
+    {
+        Node! root = node(1);
+        root.children.push(node(2));
+        root.children.push(node(3));
+        root.children[0].children.push(node(4));
+        if trace != 0 { return 6; }
+    }
+    if trace != 1324 { return 7; }
+    return 42;
+}

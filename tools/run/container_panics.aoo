@@ -1,0 +1,56 @@
+module container_panics;
+
+import std:container:{Array, String};
+
+export void emptyPop() {
+    Array<u8>! a = Array<u8>:new();
+    a.pop();
+}
+
+export void insertPastEnd() {
+    Array<u8>! a = Array<u8>:new();
+    a.insert(1, 0);
+}
+
+export void removeEnd() {
+    Array<u8>! a = Array<u8>:new();
+    a.push(1);
+    a.remove(a.len());
+}
+
+export void spareIndex() {
+    Array<u8>! a = Array<u8>:new();
+    a.reserve(8);
+    a[0] = 1;
+}
+
+export void spareSlice() {
+    Array<u8>! a = Array<u8>:new();
+    a.reserve(8);
+    u8[] view = a[..1];
+}
+
+export void stringIndex() {
+    String s = String:new("a");
+    u8 byte = s[1];
+}
+
+export void reversedSlice() {
+    String! s = String:new("abc");
+    u8![] view = s[2..1];
+}
+
+export void countOverflow() {
+    Array<u8>! a = Array<u8>:new();
+    a.push(1);
+    a.reserve(!0usize);
+}
+
+export void byteOverflow() {
+    Array<u64>! a = Array<u64>:new();
+    a.reserve(!0usize / 8 + 1);
+}
+
+export void allocation() {
+    String text = String:new("a");
+}

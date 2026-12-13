@@ -9,3 +9,8 @@ export ^ panic(u8[] message) {
     fflush(aoo_stderr());
     abort();
 }
+
+/// A value that can make an independent copy of itself.
+export trait Clone {
+    type(self) clone(self);
+}

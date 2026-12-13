@@ -106,6 +106,13 @@ def check_cases(executable: Path) -> None:
         ("type Box<type T> { public T x; public Box<T> wrap(T v) => {x=v}; public Box<T> copy(self) => self:wrap(self.x); }"
          " u8 f() { Box<u8> a={x=2}; return a.copy().x; }", None, ""),
         ("type T {} bool f() => T:type:is_condition;", "resolve.reflection-item", "is_condition"),
+        ("type Empty {} type Values<type T> { T!*? p; public void set(self!, ~T v) { self.p??[1] := v; } } "
+         "void f(Values<Empty>! a) { a.set(Empty {}); }", "type.pointer-size", "self.p"),
+        ("type Empty {} type Box<type T> { T value; } void f(Box<Empty>!* p) { p[0]; }", "type.pointer-size", "p[0]"),
+        ("type Empty {} void f(Empty* p) { p + 1; }", "type.pointer-size", "p + 1"),
+        ("enum Zero as void { z(u8[0]) } void f(Zero!* p) { p[1]; }", "type.pointer-size", "p[1]"),
+        ("type Entry { public u8 n; } type Read { Entry* p; Entry* op[](self, usize i) => self.p + i; } "
+         "void f(Read! a) { a[0].n = 1; }", "type.index", "a[0]"),
         ("type T { bool op if(self, i32 extra) => true; }", "type.condition-receiver", "bool op"),
         ("trait X {} type T { trait X { bool op if(self) => true; } }", "parse.condition-context", "if("),
         ("trait X {} type T {} u8 f(T t) => (X in t)[0];", "type.operator-operand", "(X in"),
@@ -1111,11 +1118,203 @@ def check_comptime_conditions(executable: Path, root: Path) -> None:
               and b"T:type:size <= 4" in result.stderr and str(methods).encode() in result.stderr, result.stderr.decode())
 
 
+def check_containers(executable: Path) -> None:
+    source = """import std:container:{Array, String};
+type Unique { public u8 n; dup = void; }
+void check(Array<Unique>! a, Unique[] items, String text, Array<u8> bytes) {
+    a.clone();
+    a.append(items);
+    dup a;
+    dup text;
+    bytes[0] = 1;
+    u16[1] wide = [1];
+    bool same = text == wide;
+}
+void frozen(Array<Unique> values) { values[0].n = 1; }"""
+    result = run(executable, "--emit", "mir", "--literal-code", source, shipped_std=True)
+    actual = sorted((line, code) for _, line, _, _, _, code in diagnostics(result))
+    check(actual == [(4, "type.declaration-condition"), (5, "type.declaration-condition"),
+                     (6, "own.disabled-dup"), (7, "own.disabled-dup"), (8, "own.immutable"),
+                     (10, "type.declaration-condition"), (12, "own.immutable")], result.stderr.decode())
+    empty = "import std:container:Array; type Empty {} void f() { auto a = Array<Empty>:new(); }"
+    result = run(executable, "--emit", "types", "--literal-code", empty, shipped_std=True)
+    check({row[-1] for row in diagnostics(result)} == {"type.pointer-size"}, result.stderr.decode())
+
+    frozen = """import std:container:{Array, String};
+type Entry { public i32 n; }
+trait Up { i32 n; void up(self!); i32 read(self); }
+trait Up in Entry {
+    void up(self!) { self.n++; }
+    i32 read(self) => self.n;
+}
+void frozen(Array<Entry> a, String s, u16[1] wide) {
+    (Up in a[0]).up();
+    (Up in a[0]).n = 1;
+    (Up in a[0]).read();
+    bool reverse = wide == s;
+}"""
+    result = run(executable, "--emit", "mir", "--literal-code", frozen, shipped_std=True)
+    actual = sorted((line, code) for _, line, _, _, _, code in diagnostics(result))
+    check(actual == [(9, "own.immutable"), (10, "own.immutable"), (12, "type.declaration-condition")], result.stderr.decode())
+
+
+def check_variant_context(executable: Path) -> None:
+    source = """import std:container:Array;
+enum Tok { value(i32), last, removed }
+enum Maybe<type T> { Some(T), None }
+type Cell<type T> {
+    public T item;
+    public T take(self, T input) => dup input;
+    public T bad(self) => removed;
+    public void write(self!) { self.item = last; }
+}
+trait Missing<type T> {
+    T get(self) => value(1);
+}
+type Holder { trait Missing<Tok> {} }
+T pick<type T>(T a, T b) => dup a;
+T bad<type T>(T input) {
+    T a = value(3);
+    T! b = last;
+    b = removed;
+    Cell<T>! x = {item = last};
+    x.item = value(3);
+    x.take(removed);
+    pick<T>(last, input);
+    pick(input, last);
+    Array<T>! v = Array<T>:new();
+    v.push(value(1));
+    v[0] = removed;
+    T[1]! r = [last];
+    r[0] = value(1);
+    Maybe<T> inner = Some(last);
+    return if (true) last else input;
+}
+void test(Cell<Tok>! c, Holder h) {
+    bad(Tok:last);
+    c.bad();
+    c.write();
+    h.get();
+}"""
+    result = run(executable, "--emit", "types", "--literal-code", source, shipped_std=True)
+    actual = sorted((line, code) for _, line, _, _, _, code in diagnostics(result))
+    unknown = [7, 8, 11, *range(16, 24), *range(25, 31)]
+    check(actual == [(line, "type.unknown-name") for line in unknown], result.stderr.decode())
+
+
+def check_binding_patterns(executable: Path) -> None:
+    def expect(source: str, lines: list[int], code: str = "type.unknown-name") -> None:
+        result = run(executable, "--emit", "types", "--literal-code", source, shipped_std=True)
+        actual = sorted((line, diagnostic) for _, line, _, _, _, diagnostic in diagnostics(result))
+        check(actual == [(line, code) for line in lines], result.stderr.decode())
+
+    expect("""enum Tok { value(i32), last, other }
+enum Maybe<type T> { Some(T), None }
+enum Result<type T> { Ok(T), else: Fail }
+void check<type T>(~Maybe<T>! m, T!*? p, ~Result<T> r, ~Result<T> u, T[2]! s) {
+    if T == Tok {
+        match m! { Some(x) { x = last; } None {} };
+        if (auto q = p) { *q = last; }
+        auto ptr = p else return;
+        *ptr = last;
+        T v = r else last;
+        T w = u else { break dup last; };
+        for auto! x in s! { x = dup last; }
+        auto! [a, b] = dup s;
+        a = dup last;
+        auto f = [] void (T! z) { z = dup last; };
+        auto g = [] T (T z) => dup z;
+        g(last);
+        auto! h = [T! c = dup last] void () {};
+        auto! inferred = Maybe:Some(dup s[0]);
+        match inferred! { Some(x) { x = last; } None {} };
+        auto edit = [] void (~T! z) { z = last; };
+    }
+}
+void instantiate(Maybe<Tok> m, Tok!*? p, Result<Tok> r, Tok[2]! s) { check<Tok>(dup m, p, dup r, dup r, s!); }""", [6, 7, 9, 10, 11, 12, 14, 15, 17, 18, 20, 21])
+
+    expect("""enum Tok { value(i32), last, other }
+void probe<type T>(T(T) f, []T(T) g, T seed) {
+    if T == Tok {
+        f(last);
+        g(last);
+        auto! a = f(seed);
+        auto! b = g(seed);
+        a = last;
+        b = last;
+        auto! c = [T! x = dup seed] void () { x = last; };
+        T(T) h = dup f;
+        h(last);
+        auto! d = h(seed);
+        d = last;
+    }
+}
+void check(Tok(Tok) f, []Tok(Tok) g, Tok seed) { probe<Tok>(f, g, seed); }""", [4, 5, 8, 9, 10, 12, 14])
+
+    expect("""enum Tok { value(i32), last, other }
+void unknown<type F>(F fn) {
+    fn(last);
+    auto! v = fn(Tok:last);
+    v = last;
+}
+void check([]Tok(Tok) f) { unknown(f); }""", [3, 5])
+
+    expect("""enum Tok { value(i32), last }
+type Box<type T> {
+    public T x;
+    T op-(self) => dup self.x;
+    T op+(self, i32 rhs) => dup self.x;
+    T op+(i32 lhs, self) => dup self.x;
+}
+void mainCase<type T>(Box<T> b) {
+    if T == Tok {
+        auto! x = -b;
+        x = last;
+        auto! y = b + 1i32;
+        y = last;
+        auto! z = 1i32 + b;
+        z = last;
+        auto! q = Box<T>:op-(b);
+        q = last;
+        auto! r = Box<Tok>:op+(1i32, b);
+        r = last;
+    }
+}
+void test(Box<Tok> b) { mainCase<Tok>(b); }""", [11, 13, 15, 17])
+
+    expect("""enum Tok { value(i32), last }
+type Util { V op+<type V>(self, V other) => dup other; }
+void probe<type T>(Util u, T seed) {
+    if T == Tok {
+        auto! x = u + seed;
+        x = last;
+        auto! y = Util:op+(u, seed);
+        y = last;
+        auto! z = Util:op+<Tok>(u, seed);
+        z = last;
+        auto! v = Util:op+<T>(u, seed);
+        v = last;
+    }
+}
+void test(Util u, Tok t) { probe(u,t); }""", [6, 8, 12])
+
+    expect("""enum Tok { value(i32), End }
+void take(~Tok t) {}
+void f(Tok End) {
+    take(End);
+    take((End));
+    Tok t = End;
+}""", [4, 5, 6], "type.ambiguous-variant")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     executable = parser.parse_args(namespace=Options()).executable.resolve()
     check_cases(executable)
+    check_containers(executable)
+    check_variant_context(executable)
+    check_binding_patterns(executable)
     check_lambda_comptime(executable)
     check_defaults(executable)
     check_audited_examples(executable)

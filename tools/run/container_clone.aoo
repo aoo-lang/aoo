@@ -1,0 +1,55 @@
+import std:{Clone, container:{Array, String}};
+
+i32! copies = 0;
+i32! drops = 0;
+
+type Ticket {
+    public i32 id;
+    ~self { drops++; }
+    trait Clone {
+        Ticket clone(self) {
+            copies++;
+            return {id = self.id};
+        }
+    }
+}
+
+type Both {
+    dup = auto;
+    public i32 n;
+    trait Clone { Both clone(self) => Both {n = self.n + 1}; }
+}
+
+T copy<Clone T>(T value) => (Clone in T):clone(value);
+Ticket[] view(Array<Ticket> a) => a[..];
+
+i32 main() {
+    if !String:type:dup_void || !Array<u8>:type:dup_void { return 1; }
+    if !(Clone in Array<Array<String>>) || !(Clone in Array<Ticket>) { return 2; }
+    Array<Both>! values = Array<Both>:new();
+    values.push(Both {n = 40});
+    auto second = values.clone();
+    if second[0].n != 41 { return 3; }
+    String! message = String:new("abc");
+    auto saved = copy(message);
+    message.clear();
+    if saved != "abc" { return 4; }
+    {
+        Array<Ticket>! tickets = Array<Ticket>:new();
+        tickets.push(Ticket {id = 7});
+        tickets.push(Ticket {id = 8});
+        tickets.append(view(tickets));
+        if copies != 2 || drops != 0 || tickets[2].id != 7 || tickets[3].id != 8 { return 5; }
+        auto more = copy(tickets);
+        tickets.clear();
+        if copies != 6 || drops != 4 || more[3].id != 8 { return 6; }
+    }
+    if drops != 8 { return 7; }
+    Array<Array<String>>! rows = Array<Array<String>>:new();
+    rows.push(Array<String>:new());
+    rows[0].push(String:new("x"));
+    auto snapshot = rows.clone();
+    rows[0][0].append("y");
+    if snapshot[0][0] != "x" || rows[0][0] != "xy" { return 8; }
+    return 42;
+}

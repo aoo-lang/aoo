@@ -30,6 +30,9 @@ EXITS = {
     "trait_default_arguments": 42, "trait_declaration_order": 42, "trait_member_paths": 42, "trait_default_queries": 42,
     "trait_value_arguments": 42, "trait_generic_operators": 42, "trait_function_constants": 42, "trait_self_constraints": 42,
     "operator_candidates": 42, "operator_paths": 42,
+    "container_array": 42, "container_string": 42, "container_clone": 42, "container_ownership": 42,
+    "container_trait": 42, "untagged_generic": 42, "enum_variant_context": 42,
+    "variant_prvalues": 42, "parametric_destructuring": 42,
 }
 # Each marker begins at the source location of the operation that must panic.
 PANICS = {
@@ -263,6 +266,43 @@ def c_exports_and_std(compiler: Path, cwd: Path) -> None:
     check(duplicate.returncode == 1 and b"type.c-export-duplicate" in duplicate.stderr, "duplicate C export accepted")
 
 
+def container_panics(compiler: Path, cwd: Path) -> int:
+    cases = {
+        "emptyPop": "pop from empty array",
+        "insertPastEnd": "index out of bounds",
+        "removeEnd": "index out of bounds",
+        "spareIndex": "index out of bounds",
+        "spareSlice": "slice out of bounds",
+        "stringIndex": "index out of bounds",
+        "reversedSlice": "slice out of bounds",
+        "countOverflow": "array capacity overflow",
+        "byteOverflow": "array capacity overflow",
+        "allocation": "allocation failed",
+    }
+    # Fail deterministically instead of depending on the machine's available memory.
+    allocator = cwd / "no_memory.aoo"
+    allocator.write_text("module std:mem; export void*? allocRaw(usize size) => void; "
+                         "export void free<type T>(T!* p) {}", encoding="utf-8")
+    image = cwd / "container.exe"
+    for name, reason in cases.items():
+        inputs: list[str | Path] = [CASES / "container_panics.aoo"]
+        if name == "allocation":
+            inputs.extend(["--no-std-module", "std:mem", allocator])
+        code = f"import container_panics:{name}; i32 main() {{ {name}(); return 0; }}"
+        for flags in ((), ("--no-wrappable-checks", "-O2")):
+            compile_ok(compiler, cwd, *inputs, *flags, "--literal-code", code, "-o", image)
+            program = invoke(image, cwd=cwd)
+            message = program.stderr.replace(b"\r\n", b"\n")
+            expected = f"panic: {reason}\n".encode()
+            if name in {"spareIndex", "spareSlice", "stringIndex", "reversedSlice"}:
+                library = CASES.parents[1] / "std" / "container.aoo"
+                expected += f"at {library}:".encode()
+                check(re.fullmatch(rb"\d+:\d+\n", message[len(expected):]), f"{name}: {message!r}")
+                message = message[:len(expected)]
+            check(program.returncode != 0 and not program.stdout and message == expected, f"{name} {flags}: {program}")
+    return 2 * len(cases)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -274,6 +314,7 @@ def main() -> int:
         stage_outputs(compiler, cwd)
         c_runs = c_interop(compiler, cwd)
         c_exports_and_std(compiler, cwd)
+        container_runs = container_panics(compiler, cwd)
         for name, expected in EXITS.items():
             run_case(compiler, cwd, name, expected)
         optimized = ("destruction", "transfers", "operator_resolution", "comptime_values", "parametric_members", "unwrap_blocks",
@@ -283,7 +324,9 @@ def main() -> int:
                      "trait_dependent", "trait_conversions", "trait_parameters", "trait_linked",
                      "trait_default_arguments", "trait_declaration_order", "trait_member_paths", "trait_default_queries",
                      "trait_value_arguments", "trait_generic_operators", "trait_function_constants", "trait_self_constraints",
-                     "operator_candidates", "operator_paths")
+                     "operator_candidates", "operator_paths", "container_array", "container_string",
+                     "container_clone", "container_ownership", "container_trait", "untagged_generic", "enum_variant_context",
+                     "variant_prvalues", "parametric_destructuring")
         for name in optimized:
             run_case(compiler, cwd, name, EXITS[name], "-O2")
         client = CASES / "trait_order_client.aoo"
@@ -308,7 +351,7 @@ def main() -> int:
         run_case(compiler, cwd, "shift", 4, "--no-wrappable-checks")
         for name in ("division", "bounds", "slice_bounds", "div_overflow"):
             run_case(compiler, cwd, name, PANICS[name], "--no-wrappable-checks", "-O2")
-    print(f"Passed {len(EXITS) + len(optimized) + len(PANICS) + 24 + c_runs} native runs and CLI output checks.")
+    print(f"Passed {len(EXITS) + len(optimized) + len(PANICS) + 24 + c_runs + container_runs} native runs and CLI output checks.")
     return 0
 
 

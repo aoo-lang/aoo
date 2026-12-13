@@ -1,0 +1,31 @@
+import std:container:Array;
+
+enum Tok { value(i32), End }
+enum Out { W(Tok) }
+i32! calls = 0;
+
+void take(~Tok t) {
+    if t == Tok:End { calls++; }
+}
+
+type Sink {
+    public void put(self, ~Tok t) { take(~t); }
+}
+
+i32 main() {
+    take(End);
+    take((End));
+    take(Tok:End);
+    take(value(7));
+    Sink s {};
+    s.put(End);
+    if calls != 4 { return 1; }
+    Out out = W(End);
+    Tok t = match ~out { W(x) => x; };
+    if t != Tok:End { return 2; }
+    Array<Tok>! a = Array<Tok>:new();
+    a.push(End);
+    a.push((End));
+    if a.len() != 2 || a.pop() != Tok:End || a[0] != Tok:End { return 3; }
+    return 42;
+}

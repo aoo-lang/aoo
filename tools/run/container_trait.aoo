@@ -1,0 +1,30 @@
+import std:container:Array;
+
+type Entry { public i32 n; }
+type Wrapper { public Array<Entry> items; }
+trait Up {
+    i32 n;
+    void up(self!);
+    i32 read(self);
+}
+trait Up in Entry {
+    void up(self!) { self.n += 10; }
+    i32 read(self) => self.n;
+}
+
+i32! calls = 0;
+usize first() { calls++; return 0; }
+i32 read(Array<Entry> items) => (Up in items[first()]).read();
+
+i32 main() {
+    Array<Entry>! v = Array<Entry>:new();
+    v.push(Entry {n = 1});
+    (Up in v[first()]).up();
+    if calls != 1 || (Up in v[0]).n != 11 { return 1; }
+    (Up in v[first()]).n = 32;
+    if calls != 2 || read(v) != 32 || calls != 3 { return 2; }
+    Wrapper! w = {items = v};
+    (Up in w.items[first()]).up();
+    if calls != 4 { return 3; }
+    return (Up in w.items[0]).read();
+}

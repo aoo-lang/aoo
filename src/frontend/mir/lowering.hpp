@@ -590,10 +590,11 @@ namespace AOO::MIR {
             std::vector<Operand> values;
             std::string op = "aggregate";
             std::map<std::size_t, std::uint64_t> repeats;
-            std::set<Symbol, SymbolOrder> supplied;
+            std::set<std::string_view> supplied;
             const auto& shape = types.table[types.table.valueType(type)];
             const auto members = shape.declaration ? index.members.find(*shape.declaration) : index.members.end();
-            for (const auto& item : init->items) if (item.field) supplied.insert(item.field->symbol);
+            for (const auto& item : init->items)
+                if (item.field) supplied.insert(names.text(item.field->symbol));
             const auto lastSpread = std::ranges::find_if(init->items | std::views::reverse, [](const auto& item) { return item.spread; });
             std::uint64_t explicitCount = 0, position = 0;
             for (const auto& item : init->items) if (!item.spread)
@@ -606,17 +607,20 @@ namespace AOO::MIR {
                     spread = true;
                     auto src = expression(*item.value);
                     if (&item != &*lastSpread) continue;
-                    const auto length = members->second.fields.size();
+                    // The MIR record already has the field types of this instance.
+                    const auto record = records.find(types.table.valueType(type));
+                    if (record == records.end()) {
+                        fn.complete = false;
+                        continue;
+                    }
+                    const auto& fields = record->second.fields;
+                    const auto length = fields.size();
                     if (!init->named && length >= explicitCount) position += length - explicitCount;
                     for (std::size_t i = 0; i < length; ++i) {
                         if (!init->named && (i < start || i >= position)) continue;
-                        const auto ref = members->second.fields[i];
-                        const auto& f = std::get<FieldDecl>(index.files.at(ref.file)->ast.decls[ref.declaration.index].syntax).fields[ref.declarator];
-                        if (!f.name || supplied.contains(f.name->symbol)) continue;
-                        const auto& decls = types.files.at(ref.file).declarations;
-                        const auto b = std::ranges::find_if(decls, [&](const auto& d) { return d.site.begin == f.name->at.source.begin; });
-                        const auto name = std::string(names.text(f.name->symbol));
-                        auto part = project(src, {ProjectionKind::Field, b == decls.end() ? TypeTable::deferred : b->type, name});
+                        const auto& name = fields[i].name;
+                        if (supplied.contains(name)) continue;
+                        auto part = project(src, {ProjectionKind::Field, fields[i].type, name});
                         auto captured = snapshot(part, item.at.source, true);
                         values.push_back(take(captured));
                         op += "." + name;
@@ -681,7 +685,7 @@ namespace AOO::MIR {
                         }
                     );
                     if (
-                        (!requestsDefault && supplied.contains(field.name->symbol))
+                        (!requestsDefault && supplied.contains(names.text(field.name->symbol)))
                         || (!init->named && i < init->items.size() && !init->items[i].useDefault)
                     ) continue;
                     if (!field.initializer) continue;

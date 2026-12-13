@@ -512,6 +512,8 @@ When the expected type of the expression is an enum ([Expected type](#expected-t
 
 A bare name is resolved this way only if it names a variant of the expected enum. If the same name can also be resolved in the current scope, such as a local binding, a function or an imported name, it's a compile error asking for the full path. If the expected type isn't an enum, or the name isn't one of its variants, the name is resolved as usual.
 
+In the body of a parametric declaration, the expected enum must be known without the comptime arguments of that declaration. If it depends on a comptime parameter which enum is expected, as where a `T` declared with `type T` is expected, a bare name is resolved as usual in every instantiation, even if `T` is an enum that has a variant with that name. So `value` in `T keep<type T>(~T value) => value;` is always the parameter. Only the enum itself must be known, not its comptime arguments: where a `Maybe<T>` is expected, `None` is `Maybe<T>:None`. Where `T` is known to be a certain enum, as in `if T == Light { T light = Light:Red; }`, the variant is written with its full path.
+
 ```aoo
 enum Light { Red, Green }
 

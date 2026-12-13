@@ -1,0 +1,167 @@
+module std:container;
+
+import std:{Clone, panic, mem:{allocRaw, free}};
+
+usize growth(usize current, usize count, usize extra, usize elementSize) {
+    // Limit the sum before forming either the new count or the byte size.
+    usize limit = !0usize / elementSize;
+    if extra > limit - count { panic("array capacity overflow"); }
+    usize needed = count + extra;
+    usize doubled = if (current > limit / 2) limit else current * 2;
+    return if (doubled > needed) doubled else needed;
+}
+
+/// An owned sequence of elements. Growth invalidates pointers and slices into it.
+export type Array<type T> {
+    T![] storage;
+    usize count = 0;
+
+    // Only the prefix of length count holds live elements.
+    T![] space(self, usize extra) {
+        usize current = self.storage.len();
+        if extra <= current - self.count { return self.storage; }
+        usize size = growth(current, self.count, extra, T:type:size);
+        T!* data = allocRaw(size * T:type:size) as T!*? else panic("allocation failed");
+        return data[..size];
+    }
+
+    void adopt(self!, T![] next) {
+        if next.len() == self.storage.len() { return; }
+        for usize i in 0..self.count { next[i] := self.storage[i]; }
+        if self.storage.len() != 0 { free(self.storage.ptr()); }
+        self.storage = next;
+    }
+
+public:
+    /// Creates an empty array without allocating storage.
+    Array<T> new() {
+        // Empty slices have a non-null, aligned pointer that is never dereferenced.
+        T!* sentinel = (T:type:align as void*?)?? as T!*;
+        return {storage = sentinel[..0usize]};
+    }
+
+    usize len(self) => self.count;
+    usize capacity(self) => self.storage.len();
+
+    /// Leaves room for at least `extra` more elements without changing the length.
+    void reserve(self!, usize extra) {
+        T![] next = self.space(extra);
+        self.adopt(next);
+    }
+
+    T* op[](self, usize index) => &self.storage[..self.count][index];
+    T!* op[]!(self!, usize index) => &self.storage[..self.count][index]!;
+    T[] op[..](self, usize..usize range) => self.storage[..self.count][range];
+    T![] op[..]!(self!, usize..usize range) => self.storage[..self.count][range];
+
+    /// Takes ownership of one more element.
+    void push(self!, ~T value) {
+        self.reserve(1);
+        self.storage[self.count] := value;
+        self.count++;
+    }
+
+    /// Removes and returns the last element. Panics if the array is empty.
+    T pop(self!) {
+        if self.count == 0 { panic("pop from empty array"); }
+        self.count--;
+        T last := self.storage[self.count];
+        return last;
+    }
+
+    /// Inserts before index, or at the end when index equals the length.
+    void insert(self!, usize index, ~T value) {
+        if index > self.count { panic("index out of bounds"); }
+        self.reserve(1);
+        for (usize! i = self.count; i > index; i--) { self.storage[i] := self.storage[i - 1]; }
+        self.storage[index] := value;
+        self.count++;
+    }
+
+    /// Removes and returns the element at index, keeping the remaining order.
+    T remove(self!, usize index) {
+        if index >= self.count { panic("index out of bounds"); }
+        T removed := self.storage[index];
+        self.count--;
+        for usize i in index..self.count { self.storage[i] := self.storage[i + 1]; }
+        return removed;
+    }
+
+    /// Copies the elements of `items`, using [`std:Clone`] in preference to `dup`.
+    void append(self!, T[] items) if Clone in T || !T:type:dup_void {
+        usize extra = items.len();
+        T![] next = self.space(extra);
+        // The source may be a slice into the old storage. Copy it before moving anything.
+        for usize i in 0..extra {
+            if Clone in T { next[self.count + i] := (Clone in T):clone(items[i]); }
+            else { next[self.count + i] := dup items[i]; }
+        }
+        self.adopt(next);
+        self.count += extra;
+    }
+
+    /// Copies every element into independent storage.
+    Array<T> clone(self) if Clone in T || !T:type:dup_void {
+        Array<T>! result = Array<T>:new();
+        result.append(self[..]);
+        return result;
+    }
+
+    trait Clone if Clone in T || !T:type:dup_void {
+        Array<T> clone(self) => self.clone();
+    }
+
+    /// Destroys the elements in reverse order and keeps the capacity.
+    void clear(self!) {
+        for (; self.count != 0;) {
+            self.count--;
+            ~self.storage[self.count];
+        }
+    }
+
+    ~self! {
+        self.clear();
+        if self.storage.len() != 0 { free(self.storage.ptr()); }
+    }
+}
+
+/// An owned byte string. Text need not be valid UTF-8 and has no trailing terminator.
+export type String {
+    Array<u8> bytes;
+
+public:
+    /// Copies text, including any embedded zero bytes.
+    String new(u8[] text) {
+        Array<u8>! data = Array<u8>:new();
+        data.append(text);
+        return {bytes = data};
+    }
+
+    usize len(self) => self.bytes.len();
+
+    /// Appends text. Growth invalidates pointers and slices into this string.
+    void append(self!, u8[] text) { self.bytes.append(text); }
+    String clone(self) => {bytes = self.bytes.clone()};
+    void clear(self!) { self.bytes.clear(); }
+
+    trait Clone {
+        String clone(self) => self.clone();
+    }
+
+    u8* op[](self, usize index) => &self.bytes[index];
+    u8!* op[]!(self!, usize index) => &self.bytes[index]!;
+    u8[] op[..](self, usize..usize range) => self.bytes[range];
+    u8![] op[..]!(self!, usize..usize range) => self.bytes[range];
+
+    /// Compares bytes with a string, a byte slice or a byte array.
+    bool op==<type U>(self, U other) if (if (U:type:is_array) U:type:ElementType == u8 else U == String || U == u8[] || U == u8![]) {
+        u8[] text = other[..];
+        if self.len() != text.len() { return false; }
+        for usize i in 0..text.len() {
+            if self.bytes[i] != text[i] { return false; }
+        }
+        return true;
+    }
+
+    bool op==<type U>(U other, self) if (if (U:type:is_array) U:type:ElementType == u8 else U == u8[] || U == u8![]) => self == other;
+}

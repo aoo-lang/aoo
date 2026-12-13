@@ -79,3 +79,20 @@ void expectedPlaces(Light current) {
     pick(current, Red); // OK: `T` is `Light` from `current`, so `Red` is `Light:Red`.
     pick(Red, Red); // Error: Nothing gives `T` a type, so `Red` is not declared.
 }
+
+T keep<type T>(~T Green) => Green; // OK: Nothing says which enum `T` is, so `Green` is always the parameter, even if `T` is `Light`.
+
+Result<T, Error> succeed<type T>(~T value) => Ok(~value); // OK: The expected type is a `Result` whatever `T` is.
+
+void chooseLight<type T>() {
+    if T == Light {
+        T bare = Red; // Error: `Red` is not declared. The expected type is `T`, so the variant must be written with its full path, like `Light:Red`.
+        T written = Light:Red; // OK
+    }
+}
+
+void instantiate() {
+    Light kept = keep(Light:Red); // OK: `Green` in `keep` is the parameter.
+    auto result = succeed(Light:Red); // OK
+    chooseLight<Light>(); // OK: The error is in the body of `chooseLight`.
+}

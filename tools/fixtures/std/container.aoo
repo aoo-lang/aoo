@@ -1,11 +1,14 @@
 module std:container;
 
 export type String {
-    public String new(u8[] text) => String {};
-    public String clone(self) => String {};
-    public usize len(self) => 0;
+    dup = void;
+    usize length = 0;
+
+    public String new(u8[] text) => String {length = text.len()};
+    public String clone(self) => String {length = self.length};
+    public usize len(self) => self.length;
     public void toLowerCase(self!) {}
-    public void clear(self!) {}
+    public void clear(self!) { self.length = 0; }
 }
 export type Array<type T> {
     public void push(self!, T item) {}
