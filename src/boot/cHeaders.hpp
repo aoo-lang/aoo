@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -23,6 +24,7 @@
 #include <clang/Basic/Version.h>
 #include <clang/Frontend/ASTUnit.h>
 #include <clang/Frontend/CompilerInstance.h>
+#include <clang/Frontend/TextDiagnosticPrinter.h>
 #include <clang/Lex/PreprocessorOptions.h>
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/SmallVector.h>
@@ -31,6 +33,7 @@
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Process.h>
 #include <llvm/Support/VirtualFileSystem.h>
+#include <llvm/Support/raw_ostream.h>
 #include <llvm/WindowsDriver/MSVCPaths.h>
 
 #include "SourceInputs.hpp"
@@ -38,20 +41,103 @@
 #include "frontend.hpp"
 
 namespace AOO::Boot {
+    struct HeaderDiagnostic {
+        clang::DiagnosticsEngine::Level level;
+        unsigned id;
+        std::string message;
+        std::optional<CLocation> location;
+    };
+
+    struct HeaderDiagnostics {
+        std::vector<HeaderDiagnostic> items;
+        std::set<std::filesystem::path> included;
+        std::string text;
+        llvm::raw_string_ostream stream{text};
+    };
+
+    // Keep Clang's exact CLI formatting (including source lines and carets)
+    // alongside the structured data while the source manager is still alive.
+    struct HeaderDiagnosticPrinter final : clang::TextDiagnosticPrinter {
+        HeaderDiagnostics& output;
+
+        inline HeaderDiagnosticPrinter(HeaderDiagnostics& output, clang::DiagnosticOptions& options) :
+            clang::TextDiagnosticPrinter(output.stream, options),
+            output(output) {}
+
+        inline void HandleDiagnostic(clang::DiagnosticsEngine::Level level, const clang::Diagnostic& info) override {
+            clang::TextDiagnosticPrinter::HandleDiagnostic(level, info);
+            llvm::SmallString<128> message;
+            info.FormatDiagnostic(message);
+            std::optional<CLocation> location;
+            if (info.hasSourceManager() && info.getLocation().isValid()) {
+                const auto& manager = info.getSourceManager();
+                const auto where = manager.getPresumedLoc(manager.getExpansionLoc(info.getLocation()));
+                if (where.isValid()) location = CLocation{where.getFilename(), where.getLine(), where.getColumn()};
+            }
+            output.items.push_back({level, info.getID(), message.str().str(), std::move(location)});
+        }
+    };
+
+    struct HeaderFileSystem final : llvm::vfs::InMemoryFileSystem {
+        inline void addHeader(const std::filesystem::path& file, const std::string& text) {
+            auto path = std::filesystem::absolute(file).lexically_normal();
+            const auto name = SourceInputs::utf8(path);
+            addFile(name, 0, llvm::MemoryBuffer::getMemBufferCopy(text, name));
+#ifdef _WIN32
+            while (spellings.insert(path).second && path.has_relative_path()) path = path.parent_path();
+#endif
+        }
+
+#ifdef _WIN32
+        // LLVM's memory filesystem is case-sensitive even on Windows. Resolve
+        // Clang's lookups to the spelling used when the document was opened.
+        inline llvm::ErrorOr<llvm::vfs::Status> status(const llvm::Twine& path) override {
+            return InMemoryFileSystem::status(spelling(path));
+        }
+
+        inline llvm::ErrorOr<std::unique_ptr<llvm::vfs::File>> openFileForRead(const llvm::Twine& path) override {
+            return InMemoryFileSystem::openFileForRead(spelling(path));
+        }
+
+        inline llvm::vfs::directory_iterator dir_begin(const llvm::Twine& path, std::error_code& error) override {
+            return InMemoryFileSystem::dir_begin(spelling(path), error);
+        }
+
+    private:
+        struct Less {
+            inline bool operator()(const std::filesystem::path& a, const std::filesystem::path& b) const {
+                return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+            }
+        };
+        std::set<std::filesystem::path, Less> spellings;
+
+        inline std::string spelling(const llvm::Twine& path) {
+            llvm::SmallString<128> full;
+            if (spellings.empty() || getRealPath(path, full)) return path.str();
+            auto it = spellings.find(SourceInputs::filesystemPath(full.str()).make_preferred());
+            return it == spellings.end() ? path.str() : SourceInputs::utf8(*it);
+        }
+#endif
+    };
+
     inline std::unique_ptr<clang::ASTUnit> parseHeaders(
         const std::vector<std::filesystem::path>& headers,
         const std::vector<std::string>& includes,
         const std::vector<std::string>& definitions,
         const std::string& target,
-        const std::filesystem::path& executable
+        const std::filesystem::path& executable,
+        HeaderDiagnostics& output,
+        const SourceOverrides& edits = {}
     ) {
-        auto memory = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
+        auto memory = llvm::makeIntrusiveRefCnt<HeaderFileSystem>();
         const auto main = SourceInputs::utf8(std::filesystem::absolute("<aoo-c-imports>.c"));
         memory->addFile(main, 0, llvm::MemoryBuffer::getMemBuffer(""));
+        for (const auto& [file, text] : edits)
+            if (file.extension() == ".h") memory->addHeader(file, text);
         auto fs = llvm::makeIntrusiveRefCnt<llvm::vfs::OverlayFileSystem>(llvm::vfs::getRealFileSystem());
         fs->pushOverlay(memory);
         auto options = std::make_shared<clang::DiagnosticOptions>();
-        auto diagnostics = clang::CompilerInstance::createDiagnostics(*fs, *options);
+        auto diagnostics = clang::CompilerInstance::createDiagnostics(*fs, *options, new HeaderDiagnosticPrinter(output, *options));
         std::vector<std::string> args{
             "-x",
             "c",
@@ -107,6 +193,13 @@ namespace AOO::Boot {
             diagnostics,
             files
         );
+        if (unit && !edits.empty()) {
+            const auto& manager = unit->getSourceManager();
+            for (auto it = manager.fileinfo_begin(); it != manager.fileinfo_end(); ++it) {
+                auto path = SourceInputs::filesystemPath(it->first.getName().str());
+                if (path.extension() == ".h") output.included.insert(path.lexically_normal());
+            }
+        }
         return diagnostics->hasErrorOccurred() ? nullptr : std::move(unit);
     }
 

@@ -1,0 +1,73 @@
+"""Check the frontend through MIR on reproducible incomplete editor buffers."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import random
+import subprocess
+from tempfile import TemporaryDirectory
+
+from test_frontend import ROOT, RunnerOptions
+
+
+SEEDS = (8, 20261212, 20261213)
+
+
+def mutations(source: Path) -> Iterator[tuple[str, str]]:
+    text = source.read_bytes().decode("utf-8")
+    for seed in SEEDS:
+        rng = random.Random(f"{seed}/{source.relative_to(ROOT).as_posix()}")
+        stop = rng.randrange(len(text))
+        yield f"cut at {stop} (seed {seed})", text[:stop]
+        begin = rng.randrange(len(text))
+        end = rng.randrange(begin + 1, len(text) + 1)
+        yield f"delete [{begin}, {end}) (seed {seed})", text[:begin] + text[end:]
+
+
+def check_file(compiler: Path, path: Path) -> int:
+    total = 0
+    with TemporaryDirectory(dir=compiler.parent) as directory:
+        scratch = Path(directory) / path.name
+        for edit, code in mutations(path):
+            scratch.write_bytes(code.encode("utf-8"))
+            description = f"{path.relative_to(ROOT)} {edit}"
+            try:
+                result = subprocess.run(
+                    [compiler, "--emit", "mir", scratch], cwd=directory, timeout=20,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False,
+                )
+            except subprocess.TimeoutExpired as error:
+                raise AssertionError(f"{description} timed out") from error
+            # A normal rejection has a source diagnostic. A caught exception,
+            # an assertion or an internal MIR validation failure is still a bug.
+            if (result.returncode not in (0, 1) or (result.returncode and b": error[" not in result.stderr)
+                    or b"error[mir.invalid" in result.stderr or result.stderr.startswith(b"error: ")):
+                raise AssertionError(f"{description} returned {result.returncode}\n{result.stderr[-1600:]!r}")
+            total += 1
+    return total
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    compiler = parser.parse_args(namespace=RunnerOptions()).executable.resolve()
+    inputs = [path for root in ("examples", "tools/run", "tests") for path in sorted((ROOT / root).rglob("*.aoo"))]
+
+    def run(path: Path) -> int:
+        return check_file(compiler, path)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        counts = pool.map(run, inputs)
+        total = 0
+        for i, count in enumerate(counts, 1):
+            total += count
+            if i % 20 == 0:
+                print(f"checked {total} edits across {i} files", flush=True)
+    print(f"passed {total} truncations and deletions across {len(inputs)} files with seeds {SEEDS}")
+
+
+if __name__ == "__main__":
+    main()

@@ -13,7 +13,6 @@
 #include "SourceInputs.hpp"
 
 namespace AOO::Boot {
-    enum struct Stage { Token, CST, AST, Names, Types, MIR, IR, Assembly, Object, Executable };
     inline constexpr std::array<std::string_view, 10> stageNames{"token", "cst", "ast", "names", "types", "mir", "ir", "asm", "obj", "exe"};
 
     struct StageOutputs {

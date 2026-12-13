@@ -1,0 +1,223 @@
+{
+    "name": "AOO",
+    "scopeName": "source.aoo",
+    "patterns": [
+        {
+            "include": "#comments"
+        },
+        {
+            "include": "#strings"
+        },
+        {
+            "include": "#names"
+        },
+        {
+            "include": "#numbers"
+        },
+        {
+            "include": "#operators"
+        }
+    ],
+    "repository": {
+        "comments": {
+            "patterns": [
+                {
+                    "name": "comment.line.double-slash.aoo",
+                    "match": "//.*$"
+                },
+                {
+                    "name": "comment.block.aoo",
+                    "begin": "/\\*",
+                    "end": "\\*/"
+                }
+            ]
+        },
+        "strings": {
+            "patterns": [
+                {
+                    "name": "string.quoted.double.raw.formatted.aoo",
+                    "begin": "\\bfr(#*)\"",
+                    "end": "\"\\1(?!#)",
+                    "patterns": [
+                        {
+                            "include": "#fields"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.double.raw.aoo",
+                    "begin": "\\bc?r(#*)\"",
+                    "end": "\"\\1(?!#)"
+                },
+                {
+                    "name": "string.quoted.double.formatted.aoo",
+                    "begin": "\\bf\"",
+                    "end": "\"|$",
+                    "patterns": [
+                        {
+                            "include": "#escapes"
+                        },
+                        {
+                            "include": "#fields"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.double.aoo",
+                    "begin": "(?:\\bc)?\"",
+                    "end": "\"|$",
+                    "patterns": [
+                        {
+                            "include": "#escapes"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.single.aoo",
+                    "begin": "'(?=(?:\\\\(?:x[\\da-fA-F]{2}|u\\{[\\da-fA-F]{1,6}\\}|.)|[^\\r\\n'\\\\]|[_\\p{XID_Start}][_\\p{XID_Continue}]*)')",
+                    "end": "'|$",
+                    "patterns": [
+                        {
+                            "include": "#escapes"
+                        }
+                    ]
+                },
+                {
+                    "name": "entity.name.label.aoo",
+                    "match": "'[_\\p{XID_Start}][_\\p{XID_Continue}]*"
+                }
+            ]
+        },
+        "escapes": {
+            "patterns": [
+                {
+                    "name": "constant.character.escape.aoo",
+                    "match": "\\\\(?:[nrt0\\\\\"']|x[\\da-fA-F]{2}|u\\{[\\da-fA-F]{1,6}\\})"
+                },
+                {
+                    "name": "invalid.illegal.escape.aoo",
+                    "match": "\\\\."
+                }
+            ]
+        },
+        "fields": {
+            "patterns": [
+                {
+                    "name": "constant.character.escape.brace.aoo",
+                    "match": "\\{\\{|\\}\\}"
+                },
+                {
+                    "name": "meta.interpolation.aoo",
+                    "contentName": "meta.embedded.expression.aoo",
+                    "begin": "\\{",
+                    "beginCaptures": {
+                        "0": {
+                            "name": "punctuation.section.interpolation.begin.aoo"
+                        }
+                    },
+                    "end": "\\}",
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.section.interpolation.end.aoo"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "include": "#nested"
+                        },
+                        {
+                            "include": "$self"
+                        }
+                    ]
+                }
+            ]
+        },
+        "nested": {
+            "begin": "\\{",
+            "end": "\\}",
+            "patterns": [
+                {
+                    "include": "#nested"
+                },
+                {
+                    "include": "$self"
+                }
+            ]
+        },
+        "names": {
+            "patterns": [
+                {
+                    "name": "support.function.builtin.aoo",
+                    "match": "#[_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*"
+                },
+                {
+                    "match": "\\b(type|enum|trait)\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*)",
+                    "captures": {
+                        "1": {
+                            "name": "storage.type.aoo"
+                        },
+                        "2": {
+                            "name": "entity.name.type.aoo"
+                        }
+                    }
+                },
+                {
+                    "name": "keyword.control.aoo",
+                    "match": "\\b(?:break|continue|else|for|if|in|match|return|yield)\\b"
+                },
+                {
+                    "name": "keyword.other.aoo",
+                    "match": "\\b(?:as|dup|enum|export|import|module|op|trait|type)\\b"
+                },
+                {
+                    "name": "storage.modifier.aoo",
+                    "match": "\\b(?:private|public)\\b"
+                },
+                {
+                    "name": "storage.type.primitive.aoo",
+                    "match": "\\b(?:auto|void|bool|[ui](?:8|16|32|64|size)|f(?:32|64))\\b"
+                },
+                {
+                    "name": "constant.language.boolean.aoo",
+                    "match": "\\b(?:true|false)\\b"
+                },
+                {
+                    "name": "variable.language.aoo",
+                    "match": "\\bself\\b"
+                },
+                {
+                    "name": "entity.name.function.aoo",
+                    "match": "\\b[_\\p{XID_Start}][_\\p{XID_Continue}]*(?=\\s*\\()"
+                },
+                {
+                    "name": "entity.name.type.aoo",
+                    "match": "\\b\\p{Lu}[_\\p{XID_Continue}]*"
+                },
+                {
+                    "name": "variable.other.aoo",
+                    "match": "[_\\p{XID_Start}][_\\p{XID_Continue}]*"
+                }
+            ]
+        },
+        "numbers": {
+            "patterns": [
+                {
+                    "name": "constant.numeric.aoo",
+                    "match": "(?:0x[\\da-fA-F](?:'?[\\da-fA-F])*(?:\\.[\\da-fA-F](?:'?[\\da-fA-F])*)?(?:p[+-]?\\d(?:'?\\d)*)?|0b[01](?:'?[01])*|0o[0-7](?:'?[0-7])*|\\d(?:'?\\d)*(?:\\.\\d(?:'?\\d)*)?(?:e[+-]?\\d(?:'?\\d)*)?)(?:[ui](?:8|16|32|64|size)|f(?:32|64))?"
+                }
+            ]
+        },
+        "operators": {
+            "patterns": [
+                {
+                    "name": "keyword.operator.aoo",
+                    "match": ":=|=>|~>|->|\\.\\.(?:\\.|=)?|[-+*/%=<>!&|^~?]+"
+                },
+                {
+                    "name": "punctuation.separator.aoo",
+                    "match": "[.,;:]"
+                }
+            ]
+        }
+    }
+}

@@ -55,10 +55,19 @@ namespace AOO {
             return sourcePath;
         }
 
+        [[nodiscard]] inline std::size_t lineStart(std::size_t line) const noexcept {
+            return line < lineStarts.size() ? lineStarts[line] : sourceBytes.size();
+        }
+
+        [[nodiscard]] inline std::size_t lineIndex(std::size_t offset) const noexcept {
+            const auto lineEnd = std::upper_bound(lineStarts.begin(), lineStarts.end(), offset);
+            return static_cast<std::size_t>(lineEnd - lineStarts.begin()) - 1;
+        }
+
         [[nodiscard]] inline SourceLocation location(std::size_t offset) const noexcept {
             offset = std::min(offset, sourceBytes.size());
-            const auto lineEnd = std::upper_bound(lineStarts.begin(), lineStarts.end(), offset);
-            std::size_t position = *(lineEnd - 1);
+            const auto line = lineIndex(offset);
+            std::size_t position = lineStart(line);
             if (position == 0 && sourceBytes.starts_with("\xef\xbb\xbf")) position = 3;
             std::size_t column = 1;
             while (position < offset) {
@@ -68,7 +77,7 @@ namespace AOO {
                 position += length == 0 ? 1 : length;
                 ++column;
             }
-            return {static_cast<std::size_t>(lineEnd - lineStarts.begin()), column};
+            return {line + 1, column};
         }
 
     private:

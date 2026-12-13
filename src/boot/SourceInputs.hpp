@@ -1,12 +1,14 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <filesystem>
-#include <iostream>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -14,10 +16,37 @@
 #endif
 
 namespace AOO::Boot {
+    enum struct Stage {
+        Token,
+        CST,
+        AST,
+        Names,
+        Types,
+        MIR,
+        IR,
+        Assembly,
+        Object,
+        Executable
+    };
+
+    struct AnalysisOptions {
+        std::vector<std::string> inputFiles, literals, includePaths, definitions, excludedModules;
+        std::string target = "x86_64-windows-msvc";
+        bool noStd = false;
+        bool unchecked = false;
+    };
+
+    using SourceOverrides = std::map<std::filesystem::path, std::string>;
+
+    struct InputError {
+        std::filesystem::path path;
+        std::string message;
+    };
+
     struct SourceInputs {
         std::vector<std::filesystem::path> files, headers, objects, standardHeaders;
-        std::set<std::filesystem::path> standardFiles;
-        bool failed = false;
+        std::set<std::size_t> standardFiles;
+        std::vector<InputError> errors;
 
         static inline std::filesystem::path filesystemPath(std::string_view path) {
             return std::filesystem::path(std::u8string(path.begin(), path.end()));
@@ -28,23 +57,41 @@ namespace AOO::Boot {
             return {bytes.begin(), bytes.end()};
         }
 
-        inline void addInput(const std::filesystem::path& path) {
+        static inline const std::string* replacement(const SourceOverrides& edits, const std::filesystem::path& path) {
+            if (edits.empty()) return nullptr;
+            if (auto it = edits.find(path); it != edits.end()) return &it->second;
+            for (const auto& [file, text] : edits)
+                if (samePath(file, path)) return &text;
+            return nullptr;
+        }
+
+        inline void addInput(const std::filesystem::path& path, const SourceOverrides& edits) {
             std::error_code error;
             if (std::filesystem::is_directory(path, error)) {
                 addDirectory(path);
+                for (const auto& [file, text] : edits) {
+                    if (file.extension() != ".aoo" || std::filesystem::is_regular_file(file, error)) continue;
+                    auto relative = std::filesystem::relative(file, path, error);
+                    if (!error && !relative.empty() && *relative.begin() != "..") addFile(file);
+                }
                 return;
             }
             const auto ext = path.extension();
             if (ext == ".aoo") addFile(path);
             else if (ext == ".h" || ext == ".obj" || ext == ".lib") {
-                if (!std::filesystem::is_regular_file(path, error)) fail(path, "could not read input file");
+                if (!std::filesystem::is_regular_file(path, error) && !(ext == ".h" && replacement(edits, path))) fail(path, "could not read input file");
                 else if (ext == ".h") headers.push_back(path);
                 else objects.push_back(path);
             }
             else fail(path, "unknown input kind (expected a directory, .aoo, .h, .obj or .lib)");
         }
 
+        inline void collect(const AnalysisOptions& options, const std::filesystem::path& base = {}, const SourceOverrides& edits = {}) {
+            for (const auto& file : options.inputFiles) addInput(base / filesystemPath(file), edits);
+        }
+
         static inline bool samePath(const std::filesystem::path& a, const std::filesystem::path& b) {
+            if (a == b) return true;
             std::error_code error;
             if (std::filesystem::equivalent(a, b, error)) return true;
             const auto left = std::filesystem::weakly_canonical(std::filesystem::absolute(a)).lexically_normal();
@@ -65,10 +112,10 @@ namespace AOO::Boot {
             std::error_code error;
             auto key = std::filesystem::weakly_canonical(path, error);
             if (error) key = path.lexically_normal();
-            if (knownFiles.insert(key).second) {
-                files.push_back(path);
-                if (standard) standardFiles.insert(path);
-            }
+            auto [it, added] = knownFiles.try_emplace(key, files.size());
+            if (added) files.push_back(path);
+            // A shipped file may already be an explicit input with a different spelling.
+            if (standard) standardFiles.insert(it->second);
         }
 
         inline void addDirectory(const std::filesystem::path& root, std::string_view target = {}) {
@@ -83,7 +130,7 @@ namespace AOO::Boot {
                     fail(dir, "could not read source directory");
                     continue;
                 }
-                if (!knownDirectories.insert(key).second) continue;
+                if (!knownDirectories.emplace(key, target).second) continue;
                 std::vector<std::filesystem::path> children;
                 std::filesystem::directory_iterator it(dir, error), end;
                 while (!error && it != end) {
@@ -109,12 +156,11 @@ namespace AOO::Boot {
         }
 
     private:
-        std::set<std::filesystem::path> knownFiles;
-        std::set<std::filesystem::path> knownDirectories;
+        std::map<std::filesystem::path, std::size_t> knownFiles;
+        std::set<std::pair<std::filesystem::path, std::string>> knownDirectories;
 
         inline void fail(const std::filesystem::path& path, std::string_view message) {
-            std::cerr << utf8(path) << ": error: " << message << '\n';
-            failed = true;
+            errors.push_back({path, std::string(message)});
         }
     };
 } // namespace AOO::Boot

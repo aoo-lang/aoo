@@ -1,0 +1,46 @@
+# AOO for VS Code
+
+Open an `.aoo` file for syntax highlighting, comments, bracket matching and indentation. In a trusted window, the extension starts `aoo lsp` and sends unsaved edits to the compiler. Diagnostics appear in the editor and the Problems panel. After a server crash the client restarts it and sends the open documents again.
+
+## Set up the compiler
+
+Use a Windows x64 build of AOO that supports `aoo lsp`. The extension uses `aoo` on PATH by default. To use a specific executable, set `aoo.path` to its absolute path or to a path relative to the workspace folder. The VSIX contains the client. Install the compiler and its standard library separately.
+
+Windows keeps the running server's executable locked. When developing the compiler, point `aoo.path` at a copy you can replace after closing the server.
+
+## Choose program inputs
+
+By default each file is checked on its own with the shipped standard library. For a program with several files, list the compiler arguments in the workspace settings. Each string is one argument. For example, these programs share the files in `common`.
+
+```json
+{
+    "aoo.path": "bin/aoo.exe",
+    "aoo.programs": {
+        "app": ["app", "common", "include/api.h", "-I", "include", "-DDEBUG=1"],
+        "tool": ["tool/main.aoo", "common"]
+    }
+}
+```
+
+Directories include their `.aoo` files recursively. Paths are relative to the workspace folder, or the first folder in a multi-root workspace. Modules come from source declarations. Editing the program list refreshes diagnostics.
+
+For files in several programs, the first matching program is selected initially. Click its name in the status bar or run **AOO: Select Program** to change the selection for the current file. Files outside the list still work independently.
+
+## Run a file
+
+Click the play button in the editor or run **AOO: Run Current File**. The extension saves modified inputs of the selected program, compiles it and runs it in the integrated terminal if compilation succeeds. The program runs in the workspace folder, or the file's directory when no folder is open. The terminal accepts input and can stop a running process.
+
+The command uses a temporary executable and removes it after the run. It ignores output options such as `-o`, `-c` and `--emit` in `aoo.programs`. Use the compiler directly to keep build outputs. Compilation and execution require the same Windows toolchain and libraries as command-line builds.
+
+## Develop the extension
+
+Run these commands from `editors/vscode` with Node.js and npm.
+
+```powershell
+npm ci
+npm test
+npm run compile
+code --extensionDevelopmentPath="$PWD"
+```
+
+The Node tests load the TextMate grammar with Oniguruma. To check the stdio protocol and incomplete source files, run `tools/test_lsp.py` and `tools/test_edits.py` from the repository root, each with the path to the compiler as its argument.

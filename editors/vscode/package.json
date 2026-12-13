@@ -1,0 +1,104 @@
+{
+    "name": "aoo",
+    "displayName": "AOO",
+    "description": "Syntax highlighting, compiler diagnostics and running AOO programs.",
+    "version": "0.0.1",
+    "publisher": "aoo",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/aoo-lang/aoo.git",
+        "directory": "editors/vscode"
+    },
+    "engines": {
+        "vscode": "^1.96.0"
+    },
+    "categories": ["Programming Languages"],
+    "main": "./dist/extension.js",
+    "capabilities": {
+        "untrustedWorkspaces": {
+            "supported": "limited",
+            "description": "Syntax highlighting and editing work in Restricted Mode. Compiler diagnostics and running programs require workspace trust."
+        }
+    },
+    "contributes": {
+        "languages": [
+            {
+                "id": "aoo",
+                "aliases": ["AOO", "aoo"],
+                "extensions": [".aoo"],
+                "configuration": "./language-configuration.json"
+            }
+        ],
+        "grammars": [
+            {
+                "language": "aoo",
+                "scopeName": "source.aoo",
+                "path": "./syntaxes/aoo.tmLanguage.json"
+            }
+        ],
+        "configuration": {
+            "title": "AOO",
+            "properties": {
+                "aoo.path": {
+                    "type": "string",
+                    "default": "aoo",
+                    "minLength": 1,
+                    "description": "Compiler executable on PATH or a path relative to the workspace folder."
+                },
+                "aoo.programs": {
+                    "type": "object",
+                    "default": {},
+                    "additionalProperties": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    },
+                    "markdownDescription": "Compiler arguments grouped by program name. Paths are relative to the workspace folder. For example, `{\"app\": [\"src\", \"-I\", \"include\"], \"tool\": [\"tool\"]}`."
+                }
+            }
+        },
+        "commands": [
+            {
+                "command": "aoo.run",
+                "title": "Run Current File",
+                "category": "AOO",
+                "icon": "$(play)",
+                "enablement": "isWorkspaceTrusted && editorLangId == aoo"
+            },
+            {
+                "command": "aoo.selectProgram",
+                "title": "Select Program",
+                "category": "AOO",
+                "enablement": "isWorkspaceTrusted && editorLangId == aoo"
+            }
+        ],
+        "menus": {
+            "editor/title": [
+                {
+                    "command": "aoo.run",
+                    "when": "isWorkspaceTrusted && editorLangId == aoo",
+                    "group": "navigation"
+                }
+            ],
+            "commandPalette": [
+                { "command": "aoo.run", "when": "editorLangId == aoo" },
+                { "command": "aoo.selectProgram", "when": "editorLangId == aoo" }
+            ]
+        }
+    },
+    "scripts": {
+        "compile": "tsc -p .",
+        "test": "tsc --noEmit && node --test test/*.test.cjs",
+        "vscode:prepublish": "npm run compile"
+    },
+    "dependencies": {
+        "vscode-languageclient": "9.0.1"
+    },
+    "devDependencies": {
+        "@types/node": "^22.0.0",
+        "@types/vscode": "~1.96.0",
+        "typescript": "~5.9.3",
+        "vscode-oniguruma": "^2.0.1",
+        "vscode-textmate": "^9.2.0"
+    }
+}
