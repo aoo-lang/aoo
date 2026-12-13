@@ -478,14 +478,20 @@ namespace AOO::detail {
             expect("enum");
             declarationName();
             if (at("<") && adjacent()) comptimeParameters();
-            if (eat("for")) traitExpression();
             if (eat("as")) typeExpression();
-            declCondition();
-            if (at("for")) {
-                error("parse.enum-clause-order", "Write the trait and tag type before the enum condition.");
-                bump();
+            if (eat("for")) {
                 traitExpression();
+                if (at("as")) {
+                    error("parse.enum-clause-order", "Write 'as' before 'for' in an enum declaration.");
+                    bump();
+                    typeExpression();
+                }
+            }
+            declCondition();
+            if (at("as") || at("for")) {
+                error("parse.enum-clause-order", "Write the tag type and traits before the enum condition.");
                 if (eat("as")) typeExpression();
+                if (eat("for")) traitExpression();
             }
             const auto body = mark();
             if (expect("{")) {

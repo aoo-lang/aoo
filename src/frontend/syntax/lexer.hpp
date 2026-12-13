@@ -129,6 +129,20 @@ namespace AOO::detail {
         {":", TokenKind::Punctuation},
     };
 
+    inline std::size_t identifierEnd(std::string_view input, std::size_t start) {
+        if (start == input.size()) return start;
+        const auto first = decodeUTF8(input, start);
+        if (first.value != '_' && !u_hasBinaryProperty(first.value, UCHAR_XID_START)) return start;
+
+        auto end = start + first.width;
+        while (end < input.size()) {
+            const auto next = decodeUTF8(input, end);
+            if (!u_hasBinaryProperty(next.value, UCHAR_XID_CONTINUE)) break;
+            end += next.width;
+        }
+        return end;
+    }
+
     struct Scanner {
         explicit inline Scanner(const SourceFile& source) : file(source.id()), input(source.bytes()) {}
 
@@ -191,6 +205,8 @@ namespace AOO::detail {
                 pos += 2;
                 if (tail.starts_with("//")) {
                     while (pos < input.size() && lineBreakWidth(input, pos) == 0) ++pos;
+                    if (tail.starts_with("///") && !tail.starts_with("////"))
+                        result.documentation.push_back({file, commentStart, pos});
                 }
                 else {
                     const auto close = input.find("*/", pos);
@@ -710,17 +726,7 @@ namespace AOO::detail {
         }
 
         inline std::size_t identifierEnd(std::size_t start) const {
-            if (start == input.size()) return start;
-            const auto first = decodeUTF8(input, start);
-            if (first.value != '_' && !u_hasBinaryProperty(first.value, UCHAR_XID_START)) return start;
-
-            auto end = start + first.width;
-            while (end < input.size()) {
-                const auto next = decodeUTF8(input, end);
-                if (!u_hasBinaryProperty(next.value, UCHAR_XID_CONTINUE)) break;
-                end += next.width;
-            }
-            return end;
+            return detail::identifierEnd(input, start);
         }
 
         inline void checkIdentifier(std::size_t begin, std::size_t end) {

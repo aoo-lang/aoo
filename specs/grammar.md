@@ -175,7 +175,7 @@ See [Compound types](types.md#compound-types), [Visibility](types.md#visibility)
 
 ```
 EnumDecl        = "enum" IDENT ComptimeParams?
-                  ( "for" TraitExpr )? ( "as" Type )? DeclCondition? EnumBody ;
+                  ( "as" Type )? ( "for" TraitExpr )? DeclCondition? EnumBody ;
 EnumBody        = "{" "..." "}"
                 | "{" EnumVariants? TypeMember* "}" ;
 EnumVariants    = Variant ( "," ( "else" ":" )? Variant )* ","? ;

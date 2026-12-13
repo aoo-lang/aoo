@@ -410,6 +410,9 @@ namespace AOO {
         SemanticTypeID rangeType{};
         std::vector<PrintPart> printParts{};
         bool errorStream = false;
+        // A parametric constant is evaluated in an instance, but it isn't a
+        // runtime call. Keep its substitutions out of the call target and dump.
+        std::optional<std::size_t> constantInstance{};
     };
 
     struct TypedBinding {

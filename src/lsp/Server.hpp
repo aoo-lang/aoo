@@ -73,6 +73,10 @@ namespace AOO::LSP {
         std::filesystem::path executable;
         Workspace workspace;
         std::set<std::string> published;
+        std::optional<Analysis> snapshot;
+        bool refreshSupported = false;
+        bool markdown = false;
+        std::size_t refreshID = 0;
         bool initialized = false, shutdown = false, dirty = false;
         std::chrono::steady_clock::time_point deadline;
         std::mutex mutex;
@@ -103,23 +107,44 @@ namespace AOO::LSP {
         }
 
         inline void schedule() {
+            snapshot.reset();
             dirty = true;
             deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+        }
+
+        inline Analysis& analysis() {
+            if (!snapshot) snapshot = analyze(workspace, executable, markdown);
+            return *snapshot;
+        }
+
+        inline json::Value navigate(llvm::StringRef method, const json::Object& params) {
+            const auto* document = params.getObject("textDocument");
+            if (!document) return nullptr;
+            const auto uri = document->getString("uri").value_or("").str();
+            const auto it = workspace.documents.find(uri);
+            if (it == workspace.documents.end() || it->second.path.extension() == ".h") return nullptr;
+            // A request may arrive before the diagnostic timer fires.
+            const auto& files = analysis().navigation;
+            const auto file = files.find(uri);
+            if (file == files.end()) return nullptr;
+            return file->second.query(method, params);
         }
 
         inline void check() {
             dirty = false;
             try {
-                auto results = analyze(workspace, executable);
+                auto& results = analysis().diagnostics;
                 {
                     std::lock_guard lock(mutex);
                     if (closed) return;
                     if (!messages.empty()) {
-                        schedule();
+                        dirty = true;
                         return;
                     }
                 }
                 publish(workspace, std::move(results), published);
+                if (refreshSupported && !snapshot->navigation.empty())
+                    send(json::Object{{"id", ++refreshID}, {"method", "workspace/semanticTokens/refresh"}});
             } catch (const std::exception& error) {
                 showError(std::string("AOO analysis failed. ") + error.what());
             }
@@ -140,6 +165,19 @@ namespace AOO::LSP {
                 workspace.configure(params->getObject("initializationOptions"));
                 json::Object sync{{"openClose", true}, {"change", 1}, {"save", true}};
                 json::Object capabilities{{"positionEncoding", "utf-16"}, {"textDocumentSync", std::move(sync)}};
+                capabilities["definitionProvider"] = true;
+                capabilities["hoverProvider"] = true;
+                capabilities["semanticTokensProvider"] = semanticTokensProvider();
+                if (const auto* client = params->getObject("capabilities")) {
+                    if (const auto* document = client->getObject("textDocument"))
+                        if (const auto* hover = document->getObject("hover"))
+                            if (const auto* formats = hover->getArray("contentFormat"))
+                                for (const auto& format : *formats)
+                                    if (format.getAsString() == "markdown") markdown = true;
+                    if (const auto* features = client->getObject("workspace"))
+                        if (const auto* tokens = features->getObject("semanticTokens"))
+                            refreshSupported = tokens->getBoolean("refreshSupport").value_or(false);
+                }
                 reply(*id, json::Object{{"capabilities", std::move(capabilities)}, {"serverInfo", json::Object{{"name", "aoo"}}}});
                 initialized = true;
                 return;
@@ -158,6 +196,8 @@ namespace AOO::LSP {
                 reply(*id, workspace.programInfo(*params, select, executable));
                 if (select) schedule();
             }
+            else if (id && (*method == "textDocument/definition" || *method == "textDocument/hover" || *method == "textDocument/semanticTokens/full"))
+                reply(*id, navigate(*method, *params));
             else if (id) reject(*id, -32601, "Method not found");
             else if (workspace.update(*method, *params)) schedule();
             for (const auto& error : workspace.configurationErrors) showError(error);

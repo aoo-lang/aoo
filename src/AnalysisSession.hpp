@@ -47,6 +47,7 @@ namespace AOO::Boot {
         ModuleGraph graph;
         std::optional<NameIndex> index;
         std::map<FileID, FileNames> resolved;
+        Documentation documentation;
         ProgramTypes types;
         MIR::Program mir;
         bool failed = false;
@@ -121,6 +122,12 @@ namespace AOO::Boot {
                 index.emplace(graph, program, imports);
                 for (const auto& file : program)
                     resolved.emplace(file.ast.file, resolveNames(file, *index, names));
+                std::optional<DocumentationResolver> docs;
+                for (const auto& file : syntax) {
+                    if (file.lexed.documentation.empty()) continue;
+                    if (!docs) docs.emplace(documentation, *index, resolved, names);
+                    docs->collect(file.source, file.lexed);
+                }
                 if (last >= Stage::Types) {
                     types = checkTypes(*index, resolved, names);
                     for (auto& [file, result] : resolved)
@@ -152,6 +159,7 @@ namespace AOO::Boot {
                 if (auto it = resolved.find(file.ast.file); it != resolved.end())
                     for (const auto& d : it->second.diagnostics) report(d);
             }
+            for (const auto& d : documentation.diagnostics) report(d);
             for (const auto& d : types.diagnostics) report(d);
             for (const auto& d : mir.diagnostics) report(d);
         }

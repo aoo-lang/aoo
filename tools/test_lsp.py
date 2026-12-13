@@ -40,6 +40,7 @@ class Client:
         self.inbox: Queue[Message | Exception] = Queue()
         self.next_id = 0
         self.pending: list[Message] = []
+        self.capabilities: Message = {}
         Thread(target=frames, args=(process.stdout, self.inbox), daemon=True).start()
 
     def send(self, method: str, params: Message, request_id: str | None = None) -> None:
@@ -99,14 +100,16 @@ class Client:
 
 
 @contextmanager
-def server(compiler: Path, root: Path, programs: list[Message] | None = None) -> Generator[Client, None, None]:
+def server(compiler: Path, root: Path, programs: list[Message] | None = None, *,
+           capabilities: Message | None = None) -> Generator[Client, None, None]:
     with subprocess.Popen([compiler, "lsp"], cwd=root, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         try:
             client = Client(process)
-            response = client.request("initialize", rootUri=root.as_uri(), capabilities={},
+            response = client.request("initialize", rootUri=root.as_uri(), capabilities=capabilities or {},
                                       initializationOptions={"programs": programs or []})
-            check(response["capabilities"]["positionEncoding"] == "utf-16", repr(response))
+            client.capabilities = response["capabilities"]
+            check(client.capabilities["positionEncoding"] == "utf-16", repr(response))
             client.send("initialized", {})
             yield client
             check(client.request("shutdown") is None, "missing shutdown response")

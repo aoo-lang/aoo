@@ -1,0 +1,16 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Run AOO Extension",
+            "type": "extensionHost",
+            "request": "launch",
+            "args": [
+                "--extensionDevelopmentPath=${workspaceFolder}/editors/vscode",
+                "${workspaceFolder}/.vscode/aoo.code-workspace"
+            ],
+            "outFiles": ["${workspaceFolder}/editors/vscode/dist/**/*.js"],
+            "preLaunchTask": "AOO: Prepare extension"
+        }
+    ]
+}

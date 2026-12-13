@@ -66,6 +66,11 @@ namespace AOO {
             return symbol;
         }
 
+        [[nodiscard]] inline std::optional<Symbol> find(std::string_view spelling) const {
+            if (auto it = known.find(spelling); it != known.end()) return it->second;
+            return {};
+        }
+
         [[nodiscard]] inline std::string_view text(Symbol symbol) const { return spellings.at(symbol.index); }
         [[nodiscard]] inline std::size_t size() const noexcept { return spellings.size(); }
 

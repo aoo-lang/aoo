@@ -167,15 +167,19 @@ def check_blocks(executable: Path, root: Path) -> None:
            ("<literal-code>", 7, "resolve.duplicate-name"))
     expect(executable, [first, "--literal-code", "module app; enum E {}"], (first.name, 1, "resolve.enum-header"))
     expect(executable, ["--literal-code", "enum E {...} enum E {}"], ("<literal-code>", 1, "parse.hole"))
+    old = "trait Named {} enum Sign for Named as u8 { Plus, Minus } i32 next() => 1;"
+    result = run(executable, "--emit", "mir", "--literal-code", old)
+    check([d[-1] for d in diagnostics(result)] == ["parse.enum-clause-order"]
+          and b"'as' before 'for'" in result.stderr, result.stderr.decode())
     expect(executable, [first, "--literal-code", "module other; type T [] enum E { Other }"])
     expect(executable, ["--literal-code", "trait A {} trait B {} trait AB = A & B; "
                         "enum E for A & B { X } enum E for B & A {} enum E for AB {}"])
     expect(executable, ["--literal-code", "trait A {} trait B {} trait C {} "
                         "enum E for A & B { X } enum E for A & C {}"], ("<literal-code>", 1, "resolve.enum-header"))
     traits = write(root, "traits.aoo", "module origin; export trait Show {} export type Tag = u8;")
-    peer = write(root, "peer.aoo", "module app; import origin:Show as Visible; enum E for Visible as u8 { X }")
+    peer = write(root, "peer.aoo", "module app; import origin:Show as Visible; enum E as u8 for Visible { X }")
     expect(executable, [traits, peer, "--literal-code",
-                        "module app; import module origin as lib; enum E for lib:Show as lib:Tag {}"])
+                        "module app; import module origin as lib; enum E as lib:Tag for lib:Show {}"])
     expect(executable, ["--literal-code", "void active() if false {} void active() {}"],
            ("<literal-code>", 1, "resolve.duplicate-name"))
 

@@ -5,6 +5,7 @@
 
 #include "mir/analysis.hpp"
 #include "mir/lowering.hpp"
+#include "resolve/Documentation.hpp"
 #include "resolve/ModuleResolver.hpp"
 #include "resolve/NameResolver.hpp"
 #include "source.hpp"

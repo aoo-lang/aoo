@@ -64,6 +64,13 @@
             "'"
         ]
     ],
+    "onEnterRules": [
+        {
+            "beforeText": "^\\s*///(?!/).*$",
+            "afterText": "^\\s*$",
+            "action": { "indent": "none", "appendText": "/// " }
+        }
+    ],
     "indentationRules": {
         "increaseIndentPattern": "^((?!//).)*(\\{[^}]*|\\([^)]*|\\[[^\\]]*)$",
         "decreaseIndentPattern": "^\\s*[\\}\\]\\)]"

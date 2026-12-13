@@ -156,6 +156,7 @@ namespace AOO {
     struct LexResult {
         std::vector<Token> tokens;
         std::vector<Diagnostic> diagnostics;
+        std::vector<SourceRange> documentation;
     };
 
     [[nodiscard]] inline std::string_view tokenKindName(TokenKind kind) noexcept {

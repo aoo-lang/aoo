@@ -1,0 +1,61 @@
+/// Shapes and their measurements.
+///
+/// This paragraph also documents the module.
+module geometry_docs; // OK: The comments document the module.
+
+/// This comment documents nothing.
+import std:io:print; // OK: The compiler emits a warning, because an import can't be documented.
+
+/// The number of sides that [`Polygon`] starts with.
+export u64 defaultSides = 3; // OK
+
+/// A shape with straight sides. See [`Polygon:area`] and [`std:io:print`].
+///
+/// # Examples
+///
+/// ```
+/// auto square = Polygon {sides = 4};
+/// ```
+export type Polygon { // OK: The text is Markdown, and the code block contains AOO code.
+    /// The number of sides.
+    public u64 sides = defaultSides; // OK
+
+    /// The position of the center.
+    public f64 x = 0, y = 0; // OK: The comment documents both `x` and `y`.
+
+    /// This line is part of the text.
+    // This line isn't part of the text.
+
+    /// This line is part of the same text.
+    public f64 area(self) => 0; // OK
+
+    //// This is an ordinary comment.
+    public void clear(self!) {} // OK: `clear` has no documentation.
+
+    /** This is an ordinary comment. */
+    public void show(self) {} // OK: `show` has no documentation.
+
+    /// This comment documents nothing.
+public: // OK: The compiler emits a warning, because a visibility specifier can't be documented.
+    u64 id = 0; /// This comment documents nothing.
+    u64 tag = 0; // OK: The compiler emits a warning about the comment after `id`, which doesn't document `tag`.
+}
+
+/// This text is another paragraph of the documentation of `Polygon`.
+export type Polygon { // OK: The documentation of a type includes the texts of all its declaration blocks.
+    /// Destroys the shape.
+    ~self {} // OK
+}
+
+/// See [`Missing:name`].
+enum Axis { // OK: The compiler emits a warning, because the path reaches nothing.
+    /// The horizontal axis.
+    Horizontal, // OK
+    /// The vertical axis.
+    Vertical, // OK
+}
+
+void draw() {
+    /// This comment documents nothing.
+    print("drawn"); // OK: The compiler emits a warning, because a statement can't be documented.
+}

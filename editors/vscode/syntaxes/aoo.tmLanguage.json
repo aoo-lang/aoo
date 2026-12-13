@@ -22,6 +22,10 @@
         "comments": {
             "patterns": [
                 {
+                    "name": "comment.line.documentation.aoo",
+                    "match": "///(?!/).*$"
+                },
+                {
                     "name": "comment.line.double-slash.aoo",
                     "match": "//.*$"
                 },
@@ -187,7 +191,7 @@
                 },
                 {
                     "name": "entity.name.function.aoo",
-                    "match": "\\b[_\\p{XID_Start}][_\\p{XID_Continue}]*(?=\\s*\\()"
+                    "match": "\\b[_\\p{XID_Start}][_\\p{XID_Continue}]*(?=(?:<[^<>\\n]*(?:<[^<>\\n]*>[^<>\\n]*)*>)?\\s*\\()"
                 },
                 {
                     "name": "entity.name.type.aoo",

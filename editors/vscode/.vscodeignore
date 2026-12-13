@@ -1,5 +1,6 @@
 .gitignore
 .vscodeignore
+scripts/**
 src/**
 test/**
 tsconfig.json

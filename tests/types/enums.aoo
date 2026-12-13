@@ -268,3 +268,8 @@ void bits(Shape shape) {
 enum Never {} // Error: An enum must declare at least one variant.
 
 type Unit {} // OK: A type without fields has exactly one value.
+
+enum Sign for Named as u8 { // Error: The tag type is written before the traits.
+    Plus,
+    Minus,
+}

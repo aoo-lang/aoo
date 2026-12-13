@@ -1,22 +1,20 @@
 module std:mem;
 
-/**Aka CB. This is a documentation comment.
- */
+/// The value and the count that every [`SharedPtr`] to it shares.
 type ControlBlock<type T> {
 public:
     T value;
     u64 strongCount;
 }
 
-// This is a documentation comment.
-// Markdown *test* **test** `test` /* */*/
-// # Heading 1
-// ## Heading 2
-// ### Heading 3
-// @test
-// ```
-// auto a = SharedPtr:adopt(5u32);
-// ```
+/// A pointer that shares the ownership of its value. The last one destroys the value.
+///
+/// # Examples
+///
+/// ```
+/// auto a = SharedPtr:adopt(5u32);
+/// auto b = a.share();
+/// ```
 export type SharedPtr<type T> {
     dup = void;
 

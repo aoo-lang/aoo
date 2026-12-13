@@ -1,0 +1,38 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "AOO: Prepare extension",
+            "dependsOrder": "sequence",
+            "dependsOn": ["AOO: Copy compiler", "AOO: Watch extension"],
+            "problemMatcher": []
+        },
+        {
+            "label": "AOO: Copy compiler",
+            "type": "process",
+            "command": "node",
+            "args": ["editors/vscode/scripts/copy-compiler.cjs"],
+            "problemMatcher": [],
+            "presentation": { "reveal": "silent" }
+        },
+        {
+            "label": "AOO: Watch extension",
+            "type": "shell",
+            "command": "npm",
+            "args": ["run", "watch"],
+            "options": { "cwd": "${workspaceFolder}/editors/vscode" },
+            "isBackground": true,
+            "problemMatcher": "$tsc-watch",
+            "runOptions": { "instanceLimit": 1, "instancePolicy": "silent" },
+            "presentation": { "reveal": "silent", "panel": "dedicated" }
+        },
+        {
+            "label": "AOO: Test extension",
+            "type": "process",
+            "command": "python",
+            "args": ["-B", "editors/vscode/scripts/test.py", "out/windows-x64-debug/aoo.exe"],
+            "group": { "kind": "test", "isDefault": true },
+            "problemMatcher": []
+        }
+    ]
+}

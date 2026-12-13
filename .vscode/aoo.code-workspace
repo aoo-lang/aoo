@@ -1,0 +1,7 @@
+{
+    "folders": [{ "path": ".." }],
+    "settings": {
+        "aoo.path": "out/vscode/aoo.exe",
+        "files.watcherExclude": { "**/out/vscode/tmp*/**": true }
+    }
+}

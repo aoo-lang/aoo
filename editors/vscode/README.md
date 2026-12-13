@@ -6,7 +6,7 @@ Open an `.aoo` file for syntax highlighting, comments, bracket matching and inde
 
 Use a Windows x64 build of AOO that supports `aoo lsp`. The extension uses `aoo` on PATH by default. To use a specific executable, set `aoo.path` to its absolute path or to a path relative to the workspace folder. The VSIX contains the client. Install the compiler and its standard library separately.
 
-Windows keeps the running server's executable locked. When developing the compiler, point `aoo.path` at a copy you can replace after closing the server.
+Windows locks the executable while the language server is running. If you rebuild the compiler regularly, use the [F5 workflow](#develop-the-extension) below. It runs a copy so the linker can replace the original. In other windows, point `aoo.path` at a separate copy or close those windows before rebuilding.
 
 ## Choose program inputs
 
@@ -34,13 +34,14 @@ The command uses a temporary executable and removes it after the run. It ignores
 
 ## Develop the extension
 
-Run these commands from `editors/vscode` with Node.js and npm.
+Start with Node.js 22 or later, npm and a Windows x64 debug build at `out/windows-x64-debug/aoo.exe`. Run `npm ci` in `editors/vscode` to install the extension's dependencies.
 
-```powershell
-npm ci
-npm test
-npm run compile
-code --extensionDevelopmentPath="$PWD"
-```
+1. Open the repository root in VS Code and press **F5** (**Run AOO Extension**). VS Code copies the compiler to `out/vscode/aoo.exe`, starts the TypeScript watcher and waits for its first compilation.
+2. Open `examples/helloworld.aoo` in the Extension Development Host. The development workspace uses the copy for both diagnostics and the play button. You can set breakpoints in `editors/vscode/src` in the original window.
+3. Save a TypeScript change, wait for the watcher to finish, then press **Ctrl+R** in the development window to reload the extension.
 
-The Node tests load the TextMate grammar with Oniguruma. To check the stdio protocol and incomplete source files, run `tools/test_lsp.py` and `tools/test_edits.py` from the repository root, each with the path to the compiler as its argument.
+You can rebuild `aoo` while the development window is open. To use the new compiler, close the development window and press **F5** again in the original window. This refreshes the copy if its contents changed and reuses the watcher. **Ctrl+R** alone keeps the existing copy.
+
+Use **Tasks: Run Test Task** in the original window to run **AOO: Test extension**. It runs `npm test` followed by `test_lsp.py`, `test_edits.py` and `test_navigation.py` with Python and the original debug executable. Wait for these tests to finish before rebuilding the compiler.
+
+Run `npm run package` in `editors/vscode` to compile the extension and create a VSIX in that directory.

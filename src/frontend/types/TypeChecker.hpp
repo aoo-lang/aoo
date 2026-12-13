@@ -431,7 +431,11 @@ namespace AOO {
         std::vector<EvaluationScope> constantCallers;
         std::map<Site, DeclarationRef> parametricBindings;
         using ConstantKey = std::tuple<Site, std::optional<std::size_t>, std::vector<ID>>;
-        std::map<ConstantKey, std::optional<ID>> constantInstances;
+        struct ConstantInstance {
+            std::optional<ID> value;
+            std::size_t index = 0;
+        };
+        std::map<ConstantKey, ConstantInstance> constantInstances;
         std::optional<SourceRange> constantUse;
         std::optional<std::size_t> constantSlot;
 
@@ -3760,7 +3764,7 @@ namespace AOO {
             auto [cached, fresh] = constantInstances.try_emplace({site, parent, arguments});
             if (fresh) {
                 if (constantCallers.size() >= maxConstantDepth) {
-                    cached->second = fail(constantUse.value_or(at), "type.constant-depth", "Too many nested parametric constant instantiations.");
+                    cached->second.value = fail(constantUse.value_or(at), "type.constant-depth", "Too many nested parametric constant instantiations.");
                     return error;
                 }
                 const auto outerUse = constantUse;
@@ -3769,6 +3773,7 @@ namespace AOO {
                 constantCallers.push_back({current, currentID, &callerScope});
                 const auto savedSlot = std::exchange(constantSlot, ref.declarator);
                 currentID = result.instances.size();
+                cached->second.index = currentID;
                 current = &result.instances.emplace_back(FunctionInstance{definition.source, ref.declaration, arguments, {}, parent});
                 if (lexical.instance) current->owner = lexical.instance->owner;
                 for (std::size_t i = 0; i < arguments.size(); ++i) bind(params.items[i].name, arguments[i]);
@@ -3778,7 +3783,7 @@ namespace AOO {
                 if (actual == error || want == error) value = error;
                 else if (value == deferred ? !pendingConstant(ref.file, item.initializer) : needsRelocation(value))
                     value = invalidConstantInitializer(ast(ref.file).exprs[item.initializer.index].source);
-                cached->second = value;
+                cached->second.value = value;
                 current->signature = value.index <= inferred.index ? value : result.table[value].parts.front();
                 current = constantCallers.back().instance;
                 currentID = constantCallers.back().id;
@@ -3787,14 +3792,15 @@ namespace AOO {
                 constantSlot = savedSlot;
                 constantUse = outerUse;
             }
-            if (!cached->second) return fail(constantUse.value_or(at), "type.constant-cycle", "This parametric constant depends on the same instantiation.");
-            const auto value = *cached->second;
+            if (!cached->second.value) return fail(constantUse.value_or(at), "type.constant-cycle", "This parametric constant depends on the same instantiation.");
+            const auto value = *cached->second.value;
             if (value == deferred) {
                 record(file, id).builtin = "comptime-value";
                 return deferred;
             }
             if (value == error) return error;
             setConstant(file, id, value);
+            record(file, id).constantInstance = cached->second.index;
             record(file, id).builtin = "comptime-value";
             return result.table[value].parts.front();
         }
@@ -5607,6 +5613,7 @@ namespace AOO {
                     }
                 }
                 const auto operand = args.items.size() == 2 ? args.items[receiver ? 0 : 1].value : std::nullopt;
+                const auto requirement = trait && explicitArgs ? match.ref : std::nullopt;
                 const auto sig = selectOperator(file, callee, match, owner, receiver, operand, deferred, &rejected, explicitArgs);
                 if (sig == deferred && rejected.parameter) continue;
                 if (sig == deferred || sig == error) return sig;
@@ -5619,6 +5626,7 @@ namespace AOO {
                 }
                 if (!accepts) continue;
                 record(file, callee).target = ref;
+                record(file, callee).traitDeclaration = requirement;
                 const auto instance = result.operatorInstances.find({ref->file, ref->declaration.index, owner});
                 if (match.instance) record(file, callee).instance = match.instance;
                 else if (instance != result.operatorInstances.end()) record(file, callee).instance = instance->second;

@@ -4,6 +4,7 @@
         "module": "Node16",
         "rootDir": "src",
         "outDir": "dist",
+        "sourceMap": true,
         "strict": true,
         "noImplicitReturns": true,
         "noUnusedLocals": true,

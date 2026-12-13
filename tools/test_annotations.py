@@ -120,7 +120,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "traits/method_resolution.aoo": {"resolve.type-member": {223}, "type.trait-path": {222}, "type.ambiguous-method": {51, 77, 78}, "type.ambiguous-operator": {149}, "type.operator-operand": {197}},
     "types/callable_types.aoo": {"parse.": {85, 130}, "own.": {20, 38, 49, 91, 138, 142, 144, 145, 152, 165}},
     "types/compound_types.aoo": {"parse.": {125}, "resolve.": {17, 71}, "own.": {28, 29}},
-    "types/enums.aoo": {"parse.": {12, 121, 211}, "resolve.": {149, 152, 165, 268}, "own.": {250, 264}},
+    "types/enums.aoo": {"parse.": {12, 121, 211, 272}, "resolve.": {149, 152, 165, 268}, "own.": {250, 264}},
     "types/iterator_types.aoo": {"parse.": {22}, "own.": {41, 42}},
     "types/noreturn_type.aoo": {"parse.": {21, 54}},
     "types/pointers.aoo": {"own.": {62}},

@@ -49,12 +49,12 @@ void startOpen() if gate.open {} // OK: `gate.open` is a field of a compile-time
 
 trait Labeled {}
 
-enum Level<type T> for Labeled as u8 if T:type:size <= 8 { // OK: The condition follows the traits and the tag type, directly before the body.
+enum Level<type T> as u8 for Labeled if T:type:size <= 8 { // OK: The condition follows the tag type and the traits, directly before the body.
     Low,
     High,
 }
 
-enum Mode<type T> if T:type:size <= 8 for Labeled { // Error: The condition is written after `for` and `as`, directly before the body.
+enum Mode<type T> if T:type:size <= 8 for Labeled { // Error: The condition is written after `as` and `for`, directly before the body.
     On,
     Off,
 }

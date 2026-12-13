@@ -58,18 +58,22 @@ namespace AOO::LSP {
         return uri;
     }
 
-    inline json::Object position(const SourceFile& file, std::size_t offset) {
-        const auto line = file.lineIndex(offset);
+    inline std::size_t utf16Length(const SourceFile& file, std::size_t begin, std::size_t end) {
         const auto bytes = file.bytes();
-        std::size_t i = file.lineStart(line), character = 0;
+        std::size_t i = begin, character = 0;
         if (!i && bytes.starts_with("\xef\xbb\xbf")) i = 3;
-        while (i < std::min(offset, bytes.size()) && !lineBreakWidth(bytes, i)) {
+        while (i < std::min(end, bytes.size()) && !lineBreakWidth(bytes, i)) {
             const auto scalar = decodeUTF8(bytes, i);
-            if (i + scalar.width > offset) break;
+            if (i + scalar.width > end) break;
             character += scalar.value > 0xffff ? 2 : 1;
             i += scalar.width;
         }
-        return json::Object{{"line", line}, {"character", character}};
+        return character;
+    }
+
+    inline json::Object position(const SourceFile& file, std::size_t offset) {
+        const auto line = file.lineIndex(offset);
+        return json::Object{{"line", line}, {"character", utf16Length(file, file.lineStart(line), offset)}};
     }
 
     inline std::optional<std::size_t> byteOffset(const SourceFile& file, const json::Object* where) {

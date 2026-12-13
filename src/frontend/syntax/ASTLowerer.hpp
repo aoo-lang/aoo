@@ -1359,8 +1359,13 @@ namespace AOO::detail {
                     const auto name = parts.name();
                     auto parameters = optionalComptimeParameters(parts);
                     auto condition = declarationCondition(parts);
-                    const auto trait = parts.has("for") ? optionalTraitType(parts) : std::nullopt;
-                    const auto tagType = parts.has("as") ? optionalType(parts) : std::nullopt;
+                    // Consume the types in source order even during recovery.
+                    std::optional<TypeID> tagType, trait;
+                    for (auto child : parts.children) {
+                        if (category(child) != K::Token) continue;
+                        if (text(child) == "as") tagType = optionalType(parts);
+                        if (text(child) == "for") trait = optionalTraitType(parts);
+                    }
                     return appendDecl(EnumDecl{name, std::move(parameters), std::move(condition), trait, tagType, enumBody(parts)});
                 }
                 case K::TraitDecl:

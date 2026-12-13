@@ -11,12 +11,50 @@ A source file is encoded in UTF-8. A byte sequence that isn't valid UTF-8 is a c
 Trivia is source text stored in tokens' trivia attributes. Trivia is never itself a token. It consists of:
 
 1. Whitespace: space, horizontal tab, carriage return and line feed.
-2. A line comment, which starts with `//` outside of a literal and continues up to but not including the next line break, or to the end of the file if there is no following line break.
+2. A line comment, which starts with `//` outside of a literal and continues up to but not including the next line break, or to the end of the file if there is no following line break. One that starts with `///` can document a declaration ([Documentation comments](#documentation-comments)).
 3. A block comment, which starts with `/*` outside of a literal and ends at the first following `*/`. Block comments may span line breaks and don't nest. An unterminated block comment is a compile error.
 
 Every token has leading-trivia and trailing-trivia attributes. Source trivia before a token is stored in its leading-trivia attribute or the preceding token's trailing-trivia attribute. Source trivia after a token is stored in its trailing-trivia attribute or the following token's leading-trivia attribute. The trivia attributes preserve all trivia in source order without treating it as part of the token's spelling.
 
 A boundary between two consecutive tokens contains trivia if the left token's trailing-trivia attribute or the right token's leading-trivia attribute is nonempty. The tokens are directly adjacent if both attributes are empty. Any positive amount of trivia forms a trivia boundary, regardless of the number or kinds of trivia included. Trivia can occur at a token boundary unless a syntax rule requires direct adjacency or requires trivia there; trivia cannot occur within a token.
+
+## Documentation comments
+
+A documentation comment is a line comment that starts with exactly three slashes, as in `/// Returns the length.`. A line comment that starts with four or more slashes and a block comment are never documentation comments. A documentation comment is trivia like any other comment ([Trivia](#trivia)), so it never changes the meaning of a program.
+
+The documentation comments directly before a declaration document it. They're the documentation comments between the last token before the declaration and its first token, each on a line without a token. Together they form one text, with one line for each of them, without the `///` and without one space directly after it. Other comments and blank lines between them aren't part of the text. The following can be documented:
+
+1. The module of a file, by its module declaration ([Modules](program.md#modules)).
+2. A top-level declaration ([Top-level declarations](program.md#top-level-declarations)) other than an import or a re-export. A re-exported declaration keeps the documentation written where it's declared.
+3. A field, a field requirement, a member function, an operator function, a destructor or a trait implementation in the body of a type, an enum or a trait.
+4. A variant of an enum ([Enums](types.md#enums)).
+
+A declaration that declares several names, as in `u64 x, y;`, gives each of them the same documentation. If a module is declared by several files, or a type or an enum is declared in several declaration blocks ([Declaration blocks](types.md#declaration-blocks)), its documentation is made of the texts written at each of them, as separate paragraphs.
+
+A documentation comment anywhere else documents nothing, such as one in a function body, before an import or after a token on the same line, and the compiler emits a warning.
+
+The text is Markdown, as defined by CommonMark. A code block without a language name contains AOO code. A path in a code span in square brackets, as in ``[`Array:push`]``, is a link to the declaration that the path reaches ([Paths](program.md#paths)). The path is resolved as if it were written in the documented declaration. If its first name isn't in scope there, the path is read as a full module path like in an import ([Imports](program.md#imports)), as in ``[`std:mem:free`]``, so a declaration doesn't have to be imported only to be linked to. The compiler emits a warning for a path that reaches nothing.
+
+```aoo
+/// Shapes and their measurements.
+module geometry;
+
+/// A circle around the origin.
+///
+/// ```
+/// auto circle = Circle {radius = 2.0};
+/// ```
+export type Circle {
+    /// The radius, which is never negative.
+    public f64 radius;
+
+    /// The area. See [`Circle:radius`].
+    public f64 area(self) {
+        /// This comment documents nothing.
+        return 3.14159 * self.radius * self.radius; // OK: The compiler emits a warning about the comment.
+    }
+}
+```
 
 ## Identifiers
 
