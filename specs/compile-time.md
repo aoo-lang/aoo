@@ -120,7 +120,7 @@ void boxes() {
 
 ## Parameter packs
 
-Types, traits, enums and functions can receive an arbitrary number of comptime parameters. The syntax is `<"type"|"trait"|"enum"|ReturnType> DeclName<Kind... comptimeParams>`. Functions can also receive an arbitrary number of runtime parameters through parameter packs. The syntax for declaring a parameter pack is `<ReturnType> DeclName<Kind... comptimeParams>(Kind... runtimeParams)`.
+Types, traits, enums, functions and parametric constants can receive an arbitrary number of comptime parameters. The syntax is `<"type"|"trait"|"enum"|ReturnType> DeclName<Kind... comptimeParams>`. Functions can also receive an arbitrary number of runtime parameters through parameter packs. The syntax for declaring a parameter pack is `<ReturnType> DeclName<Kind... comptimeParams>(Kind... runtimeParams)`.
 
 There may be multiple parameter packs in a declaration.
 
@@ -274,9 +274,11 @@ The implicit conversions of pointers apply to an address constant, which is stil
 
 ## Parametric constants
 
-An immutable binding can declare comptime parameters, written after its name like those of a function: `Type name<comptimeParams> = initializer;`. It's called a parametric constant. Its initializer must be a compile-time known expression and can use the comptime parameters. It's used as `name<comptimeArgs>`, and each distinct list of arguments instantiates it once. All required comptime parameters must be given, and a parametric constant can't be used without its arguments.
+An immutable binding can declare comptime parameters, written after its name like those of a function: `Type name<comptimeParams> = initializer;`. It's called a parametric constant. Its initializer must be a compile-time known expression and can use the comptime parameters. It's used as `name<comptimeArgs>`, and each distinct list of arguments instantiates it once. The angle brackets are required even when the argument list is empty. After [distributing arguments](#distributing-arguments), a parameter that received no arguments takes its default if it has one. Without a default, a pack is empty and a missing argument for an ordinary parameter is a compile error.
 
 ```aoo
+usize count<type... Ts> = Ts:len;
+usize empty = count<>; // 0
 bool isSmall<type T> = T:type:size <= 16;
 usize larger<usize A, usize B> = if (A > B) A else B;
 u64 factorial<u64 N> = if (N == 0) 1 else N * factorial<N - 1>;

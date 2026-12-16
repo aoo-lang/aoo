@@ -5274,7 +5274,8 @@ namespace AOO {
             if (auto issue = explicitArguments(file, *args, params, *generic, arguments, supplied)) return *issue;
             for (std::size_t i = 0; i < arguments.size(); ++i) {
                 if (arguments[i] != deferred) continue;
-                if (params.items[i].defaults.empty()) return fail(at, "type.constant-arguments", "Supply the missing compile-time argument.");
+                if (params.items[i].defaults.empty() && !params.items[i].pack)
+                    return fail(at, "type.constant-arguments", "Supply the missing compile-time argument.");
                 arguments[i] = defaultArgument(params, *generic, arguments, i);
                 if (arguments[i].index <= inferred.index) return arguments[i];
             }

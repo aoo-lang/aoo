@@ -15,27 +15,29 @@ type Stream {
     }
 }
 
+bool piecesLenValid<usize P, usize N> = P == 0 || P == N + 1;
+
 /// Writes to standard output.
-export void print<u8[auto]... Pieces, type... Ts>(Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
+export void print<u8[auto]... Pieces, type... Ts>(Ts... args) if piecesLenValid<Pieces:len, Ts:len> {
     Stream! out = Stream:new(false);
     out.appendFormat<...Pieces>(...args);
 }
 
 /// Writes to standard output and appends a newline.
-export void println<u8[auto]... Pieces, type... Ts>(Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
+export void println<u8[auto]... Pieces, type... Ts>(Ts... args) if piecesLenValid<Pieces:len, Ts:len> {
     Stream! out = Stream:new(false);
     out.appendFormat<...Pieces>(...args);
     out.append("\n");
 }
 
 /// Writes to standard error.
-export void eprint<u8[auto]... Pieces, type... Ts>(Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
+export void eprint<u8[auto]... Pieces, type... Ts>(Ts... args) if piecesLenValid<Pieces:len, Ts:len> {
     Stream! out = Stream:new(true);
     out.appendFormat<...Pieces>(...args);
 }
 
 /// Writes to standard error and appends a newline.
-export void eprintln<u8[auto]... Pieces, type... Ts>(Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
+export void eprintln<u8[auto]... Pieces, type... Ts>(Ts... args) if piecesLenValid<Pieces:len, Ts:len> {
     Stream! out = Stream:new(true);
     out.appendFormat<...Pieces>(...args);
     out.append("\n");

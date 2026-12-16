@@ -499,6 +499,14 @@ def check_cases(executable: Path) -> None:
         ("u8 a = 1; u8 b = 2; bool same = &a == &b;", "type.global-initializer", "&a"),
         ("u8 x = 1; usize location = &x as usize;", "type.global-initializer", "&x"),
         ("u8 x = 1; u8* next = &x + 1;", "type.global-initializer", "&x"),
+        ("bool valid<u8[auto]... Pieces, type... Ts> = Pieces:len == 0 || Pieces:len == Ts:len + 1; "
+         "void log<u8[auto]... Pieces, type... Ts>(Ts... args) if valid<...Pieces, ...Ts> {} "
+         'void use() { log(); log("plain"); log(f"text"); log(f"a{1u32}b"); }', None, ""),
+        ("usize count<type... Ts> = Ts:len; void check() if count<> == 0 {}", None, ""),
+        ("usize count<type... Ts := u8; u16> = Ts:len; void check() if count<> == 2 {}", None, ""),
+        ("usize count<type... Ts> = Ts:len; usize x = count;", "type.constant-arguments", "count;"),
+        ("usize count<type... Ts, usize N> = Ts:len + N; usize x = count<u32>;",
+         "type.constant-arguments", "count<u32>"),
         ("u8 k<u8 N> = N; u8 f() => k;", "type.constant-arguments", "k;"),
         ("u8 k<u8 N, u8 M> = N + M; u8 f() => k<1>;", "type.constant-arguments", "k<1>"),
         ("u8 k<u8 N> = k<N>; u8 f() => k<2>;", "type.constant-cycle", "k<2>"),
