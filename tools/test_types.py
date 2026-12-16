@@ -954,11 +954,6 @@ def check_trait_rules(executable: Path, root: Path) -> None:
         ("trait P {} trait Q {} trait S { i32 f<P U>(self, U u); } "
          "type T { trait S { i32 f<Q V>(self, V v) => 1; } }", ["type.trait-signature"]),
         ("trait S { i32 f<enum U>(self); } type T { trait S { i32 f<type T1>(self) => 1; } }", ["type.trait-signature"]),
-        ("trait S { i32 f(self); } type T { trait S { i32 f(self) => 1; } } i32 bad(T t) => S:f(t);", ["type.trait-path"]),
-        ("trait S { i32 f(self); } trait A = S; type T { trait S { i32 f(self) => 1; } } "
-         "i32 bad(T t) => A:f(t);", ["type.trait-path"]),
-        ("trait S<type U> { i32 f(self); } type T { trait S<u8> { i32 f(self) => 1; } } "
-         "i32 bad(T t) => S<u8>:f(t);", ["type.trait-path"]),
         ("trait S { i32 f(self, i32 n := 3); } "
          "type T { trait S { i32 f(self, i32 k := 3) => k; } }", ["type.trait-default"]),
         ("trait S { i32 f<type U>(self); } type T { trait S { i32 f<type V := i32>(self) => 1; } }", ["type.trait-default"]),
@@ -987,6 +982,536 @@ def check_trait_rules(executable: Path, root: Path) -> None:
     valid = "trait Linked { type(self)*? next; } void use(Linked* p) {}"
     result = run(executable, "--emit", "types", "--no-std", "--literal-code", valid)
     check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+
+def check_trait_path_calls(executable: Path) -> None:
+    basic = "trait S { i32 f(self); } type T { trait S { i32 f(self) => 1; } } "
+    parametric = "trait S<type U> { i32 f(self); } type T { trait S<u8> { i32 f(self) => 1; } } "
+    for code in (
+        basic + "i32 call(T t) => S:f(t);",
+        basic + "trait A = S; i32 call(T t) => A:f(t);",
+        parametric + "i32 call(T t) => S<u8>:f(t);",
+        basic + "i32 call<trait R, R U>(U t) => R:f(t); i32 use(T t) => call<S>(t);",
+    ):
+        result = run(executable, "--emit", "mir", "--no-std", "--literal-code", code)
+        check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+    cases = (
+        (basic + "trait A = S & S; i32 call(T t) => A:f(t);", "type.trait-path", b"single concrete trait"),
+        (basic + "i32 call(T t) => (S & S):f(t);", "type.trait-path", b"single concrete trait"),
+        (parametric + "i32 call(T t) => S:f(t);", "type.trait-path", b"compile-time arguments"),
+        (parametric + "i32 call(T t) => S<>:f(t);", "type.trait-path", b"compile-time arguments"),
+        ("trait S { i32 f(); } i32 call() => S:f();", "type.trait-path", b"no receiver"),
+        (basic + "void call() { auto f = S:f; }", "type.trait-path", b"function value"),
+        (basic + "i32 call(T* p) => S:f(p);", "type.trait-missing", b"`*p`"),
+        (basic + "i32 call(u8 value) => S:f(value);", "type.trait-missing", b"does not implement"),
+        (basic + "i32 call(S* p) => S:f(*p);", "type.trait-dereference", b"`->`"),
+        (basic + "i32 call(T t) => S:missing(t);", "type.unknown-member", b"requested member"),
+        ("trait S { i32 n; } type T { public i32 n; trait S {} } i32 call(T t) => S:n(t);",
+         "type.trait-field", b"requires a value"),
+        ("trait S { private i32 f(self) => 0; } type T { trait S {} } i32 call(T t) => S:f(t);",
+         "type.private-field", b"private"),
+        ("trait S { i32 op-(self); } void call() { auto f = S:op-; }", "type.trait-path", b"function value"),
+    )
+    for code, kind, message in cases:
+        result = run(executable, "--emit", "types", "--no-std", "--literal-code", code)
+        check(result.returncode == 1 and [error[-1] for error in diagnostics(result)] == [kind] and message in result.stderr,
+              f"{code}: {result.stderr.decode()}")
+
+    receiver = (
+        "enum Color { Red } trait Tr { i32 f(self); i32 op+(self, i32 r); } "
+        "type T { public i32 n; public i32 f(self) => self.n; "
+        "trait Tr { i32 f(self) => self.n; i32 op+(self, i32 r) => self.n + r; } } "
+        "i32 call(bool b) => "
+    )
+    guidance = "The receiver has no expected type. Write its type explicitly."
+    for expr, marker, kind, message in (
+        ("Tr:f({n = 1})", "{n = 1}", "type.argument-type", guidance),
+        ("Tr:f([1])", "[1]", "type.argument-type", guidance),
+        ("Tr:f(({n = 1}))", "({n = 1})", "type.argument-type", guidance),
+        ("Tr:op+({n = 1}, 1)", "{n = 1}", "type.argument-type", guidance),
+        ("Tr:f(void)", "void", "type.argument-type", guidance),
+        ("Tr:op+(void, 1)", "void", "type.argument-type", guidance),
+        ("Tr:f(Red)", "Red", "type.unknown-name", "No binding for `Red` in this context."),
+        ("Tr:f((if (b) void else void))", "void", "type.null-context",
+         "The `null` value requires a nullable pointer or closure type."),
+    ):
+        result = run(executable, "--emit", "types", "--no-std", "--literal-code", receiver + expr + ";")
+        actual = [(int(header[2]), int(header[3]), header[6], header[7], text)
+                  for header, text in diagnostic_messages(result)]
+        expected = [(1, len(receiver) + offset + 1, "error", kind, message)
+                    for offset in range(len(expr)) if expr.startswith(marker, offset)]
+        check(result.returncode == 1 and actual == expected, f"{expr}: {result.stderr.decode()}")
+
+    for expr in ("(Tr in T):f({n = 1})", "T:f({n = 1})"):
+        result = run(executable, "--emit", "mir", "--no-std", "--literal-code", receiver + expr + ";")
+        check(result.returncode == 0 and not result.stderr, f"{expr}: {result.stderr.decode()}")
+
+    code = basic + "T make() => {}; i32 call(T t) => (S in make()):f(t);"
+    result = run(executable, "--emit", "mir", "--no-std", "--literal-code", code)
+    check(result.returncode == 0 and result.stderr.count(b"type.unevaluated-path") == 1, result.stderr.decode())
+
+    operators = (
+        "trait S { type(self) op+(self, i32 r); type(self) op+(i32 l, self); "
+        "void g(self!, i32 p1 := 1, i32 p2 := 2); } "
+        "type N { public i32 n; N op+(self, i32 r) => {n = self.n + r}; "
+        "N op+(i32 l, self) => {n = l + self.n}; "
+        "trait S { N op+(self, i32 r) => {n = self.n + r}; N op+(i32 l, self) => {n = l + self.n}; "
+        "void g(self!, i32 p1, i32 p2) {} } } "
+    )
+    for expression, kind, marker, message in (
+        ("S:op+(nope, 1)", "type.unknown-name", "nope", b"nope"),
+        ("S:op+(n, true)", "type.mismatch", "true", b"bool"),
+        ("S:op+(n, 1u8)", "type.mismatch", "1u8", b"u8"),
+        ("S:op+(true, n)", "type.mismatch", "true", b"bool"),
+        ("S:op+(true, 1u8)", "type.trait-missing", "true", b"bool"),
+        ("S:op+(pointer, 1)", "type.trait-missing", "pointer", b"`*p`"),
+        ("S:g(p2 := 5, n!)", "type.argument-style", "n!", b"positional argument"),
+        ("S:g(p2 := 5)", "type.argument-count", "(p2", b"receiver"),
+    ):
+        prefix = operators + "void call(N! n, N* pointer) { "
+        code = prefix + expression + "; }"
+        result = run(executable, "--emit", "types", "--no-std", "--literal-code", code)
+        actual = [(line, column, code) for _, line, column, _, _, code in diagnostics(result)]
+        check(actual == [(1, len(prefix) + expression.index(marker) + 1, kind)] and message in result.stderr,
+              f"{expression}: {result.stderr.decode()}")
+
+    enum_receiver = ("enum N { One, N op+(self, i32 r) => N:One; } trait S { type(self) op+(self, i32 r); } "
+                     "trait S in N { N op+(self, i32 r) => N:One; } N call() => ")
+    for path in ("(S in N)", "N"):
+        result = run(executable, "--emit", "mir", "--literal-code", enum_receiver + f"{path}:op+(One, 1);")
+        check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+    code = enum_receiver + "S:op+(One, 1);"
+    result = run(executable, "--emit", "types", "--literal-code", code)
+    check([(column, kind) for _, _, column, _, _, kind in diagnostics(result)]
+          == [(code.rindex("One") + 1, "type.unknown-name")], result.stderr.decode())
+
+    for path in ("S", "(S in N)", "N"):
+        for receiver in (0, 1):
+            expression = "n"
+            for _ in range(40):
+                operands = f"{expression}, 1" if receiver == 0 else f"1, {expression}"
+                expression = f"{path}:op+({operands})"
+            code = operators + f"N nested(N n) => {expression};"
+            result = run(executable, "--emit", "mir", "--no-std", "--literal-code", code)
+            check(result.returncode == 0 and not result.stderr, f"{path}, receiver {receiver}: {result.stderr.decode()}")
+
+    contextual = (
+        operators
+        + "trait Scale { i32 op*<type U>(self, U factor); } "
+        "trait Scale in N { i32 op*<type U>(self, U factor) => self.n * (factor as i32); } "
+        "trait Text { i32 op-(self, u16[2] text); } "
+        "trait Text in N { i32 op-(self, u16[2] text) => self.n; } "
+        "trait Maybe { i32 op/(self, N*? pointer); } "
+        "trait Maybe in N { i32 op/(self, N*? pointer) => self.n; } "
+        "N right(N n) => S:op+(1, n); N left(N n) => S:op+(n, 1); "
+        "N withInitializer() => (S in N):op+({n = 1}, 1); "
+        "N withRightInitializer() => N:op+(1, {n = 1}); "
+        "N withBranch(N n, bool flag) => S:op+(n, if (flag) 1 else 2); "
+        "N withExplicitBranch(N n, bool flag) => (S in N):op+(n, if (flag) 1i32 else -2); "
+        "i32 withQuoted(N n) => Text:op-(n, \"ab\"); i32 withVoid(N n) => Maybe:op/(n, void); "
+        "i32 generic(N n) => Scale:op*<i32>(n, 2) + Scale:op*(n, 2i32) + (Scale in N):op*(n, 2i32); "
+        "N rightPack(N n, i32... values) => S:op+(...values, n); "
+        "N leftPack(N n, i32... values) => (S in N):op+(n, ...values); "
+        "N expanded(N n) => leftPack(rightPack(n, 1), 2);"
+    )
+    result = run(executable, "--emit", "mir", "--no-std", "--literal-code", contextual)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+
+def check_contextual_operators(executable: Path) -> None:
+    setup = (
+        "enum C { Red, Blue(i32) } type Data { public i32 n; } "
+        "type Bytes { u8!* data; "
+        "u8[] op[..](self, usize..usize r) => self.data[r.start..r.end]; "
+        "u8![] op[..]!(self!, usize..usize r) => self.data[r.start..r.end]; } "
+        "V pick<type V>(i32 x) => x as V; V pickd<type V := i32>(i32 x) => x as V; "
+    )
+    parameters = (("+", "C"), ("/", "u8[]"), ("-", "u8![]"), ("&", "i64"), ("*", "Data"), ("|", "Data*?"), ("^", "i32[2]"))
+    operands = (
+        ("+", "Red"), ("+", "Blue(1)"), ("+", "(if (q) Red else Blue(1))"),
+        ("/", '"ab"'), ("/", '(if (q) "ab" else "cd")'), ("-", "x[0..2]"),
+        ("&", "pick(3)"), ("&", "pickd(3)"), ("&", "(if (q) 1 else 2)"),
+        ("&", "(if (q) 1i64 else 2)"), ("&", "(match key { 0 => 1; else => 2; })"),
+        ("&", "3"), ("*", "{n = 1}"), ("|", "void"), ("^", "[1, 2]"),
+    )
+    for forms in ((0,), (1,), (0, 1)):
+        def methods(generic: bool = False) -> str:
+            signatures: list[str] = []
+            for op, parameter in parameters:
+                if generic and op == "+":
+                    parameter = "U"
+                for receiver in forms:
+                    args = f"self, {parameter} other" if receiver == 0 else f"{parameter} other, self"
+                    signatures.append(f"i32 op{op}({args})")
+            return "".join(item + (" => 1; " if generic else "; ") for item in signatures)
+
+        declarations = methods()
+        bodies = declarations.replace(";", " => 1;")
+        trait = f"trait S {{ {declarations} }} "
+        for flavour, definitions in (
+            ("paths", trait + f"type N {{ i32 data; {bodies} trait S {{ {bodies} }} }} "),
+            ("own", f"type N {{ i32 data; {bodies} }} "),
+            ("trait", trait + f"type N {{ i32 data; trait S {{ {bodies} }} }} "),
+            ("generic", f"type Box<type U> {{ i32 data; {methods(True)} }} type N = Box<C>; "),
+        ):
+            expressions: list[str] = []
+            for op, operand in operands:
+                for receiver in forms:
+                    left, right = ("n", operand) if receiver == 0 else (operand, "n")
+                    if flavour == "paths":
+                        expressions.extend(f"{path}:op{op}({left}, {right});" for path in ("S", "(S in N)", "N"))
+                    else:
+                        if receiver == 1 and op in ("*", "^"):
+                            left = f"({left})"
+                        expressions.append(f"({left} {op} {right});")
+            source = setup + definitions + "void use(N n, bool q, Bytes! x, u8 key) { " + " ".join(expressions) + " }"
+            result = run(executable, "--emit", "mir", "--literal-code", source)
+            check(result.returncode == 0 and not result.stderr, f"{flavour} {forms}: {result.stderr.decode()}")
+
+            for path in ("(S in N)", "N") if flavour == "paths" else ("",):
+                receiver = forms[0]
+                for operand, kind in (("true", "type.mismatch" if path else "type.binary-operator"), ("Green", "type.unknown-name")):
+                    left, right = ("n", operand) if receiver == 0 else (operand, "n")
+                    call = f"{path}:op+({left}, {right})" if path else f"{left} + {right}"
+                    prefix = setup + definitions + "void bad(N n) { "
+                    result = run(executable, "--emit", "types", "--literal-code", prefix + call + "; }")
+                    errors = [(column, code) for _, _, column, _, _, code in diagnostics(result)]
+                    expected = len(prefix) + (call.index(operand) if kind != "type.binary-operator" else 0) + 1
+                    check(errors == [(expected, kind)], f"{flavour} {forms} {call}: {result.stderr.decode()}")
+
+                branch = "(if (missingCondition) Red else Blue(1))"
+                left, right = ("n", branch) if receiver == 0 else (branch, "n")
+                call = f"{path}:op+({left}, {right})" if path else f"{left} + {right}"
+                source = setup + definitions + f"void badBranch(N n) {{ {call}; }}"
+                result = run(executable, "--emit", "types", "--literal-code", source)
+                errors = [(column, code) for _, _, column, _, _, code in diagnostics(result)]
+                check(errors == [(source.index("missingCondition") + 1, "type.unknown-name")],
+                      f"{flavour} {forms} {call}: {result.stderr.decode()}")
+
+            if flavour != "paths":
+                for receiver in forms:
+                    for op, operand, spelling in (("&", "k", b"`i32`"), ("/", "s", b"`u8![]`")):
+                        left, right = ("n", operand) if receiver == 0 else (operand, "n")
+                        source = setup + definitions + f"void bad(N n, i32 k, u8![] s) {{ {left} {op} {right}; }}"
+                        result = run(executable, "--emit", "types", "--literal-code", source)
+                        check([d[-1] for d in diagnostics(result)] == ["type.binary-operator"] and spelling in result.stderr,
+                              f"{flavour} {forms}: {result.stderr.decode()}")
+
+    extra = setup + (
+        "type Change { Change op+(self, C shade) => {}; Change op/(self, u8[] text) => {}; "
+        "bool op==(self, C shade) => true; bool op<(self, C shade) => true; bool op>(self, u8[] text) => true; } "
+        "void use(Change! m) { m += Red; m /= \"ab\"; m == Red; m < Red; m > \"ab\"; } "
+        "Change folded<type... Ts>(Ts... values) => ...+(values); Change runFold(Change m) => folded(m, C:Red); "
+    )
+    extra += "i32 builtin(i32 a, i32 b, i32* p) { auto q = p + 1; return (a + b * 2) + ((q - p) as i32); }"
+    result = run(executable, "--emit", "mir", "--literal-code", extra)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+    result = run(executable, "--emit", "types", "--literal-code", setup + "void bad() { Red + Red; }")
+    check(result.returncode == 1 and {d[-1] for d in diagnostics(result)} == {"type.unknown-name"}, result.stderr.decode())
+
+
+def check_operator_operand_diagnostics(executable: Path) -> None:
+    setup = (
+        "enum C { Red, Blue(i32) } type Q { public i32 n; } "
+        "type M { public i32 n; "
+        "M op-(self, Q v) => {n = v.n}; i32 op*(self, Q v) => 1; i32 op*(Q v, self) => 1; "
+        "i32 op&(self, i64 v) => 1; i32 op|(self, i8 v) => 1; "
+        "i32 op^(self, i32[2] v) => 1; i32 op+(self, C v) => 1; "
+        "public i32 field(self, Q v) => 1; public i32 number(self, i64 v) => 1; public i32 small(self, i8 v) => 1; "
+        "public i32 array(self, i32[2] v) => 1; public i32 color(self, C v) => 1; } "
+    )
+    prefix = setup + "void bad(M! m, i32 k) { "
+
+    def sole_error(source: str, kind: str) -> int:
+        result = run(executable, "--emit", "types", "--no-std", "--literal-code", source)
+        issues = diagnostics(result)
+        check([(line, code) for _, line, _, _, _, code in issues] == [(1, kind)], f"{source}: {result.stderr.decode()}")
+        return issues[0][2]
+
+    contextual = (
+        ("m - @", "{x = 1}", "field", "type.initializer-field"),
+        ("(@) * m", "{x = 1}", "field", "type.initializer-field"),
+        ("m * @", "{x = 1}", "field", "type.initializer-field"),
+        ("m - @", "{}", "field", "type.missing-field"),
+        ("m - @", "{n = true}", "field", "type.mismatch"),
+        ("m - @", "{n = nope}", "field", "type.unknown-name"),
+        ("m ^ @", "[nope, 2]", "array", "type.unknown-name"),
+        ("m - @", "{n = 1, n = 2}", "field", "type.duplicate-field"),
+        ("m ^ @", "[1]", "array", "type.initializer-count"),
+        ("m ^ @", "[1, 2, 3]", "array", "type.initializer-count"),
+        ("m & @", "{n = 1}", "number", "type.initializer"),
+        ("m & @", "[1, 2]", "number", "type.initializer"),
+        ("m + @", "{n = 1}", "color", "type.enum-initializer"),
+        ("m + @", "[1]", "color", "type.enum-initializer"),
+        ("m & @", "void", "number", "type.null-context"),
+        ("m + @", "void", "color", "type.null-context"),
+        ("m | @", "300", "small", "type.literal-range"),
+        ("m | @", "1.5", "small", "type.literal-type"),
+        ("m + @", "5", "color", "type.literal-type"),
+        ("m + @", "Blue", "color", "type.variant-payload"),
+        ("m + @", "Red(1)", "color", "type.variant-payload"),
+        ("m + @", "Blue(true)", "color", "type.mismatch"),
+        ("m + @", "Green", "color", "type.unknown-name"),
+        ("m -= @", "{x = 1}", "field", "type.initializer-field"),
+    )
+    for operator, operand, method, kind in contextual:
+        call = f"m.{method}({operand})"
+        expression = operator.replace("@", operand)
+        expected = sole_error(prefix + call + "; }", kind) - call.index(operand)
+        column = sole_error(prefix + expression + "; }", kind) - operator.index("@")
+        check(column == expected, f"{expression}: expected operand column {expected}, got {column}")
+
+    for expression in ("({x = 1}) - m", "void + m", "k + {n = 1}", "k + [1]", "k + void",
+                       "({n = 1}) + {n = 2}", "void + void", "m & k"):
+        column = sole_error(prefix + expression + "; }", "type.binary-operator")
+        check(column == len(prefix) + 1, f"{expression}: diagnostic at column {column}")
+    result = run(executable, "--emit", "types", "--no-std", "--literal-code", prefix + "m & k; }")
+    check(b"`M`" in result.stderr and b"`i32`" in result.stderr, result.stderr.decode())
+    for expr in ("m + nope", "k + Red", "Red + Red"):
+        errors = [i for i in range(len(expr)) if expr.startswith("nope", i) or expr.startswith("Red", i)]
+        result = run(executable, "--emit", "types", "--no-std", "--literal-code", prefix + expr + "; }")
+        check([(col, kind) for _, _, col, _, _, kind in diagnostics(result)]
+              == [(len(prefix) + i + 1, "type.unknown-name") for i in errors], result.stderr.decode())
+
+    for source in (
+        setup + "M bad<type V>(V m) => m - {x = 1}; M call(M m) => bad(m);",
+        setup + "M folded<type... Ts>(Ts... xs) => ...-(if (type(xs) == M) xs else ({x = 1})); "
+                "M call(M m, i32 n) => folded(m, n);",
+        "type Q { public i32 n; } trait Sub { i32 op-(self, Q v); } "
+        "type M { trait Sub { i32 op-(self, Q v) => 1; } } i32 bad(M m) => m - {x = 1};",
+    ):
+        column = sole_error(source, "type.initializer-field")
+        check(column == source.rindex("x = 1") + 1, f"initializer field at column {column}: {source}")
+
+
+def check_builtin_operator_lookup(executable: Path) -> None:
+    header = (
+        "type Coupon { public i32 amount; } trait Mixed { "
+        "i32 op+(self, u8 n); i32 op+(u8 n, self); i32 op-(self, i32* p); "
+        "i32 op*(i32* p, self); i32 op<<(self, i32 n); i32 op<<(u8 n, self); "
+        "i32 op&(self, f32 n); i32 op&(f32 n, self); bool op<(self, Coupon c); bool op>(self, u8 n); bool op==(self, Coupon c); } "
+        "trait Mixed in i32 { "
+        "i32 op+(self, u8 n) => 1; i32 op+(u8 n, self) => 2; i32 op-(self, i32* p) => 3; "
+        "i32 op*(i32* p, self) => 4; i32 op<<(self, i32 n) => 5; i32 op<<(u8 n, self) => 6; "
+        "i32 op&(self, f32 n) => 7; i32 op&(f32 n, self) => 8; bool op<(self, Coupon c) => true; bool op>(self, u8 n) => true; "
+        "bool op==(self, Coupon c) => true; } "
+    )
+    program = header + (
+        "void checked(i32 k, u8 u, f32 f, Coupon c, i32* p, i32* q) { "
+        "k + u; u + k; k - p; (p * k); k << k; u << k; k & f; f & k; k > u; u < k; "
+        "k < c; c > k; k <= c; c >= k; k == c; c == k; k != c; c != k; "
+        "i32* l = p + k, r = k + p, s = p - k; isize d = p - q; bool same = p == q; "
+        "i32 shift = k << u; u8 wide = u << 1; }"
+    )
+    same = (
+        "trait Same { u8 op+(self, i32 r); } trait Same in i32 { u8 op+(self, i32 r) => 1; } "
+        "i32 sum(i32 k) => (k + k) + (k + 1);"
+    )
+    unsized = (
+        "trait Offset { i32 op+(self, void* p); i32 op+(void* p, self); } "
+        "trait Offset in i32 { i32 op+(self, void* p) => 1; i32 op+(void* p, self) => 2; } "
+        "i32 left(i32 k, void* p) => k + p; i32 right(i32 k, void* p) => p + k;"
+    )
+    oversized_literal = (
+        "trait Large { bool op<(self, u16 r); } trait Large in u8 { bool op<(self, u16 r) => true; } "
+        "bool left(u8 k) => k < 300; bool right(u8 k) => 300 > k;"
+    )
+    for source in (program, same, unsized, oversized_literal):
+        result = run(executable, "--emit", "mir", "--no-std", "--literal-code", source)
+        check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+    for source, kind in (
+        ("void bad(i32 k, u8 u) { k + u; }", "type.mismatch"),
+        ("void bad(i32 k) { k << k; }", "type.literal-shift"),
+        ("void bad(i32 k, f32 f) { k & f; }", "type.literal-integer"),
+        (header + "trait More { i32 op+(self, u8 n); } trait More in i32 { i32 op+(self, u8 n) => 9; } "
+         "void bad(i32 k, u8 u) { k + u; }", "type.ambiguous-operator"),
+        (header + "trait More { bool op<(self, Coupon c); } trait More in i32 { bool op<(self, Coupon c) => false; } "
+         "void bad(i32 k, Coupon c) { c > k; }", "type.ambiguous-operator"),
+        ("type X { i32 op+(self, i32 n) => 1; } trait Plus { i32 op+(self, u8 n); } "
+         "trait Plus in X { i32 op+(self, u8 n) => 2; } void bad(X x, u8 u) { x + u; }",
+         "type.binary-operator"),
+    ):
+        result = run(executable, "--emit", "types", "--no-std", "--literal-code", source)
+        check([d[-1] for d in diagnostics(result)] == [kind], result.stderr.decode())
+
+
+def check_nested_operators(executable: Path) -> None:
+    common = "N gen<type T>(T value) => {n = 1}; "
+    for both in (False, True):
+        requirements = "type(self) op+(self, i32 r); type(self) m(self); "
+        operators = "N op+(self, i32 r) => {n = r}; "
+        if both:
+            requirements += "type(self) op+(i32 l, self); "
+            operators += "N op+(i32 l, self) => {n = l}; "
+        setup = (f"trait S {{ {requirements} }} type N {{ public i32 n; {operators} public N own(self) => {{n = self.n}}; "
+                 f"public i32 i(self) => self.n; trait S {{ {operators} N m(self) => {{n = self.n}}; }} }} ") + common
+        for path in ("S", "(S in N)", "N"):
+            bodies: list[str] = []
+            for index, wrapper in enumerate(("S:m(@)", "(@).own()", "gen(@)", "if (q) @ else n.own()",
+                                             "match key { 0 => @; else => n.own(); }")):
+                expression = "n.own()"
+                for _ in range(40):
+                    expression = f"{path}:op+({wrapper.replace('@', expression)}, 1)"
+                bodies.append(f"N nested{index}(N n, bool q, u8 key) => {expression}; ")
+            result = run(executable, "--emit", "mir", "--literal-code", setup + "".join(bodies))
+            check(result.returncode == 0 and not result.stderr, f"{path}, both forms {both}: {result.stderr.decode()}")
+        if both:
+            for pattern in ("(@).own() + 1", "gen(@) + 1", "(if (q) @ else n.own()) + 1", "n.own() + (@).i()"):
+                expression = "n.own()"
+                for _ in range(40):
+                    expression = pattern.replace("@", expression)
+                result = run(executable, "--emit", "mir", "--literal-code", setup + f"N nested(N n, bool q) => {expression};")
+                check(result.returncode == 0 and not result.stderr, f"{pattern}: {result.stderr.decode()}")
+
+
+def check_nested_contextual_operators(executable: Path) -> None:
+    for both in (False, True):
+        forms = "A op&(self, i32 r) => {n = r}; "
+        if both:
+            forms += "A op&(i32 l, self) => {n = l}; A op*(self, i32 r) => {n = r}; A op*(i32 l, self) => {n = l}; "
+        setup = ("type A { public i32 n; public A own(self) => {n = self.n}; public i32 i(self) => self.n; "
+                 "A op|(self, i32 r) => {n = r}; " + forms + "} type T = A; ")
+        operations = ("a.own() & @", "A:op&(a.own(), @)", "T:op*(a.own(), @)", "A:op|(a.own(), @)") if both else ("a.own() & @",)
+        for operation in operations:
+            for branch in ("(if (q) (#).i() else 2)", "(match key { 0 => (#).i(); else => 2; })",
+                           "(if (q) { break (#).i(); } else 2)"):
+                expression = "a.own()"
+                for _ in range(40):
+                    expression = operation.replace("@", branch.replace("#", expression))
+                source = setup + f"A nested(A a, bool q, u8 key) => {expression};"
+                result = run(executable, "--emit", "mir", "--no-std", "--literal-code", source)
+                check(result.returncode == 0 and not result.stderr, f"{both}, {operation}, {branch}: {result.stderr.decode()}")
+
+
+def check_contextual_comparisons(executable: Path) -> None:
+    cases = (
+        ("i64", "<", ("if (b) 1 else 2", "match k { 1 => 1; else => 2; }", "if (b) 1i64 else 2")),
+        ("u8[]", ">", ('if (b) "ab" else "cd"',)),
+        ("C", "==", ("if (b) Red else Blue(1)", "match k { 1 => Red; else => Blue(1); }",
+                      "if (b) { break Red; } else Blue(1)")),
+    )
+    for parameter, operation, operands in cases:
+        operators = ("==",) if operation == "==" else (operation, "==")
+        declarations = " ".join(f"bool op{op}(self, {parameter} v);" for op in operators)
+        defaults = " ".join(f"bool op{op}(self, {parameter} v) => true;" for op in operators)
+        parts: list[str] = []
+        for operand in operands:
+            for op in (("==", "!=") if operation == "==" else (operation, operation + "=")):
+                reverse = op.replace("<", ">") if "<" in op else op.replace(">", "<")
+                parts.extend((f"m {op} ({operand});", f"({operand}) {reverse} m;"))
+        expressions = " ".join(parts)
+        for owner, definition in (
+            ("M", f"type M {{ {defaults} }}"),
+            ("M", f"type M {{}} trait Compare {{ {declarations} }} trait Compare in M {{ {defaults} }}"),
+            ("i32", f"trait Compare {{ {declarations} }} trait Compare in i32 {{ {defaults} }}"),
+        ):
+            source = f"enum C {{ Red, Blue(i32) }} {definition} void probe({owner} m, i32 k, bool b) {{ {expressions} }}"
+            result = run(executable, "--no-std", "--emit", "mir", "--literal-code", source)
+            check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+            source = (f"enum C {{ Red, Blue(i32) }} {definition} void generic<type T>(T m, i32 k, bool b) {{ {expressions} }} "
+                      f"void probe({owner} m, i32 k, bool b) {{ generic(m, k, b); }}")
+            result = run(executable, "--no-std", "--emit", "mir", "--literal-code", source)
+            check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+    prefix = ("enum C { Red, Blue(i32) } type M { bool op==(self, C v) => true; bool op<(self, i64 v) => true; "
+              "public bool equal(self, C v) => true; public bool less(self, i64 v) => true; } "
+              "bool f(M m, bool b) => ")
+    for expression, method, arm, marker, kind in (
+        ("m == (@)", "equal", "if (b) Red else Green", "Green", "type.unknown-name"),
+        ("(@) != m", "equal", "match key { 1 => Red; else => Green; }", "Green", "type.unknown-name"),
+        ("m < (@)", "less", "if (b) 1 else true", "true", "type.mismatch"),
+        ("(@) > m", "less", "if (b) { break 1; } else true", "true", "type.mismatch"),
+    ):
+        setup = prefix.replace("bool b)", "bool b, i32 key)")
+        for call in (expression.replace("@", arm), f"m.{method}({arm})"):
+            result = run(executable, "--no-std", "--emit", "types", "--literal-code", setup + call + ";")
+            check([(line, col, code) for _, line, col, _, _, code in diagnostics(result)]
+                  == [(1, len(setup) + call.rindex(marker) + 1, kind)], result.stderr.decode())
+
+    builtin = "bool f(u16 k, bool b) => k <= (if (b) 1 else 2) && (match k { 0 => 1; else => 2; }) >= k;"
+    result = run(executable, "--no-std", "--emit", "mir", "--literal-code", builtin)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+    for source, kind in (
+        ("bool f(i32 k, bool b) => k == (if (b) 1 else 2);", "type.comparison"),
+        ("enum C { Red, Blue } bool f(C c, bool b) => c == (if (b) Red else C:Blue);", "type.unknown-name"),
+        ("type A { bool op<(self, B b) => true; } type B { bool op>(self, A a) => true; } "
+         "bool f(A a, B b) => a < b;", "type.ambiguous-operator"),
+        ("type M { bool op<(self, i64 r) => true; bool op==(self, u64 r) => true; } "
+         "bool f(M m, bool b) => m <= (if (b) 1 else 2);", "type.comparison"),
+        ("type M { bool op<(self, i64 r) => true; } bool f(M m, i32 n) => m < n;", "type.comparison"),
+    ):
+        result = run(executable, "--no-std", "--emit", "types", "--literal-code", source)
+        check([code for _, _, _, _, _, code in diagnostics(result)] == [kind], result.stderr.decode())
+
+
+def check_missing_operand_context(executable: Path) -> None:
+    nullable = "void f(bool b, i32 k, i32*? u, i32* p) { "
+    comparisons = ("({n = 1}) == {n = 2}", "({n = 1}) < {n = 2}", "void == void", "void <= void",
+                   "void != void", "void > void", "void >= void", "[1] == [1]", "void < 1", "({n = 1}) == 1")
+    cases = [(nullable, f"auto a = {expr};", expr, "type.comparison") for expr in comparisons]
+    for op in ("+", "-", "*", "/", "%", "<<", ">>", "&", "^", "|"):
+        expr = f"(void) {op} (void)"
+        cases.append((nullable, f"auto a = {expr};", expr, "type.binary-operator"))
+    for expression in (
+        "-void", "+void", "!void", "*void", "&void", "~void", "void++", "void--", "void!", "void??", "void && true",
+        "b && void", "void as i32", "void.x", "void->x", "void[0]", "void(1)", "in void", "void..void",
+        "if (b) void else void", "u == (if (b) void else p)", "k == void",
+    ):
+        cases.append((nullable, f"auto a = {expression};", "void", "type.null-context"))
+    for expression, operand in (
+        ("-{n = 1}", "{n = 1}"), ("!{n = 1}", "{n = 1}"), ("-[1]", "[1]"),
+        ("({n = 1}) && true", "{n = 1}"), ("true || {n = 1}", "{n = 1}"), ("if ({n = 1}) 1 else 2", "{n = 1}"),
+        ("({n = 1}) as i32", "{n = 1}"), ("({n = 1}).n", "{n = 1}"), ("({n = 1})[0]", "{n = 1}"), ("([1])[0]", "[1]"),
+    ):
+        cases.append((nullable, f"auto a = {expression};", operand, "type.initializer"))
+    cases.extend((
+        (nullable, "if void {}", "void", "type.null-context"),
+        (nullable, "for i32 i in void {}", "void", "type.null-context"),
+        (nullable, "void;", "void", "type.null-context"),
+        (nullable, "[1];", "[1]", "type.initializer"),
+        (nullable, "auto a = void + void;", "void + void", "type.binary-operator"),
+        (nullable, "auto a = void;", "void", "type.null-context"),
+        (nullable, "auto a = {n = 1};", "{n = 1}", "type.initializer"),
+        (nullable, "auto a = dup void;", "void", "type.null-context"),
+        ("void g<type T>(T x) { ", "auto a = -{n = 1};", "{n = 1}", "type.initializer"),
+        ("void g<type T>(T x) { ", "auto a = void == void;", "void == void", "type.comparison"),
+        ("void g<type T>(T x) { ", "auto a = 1 + {n = 1};", "1 + {n = 1}", "type.binary-operator"),
+    ))
+    for prefix, body, marker, kind in cases:
+        starts = [i for i in range(len(body)) if body.startswith(marker, i)]
+        result = run(executable, "--no-std", "--emit", "types", "--literal-code", prefix + body + " }")
+        check([(line, col, code) for _, line, col, _, _, code in diagnostics(result)]
+              == [(1, len(prefix) + i + 1, kind) for i in starts], f"{body}: {result.stderr.decode()}")
+
+    legal = ("void f(i32*? u, []i32()? c) { bool a = u == void; bool b = u == (void); bool d = (void) != c; "
+             "i32*?! p = void; []i32()? callable = void; p = (void); f((void), void); } "
+             "void delayed<type T>(T x) { x + void; bool absent = x == void; } "
+             "i32 selected() => if (true) 1 else (void + void); "
+             "i32 selectedGeneric<type T>() => if (true) 1 else (void == void);")
+    result = run(executable, "--no-std", "--emit", "types", "--literal-code", legal)
+    check(result.returncode == 0 and not diagnostics(result), result.stderr.decode())
+
+
+def check_nested_comparisons_and_lambdas(executable: Path) -> None:
+    setup = ("type A { public i32 n; public A own(self) => {n = self.n}; public i32 i(self) => self.n; "
+             "A op&(self, i32 v) => {n = v}; bool op<(self, i32 v) => self.n < v; } "
+             "i32 asNumber(bool value) => if (value) 1 else 2; ")
+    for count, pattern, returns in (
+        (40, "a.own() < (if (q) asNumber(@) else 2)", "bool"),
+        (40, "a.own() < (match key { 0 => asNumber(@); else => 2; })", "bool"),
+        (40, "a.own() & (if (q) ([]i32() { return 1; })() + (@).i() else 2)", "A"),
+        (40, "a.own() & (if (q) ([]i32() { return ([]i32() { return 1; })(); })() + (@).i() else 2)", "A"),
+        (40, "a.own() & (if (q) ([]i32(i32*? p) { i32* v = p else return 1; return *v; })(void) + (@).i() else 2)", "A"),
+        (40, "a.own() & (if (q) ([]i32(bool b) { for (u8! i = 0; i < 2; i++) { if b { continue; } break; } "
+             "return 1; })(q) + (@).i() else 2)", "A"),
+    ):
+        expression = "q" if returns == "bool" else "a.own()"
+        for _ in range(count):
+            expression = pattern.replace("@", expression)
+        source = setup + f"{returns} f(A a, bool q, u8 key) => {expression};"
+        result = run(executable, "--no-std", "--emit", "mir", "--literal-code", source)
+        check(result.returncode == 0 and not result.stderr, f"{pattern}: {result.stderr.decode()}")
 
 
 def check_trait_instances(executable: Path, root: Path) -> None:
@@ -1294,7 +1819,7 @@ def check_generic_instances(executable: Path, root: Path) -> None:
     result = run(executable, "--emit", "types", "--literal-code", f"type Point {{}}\n{operator}\n{use}")
     check([d[-1] for d in diagnostics(result)] == ["type.binary-operator", "type.instantiation"], result.stderr.decode())
     lines = result.stderr.decode().splitlines()
-    check("Operator `+` is not defined for `Point`." in lines[0] and lines[1] == "  In `sum<Point>`.", repr(lines))
+    check("Operator `+` is not defined for `Point` and `Point`." in lines[0] and lines[1] == "  In `sum<Point>`.", repr(lines))
     check(lines.count("2 | " + operator) == lines.count("3 | " + use) == 1, repr(lines))
 
     definition = "module lib; export T id<type T>(T x) { type A = T; A local = 7; return x; }"
@@ -1904,6 +2429,15 @@ def main() -> None:
         check_trait_operators(executable, root)
         check_traits(executable, root)
         check_trait_rules(executable, root)
+        check_trait_path_calls(executable)
+        check_contextual_operators(executable)
+        check_operator_operand_diagnostics(executable)
+        check_builtin_operator_lookup(executable)
+        check_nested_operators(executable)
+        check_nested_contextual_operators(executable)
+        check_contextual_comparisons(executable)
+        check_missing_operand_context(executable)
+        check_nested_comparisons_and_lambdas(executable)
         check_trait_instances(executable, root)
         check_trait_specialization(executable)
         check_generic_instances(executable, root)

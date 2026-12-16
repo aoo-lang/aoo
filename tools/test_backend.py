@@ -25,7 +25,7 @@ EXITS = {
     "comptime_values": 42, "parametric_members": 42, "unwrap_blocks": 42,
     "static_initializers": 42, "aggregate_parameters": 42, "parametric_constants": 42, "dependent_array_lengths": 42,
     "comptime_conditions": 42, "callable_defaults": 42, "lambda_comptime": 42, "call_results": 42,
-    "trait_methods": 42, "trait_forwarding": 42, "trait_generic": 42, "trait_dispatch": 42, "trait_slices": 42,
+    "trait_methods": 42, "trait_path_calls": 42, "trait_forwarding": 42, "trait_generic": 42, "trait_dispatch": 42, "trait_slices": 42,
     "trait_self": 42, "trait_query_order": 42, "trait_private": 42, "trait_dependent": 42,
     "trait_conversions": 42, "trait_parameters": 42, "trait_linked": 42,
     "trait_default_arguments": 42, "trait_declaration_order": 42, "trait_member_paths": 42, "trait_default_queries": 42,
@@ -602,7 +602,7 @@ def main() -> int:
             run_case(compiler, cwd, name, expected)
         optimized = ("destruction", "transfers", "operator_resolution", "comparison_operators", "comptime_values", "parametric_members", "unwrap_blocks",
                      "static_initializers", "aggregate_parameters", "parametric_constants", "dependent_array_lengths", "comptime_conditions",
-                     "lambda_comptime", "call_results", "callable_defaults", "trait_methods", "trait_forwarding", "trait_generic",
+                     "lambda_comptime", "call_results", "callable_defaults", "trait_methods", "trait_path_calls", "trait_forwarding", "trait_generic",
                      "trait_dispatch", "trait_slices", "trait_self", "trait_query_order", "trait_private",
                      "trait_dependent", "trait_conversions", "trait_parameters", "trait_linked",
                      "trait_default_arguments", "trait_declaration_order", "trait_member_paths", "trait_default_queries",

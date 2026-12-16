@@ -341,7 +341,8 @@ def generic_bodies(exe: Path) -> None:
     for calls in ("", " void g() { f(E:Red); }", " void g() { f(E:Red); f(1u8); }"):
         verify(dependent + calls, unknown, sites=(dependent.rindex("Red"),))
     compare_enum = "enum E { Red } bool f<type T>(T x, E e) => e == Red;"
-    verify(compare_enum, unknown, sites=(compare_enum.rindex("Red"),))
+    verify(compare_enum)
+    verify(compare_enum + " bool use(E e) => f(true, e);")
     verify("enum E { Red } void paint(E e) {} void f<type T>(T x) { paint(Red); } void g() { f(true); }")
     uses = "enum E { Red } void use(u8 n) {} "
     for expression in ("bool n = !Red;", "auto y = Red + 1u8;", "auto y = Red && true;",

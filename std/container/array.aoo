@@ -93,7 +93,7 @@ public:
         T![] next = self.space(extra);
         // The source may be a slice into the old storage. Copy it before moving anything.
         for usize i in 0..extra {
-            if Clone in T { next[self.count + i] := (Clone in T):clone(items[i]); }
+            if Clone in T { next[self.count + i] := Clone:clone(items[i]); }
             else { next[self.count + i] := dup items[i]; }
         }
         self.adopt(next);

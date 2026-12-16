@@ -1,0 +1,169 @@
+i32! trace = 0;
+i32! drops = 0;
+
+trait Source {
+    i32 read(self);
+    void add(self!, i32 amount := 2);
+    i32 finish(~self);
+    type(self) create();
+    i32 op-(i32 left, self);
+    i32 sum(self, i32... values);
+    i32 plus<type U>(self, U value);
+}
+
+type Value {
+    public i32 n;
+    public i32 read(self) => -1;
+
+    trait Source {
+        i32 read(self) => self.n;
+        void add(self!, i32 amount) => self.n += amount;
+        i32 finish(~self) => self.n;
+        Value create() => {n = 3};
+        i32 op-(i32 left, self) => left - self.n;
+        i32 sum(self, i32... values) => self.n + values[0];
+        i32 plus<type U>(self, U other) => self.n + (other as i32);
+    }
+}
+
+trait Difference {
+    i32 op-(self, u8 right);
+    i32 op-(Value other, self);
+}
+
+trait Difference in Value {
+    i32 op-(self, u8 right) => self.n - (right as i32);
+    i32 op-(Value other, self) => other.n - self.n;
+}
+
+type Owned {
+    public i32 n;
+    ~self { drops++; }
+}
+
+trait Finish { i32 finish(~self); }
+trait Finish in Owned { i32 finish(~self) => self.n; }
+
+i32 ownRead<Source T>(T value) => value.read();
+i32 traitRead<Source T>(T value) => Source:read(value);
+i32 parameterRead<trait S, S T>(T value) => S:read(value);
+
+Value produce(i32 n) {
+    trace = trace * 10 + 2;
+    return {n = n};
+}
+
+i32 firstOperand() {
+    trace = trace * 10 + 1;
+    return 9;
+}
+
+i32 subtract(i32... values) => Source:op-(...values, produce(3));
+i32 packed(Value... values) => Source:sum(...values, 4);
+
+enum Tint { Red, Blue }
+
+trait Contextual {
+    i32 op+(self, Tint tint);
+    i32 op/(self, u8[] text);
+    i32 op&(self, i64 rhs);
+}
+
+type OperandContext {
+    i32 op+(self, Tint tint) => if (tint == Tint:Red) 1 else 0;
+    i32 op/(self, u8[] text) => text.len() as i32;
+    i32 op&(self, i64 rhs) => (rhs as i32) + 10;
+    trait Contextual {
+        i32 op+(self, Tint tint) => if (tint == Tint:Red) 2 else 0;
+        i32 op/(self, u8[] text) => (text.len() as i32) + 10;
+        i32 op&(self, i64 rhs) => (rhs as i32) + 20;
+    }
+}
+
+trait RightOperand { i32 op&(OperandContext left, self); }
+trait RightOperand in i32 { i32 op&(OperandContext left, self) => 31; }
+
+type Coupon { public i32 amount; }
+
+trait CouponOperators {
+    i32 op+(self, u8 units);
+    i32 op+(u8 units, self);
+    bool op<(self, Coupon coupon);
+    bool op==(self, Coupon coupon);
+}
+
+trait CouponOperators in i32 {
+    i32 op+(self, u8 units) => self * 10 + (units as i32);
+    i32 op+(u8 units, self) => (units as i32) * 10 + self;
+    bool op<(self, Coupon coupon) => self < coupon.amount;
+    bool op==(self, Coupon coupon) => self == coupon.amount;
+}
+
+trait TinyOrder { bool op<(self, u16 other); }
+trait TinyOrder in u8 { bool op<(self, u16 other) => false; }
+
+i32 comparisonOperand(i32 digit) {
+    trace = trace * 10 + digit;
+    return 3;
+}
+
+i32 captureOperand(OperandContext value, bool choose) =>
+    value & (if (choose) ([i32 captured = comparisonOperand(1)] i64 () { return captured as i64; })()
+        + ((value & 1) as i64) else 2);
+
+V pick<type V>(i32 x) => x as V;
+V pickd<type V := i32>(i32 x) => x as V;
+
+i32 main() {
+    Value! value = {n = 5};
+    if value.read() != -1 || Source:read(value) != 5 { return 1; }
+    if ownRead(value) != -1 || traitRead(value) != 5 || parameterRead<Source>(value) != 5 { return 2; }
+    if Source:read(produce(4)) != 4 || trace != 2 { return 3; }
+    Source:add(value!);
+    if value.n != 7 { return 4; }
+    Owned owned = {n = 8};
+    if Finish:finish(~owned) != 8 || drops != 1 { return 5; }
+    trace = 0;
+    if Source:op-(firstOperand(), produce(3)) != 6 || trace != 12 { return 6; }
+    trace = 0;
+    if subtract(firstOperand()) != 6 || trace != 12 { return 7; }
+    if packed(value) != 11 { return 8; }
+    Value created = (Source in value):create();
+    if ((Source in value):read(created) != 3) { return 9; }
+    Value* pointer = &created;
+    ~pointer;
+    if ((Source in *pointer):read(created) != 3) { return 10; }
+    auto read = (Source in value):read;
+    auto plus = (Source in value):plus<u8>;
+    ~value;
+    if read(created) != 3 || drops != 1 { return 11; }
+    if plus(created, 2u8) != 5 { return 12; }
+    trace = 0;
+    if Source:plus(produce(3), 2u8) != 5 || trace != 2 { return 13; }
+    if Difference:op-(created, 1u8) != 2 || Difference:op-(created, created) != 0 { return 14; }
+    OperandContext contextual {};
+    if contextual + Red != 1 || Contextual:op+(contextual, Red) != 2 || (Contextual in OperandContext):op+(contextual, Red) != 2 { return 15; }
+    if contextual / "ab" != 2 || Contextual:op/(contextual, "ab") != 12 || OperandContext:op/(contextual, "ab") != 2 { return 16; }
+    if ((contextual & pick(3)) != 13 || (Contextual in OperandContext):op&(contextual, pick(3)) != 23) { return 17; }
+    i32! k = 3;
+    if ((contextual & k) != 31 || (contextual & pickd(3)) != 13) { return 18; }
+    u8 units = 4;
+    if k + units != 34 || units + k != 43 { return 19; }
+    if k + k != 6 || k + 1 != 4 { return 20; }
+    Coupon coupon = {amount = 4};
+    if !(k < coupon) || !(coupon > k) || !(k != coupon) { return 21; }
+    Coupon matchAmount = {amount = 3};
+    if !(matchAmount == k) || !(k <= matchAmount) || !(matchAmount >= k) { return 22; }
+    trace = 0;
+    bool comparedIf = comparisonOperand(1) <= (if (comparisonOperand(2) == 3) ({amount = 3}) else ({amount = 0}));
+    if !comparedIf || trace != 12 { return 23; }
+    trace = 0;
+    bool comparedMatch = (match comparisonOperand(1) { 3 => {amount = 3}; else => {amount = 0}; }) >= comparisonOperand(2);
+    if !comparedMatch || trace != 12 { return 24; }
+    trace = 0;
+    if captureOperand(contextual, true) != 24 || trace != 1 { return 25; }
+    if captureOperand(contextual, false) != 12 || trace != 1 { return 26; }
+    u8 tiny = 3;
+    if tiny <= 259 || 259 >= tiny { return 27; }
+    return 42;
+}

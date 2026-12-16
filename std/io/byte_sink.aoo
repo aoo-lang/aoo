@@ -16,7 +16,7 @@ export trait ByteSink {
     }
 }
 
-void appendDisplay<Display T, ByteSink S>(S!* out, T value) => (Display in T):format(value, (*out)!);
+void appendDisplay<Display T, ByteSink S>(S!* out, T value) => Display:format(value, (*out)!);
 
 void appendValue<ByteSink S, type T>(S!* out, T value) {
     if T == Display* || T == Display!* {

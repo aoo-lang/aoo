@@ -78,7 +78,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "expressions/operator_overloading.aoo": {
         "parse.": {148, 152, 156, 160, 161, 191, 199, 207, 211, 212, 213}, "parse.operator-visibility": {218, 219, 233},
         "type.deduction-missing": {251}, "type.conversion-path": {259},
-        "type.qualified-operator": {278}, "type.comparison": {299, 300}, "type.declaration-condition": {316},
+        "type.mismatch": {278}, "type.comparison": {299, 300}, "type.declaration-condition": {316},
         "type.ambiguous-operator": {330, 331, 332, 333, 350, 351}, "resolve.type-member": {342},
         "parse.comparison-receiver": {355, 356, 357},
     },
@@ -153,7 +153,12 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     },
     "traits/trait_implementations-1.aoo": {"parse.": {156, 185}, "type.trait-default": {205}, "type.argument-name": {220}},
     "types/arrays.aoo": {"parse.": {7}, "own.": {23}},
-    "traits/method_resolution.aoo": {"resolve.type-member": {223}, "type.trait-path": {222}, "type.ambiguous-method": {51, 77, 78}, "type.ambiguous-operator": {149, 271}, "type.operator-operand": {197}},
+    "traits/method_resolution.aoo": {
+        "own.": {332}, "resolve.type-member": {223}, "type.trait-missing": {325, 327}, "type.trait-dereference": {326},
+        "type.trait-path": {344, 345, 346, 347}, "type.argument-type": {348}, "type.argument-count": {354}, "type.static-receiver": {357},
+        "type.ambiguous-method": {51, 77, 78}, "type.ambiguous-operator": {149, 271}, "type.operator-operand": {197},
+        "type.binary-operator": {384},
+    },
     "types/callable_types.aoo": {"parse.": {85, 130}, "own.": {20, 38, 49, 91, 138, 142, 144, 145, 152, 165}},
     "types/compound_types.aoo": {"parse.": {125}, "resolve.": {17, 71}, "own.": {28, 29}},
     "types/enums.aoo": {"parse.": {12, 121, 211, 272}, "resolve.": {149, 152, 165, 268}, "own.": {250, 264}},

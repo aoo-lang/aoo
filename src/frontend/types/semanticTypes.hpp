@@ -390,6 +390,11 @@ namespace AOO {
         SemanticTypeID target;
     };
 
+    struct ComparisonConversion {
+        bool right;
+        std::vector<ImplicitConversion> steps;
+    };
+
     struct TypedPattern {
         PatternID pattern;
         std::size_t arm;
@@ -474,6 +479,7 @@ namespace AOO {
         // runtime call. Keep its substitutions out of the call target and dump.
         std::optional<std::size_t> constantInstance{};
         std::vector<std::pair<std::size_t, TypedShorthand>> shorthands{};
+        std::optional<ComparisonConversion> equalityConversion{};
     };
 
     struct TypedBinding {

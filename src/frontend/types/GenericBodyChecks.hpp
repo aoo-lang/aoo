@@ -56,6 +56,7 @@ namespace AOO {
         using ArgumentTypes = std::function<std::vector<std::optional<WrittenType>>(FileID, ExprID, const Arguments&)>;
         using EquivalentTypes = std::function<bool(FileID, TypeID, TypeID)>;
         using DuplicatesImplicitly = std::function<std::optional<bool>(FileID, TypeID)>;
+        using UnboundOperands = std::function<std::vector<Diagnostic>(FileID, ExprID)>;
 
     private:
         struct NoExpectedType {};
@@ -74,6 +75,7 @@ namespace AOO {
         const ArgumentTypes& argumentTypes;
         const EquivalentTypes& equivalentTypes;
         const DuplicatesImplicitly& duplicatesImplicitly;
+        const UnboundOperands& unboundOperands;
         std::optional<TypeID> returnType;
         std::vector<Diagnostic>& diagnostics;
         std::vector<Diagnostic>& writes;
@@ -553,6 +555,7 @@ namespace AOO {
         inline void walk(ExprID id, Expected expected = NoExpectedType{}, bool runtimeElseIf = false) {
             const auto& node = tree.exprs[id.index];
             const auto& s = node.syntax;
+            diagnostics.append_range(unboundOperands(tree.file, id));
             if (const auto* group = std::get_if<GroupExpr>(&s)) {
                 walk(group->expression, expected);
             } else if (const auto* name = std::get_if<NameExpr>(&s)) {
@@ -577,6 +580,13 @@ namespace AOO {
                     walk(a->right, rhs);
                     write(a->left, node.source);
                 }
+            } else if (const auto* compare = std::get_if<ComparisonExpr>(&s)) {
+                const auto operand = [&](const TypeOrExpr& value) {
+                    if (const auto* expression = std::get_if<ExprID>(&value)) walk(*expression, PendingExpectedType{});
+                    else walk(value);
+                };
+                operand(compare->left);
+                operand(compare->right);
             } else if (const auto* prefix = std::get_if<PrefixExpr>(&s)) {
                 const auto op = interner.text(prefix->operation);
                 walk(prefix->operand, op == "dup" ? expected : Expected{NoExpectedType{}});
@@ -881,15 +891,16 @@ namespace AOO {
         inline GenericBodyChecks(const NameIndex& index, const AST& tree, const std::map<FileID, FileNames>& names, const Interner& interner,
                                  const Exposures& exposures, const std::set<std::size_t>& variants, const EvaluateCondition& evaluateCondition,
                                  const ArgumentTypes& argumentTypes, const EquivalentTypes& equivalentTypes,
-                                 const DuplicatesImplicitly& duplicatesImplicitly, std::vector<Diagnostic>& diagnostics, std::vector<Diagnostic>& writes)
+                                 const DuplicatesImplicitly& duplicatesImplicitly, const UnboundOperands& unboundOperands,
+                                 std::vector<Diagnostic>& diagnostics, std::vector<Diagnostic>& writes)
             : index(index), tree(tree), allNames(names), names(names.at(tree.file)), interner(interner), exposures(exposures), variants(variants),
               evaluateCondition(evaluateCondition), argumentTypes(argumentTypes), equivalentTypes(equivalentTypes),
-              duplicatesImplicitly(duplicatesImplicitly), diagnostics(diagnostics), writes(writes) {}
+              duplicatesImplicitly(duplicatesImplicitly), unboundOperands(unboundOperands), diagnostics(diagnostics), writes(writes) {}
 
         static inline void check(const NameIndex& index, const std::map<FileID, FileNames>& names,
                                  const Interner& interner, const Exposures& exposures, const EvaluateCondition& evaluateCondition,
                                  const ArgumentTypes& argumentTypes, const EquivalentTypes& equivalentTypes,
-                                 const DuplicatesImplicitly& duplicatesImplicitly, ProgramTypes& result) {
+                                 const DuplicatesImplicitly& duplicatesImplicitly, const UnboundOperands& unboundOperands, ProgramTypes& result) {
             std::set<std::size_t> variants;
             for (const auto& [key, members] : index.members)
                 if (members.enumeration) for (const auto& [name, target] : members.names)
@@ -897,7 +908,7 @@ namespace AOO {
             std::vector<Diagnostic> definitions;
             for (const auto& [file, input] : index.files) {
                 GenericBodyChecks checker(index, input->ast, names, interner, exposures, variants, evaluateCondition, argumentTypes,
-                    equivalentTypes, duplicatesImplicitly, definitions, result.definitionWrites);
+                    equivalentTypes, duplicatesImplicitly, unboundOperands, definitions, result.definitionWrites);
                 for (auto decl : input->ast.declarations) checker.declaration(decl, false);
             }
             publish(definitions, result.diagnostics);

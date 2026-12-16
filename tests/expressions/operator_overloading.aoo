@@ -356,3 +356,18 @@ type InvalidComparisons {
     bool op<(u8 n, self) => true; // Error: Write `op>(self, u8 n)`.
     bool op>(u8 n, self) => true; // Error: Write `op<(self, u8 n)`.
 }
+
+enum OperatorColor { Red, Blue }
+
+type ContextualOperand {
+    i32 op+(self, OperatorColor color) => 1;
+    i32 op/(self, u8[] text) => text.len() as i32;
+    bool op==(self, OperatorColor color) => true;
+}
+
+void contextualOperands(ContextualOperand value, bool flag, u8 key) {
+    i32 color = value + Red; // OK: The parameter supplies the enum type.
+    i32 length = value / "ab"; // OK: The parameter supplies the slice type.
+    bool equal = value == (if (flag) Red else Blue); // OK: Both branches get the enum type.
+    bool different = (match key { 0 => Red; else => Blue; }) != value; // OK: The left operand gets the same context.
+}

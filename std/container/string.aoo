@@ -32,7 +32,7 @@ public:
 
     /// Appends the bytes of its arguments and any formatted text pieces.
     void appendFormat<u8[auto]... Pieces, type... Ts>(self!, Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
-        (ByteSink in String):appendFormat<...Pieces>(self!, ...args);
+        ByteSink:appendFormat<...Pieces>(self!, ...args);
     }
 
     String clone(self) => {bytes = self.bytes.clone()};

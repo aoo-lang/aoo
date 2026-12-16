@@ -341,6 +341,17 @@ namespace AOO {
                     if (checker.result.diagnostics.size() != before) implicit.reset();
                     checker.result.diagnostics.resize(before);
                     return implicit;
+                },
+                [&](FileID file, ExprID id) {
+                    if (!hasUnboundDefinitionOperands(file, id)) return std::vector<Diagnostic>{};
+                    definitionEvaluation.prepareDefinitionEvaluation(file);
+                    definitionEvaluation.expression(file, id);
+                    auto issues = std::exchange(definitionEvaluation.result.diagnostics, {});
+                    std::erase_if(issues, [](const Diagnostic& issue) {
+                        return issue.code != "type.null-context" && issue.code != "type.initializer"
+                            && issue.code != "type.binary-operator" && issue.code != "type.comparison";
+                    });
+                    return issues;
                 }, result);
             if (definitions) {
                 TypeChecker evaluation = *this;
@@ -410,10 +421,15 @@ namespace AOO {
         // need the type as seen before specializing the enclosing declaration.
         struct Expected {
             ID type, pattern;
-            Expected(ID type, ID pattern) : type(type), pattern(pattern) {}
+            bool operandProbe;
+            bool allowUntyped;
+            Expected(ID type, ID pattern, bool operandProbe = false, bool allowUntyped = false)
+                : type(type), pattern(pattern), operandProbe(operandProbe), allowUntyped(allowUntyped) {}
         };
 
         static inline Expected fixedType(ID type) { return {type, type}; }
+        static inline Expected unboundOperand() { return {deferred, deferred, false, true}; }
+        bool operandNeedsContext = false;
 
         inline ID bindingType(ID type, bool mut) {
             return mut ? result.table.wrap(TypeForm::Mutable, type) : result.table.valueType(type);
@@ -438,6 +454,33 @@ namespace AOO {
             bool continues = false;
         };
         std::vector<ControlFrame> controls;
+        enum struct ExpressionUse;
+        std::optional<SourceRange> operatorOperandRange;
+        using OperatorOperandKey = std::tuple<FileID, std::size_t, std::size_t, ExpansionPath, ExpressionUse, bool, bool, bool, bool>;
+        std::map<OperatorOperandKey, ID> checkedOperandOperators;
+        std::vector<std::optional<SourceRange>> operandExits;
+
+        struct OperatorOperandScope {
+            TypeChecker& checker;
+            std::optional<SourceRange> previous;
+            std::map<OperatorOperandKey, ID> saved;
+            std::size_t firstExit;
+            bool owns = false;
+            OperatorOperandScope(TypeChecker& checker, SourceRange range) : checker(checker), firstExit(checker.operandExits.size()) {
+                const auto outer = checker.operatorOperandRange;
+                if (outer && range.file == outer->file && range.begin >= outer->begin && range.end <= outer->end) return;
+                owns = true;
+                previous = std::exchange(checker.operatorOperandRange, range);
+                saved.swap(checker.checkedOperandOperators);
+            }
+            ~OperatorOperandScope() {
+                if (!owns) return;
+                checker.operatorOperandRange = previous;
+                saved.swap(checker.checkedOperandOperators);
+                checker.operandExits.resize(firstExit);
+            }
+        };
+
         bool reachable = true;
         bool mayReturn = false;
         std::vector<Diagnostic> discardedWarnings;
@@ -2730,24 +2773,58 @@ namespace AOO {
             return false;
         }
 
-        inline ID expression(FileID file, ExprID id, Expected context = fixedType(deferred), bool exact = false, ExpressionUse use = ExpressionUse::Value) {
-            const auto at = ast(file).exprs[id.index].source;
-            record(file, id).selectedBranch.reset();
-            if (current) local.expressionPatterns.erase(patternSite(file, id.index));
-            record(file, id).constantValue.reset();
-            record(file, id).constantBits.reset();
-            record(file, id).unevaluatedConstant = false;
-            auto expected = result.table.valueType(context.type);
-            const auto pattern = result.table.valueType(context.pattern);
-            auto actual = expected == error || index.files.at(file)->hasError(at) ? error : infer(file, id, {expected, pattern}, use);
-            if (actual != error && childDiverges(file, ast(file).exprs[id.index].syntax)) actual = result.table.primitive("^");
+        inline ID finishExpression(FileID file, ExprID id, ID actual, ID expected, bool exact, ExpressionUse use) {
             const auto& shape = result.table[actual];
             if (use == ExpressionUse::Index && (shape.form == TypeForm::Range || shape.form == TypeForm::InclusiveRange)) {
                 if (!result.table.accepts(expected, shape.parts.front(), false))
-                    actual = fail(at, "type.slice-bounds", "The range bounds must be implicitly convertible to `usize`.");
+                    actual = fail(ast(file).exprs[id.index].source, "type.slice-bounds", "The range bounds must be implicitly convertible to `usize`.");
                 expected = deferred;
             }
             return finish(file, id, actual, expected, exact);
+        }
+
+        inline ID expression(FileID file, ExprID id, Expected context = fixedType(deferred), bool exact = false, ExpressionUse use = ExpressionUse::Value) {
+            const auto& node = ast(file).exprs[id.index];
+            const auto at = node.source;
+            const auto expected = result.table.valueType(context.type);
+            // An operator nested in a contextual operand gets its type from its
+            // own operands. Reuse its records while checking the outer operand
+            // against each parameter. A trial owns its copy of these records.
+            std::optional<OperatorOperandKey> key;
+            if (operatorOperandRange && !evaluatingDefault && expected != error && at.file == operatorOperandRange->file
+                && at.begin >= operatorOperandRange->begin && at.end <= operatorOperandRange->end) {
+                const auto* call = std::get_if<CallExpr>(&node.syntax);
+                const auto* path = call ? std::get_if<PathExpr>(&ast(file).exprs[ungroup(file, call->callee).index].syntax) : nullptr;
+                if ((std::holds_alternative<BinaryExpr>(node.syntax) && !literals(file).matches(id))
+                    || std::holds_alternative<ComparisonExpr>(node.syntax)
+                    || (path && path->segment.operation && path->segment.operation->spelling)) {
+                    key.emplace(file, id.index, currentID, expansionContext().path, use, wrapping, needConstant, shortCircuited, reachable);
+                    auto found = checkedOperandOperators.find(*key);
+                    if (found != checkedOperandOperators.end() && record(file, id).type == found->second)
+                        return finishExpression(file, id, found->second, expected, exact, use);
+                }
+            }
+            const auto firstDiagnostic = result.diagnostics.size();
+            const auto firstExit = operandExits.size();
+            auto& checked = record(file, id);
+            checked.selectedBranch.reset();
+            if (current) local.expressionPatterns.erase(patternSite(file, id.index));
+            checked.constantValue.reset();
+            checked.constantBits.reset();
+            checked.unevaluatedConstant = false;
+            const auto pattern = result.table.valueType(context.pattern);
+            auto actual = expected == error || index.files.at(file)->hasError(at) ? error
+                : infer(file, id, {expected, pattern, context.operandProbe, context.allowUntyped}, use);
+            if (actual != error && childDiverges(file, node.syntax)) actual = result.table.primitive("^");
+            const auto finished = finishExpression(file, id, actual, expected, exact, use);
+            if (key && finished.index > inferred.index && finished == actual
+                && std::ranges::all_of(operandExits | std::views::drop(firstExit), [&](const auto& target) {
+                    return target && target->file == at.file && target->begin >= at.begin && target->end <= at.end;
+                })
+                && std::ranges::none_of(result.diagnostics | std::views::drop(firstDiagnostic),
+                    [](const Diagnostic& diagnostic) { return diagnostic.severity == DiagnosticSeverity::Error; }))
+                checkedOperandOperators.insert_or_assign(std::move(*key), actual);
+            return finished;
         }
 
         inline ID finish(FileID file, ExprID id, ID actual, ID expected, bool exact) {
@@ -2817,34 +2894,73 @@ namespace AOO {
             auto& owner = record(file, id).pathOwner;
             if (owner) return *owner;
             const auto* base = std::get_if<ExprID>(&path.base);
-            if (base && !namesType(file, *base) && !std::holds_alternative<TypeOperandExpr>(ast(file).exprs[base->index].syntax)) {
+            if (writtenTraitCombination(file, path.base)) owner = traitOperand(file, path.base);
+            else if (base && !namesType(file, *base)) {
                 const auto previous = std::exchange(pathBase, ast(file).exprs[base->index].source);
-                owner = result.table.withoutOuterAttributes(expression(file, *base));
+                const auto& syntax = ast(file).exprs[ungroup(file, *base).index].syntax;
+                const auto use = std::holds_alternative<TraitQueryExpr>(syntax) ? ExpressionUse::Projection : ExpressionUse::Value;
+                owner = result.table.withoutOuterAttributes(expression(file, *base, fixedType(deferred), false, use));
                 pathBase = previous;
             }
-            else owner = typeArgument(file, path.base);
+            else {
+                const auto* args = pathBaseArguments(file, path.base);
+                const auto* trait = args ? pathTraitDeclaration(file, path) : nullptr;
+                owner = trait ? traitApplication(file, *trait, *args, true) : typeArgument(file, path.base);
+            }
             return *owner;
+        }
+
+        inline const DeclarationRef* pathTraitDeclaration(FileID file, const PathExpr& path) {
+            const auto* ref = identity(operandName(file, path.base));
+            if (!ref) return nullptr;
+            const auto& syntax = syntaxOf(*ref);
+            const auto* alias = std::get_if<AliasDecl>(&syntax);
+            return std::holds_alternative<TraitDecl>(syntax) || (alias && alias->trait) ? ref : nullptr;
+        }
+
+        inline bool isTraitPath(FileID file, const PathExpr& path, ID owner) {
+            const auto form = result.table[owner].form;
+            return form == TypeForm::Trait || form == TypeForm::TraitCombination || traitKindParameters.contains(owner)
+                || pathTraitDeclaration(file, path);
+        }
+
+        inline ID missingPathTraitArguments(SourceRange at) {
+            return fail(at, "type.trait-path", "Write the compile-time arguments of the trait before the member, as in `Trait<u32>:method(value)`.");
+        }
+
+        inline ID pathTrait(FileID file, const PathExpr& path, ID trait, SourceRange at) {
+            if (const auto* ref = pathTraitDeclaration(file, path); ref && !pathBaseArguments(file, path.base)) {
+                const auto& syntax = syntaxOf(*ref);
+                const auto* declared = std::get_if<TraitDecl>(&syntax);
+                if (declared ? declared->parameters.has_value() : std::get<AliasDecl>(syntax).parameters.has_value())
+                    return missingPathTraitArguments(at);
+            }
+            if (trait.index <= inferred.index) return trait;
+            if (traitKindParameters.contains(trait)) return deferred;
+            if (result.table[trait].form != TypeForm::Trait)
+                return fail(at, "type.trait-path", "Use a single concrete trait, as in `Trait:method(value)`.");
+            return trait;
+        }
+
+        inline ID uncalledTraitPath(SourceRange at) {
+            return fail(at, "type.trait-path", "Call the method with its receiver, as in `Trait:method(value)`, or write `(Trait in Type):method` for a function value.");
         }
 
         inline ID dependentMember(FileID file, ExprID id, const PathExpr& path) {
             const auto& name = *path.segment.name;
             const auto at = name.at.source;
             const auto owner = pathOwner(file, id, path);
-            const auto& shape = result.table[owner];
-            const auto* base = std::get_if<ExprID>(&path.base);
-            const auto* baseName = base ? use(file, *base) : nullptr;
-            if (
-                shape.form == TypeForm::Trait
-                || shape.form == TypeForm::TraitCombination
-                || (baseName && baseName->target.kind == "TraitDecl")
-            )
-                return fail(at, "type.trait-path", "Select a trait implementation before naming a method.");
-            if (owner == error || owner == deferred) return owner;
             auto& checked = record(file, id);
-            if (shape.form == TypeForm::TraitImplementation && base) {
-                checked.traitReceiver = record(file, ungroup(file, *base)).traitReceiver;
-                return traitMember(checked, name, shape.parts[0], shape.parts[1], checked.traitReceiver.has_value());
+            if (isTraitPath(file, path, owner)) {
+                const auto trait = pathTrait(file, path, owner, at);
+                if (trait.index <= inferred.index) return trait;
+                if (traitMember(checked, name, deferred, trait, false) == error) return error;
+                return uncalledTraitPath(at);
             }
+            if (owner == error || owner == deferred) return owner;
+            const auto& shape = result.table[owner];
+            if (shape.form == TypeForm::TraitImplementation)
+                return traitMember(checked, name, shape.parts[0], shape.parts[1], false);
             if (shape.form == TypeForm::Pointer)
                 return fail(at, "type.pointer-member", "Reach the member through the pointee type.");
             if (const auto* members = membersOf(owner)) {
@@ -2937,6 +3053,10 @@ namespace AOO {
                             const auto& source = result.table[context.pattern];
                             patterns[i] = source.declaration == key && i < source.parts.size() ? source.parts[i] : inferred;
                             continue;
+                        }
+                        if (context.operandProbe) {
+                            operandNeedsContext = true;
+                            return deferred;
                         }
                         if (!requireArguments) return deferred;
                         const auto& param = enumeration.parameters->items[i];
@@ -3207,7 +3327,7 @@ namespace AOO {
             }
         }
 
-        inline ID traitApplication(FileID file, DeclarationRef ref, const ComptimeArgumentList& args) {
+        inline ID traitApplication(FileID file, DeclarationRef ref, const ComptimeArgumentList& args, bool path = false) {
             const Site site{ref.file, ref.declaration.index};
             const auto& node = syntaxOf(ref);
             const auto* trait = std::get_if<TraitDecl>(&node);
@@ -3222,7 +3342,8 @@ namespace AOO {
             if (auto issue = explicitArguments(file, args, *params, pattern->second, values, supplied)) return *issue;
             for (std::size_t i = 0; i < values.size(); ++i) {
                 if (values[i] == deferred && (params->items[i].pack || !params->items[i].defaults.empty())) values[i] = defaultArgument(*params, pattern->second, values, i);
-                if (values[i] == deferred) return fail(args.at.source, "type.deduction-missing", "A trait argument is missing.");
+                if (values[i] == deferred) return path ? missingPathTraitArguments(args.at.source)
+                    : fail(args.at.source, "type.deduction-missing", "A trait argument is missing.");
             }
             const auto id = trait && trait->name ?
                 result.table.intern({TypeForm::Trait, std::string(interner.text(trait->name->symbol)), values, {}, site})
@@ -3924,8 +4045,8 @@ namespace AOO {
             if (it == members.names.end()) return fail(at, "type.unknown-member", "This trait does not declare the requested member.");
             const auto ref = *identityOf(it->second);
             const auto concrete = runtimeType(owner);
-            const auto* impl = owner == trait || validatingDefault() ? nullptr : implementation(concrete, runtimeType(trait));
-            if (owner != trait && !impl && !validatingDefault())
+            const auto* impl = owner == deferred || owner == trait || validatingDefault() ? nullptr : implementation(concrete, runtimeType(trait));
+            if (owner != deferred && owner != trait && !impl && !validatingDefault())
                 return fail(at, "type.trait-missing", "This type does not implement the requested trait.");
             if ((!current || current->trait != trait) && !members.fieldVisible(name.symbol, at, interner))
                 return fail(at, "type.private-field", "This trait member is private.");
@@ -3960,6 +4081,7 @@ namespace AOO {
                 checked.receiver = self.transfer ? "~self" : self.mutableReceiver ? "self!" : "self";
             }
             checked.traitDeclaration = ref;
+            if (owner == deferred) return deferred;
             if (fn.comptimeParameters || runtimePacks(fn.parameters)) {
                 checked.traitOwner = owner;
                 return deferred;
@@ -3984,7 +4106,9 @@ namespace AOO {
                 if (selected) return fail(
                     name.at.source,
                     "type.ambiguous-method",
-                    "Ambiguous method between " + diagnosticCode(result.table.spelling(selected->identity)) + " and " + diagnosticCode(result.table.spelling(entry.identity)) + "."
+                    "Ambiguous method between " + diagnosticCode(result.table.spelling(selected->identity)) + " and " + diagnosticCode(result.table.spelling(entry.identity)) + ".",
+                    "Choose the trait explicitly, as in " + diagnosticCode(result.table.spelling(selected->identity)
+                        + ":" + std::string(interner.text(name.symbol)) + "(value)") + "."
                 );
                 selected = &entry;
             }
@@ -4189,7 +4313,8 @@ namespace AOO {
             std::size_t count,
             std::size_t receiver,
             std::optional<ID> trait = {},
-            ID conversion = deferred
+            ID conversion = deferred,
+            bool builtinApplicable = true
         ) {
             if (result.table[owner].form == TypeForm::TraitSelf) {
                 const auto required = result.table[owner].parts.front();
@@ -4199,7 +4324,7 @@ namespace AOO {
             }
             if (!trait) {
                 if (auto ref = ownOperator(owner, op, count, receiver, conversion)) return {ref};
-                if (op == "if" || builtinOperator(owner, op, count)) return {};
+                if (op == "if" || (builtinApplicable && builtinOperator(owner, op, count))) return {};
             }
             OperatorMatch match{};
             const auto* impls = implementationsFor(owner);
@@ -4319,53 +4444,223 @@ namespace AOO {
             return signature;
         }
 
-        inline std::optional<ID> operatorExpression(
-            FileID file,
-            ExprID id,
-            std::string_view op,
-            ExprID lhs,
-            ID left,
-            std::optional<ExprID> rhs = {},
-            ID right = deferred,
-            const ExpansionFrame* leftFrame = nullptr
-        ) {
+        inline std::optional<ID> operatorExpression(FileID file, ExprID id, std::string_view op, ID owner) {
             const auto at = ast(file).exprs[id.index].source;
-            if (result.table[left].form == TypeForm::TraitImplementation || result.table[right].form == TypeForm::TraitImplementation)
+            if (result.table[owner].form == TypeForm::TraitImplementation)
                 return fail(at, "type.operator-operand", "A trait implementation object cannot be an operator operand.");
-            const std::size_t count = rhs ? 2 : 1;
-            OperatorMatch selected{};
+            auto match = lookupOperator(at, owner, op, 1, 0);
+            if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this operator form.");
+            if (!match.ref) return {};
             ArgumentFailure rejected;
-            ID selectedSignature = deferred;
-            for (std::size_t receiver = 0; receiver < count; ++receiver) {
-                const auto owner = receiver ? right : left;
-                auto match = lookupOperator(at, owner, op, count, receiver);
-                if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this operator form.");
-                if (!match.ref || selected.ref) continue;
-                const auto candidate = selectOperator(file, id, match, owner, receiver, receiver ? lhs : rhs, receiver ? left : right, &rejected,
-                    nullptr, deferred, nullptr, receiver ? leftFrame : nullptr);
-                if (candidate == error) return error;
-                const auto& signature = result.table[candidate];
-                if (signature.parts.size() != count + 1) continue;
-                if (rhs && !result.table.accepts(signature.parts[receiver ? 1 : 2], receiver ? left : right, false)) continue;
-                selected = match;
-                selectedSignature = candidate;
+            const auto sig = selectOperator(file, id, match, owner, 0, {}, deferred, &rejected);
+            if (rejected.parameter) return argumentFailure(at, rejected);
+            if (sig == error) return error;
+            if (sig.index <= inferred.index) return {};
+            record(file, id).target = match.ref;
+            record(file, id).instance = match.instance;
+            return result.table[sig].parts.front();
+        }
+
+        inline std::optional<ID> probeOperand(FileID file, ExprID expr, ExpressionUse use = ExpressionUse::Value) {
+            const bool previous = std::exchange(operandNeedsContext, false);
+            const auto firstDiagnostic = result.diagnostics.size();
+            const auto actual = expression(file, expr, {deferred, deferred, true}, false, use);
+            const bool needsContext = std::exchange(operandNeedsContext, previous);
+            if (needsContext && actual != error) {
+                // A branch condition can fail even when its arms need the operand context.
+                if (std::ranges::any_of(result.diagnostics | std::views::drop(firstDiagnostic),
+                    [](const Diagnostic& diagnostic) { return diagnostic.severity == DiagnosticSeverity::Error; })) return error;
+                return {};
             }
-            if (!selected.ref && rejected.parameter) return argumentFailure(at, rejected);
-            if (!selected.ref) return {};
-            const auto& signature = result.table[selectedSignature];
-            if (rhs && !operatorDecl(*selected.ref).comptimeParameters) {
-                const auto slot = operatorDecl(*selected.ref).parameters.items.front().receiver ? 1u : 0u;
-                const auto other = slot ? *rhs : lhs;
-                const auto actual = slot ? right : left;
-                const auto expected = signature.parts[slot + 1];
-                const auto check = [&] {
-                    return actual == deferred ? expression(file, other, fixedType(expected)) : finish(file, other, actual, expected, false);
+            return actual;
+        }
+
+        inline bool requiresOperandType(FileID file, ExprID operand) const {
+            const auto& syntax = ast(file).exprs[ungroup(file, operand).index].syntax;
+            if (const auto* literal = std::get_if<LiteralExpr>(&syntax)) return interner.text(literal->spelling) == "void";
+            return std::holds_alternative<InitializerExpr>(syntax);
+        }
+
+        // These operators have no operand that can gain a type from
+        // substitution. The definition walk checks that the expression runs.
+        inline bool hasUnboundDefinitionOperands(FileID file, ExprID id) {
+            const auto& syntax = ast(file).exprs[id.index].syntax;
+            if (const auto* prefix = std::get_if<PrefixExpr>(&syntax))
+                return interner.text(prefix->operation) != "dup" && requiresOperandType(file, prefix->operand);
+            if (const auto* postfix = std::get_if<PostfixExpr>(&syntax)) return requiresOperandType(file, postfix->operand);
+            const auto pair = [&](ExprID left, ExprID right) {
+                const bool untypedLeft = requiresOperandType(file, left), untypedRight = requiresOperandType(file, right);
+                return (untypedLeft && (untypedRight || literals(file).matches(right))) || (untypedRight && literals(file).matches(left));
+            };
+            if (const auto* binary = std::get_if<BinaryExpr>(&syntax)) return pair(binary->left, binary->right);
+            if (const auto* compare = std::get_if<ComparisonExpr>(&syntax)) {
+                const auto* left = std::get_if<ExprID>(&compare->left);
+                const auto* right = std::get_if<ExprID>(&compare->right);
+                return left && right && pair(*left, *right);
+            }
+            return false;
+        }
+
+        inline ID checkOperatorOperand(FileID file, ExprID expr, std::optional<ID> actual, ID want, ExpressionUse use) {
+            if (!actual) return expression(file, expr, fixedType(want), true, use);
+            const auto& checked = record(file, expr);
+            if (checked.type == *actual && checked.expected == result.table.valueType(want)) return *actual;
+            return finish(file, expr, *actual, want, true);
+        }
+
+        inline ID knownOperatorSignature(DeclarationRef ref, ID owner) {
+            if (auto it = result.operatorInstances.find({ref.file, ref.declaration.index, owner}); it != result.operatorInstances.end())
+                return result.instances[it->second].signature;
+            if (auto it = result.operatorSignatures.find({ref.file, ref.declaration.index}); it != result.operatorSignatures.end()
+                && ownerType(ref.file, ref.declaration) == owner) return it->second;
+            return deferred;
+        }
+
+        struct BinaryOperand {
+            ExprID expression;
+            std::optional<ID> type;
+            const ExpansionFrame* expansion;
+            bool numberLiteral;
+        };
+
+        template<typename Apply>
+        inline decltype(auto) withOperand(const BinaryOperand& operand, Apply apply) {
+            return operand.expansion ? inExpansion(*operand.expansion, apply) : apply();
+        }
+
+        inline bool hasPointerArithmetic(ID pointer) {
+            const auto element = result.table[pointer].parts.front();
+            if (result.table.pointedTrait(pointer) != deferred || incompleteCType(element) || genericDeclaration(result.table.valueType(element)))
+                return false;
+            std::set<ID> visiting;
+            return !zeroSize(element, visiting);
+        }
+
+        inline bool binaryBuiltinOperands(std::string_view op, ID left, ID right) {
+            const auto& a = result.table[left];
+            const auto& b = result.table[right];
+            if (left == deferred || right == deferred || a.form == TypeForm::Parameter || b.form == TypeForm::Parameter) return true;
+            if (op == "<<" || op == ">>") return integerType(left) && integerType(right) && b.name.starts_with('u');
+            if (op == "+" || op == "-") {
+                const auto offset = [&](ID id) {
+                    return integerType(id) && TypeTable::width(result.table[id].name) <= TypeTable::width(result.table[result.table.primitive("usize")].name);
                 };
-                if ((slot || !leftFrame ? check() : inExpansion(*leftFrame, check)) == error) return error;
+                if (a.form == TypeForm::Pointer)
+                    return (offset(right) || (op == "-" && left == right)) && hasPointerArithmetic(left);
+                if (b.form == TypeForm::Pointer) return op == "+" && offset(left) && hasPointerArithmetic(right);
             }
-            record(file, id).target = selected.ref;
-            record(file, id).instance = selected.instance;
-            return signature.parts.front();
+            if (a.form != TypeForm::Primitive || b.form != TypeForm::Primitive) return false;
+            if (op == "%" || op == "&" || op == "|" || op == "^") {
+                if (!integerType(left) || !integerType(right)) return false;
+            }
+            else if (!TypeTable::width(a.name) || !TypeTable::width(b.name)) return false;
+            return result.table.accepts(left, right, false) || result.table.accepts(right, left, false);
+        }
+
+        inline bool binaryBuiltinArgument(FileID file, ID owner, std::string_view op, std::size_t receiver, const BinaryOperand& other) {
+            if (!builtinOperator(owner, op, 2)) return false;
+            const auto accepts = [&](TypeChecker& checker, ID actual) {
+                return actual != error && checker.binaryBuiltinOperands(op, receiver ? actual : owner, receiver ? owner : actual);
+            };
+            if (other.type) return accepts(*this, *other.type);
+            if (other.numberLiteral) {
+                return withOperand(other, [&] {
+                    const auto& type = result.table[owner];
+                    auto numbers = literals(file);
+                    if (type.form == TypeForm::Pointer) {
+                        return (op == "+" || !receiver) && (numbers.fits(other.expression, result.table.primitive("usize"))
+                            || numbers.fits(other.expression, result.table.primitive("isize"))) && hasPointerArithmetic(owner);
+                    }
+                    if (op == "<<" || op == ">>") {
+                        if (receiver && !type.name.starts_with('u')) return false;
+                        if (!receiver) return numbers.fits(other.expression, result.table.primitive("u" + std::to_string(TypeTable::width(type.name))));
+                    }
+                    return numbers.fits(other.expression, owner);
+                });
+            }
+            const auto kind = argumentKind(file, other.expression);
+            if (kind == ArgumentKind::Contextual || kind == ArgumentKind::Quoted) return false;
+            return checkingTrial([&](TypeChecker& trial) {
+                return trial.withOperand(other, [&] { return accepts(trial, trial.expression(file, other.expression)); });
+            });
+        }
+
+        inline OperatorMatch lookupBinaryOperator(FileID file, SourceRange at, ID owner, std::string_view op, std::size_t receiver,
+            const BinaryOperand& other) {
+            return lookupOperator(at, owner, op, 2, receiver, {}, deferred, binaryBuiltinArgument(file, owner, op, receiver, other));
+        }
+
+        inline ID binaryOperatorForm(FileID file, ExprID id, std::string_view op, const BinaryOperand& self, const BinaryOperand& other,
+            std::size_t receiver, ArgumentFailure& rejected, bool& foundForm, std::optional<OperatorMatch> candidate) {
+            const auto owner = self.type ? *self.type : withOperand(self, [&] { return expression(file, self.expression); });
+            if (owner.index <= inferred.index) return owner;
+            const auto at = ast(file).exprs[id.index].source;
+            auto match = candidate ? *candidate : lookupBinaryOperator(file, at, owner, op, receiver, other);
+            foundForm = match.ref.has_value() || match.ambiguous;
+            if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this operator form.");
+            if (!match.ref) return deferred;
+            const bool generic = operatorDecl(*match.ref).comptimeParameters.has_value();
+            const auto sig = selectOperator(file, id, match, owner, receiver, other.expression, other.type.value_or(deferred),
+                &rejected, nullptr, deferred, nullptr, other.expansion);
+            if (sig.index <= inferred.index) return sig;
+            if (!generic) {
+                const auto want = result.table[sig].parts[receiver ? 1 : 2];
+                if (withOperand(other, [&] { return checkOperatorOperand(file, other.expression, other.type, want, ExpressionUse::Value); }) == error)
+                    return error;
+            }
+            record(file, id).target = match.ref;
+            record(file, id).instance = match.instance;
+            return result.table[sig].parts.front();
+        }
+
+        inline std::optional<ID> binaryOverload(FileID file, ExprID id, std::string_view op, const BinaryOperand& left,
+            const BinaryOperand& right, std::optional<Diagnostic>& rejected) {
+            const auto at = ast(file).exprs[id.index].source;
+            for (std::size_t receiver = 0; receiver < 2; ++receiver) {
+                const auto& self = receiver ? right : left;
+                const auto& other = receiver ? left : right;
+                if (self.numberLiteral || self.type == deferred) continue;
+                std::optional<OperatorMatch> candidate;
+                if (self.type) {
+                    const auto match = lookupBinaryOperator(file, at, *self.type, op, receiver, other);
+                    if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this operator form.");
+                    if (!match.ref) continue;
+                    const auto sig = knownOperatorSignature(*match.ref, *self.type);
+                    if (sig.index > inferred.index && !operatorDecl(*match.ref).comptimeParameters) {
+                        const auto want = result.table[sig].parts[receiver ? 1 : 2];
+                        const auto fits = other.type ? std::optional{result.table.accepts(want, *other.type, true)
+                            || (checkingDefinitions && matchDependentArrays(result.table.valueType(want), *other.type))}
+                            : withOperand(other, [&] { return compatibleLiteral(file, other.expression, want, false); });
+                        if (other.type && fits == false) continue;
+                        if (fits == true) {
+                            ArgumentFailure unused;
+                            bool foundForm = false;
+                            return binaryOperatorForm(file, id, op, self, other, receiver, unused, foundForm, match);
+                        }
+                    }
+                    candidate = match;
+                }
+                auto [viable, diagnostic] = checkingTrial([&](TypeChecker& trial) {
+                    ArgumentFailure failure;
+                    bool foundForm = false;
+                    const auto type = trial.binaryOperatorForm(file, id, op, self, other, receiver, failure, foundForm, candidate);
+                    if (failure.parameter) trial.argumentFailure(at, failure);
+                    const auto& diagnostics = trial.result.diagnostics;
+                    const auto issue = std::ranges::find(diagnostics, DiagnosticSeverity::Error, &Diagnostic::severity);
+                    return std::pair{type.index > inferred.index && issue == diagnostics.end(),
+                        !foundForm || issue == diagnostics.end() ? std::nullopt : std::optional{*issue}};
+                });
+                if (viable) {
+                    ArgumentFailure unused;
+                    bool foundForm = false;
+                    return binaryOperatorForm(file, id, op, self, other, receiver, unused, foundForm, candidate);
+                }
+                if (diagnostic && diagnostic->code == "type.declaration-condition") return fail(std::move(*diagnostic));
+                if (!rejected && diagnostic && (!other.type || diagnostic->code == "type.constraint" || diagnostic->code == "type.deduction-missing"
+                    || diagnostic->code == "type.ambiguous-operator" || diagnostic->code == "type.deduction-conflict"))
+                    rejected = std::move(diagnostic);
+            }
+            return {};
         }
 
         inline ID condition(FileID file, ExprID expr, ID actual) {
@@ -4719,13 +5014,41 @@ namespace AOO {
                     record(file, id).unevaluatedConstant = true;
                 return result.table.primitive("bool");
             }
+            const OperatorOperandScope reuse{*this, ast(file).exprs[id.index].source};
             const bool leftLiteral = !placeType && inLeft([&] { return literals(file).matches(lhs); });
             const bool rightLiteral = literals(file).matches(rhs);
-            auto left = placeType ? *placeType : leftLiteral ? deferred : inLeft([&] { return expression(file, lhs); });
-            auto right = rightLiteral ? deferred : expression(file, rhs);
+            const auto lhsType = placeType ? placeType : leftLiteral ? std::nullopt : inLeft([&] { return probeOperand(file, lhs); });
+            const auto rhsType = rightLiteral ? std::nullopt : probeOperand(file, rhs);
+            if (lhsType == error || rhsType == error) return error;
+            const auto diverges = [&](std::optional<ID> type) { return type && result.table[*type].name == "^"; };
+            const auto traitObject = [&](std::optional<ID> type) { return type && result.table[*type].form == TypeForm::TraitImplementation; };
+            if (diverges(lhsType) || diverges(rhsType)) return result.table.primitive("^");
+            if (traitObject(lhsType) || traitObject(rhsType))
+                return fail(ast(file).exprs[id.index].source, "type.operator-operand", "A trait implementation object cannot be an operator operand.");
+            std::optional<Diagnostic> rejected;
+            if (auto value = binaryOverload(file, id, op, {lhs, lhsType, leftFrame, leftLiteral}, {rhs, rhsType, nullptr, rightLiteral}, rejected))
+                return *value;
+            if (rejected) return fail(std::move(*rejected));
+            auto left = lhsType ? *lhsType : leftLiteral ? deferred : inLeft([&] { return expression(file, lhs, unboundOperand()); });
+            auto right = rhsType ? *rhsType : rightLiteral ? deferred : expression(file, rhs, unboundOperand());
             if (left == error || right == error) return error;
-            if (result.table[left].name == "^" || result.table[right].name == "^") return result.table.primitive("^");
-            if (auto value = operatorExpression(file, id, op, lhs, left, rhs, right, leftFrame)) return *value;
+            if (diverges(left) || diverges(right)) return result.table.primitive("^");
+            if (traitObject(left) || traitObject(right))
+                return fail(ast(file).exprs[id.index].source, "type.operator-operand", "A trait implementation object cannot be an operator operand.");
+            const auto noOperator = [&](SourceRange at) {
+                auto message = "Operator " + diagnosticCode(op) + " is not defined for these operands";
+                if (left.index > inferred.index && right.index > inferred.index) {
+                    message = "Operator " + diagnosticCode(op) + " is not defined for " + diagnosticCode(result.table.spelling(left))
+                        + " and " + diagnosticCode(result.table.spelling(right));
+                }
+                return fail(at, "type.binary-operator", message + ".");
+            };
+            const auto at = ast(file).exprs[id.index].source;
+            if ((left == deferred && !leftLiteral) || (right == deferred && !rightLiteral)) {
+                if (lhsType == deferred || rhsType == deferred || (left != deferred && !concreteType(left))
+                    || (right != deferred && !concreteType(right))) return deferred;
+                return noOperator(at);
+            }
             const auto known = leftLiteral ? right : left;
             const auto pointerLike = [&](ID value) {
                 const auto& shape = result.table[value];
@@ -4746,12 +5069,10 @@ namespace AOO {
                 if (offset == deferred || offset == error) return offset;
                 return fail(ast(file).exprs[rhs.index].source, "type.pointer-offset", "Use an integer offset or subtract pointers of the same type.");
             }
-            if (known == deferred) return deferred;
+            if (known == deferred) return noOperator(at);
             if (result.table[known].form != TypeForm::Primitive || !TypeTable::width(result.table[known].name)) {
-                if (result.table[known].form == TypeForm::Parameter || (membersOf(known) && !membersOf(known)->complete) || (right == deferred && !rightLiteral)) return deferred;
-                auto operands = diagnosticCode(result.table.spelling(known));
-                if (right != deferred && right != known) operands += " and " + diagnosticCode(result.table.spelling(right));
-                return fail(ast(file).exprs[id.index].source, "type.binary-operator", "Operator " + diagnosticCode(op) + " is not defined for " + operands + ".");
+                if (!concreteType(known) || (membersOf(known) && !membersOf(known)->completeBody)) return deferred;
+                return noOperator(at);
             }
             if (op == "<<" || op == ">>") {
                 if (leftLiteral) left = inLeft([&] { return expression(file, lhs, fixedType(known)); });
@@ -4776,11 +5097,8 @@ namespace AOO {
             if (left == error || right == error) return error;
             if (left == deferred || right == deferred) return deferred;
             if (result.table[right].form != TypeForm::Primitive || !TypeTable::width(result.table[right].name)) {
-                if (result.table[right].form == TypeForm::Parameter || (membersOf(right) && !membersOf(right)->complete)) return deferred;
-                return fail(
-                    ast(file).exprs[rhs.index].source, "type.binary-operator",
-                    "The right operand of " + diagnosticCode(op) + " must be numeric, but has type " + diagnosticCode(result.table.spelling(right)) + "."
-                );
+                if (!concreteType(right) || (membersOf(right) && !membersOf(right)->completeBody)) return deferred;
+                return noOperator(ast(file).exprs[rhs.index].source);
             }
             if ((op == "%" || op == "&" || op == "|" || op == "^") && (result.table[left].name.starts_with('f') || result.table[right].name.starts_with('f')))
                 return fail(ast(file).exprs[rhs.index].source, "type.literal-integer", "This operator requires integer operands.");
@@ -5385,7 +5703,7 @@ namespace AOO {
                 return fail(at, "type.enum-initializer", "Construct an enum with one of its variants.");
             }
             if (!members && shape.form != TypeForm::Array) {
-                if (expected == deferred || shape.form == TypeForm::Parameter) return deferred;
+                if ((expected == deferred && (context.allowUntyped || evaluatingDefault)) || shape.form == TypeForm::Parameter) return deferred;
                 return fail(at, "type.initializer", "An initializer list requires a known compound or array type.");
             }
             if (init.named && !members) return fail(at, "type.array-initializer", "Use a positional initializer for an array.");
@@ -5751,7 +6069,7 @@ namespace AOO {
         // Speculative expression checks can evaluate defaults, constraints and
         // declaration conditions. Keep diagnostics and instances local to the trial.
         template <typename Apply>
-        inline auto checkingTrial(Apply apply) {
+        inline auto checkingTrial(Apply apply) -> decltype(apply(std::declval<TypeChecker&>())) {
             TypeChecker trial = *this;
             trial.result.diagnostics.clear();
             std::deque<FunctionInstance> frames;
@@ -5776,19 +6094,28 @@ namespace AOO {
             return apply(trial);
         }
 
-        inline std::optional<ID> comparisonOperator(FileID file, ExprID id, std::string_view op, ExprID left, ID a,
-            ExprID right, ID b, bool contextualLeft, bool contextualRight, bool equalityPart) {
+        inline std::optional<ID> comparisonOperator(FileID file, ExprID id, std::string_view op, ExprID left, std::optional<ID> a,
+            ExprID right, std::optional<ID> b, bool equalityPart) {
             const auto at = ast(file).exprs[id.index].source;
             const auto reversed = op == "<" ? ">" : op == ">" ? "<" : "==";
             struct Choice {
                 OperatorMatch match;
                 ID owner;
                 ID actual;
+                ExprID self;
                 ExprID operand;
                 bool right;
             };
             const auto tryMatch = [&](TypeChecker& checker, Choice& choice, ComparisonProbe* probe) {
-                auto& [match, owner, actual, operand, onRight] = choice;
+                auto& [match, owner, actual, self, operand, onRight] = choice;
+                if (owner == deferred) {
+                    owner = checker.expression(file, self);
+                    if (owner.index <= inferred.index) return owner;
+                    match = checker.lookupOperator(at, owner, onRight ? reversed : op, 2, 0, {}, deferred, false);
+                    if (match.ambiguous)
+                        return checker.fail(at, "type.ambiguous-operator", "More than one visible trait supplies this comparison on an operand.");
+                    if (!match.ref) return deferred;
+                }
                 ArgumentFailure failure;
                 const auto signature = checker.selectOperator(file, id, match, owner, 0, operand, actual, &failure, nullptr, deferred, probe);
                 if (failure.parameter) return checker.argumentFailure(at, failure);
@@ -5805,16 +6132,22 @@ namespace AOO {
             std::vector<Choice> candidates;
             for (const bool onRight : {false, true}) {
                 const auto owner = onRight ? b : a;
-                auto match = lookupOperator(at, owner, onRight ? reversed : op, 2, 0);
-                if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this comparison on an operand.");
-                if (!match.ref) continue;
-                const auto actual = (onRight ? contextualLeft : contextualRight) ? deferred : onRight ? a : b;
+                const auto self = onRight ? right : left;
+                const auto other = onRight ? a : b;
+                const auto actual = other.value_or(deferred);
                 const auto operand = onRight ? left : right;
+                OperatorMatch match{};
+                if (owner) {
+                    match = lookupOperator(at, *owner, onRight ? reversed : op, 2, 0, {}, deferred, false);
+                    if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this comparison on an operand.");
+                    if (!match.ref) continue;
+                }
+                else if (argumentKind(file, self) == ArgumentKind::Contextual) continue;
                 // The same declaration, receiver and argument types deduce
                 // the same compile-time arguments.
-                if (!candidates.empty() && candidates.front().match.ref == match.ref && candidates.front().owner == owner
+                if (match.ref && !candidates.empty() && candidates.front().match.ref == match.ref && candidates.front().owner == owner
                     && actual != deferred && candidates.front().actual == actual) continue;
-                candidates.push_back({match, owner, actual, operand, onRight});
+                candidates.push_back({match, owner.value_or(deferred), actual, self, operand, onRight});
             }
             if (candidates.empty()) return {};
 
@@ -5839,49 +6172,50 @@ namespace AOO {
             };
             // With no competing candidate there is no other deduction to
             // protect. Preserve the ordinary call diagnostics on this path.
-            if (candidates.size() == 1) return apply(candidates.front());
+            if (candidates.size() == 1 && candidates.front().match.ref) return apply(candidates.front());
 
             Choice* selected = nullptr;
-            DeclarationRef selectedSource{};
+            std::optional<DeclarationRef> selectedSource;
+            std::string selectedOwner;
             std::vector<Diagnostic> rejected;
             for (auto& candidate : candidates) {
-                const auto& [match, owner, actual, operand, onRight] = candidate;
-                const auto& declaration = operatorDecl(*match.ref);
-                auto source = *match.ref;
-                const auto cached = global.declared.find({match.ref->file, match.ref->declaration.index, match.ref->declarator});
-                const bool cachedSignature = !match.trait && !declaration.comptimeParameters && !declaration.condition
-                    && owner == ownerType(match.ref->file, match.ref->declaration) && cached != global.declared.end()
-                    && result.table[cached->second].parts.size() == 3;
+                const auto& [match, owner, actual, self, operand, onRight] = candidate;
+                auto source = match.ref;
+                auto ownerName = result.table.spelling(owner);
+                const auto sig = match.ref && !match.trait && !operatorDecl(*match.ref).comptimeParameters
+                    && !operatorDecl(*match.ref).condition ? knownOperatorSignature(*match.ref, owner) : deferred;
                 bool applies = false;
-                if (cachedSignature && actual != deferred) {
-                    applies = result.table.accepts(result.table[cached->second].parts[2], actual, true);
+                if (sig.index > inferred.index && actual != deferred) {
+                    applies = result.table.accepts(result.table[sig].parts[2], actual, true);
                 }
                 else {
                     ComparisonProbe probe;
-                    auto [matched, target, issues] = checkingTrial([&](TypeChecker& trial) {
+                    auto [matched, target, targetOwner, ambiguous, issues] = checkingTrial([&](TypeChecker& trial) {
                         auto attempt = candidate;
                         const auto result = tryMatch(trial, attempt, &probe);
-                        return std::tuple{result.index > inferred.index, attempt.match.ref, std::move(trial.result.diagnostics)};
+                        return std::tuple{result.index > inferred.index, attempt.match.ref, trial.result.table.spelling(attempt.owner),
+                            attempt.match.ambiguous, std::move(trial.result.diagnostics)};
                     });
-                    if (probe.invalidCondition) {
+                    if (probe.invalidCondition || ambiguous) {
                         for (auto& diagnostic : issues) fail(std::move(diagnostic));
                         return error;
                     }
                     applies = matched && std::ranges::none_of(issues, [](const auto& diagnostic) {
                         return diagnostic.severity == DiagnosticSeverity::Error;
                     });
-                    if (target) source = *target;
-                    if (!applies && rejected.empty()) rejected = std::move(issues);
+                    source = target;
+                    ownerName = std::move(targetOwner);
+                    if (!applies && target && rejected.empty()) rejected = std::move(issues);
                 }
                 if (!applies) continue;
                 if (selected)
                     return fail(at, "type.ambiguous-operator", "Both operands supply an applicable comparison operator.", {}, {
-                        {operatorDecl(selectedSource).operation.at.source,
-                            "Candidate on " + result.table.spelling(selected->owner), true},
-                        {operatorDecl(source).operation.at.source, "Candidate on " + result.table.spelling(owner), true}
+                        {operatorDecl(*selectedSource).operation.at.source, "Candidate on " + selectedOwner, true},
+                        {operatorDecl(*source).operation.at.source, "Candidate on " + ownerName, true}
                     });
                 selected = &candidate;
                 selectedSource = source;
+                selectedOwner = std::move(ownerName);
             }
             if (!selected) {
                 if (rejected.empty()) return {};
@@ -5898,6 +6232,7 @@ namespace AOO {
             checked.instance.reset();
             checked.equalityOperator.reset();
             checked.equalityInstance.reset();
+            checked.equalityConversion.reset();
             checked.comparisonReversed = false;
             checked.equalityReversed = false;
             checked.builtin = {};
@@ -5916,64 +6251,111 @@ namespace AOO {
             const auto op = interner.text(test.operation);
             auto constants = literals(file);
             if (constants.matches(*left) && constants.matches(*right)) return constants.compare(id, *left, *right, op);
-            const auto leftKind = argumentKind(file, *left), rightKind = argumentKind(file, *right);
-            const bool leftContext = leftKind == ArgumentKind::Contextual, rightContext = rightKind == ArgumentKind::Contextual;
-            auto a = leftContext ? deferred : expression(file, *left);
-            auto b = rightContext ? deferred : expression(file, *right);
+            const auto at = ast(file).exprs[id.index].source;
+            const OperatorOperandScope reuse{*this, at};
+            const auto a = probeOperand(file, *left);
+            const auto b = probeOperand(file, *right);
             if (a == error || b == error) return error;
-            if (result.table[a].form == TypeForm::TraitImplementation || result.table[b].form == TypeForm::TraitImplementation)
-                return fail(ast(file).exprs[id.index].source, "type.operator-operand", "A trait implementation object cannot be an operator operand.");
-
-            // Numeric built-ins give an untyped number the type of the other
-            // operand, and pointer equality gives void the nullable type.
-            const auto builtinContext = [&](ID other, ExprID operand) {
-                const auto& type = result.table[other];
-                if (constants.matches(operand)) return TypeTable::width(type.name) != 0;
-                if (op != "==" && op != "!=") return false;
-                const auto& syntax = ast(file).exprs[ungroup(file, operand).index].syntax;
-                if (const auto* literal = std::get_if<LiteralExpr>(&syntax); literal && interner.text(literal->spelling) == "void")
-                    return type.form == TypeForm::Nullable;
-                if (const auto* members = membersOf(other))
-                    return members->enumeration && enumTag(*members) != result.table.primitive("void");
-                return false;
+            const auto traitObject = [&](std::optional<ID> type) {
+                return type && result.table[*type].form == TypeForm::TraitImplementation;
             };
-            if (leftContext && builtinContext(b, *left)) a = expression(file, *left, fixedType(b));
-            if (rightContext && builtinContext(a, *right)) b = expression(file, *right, fixedType(a));
-            if (a == error || b == error) return error;
-            if (auto builtin = builtinComparison(file, id, left, a, right, b, op)) return *builtin;
-
+            if (traitObject(a) || traitObject(b))
+                return fail(at, "type.operator-operand", "A trait implementation object cannot be an operator operand.");
+            const auto leftKind = argumentKind(file, *left), rightKind = argumentKind(file, *right);
+            const bool simpleLeft = leftKind == ArgumentKind::Contextual, simpleRight = rightKind == ArgumentKind::Contextual;
+            const auto needsType = [&](ExprID operand) { return requiresOperandType(file, operand) || constants.matches(operand); };
+            const auto natural = [&](TypeChecker& checker, bool fallback) {
+                const auto independently = [&](ExprID operand, std::optional<ID> type, bool simple) {
+                    return type ? *type : simple ? deferred : checker.expression(file, operand);
+                };
+                auto x = independently(*left, a, simpleLeft), y = independently(*right, b, simpleRight);
+                // The built-in contexts apply to the operand itself. They don't
+                // propagate a type into the branches of if or match.
+                const auto builtinContext = [&](ID other, ExprID operand) {
+                    if (other.index <= inferred.index) return false;
+                    const auto& type = checker.result.table[other];
+                    auto numbers = checker.literals(file);
+                    if (numbers.matches(operand)) return TypeTable::width(type.name) && numbers.fits(operand, other);
+                    if (op != "==" && op != "!=") return false;
+                    const auto& syntax = ast(file).exprs[ungroup(file, operand).index].syntax;
+                    if (const auto* literal = std::get_if<LiteralExpr>(&syntax); literal && interner.text(literal->spelling) == "void")
+                        return type.form == TypeForm::Nullable;
+                    if (const auto* members = checker.membersOf(other))
+                        return members->enumeration && checker.enumTag(*members) != checker.result.table.primitive("void");
+                    return false;
+                };
+                if (x == error || y == error) return std::pair{x, y};
+                if (!a && simpleLeft && (fallback || builtinContext(y, *left))) x = checker.expression(file, *left, fixedType(y));
+                if (!b && simpleRight && (fallback || builtinContext(x, *right))) y = checker.expression(file, *right, fixedType(x));
+                return std::pair{x, y};
+            };
             const auto primary = op == "!=" ? std::string_view{"=="} : op == "<=" || op == ">=" ? op.substr(0, 1) : op;
-            if (auto value = comparisonOperator(file, id, primary, *left, a, *right, b,
-                    (leftContext && a == deferred) || leftKind == ArgumentKind::Quoted,
-                    (rightContext && b == deferred) || rightKind == ArgumentKind::Quoted, false)) {
+            if (a && b) {
+                if (auto builtin = builtinComparison(file, id, left, *a, right, *b, op)) return *builtin;
+            }
+            else if ((!a || builtinOperator(*a, primary, 2)) && (!b || builtinOperator(*b, primary, 2))) {
+                const bool builtinApplies = checkingTrial([&](TypeChecker& trial) {
+                    const auto [x, y] = natural(trial, false);
+                    return x != error && y != error && trial.builtinComparison(file, id, left, x, right, y, op).has_value()
+                        && std::ranges::none_of(trial.result.diagnostics,
+                            [](const Diagnostic& diagnostic) { return diagnostic.severity == DiagnosticSeverity::Error; });
+                });
+                if (builtinApplies) {
+                    const auto [x, y] = natural(*this, false);
+                    if (auto builtin = builtinComparison(file, id, left, x, right, y, op)) return *builtin;
+                }
+            }
+
+            if (auto value = comparisonOperator(file, id, primary, *left, a, *right, b, false)) {
                 if (*value == error || primary == op || op == "!=") return *value;
-                a = record(file, *left).type;
-                b = record(file, *right).type;
+                const auto x = record(file, *left).type, y = record(file, *right).type;
                 std::set<ID> visiting;
-                if (a == b && equalityType(a, visiting, true) == boolean) {
+                if (x == y && equalityType(x, visiting, true) == boolean) {
                     record(file, id).builtin = "inclusive-comparison";
                     return boolean;
                 }
-                if (auto equal = comparisonOperator(file, id, "==", *left, a, *right, b, false, false, true)) return *equal;
-                return fail(ast(file).exprs[id.index].source, "type.comparison", "An inclusive comparison also requires equality for these operands.");
+                // Test built-in equality on the types selected by the strict
+                // comparison. Any conversions belong only to the equality arm.
+                if (auto conversion = x != y && builtinOperator(x, "==", 2) && builtinOperator(y, "==", 2)
+                        ? checkingTrial([&](TypeChecker& trial) -> std::optional<ComparisonConversion> {
+                    auto& l = trial.record(file, *left).conversions;
+                    auto& r = trial.record(file, *right).conversions;
+                    l.clear();
+                    r.clear();
+                    if (!trial.builtinComparison(file, id, left, x, right, y, "==")) return {};
+                    if (!l.empty()) return ComparisonConversion{false, std::move(l)};
+                    return ComparisonConversion{true, std::move(r)};
+                }) : std::nullopt) {
+                    auto& typed = record(file, id);
+                    typed.builtin = "inclusive-comparison";
+                    if (!conversion->steps.empty()) typed.equalityConversion = std::move(conversion);
+                    return boolean;
+                }
+                if (auto equal = comparisonOperator(file, id, "==", *left, x, *right, y, true)) return *equal;
+                return fail(at, "type.comparison", "An inclusive comparison also requires equality for these operands.");
             }
-            if (leftContext && a == deferred) a = expression(file, *left, fixedType(b));
-            if (rightContext && b == deferred) b = expression(file, *right, fixedType(a));
-            if (a == error || b == error) return error;
-            if (auto builtin = builtinComparison(file, id, left, a, right, b, op)) return *builtin;
-            if (a == deferred || b == deferred || result.table[a].form == TypeForm::Parameter || result.table[b].form == TypeForm::Parameter)
+            const auto pending = [&](std::optional<ID> value) {
+                return value && (*value == deferred || result.table[*value].form == TypeForm::Parameter);
+            };
+            if (pending(a) || pending(b)) return deferred;
+            const auto unsupported = [&] { return fail(at, "type.comparison", "These operands do not support this comparison."); };
+            if (!a && !b && simpleLeft && simpleRight && needsType(*left) && needsType(*right))
+                return unsupported();
+            const auto [x, y] = natural(*this, true);
+            if (x == error || y == error) return error;
+            if (auto builtin = builtinComparison(file, id, left, x, right, y, op)) return *builtin;
+            if (x == deferred || y == deferred || result.table[x].form == TypeForm::Parameter || result.table[y].form == TypeForm::Parameter)
                 return deferred;
-            if ((op == "==" || op == "!=") && a == b) {
-                if (const auto* members = membersOf(a); members && members->enumeration) {
-                    const auto at = ast(file).exprs[id.index].source;
+            if ((op == "==" || op == "!=") && x == y) {
+                if (const auto* members = membersOf(x); members && members->enumeration) {
                     if (enumTag(*members) == result.table.primitive("void"))
                         return fail(at, "type.untagged-equality", "An untagged enum has no equality operator.");
                     std::set<ID> visiting;
-                    const auto supports = equalityType(a, visiting, true);
+                    const auto supports = equalityType(x, visiting, true);
                     return supports == error ? fail(at, "type.comparison", "Each enum payload must support equality.") : supports;
                 }
             }
-            return fail(ast(file).exprs[id.index].source, "type.comparison", "These operands do not support this comparison.");
+            return unsupported();
         }
 
         inline ID iteratorType(FileID file, ExprID operand, ID source, bool mutableItem) {
@@ -6102,6 +6484,13 @@ namespace AOO {
             const auto& node = ast(file).exprs[id.index];
             const auto& syntax = node.syntax;
             if (std::holds_alternative<ErrorExpr>(syntax)) return error;
+            if (targetType.operandProbe && !std::holds_alternative<GroupExpr>(syntax)) {
+                const auto kind = argumentKind(file, id);
+                if (kind == ArgumentKind::Contextual || kind == ArgumentKind::Quoted) {
+                    operandNeedsContext = true;
+                    return deferred;
+                }
+            }
             auto constants = literals(file);
             if (const auto* literal = std::get_if<LiteralExpr>(&syntax)) {
                 const auto token = interner.text(literal->spelling);
@@ -6115,7 +6504,8 @@ namespace AOO {
                         record(file, id).constantBits = 0;
                         return expected;
                     }
-                    if (expected == deferred) return deferred;
+                    if ((expected == deferred && (targetType.allowUntyped || evaluatingDefault))
+                        || result.table[expected].form == TypeForm::Parameter) return deferred;
                     return fail(node.source, "type.null-context", "The `null` value requires a nullable pointer or closure type.");
                 }
                 if (token == "true" || token == "false") record(file, id).constantBits = token == "true";
@@ -6242,9 +6632,19 @@ namespace AOO {
                         if (auto constructed = variant(file, id, targetType)) return *constructed;
                         const auto member = dependentMember(file, id, *path);
                         if (member == deferred && context != ExpressionUse::Callee) {
-                            const auto ref = record(file, id).target;
+                            const auto& checked = record(file, id);
+                            const auto ref = checked.target;
+                            if (checked.traitOwner && checked.trait && checked.traitDeclaration) {
+                                const auto declaration = *checked.traitDeclaration;
+                                const auto& fn = std::get<FunctionDecl>(syntaxOf(declaration));
+                                auto pattern = methodPattern(declaration);
+                                if (!pattern) return deferred;
+                                pattern->signature = traitSignature(declaration, *checked.traitOwner, *checked.trait, pattern->parameters);
+                                return functionValue(file, id, genericValue(file, id, declaration, fn,
+                                    comptimeParameters(fn), *pattern, expected), context);
+                            }
                             const auto owner = pathOwner(file, id, *path);
-                            if (ref && result.table[owner].declaration)
+                            if (ref && result.table[owner].form == TypeForm::Nominal && result.table[owner].declaration)
                                 if (const auto* fn = std::get_if<FunctionDecl>(&syntaxOf(*ref)); fn && (fn->comptimeParameters || runtimePacks(fn->parameters)))
                                     return functionValue(file, id, genericMember(file, id, nullptr, targetType, *ref, *fn,
                                         *result.table[owner].declaration, owner, DeductionMode::Final), context);
@@ -6364,12 +6764,14 @@ namespace AOO {
                 const auto saved = std::exchange(wrapping, false);
                 const auto savedReturn = std::exchange(returnType, parts.front());
                 auto savedControls = std::exchange(controls, {});
+                const auto outerOperandExits = operandExits.size();
                 const auto savedPattern = std::exchange(returnPattern, patterns.front());
                 auto* savedDefault = std::exchange(evaluatingDefault, nullptr);
                 const auto outerReturn = std::exchange(mayReturn, false);
                 const auto outerReachable = std::exchange(reachable, true);
                 if (const auto* block = std::get_if<StmtID>(&lambda->body)) statement(file, *block, parts.front());
                 else expression(file, std::get<ExprID>(lambda->body), {returnType, returnPattern});
+                operandExits.resize(outerOperandExits);
                 mayReturn = outerReturn;
                 reachable = outerReachable;
                 returnPattern = savedPattern;
@@ -6447,6 +6849,13 @@ namespace AOO {
                     const auto form = result.table[index].form;
                     if (form == TypeForm::TraitImplementation) return fail(node.source, "type.operator-operand", "A trait implementation object cannot be an index.");
                     const bool slice = subscript->slice || form == TypeForm::Range || form == TypeForm::InclusiveRange;
+                    if (slice && targetType.operandProbe) {
+                        const auto mutableSlice = lookupOperator(node.source, container, "[..]!", 2, 0);
+                        if (mutableSlice.ref || mutableSlice.ambiguous) {
+                            operandNeedsContext = true;
+                            return deferred;
+                        }
+                    }
                     const auto& want = result.table[expected];
                     const bool mut = slice ? want.form == TypeForm::Slice && result.table[want.parts.front()].form == TypeForm::Mutable : context == ExpressionUse::MutablePlace;
                     if (context != ExpressionUse::Projection && !projectionAccess(file, subscript->operand, mut)) return error;
@@ -6500,6 +6909,10 @@ namespace AOO {
                 if (key == error) return error;
                 const auto form = result.table[key].form;
                 const bool slice = subscript->slice || form == TypeForm::Range || form == TypeForm::InclusiveRange;
+                if (slice && shape.form == TypeForm::Array && targetType.operandProbe && mutableStorage(file, subscript->operand)) {
+                    operandNeedsContext = true;
+                    return deferred;
+                }
                 const bool writeArray = shape.form == TypeForm::Array && (slice ? mutableSlice : context == ExpressionUse::MutablePlace);
                 if (context != ExpressionUse::Projection && !projectionAccess(file, subscript->operand, writeArray)) return error;
                 auto element = shape.parts.front();
@@ -6587,7 +7000,7 @@ namespace AOO {
                 const auto& shape = result.table[value];
                 if (op == "??") return shape.form == TypeForm::Nullable ? shape.parts.front() : fail(node.source, "type.null-unwrap", "Only nullable values can be unwrapped with `??`.");
                 if (op == "++" || op == "--") {
-                    if (auto selected = operatorExpression(file, id, op, postfix->operand, value)) return *selected;
+                    if (auto selected = operatorExpression(file, id, op, value)) return *selected;
                     if (shape.form == TypeForm::Nominal) return deferred;
                     if (!TypeTable::width(shape.name) || category(file, postfix->operand) != ValueCategory::Place)
                         return fail(node.source, "type.increment", "Increment and decrement require a numeric place.");
@@ -6649,14 +7062,14 @@ namespace AOO {
                         return result.table.primitive("bool");
                     }
                     if (TypeTable::width(name) && !name.starts_with('f')) return type;
-                    if (auto value = operatorExpression(file, id, op, prefix->operand, type)) return *value;
+                    if (auto value = operatorExpression(file, id, op, type)) return *value;
                     return condition(file, prefix->operand, type);
                 }
                 if (op == "+" || op == "-") {
                     auto value = expression(file, prefix->operand);
                     const auto& shape = result.table[value];
                     if (value == error) return error;
-                    if (auto selected = operatorExpression(file, id, op, prefix->operand, value)) return *selected;
+                    if (auto selected = operatorExpression(file, id, op, value)) return *selected;
                     if (!TypeTable::width(shape.name)) {
                         if (value == deferred || shape.form == TypeForm::Parameter) return deferred;
                         if (shape.name == "^") return value;
@@ -6968,6 +7381,7 @@ namespace AOO {
             }
             else if (handler.action) {
                 const auto op = interner.text(*handler.action);
+                if (operatorOperandRange && op == "return") operandExits.emplace_back();
                 if (reachable && op == "return" && !handler.value) mayReturn = true;
                 if (op == "return" && handler.value) {
                     const auto type = expression(file, *handler.value, {returnType, returnPattern});
@@ -7052,8 +7466,8 @@ namespace AOO {
                 );
         }
 
-        inline ExpressionUse parameterUse(const FunctionDecl* fn, std::size_t slot, const SemanticType& signature) const {
-            if (signature.transfers[slot]) return ExpressionUse::Consuming;
+        inline ExpressionUse parameterUse(const FunctionDecl* fn, std::size_t slot, bool transfer) const {
+            if (transfer) return ExpressionUse::Consuming;
             if (fn && fn->contracts && fn->parameters.items[slot].name) {
                 const auto name = fn->parameters.items[slot].name->symbol;
                 for (const auto& item : fn->contracts->items)
@@ -7062,11 +7476,29 @@ namespace AOO {
             return ExpressionUse::Value;
         }
 
+        inline ExpressionUse parameterUse(const FunctionDecl* fn, std::size_t slot, const SemanticType& signature) const {
+            return parameterUse(fn, slot, signature.transfers[slot]);
+        }
+
         inline const ComptimeArgumentList* typeArguments(FileID file, ExprID id) const {
             const auto& node = ast(file).exprs[id.index].syntax;
             if (const auto* name = std::get_if<NameExpr>(&node); name && name->arguments) return &*name->arguments;
             if (const auto* path = std::get_if<PathExpr>(&node); path && path->segment.arguments) return &*path->segment.arguments;
             if (const auto* member = std::get_if<MemberExpr>(&node); member && member->member.arguments) return &*member->member.arguments;
+            return nullptr;
+        }
+
+        inline const ComptimeArgumentList* pathBaseArguments(FileID file, TypeOrExpr operand) const {
+            if (const auto* expr = std::get_if<ExprID>(&operand)) {
+                const auto id = ungroup(file, *expr);
+                if (const auto* node = std::get_if<TypeOperandExpr>(&ast(file).exprs[id.index].syntax))
+                    return pathBaseArguments(file, node->type);
+                return typeArguments(file, id);
+            }
+            const auto& syntax = ast(file).types[std::get<TypeID>(operand).index].syntax;
+            if (const auto* group = std::get_if<GroupType>(&syntax)) return pathBaseArguments(file, group->type);
+            if (const auto* name = std::get_if<NamedType>(&syntax); name && name->arguments) return &*name->arguments;
+            if (const auto* path = std::get_if<PathType>(&syntax); path && path->segment.arguments) return &*path->segment.arguments;
             return nullptr;
         }
 
@@ -7153,6 +7585,16 @@ namespace AOO {
             Arguments arguments;
             std::vector<FormatPieceArgument> pieces;
             std::vector<ExpansionFrame> frames{};
+            std::vector<std::optional<ID>> actual{};
+
+            inline std::optional<ID> checked(std::size_t index) const {
+                return index < actual.size() ? actual[index] : std::nullopt;
+            }
+
+            inline void remember(std::size_t index, ID type) {
+                actual.resize(arguments.items.size());
+                actual[index] = type;
+            }
         };
 
         inline std::optional<NormalizedCall> normalizeCall(FileID file, const Arguments& source) {
@@ -7717,6 +8159,15 @@ namespace AOO {
                 input.actual = actual;
             }
             if (mode == DeductionMode::Independent && std::ranges::find(types, deferred) != types.end()) return deferred;
+            if (expected.operandProbe) {
+                for (std::size_t i = 0; i < types.size(); ++i) {
+                    const auto parameter = generic.parameters[i];
+                    if (types[i] == deferred && !fixed[i] && (patterns.front() == parameter || hasTypeArgument(patterns.front(), parameter))) {
+                        operandNeedsContext = true;
+                        return deferred;
+                    }
+                }
+            }
             auto locked = fixed;
             for (std::size_t i = 0; i < types.size(); ++i) locked[i] = fixed[i] || types[i] != deferred;
             if (expected.type != inferred && expected.type != deferred) {
@@ -7896,6 +8347,9 @@ namespace AOO {
             if (generic.signature.index <= inferred.index) return generic.signature;
             auto shaped = generic;
             Deduction deduction{params, shaped};
+            auto& checked = record(file, id);
+            const auto traitOwner = checked.traitOwner;
+            const auto trait = checked.trait;
             if (explicitOwner != deferred) {
                 if (explicitOwner == error) return error;
                 const auto& bound = result.table[explicitOwner].parts;
@@ -7906,7 +8360,7 @@ namespace AOO {
             if (const auto* list = typeArguments(file, id)) {
                 if (!fn.comptimeParameters) return fail(list->at.source, "type.argument-count", "This member takes no compile-time arguments.");
                 if (auto issue = explicitArguments(file, *list, *fn.comptimeParameters, generic, deduction.types, deduction.fixed,
-                    explicitOwner == deferred ? std::nullopt : std::optional{explicitOwner}, {},
+                    explicitOwner == deferred ? traitOwner : std::optional{explicitOwner}, trait,
                     &deduction.pending, &deduction.argumentPatterns)) return *issue;
             }
             const auto at = ast(file).exprs[id.index].source;
@@ -7917,12 +8371,24 @@ namespace AOO {
                 if (shaped.signature.index <= inferred.index) return shaped.signature;
             }
             const auto sig = deduceSignature(file, id, fixedType(deferred), deduction, DeductionMode::Final,
-                ownerPattern, {}, {}, nullptr, context);
+                ownerPattern, traitOwner, trait, nullptr, context);
             if (sig.index <= inferred.index) return sig;
             std::optional<ID> owner;
             if (ownerPattern) owner = runtimeType(substitute(generic, *ownerPattern, deduction.types));
-            if (!requirements(params, deduction.types, at, owner)) return error;
-            auto& checked = record(file, id);
+            if (!requirements(params, deduction.types, at, owner ? owner : traitOwner, trait)) return error;
+            if (traitOwner && trait) {
+                if (validatingDefault()) return deferred;
+                const auto concrete = runtimeType(*traitOwner);
+                const auto* impl = implementation(concrete, runtimeType(*trait));
+                if (!impl) return deferred;
+                for (auto& argument : deduction.types) argument = runtimeType(argument);
+                const auto target = traitMethod(concrete, *impl, ref, at, deduction.types,
+                    runtimePacks(fn.parameters) ? runtimeType(sig) : deferred, slots);
+                if (!target) return error;
+                checked.target = target->declaration;
+                checked.instance = target->instance;
+                return sig;
+            }
             checked.target = ref;
             checked.instance = functionInstance(at, ref, deduction.types, runtimeType(sig), owner, slots);
             return checked.instance ? sig : error;
@@ -8053,6 +8519,11 @@ namespace AOO {
                 const auto& arg = arguments[i];
                 defaults.push_back(arg.useDefault);
                 if (!arg.value) continue;
+                if (auto actual = call.checked(i)) {
+                    result.actual[i] = actual;
+                    kinds[i] = ArgumentKind::Typed;
+                    continue;
+                }
                 const auto expressionID = *arg.value;
                 kinds[i] = argumentKind(file, expressionID);
                 if (kinds[i] != ArgumentKind::Typed) continue;
@@ -8293,14 +8764,16 @@ namespace AOO {
             DeductionMode mode,
             std::optional<ID> ownerPattern = {},
             ID explicitOwner = deferred,
-            std::string_view receiver = {}
+            std::string_view receiver = {},
+            const NormalizedCall* prepared = nullptr
         ) {
             if (generic.signature.index <= inferred.index) return generic.signature;
             const auto callee = ungroup(file, call.callee);
             auto shaped = generic;
             Deduction deduction{params, shaped};
             const auto diagnostics = result.diagnostics.size();
-            const auto normalized = normalizeCall(file, call.arguments);
+            const auto localArguments = prepared ? std::nullopt : normalizeCall(file, call.arguments);
+            const auto* normalized = prepared ? prepared : localArguments ? &*localArguments : nullptr;
             if (!normalized) return result.diagnostics.size() == diagnostics ? deferred : error;
             auto& types = deduction.types;
             if (explicitOwner != deferred) {
@@ -8350,14 +8823,15 @@ namespace AOO {
                 const auto& arg = normalized->arguments.items[i];
                 if (!arg.value) continue;
                 const auto slot = distribution.slots[i];
+                const auto actual = normalized->checked(i);
                 checkedCall.arguments->push_back({*arg.value, arg.at.source, slot, normalized->frames[i].path});
                 deduction.inputs.push_back({
                     *arg.value,
                     result.table.valueType(patterns[slot + 1]),
-                    argumentKind(file, *arg.value),
+                    actual ? ArgumentKind::Typed : argumentKind(file, *arg.value),
                     packed ? (result.table[shaped.signature].transfers[slot] ? ExpressionUse::Consuming : ExpressionUse::Value)
                         : parameterUse(&fn, slot, result.table[shaped.signature]),
-                    distribution.actual[i], &normalized->frames[i]
+                    actual ? actual : distribution.actual[i], &normalized->frames[i]
                 });
             }
             const auto& selection = record(file, callee);
@@ -8514,6 +8988,17 @@ namespace AOO {
             const auto name = interner.text(*operation.spelling);
             const auto at = operation.at.source;
             auto owner = pathOwner(file, id, path);
+            if (isTraitPath(file, path, owner)) {
+                const auto trait = pathTrait(file, path, owner, at);
+                if (trait.index <= inferred.index) return trait;
+                const auto& operators = traits.at(*result.table[trait].declaration).operators;
+                for (auto ref : operators) if (operatorDecl(ref).operation.spelling == operation.spelling) {
+                    record(file, id).target = ref;
+                    record(file, id).traitDeclaration = ref;
+                    return uncalledTraitPath(at);
+                }
+                return fail(at, "type.qualified-operator", "This trait has no operator with the requested name.");
+            }
             if (owner.index <= inferred.index) return owner;
             std::optional<ID> trait;
             if (const auto& query = result.table[owner]; query.form == TypeForm::TraitImplementation) {
@@ -8556,61 +9041,210 @@ namespace AOO {
             return selectedSignature;
         }
 
-        inline ID qualifiedOperator(FileID file, ExprID callee, const PathExpr& path, const Arguments& args) {
+        inline ID traitPathReceiver(FileID file, NormalizedCall& call, std::size_t slot, ExpressionUse use, ID trait) {
+            const auto& arg = call.arguments.items[slot];
+            if (!arg.value) return fail(arg.at.source, "type.argument-count", "Supply an argument for the receiver.");
+            const auto id = *arg.value;
+            // Only a bare initializer or null value gets the receiver-specific diagnostic.
+            const bool needsType = requiresOperandType(file, id);
+            const auto cached = call.checked(slot);
+            const auto actual = cached ? *cached : inExpansion(call.frames[slot], [&] {
+                return expression(file, id, needsType ? unboundOperand() : fixedType(deferred), false, use);
+            });
+            call.remember(slot, actual);
+            if (actual == deferred && needsType)
+                return fail(arg.at.source, "type.argument-type", "The receiver has no expected type. Write its type explicitly.");
+            const auto owner = result.table.valueType(actual);
+            if (!concreteType(owner) || !concreteType(trait)) return actual == error ? error : deferred;
+            return owner;
+        }
+
+        inline ID missingTraitReceiver(SourceRange at, ID owner, ID trait) {
+            const auto& shape = result.table[owner];
+            const bool pointeeImplements = shape.form == TypeForm::Pointer && satisfies(runtimeType(shape.parts.front()), runtimeType(trait));
+            return fail(at, "type.trait-missing",
+                diagnosticCode(result.table.spelling(owner)) + " does not implement " + diagnosticCode(result.table.spelling(trait)) + ".",
+                pointeeImplements ? "Dereference the pointer explicitly, as in `*p`." : "");
+        }
+
+        inline ID namedTraitCall(FileID file, ExprID callee, const PathExpr& path, ID trait, const Arguments& args,
+            std::optional<NormalizedCall>& normalized) {
+            const auto& name = *path.segment.name;
+            const auto at = name.at.source;
+            trait = pathTrait(file, path, trait, at);
+            if (trait.index <= inferred.index) return trait;
+            auto& checked = record(file, callee);
+            if (traitMember(checked, name, deferred, trait, false) == error) return error;
+            const auto& fn = std::get<FunctionDecl>(syntaxOf(*checked.traitDeclaration));
+            if (fn.parameters.items.empty() || !fn.parameters.items.front().receiver)
+                return fail(at, "type.trait-path", "This method has no receiver. Call a static method as `(Trait in Type):method()`.");
+            if (path.segment.arguments && !fn.comptimeParameters)
+                return fail(path.segment.arguments->at.source, "type.argument-count", "This function has no compile-time parameters.");
+            const auto before = result.diagnostics.size();
+            normalized = normalizeCall(file, args);
+            if (!normalized) return before == result.diagnostics.size() ? deferred : error;
+            const auto& items = normalized->arguments.items;
+            const auto firstNamed = std::ranges::find_if(items, [](const auto& arg) { return arg.name.has_value(); });
+            const auto misplaced = std::find_if(firstNamed, items.end(), [](const auto& arg) { return !arg.name; });
+            if (misplaced != items.end())
+                return fail(misplaced->at.source, "type.argument-style", "A positional argument cannot follow a named argument.");
+            if (firstNamed == items.begin())
+                return fail(args.at.source, "type.argument-count", "The call is missing an argument for the receiver.");
+            const auto owner = traitPathReceiver(file, *normalized, 0, parameterUse(&fn, 0, fn.parameters.items.front().transfer), trait);
+            if (owner.index <= inferred.index) return owner;
+            if (!satisfies(runtimeType(owner), runtimeType(trait)))
+                return missingTraitReceiver(normalized->arguments.items.front().at.source, owner, trait);
+            return finish(file, callee, traitMember(checked, name, owner, trait, false), deferred, false);
+        }
+
+        struct QualifiedOperatorTrial {
+            bool viable = false;
+            bool receiverMatches = false;
+            bool operandError = false;
+            ID failure = deferred;
+            std::optional<Diagnostic> diagnostic{};
+        };
+
+        inline ID qualifiedOperatorForm(FileID file, ExprID callee, const PathExpr& path, NormalizedCall& call, std::size_t receiver,
+            ID owner, std::optional<ID> trait, bool direct, OperatorMatch match, std::optional<DeclarationRef> requirement,
+            QualifiedOperatorTrial* trial = nullptr) {
+            const auto& args = call.arguments;
+            const auto& self = args.items[receiver];
+            const auto* explicitArgs = path.segment.arguments ? &*path.segment.arguments : nullptr;
+            const auto name = interner.text(*path.segment.operation->spelling);
+            const auto at = ast(file).exprs[callee.index].source;
+            const auto& param = operatorDecl(direct ? *requirement : *match.ref).parameters.items[receiver];
+            const auto use = parameterUse(nullptr, receiver, param.transfer);
+            if (direct) {
+                record(file, callee).target = requirement;
+                record(file, callee).traitDeclaration = requirement;
+                owner = traitPathReceiver(file, call, receiver, use, *trait);
+                if (trial) trial->operandError = call.checked(receiver) == error;
+                if (owner.index <= inferred.index) return owner;
+                if (!satisfies(runtimeType(owner), runtimeType(*trait))) return missingTraitReceiver(self.at.source, owner, *trait);
+                if (trial) trial->receiverMatches = true;
+                match = lookupOperator(at, owner, name, args.items.size(), receiver, trait);
+                if (!match.ref) return fail(at, "type.qualified-operator", "This trait implementation has no matching operator form.");
+            }
+            else if (self.value) {
+                const auto actual = inExpansion(call.frames[receiver], [&] {
+                    return checkOperatorOperand(file, *self.value, call.checked(receiver), owner, use);
+                });
+                if (actual == error) return error;
+                call.remember(receiver, actual);
+                if (trial) trial->receiverMatches = true;
+            }
+            if (!requirement && trait && explicitArgs) requirement = match.ref;
+
+            const auto other = receiver ? 0u : 1u;
+            const auto operand = args.items.size() == 2 ? args.items[other].value : std::nullopt;
+            const bool generic = operatorDecl(*match.ref).comptimeParameters.has_value();
+            const auto sig = selectOperator(file, callee, match, owner, receiver, operand, call.checked(other).value_or(deferred),
+                nullptr, explicitArgs, deferred, nullptr, operand ? &call.frames[other] : nullptr);
+            if (sig.index <= inferred.index) return sig;
+            if (operand) {
+                const auto actual = inExpansion(call.frames[other], [&] {
+                    if (generic) return record(file, *operand).type;
+                    const auto& signature = result.table[sig];
+                    return checkOperatorOperand(file, *operand, call.checked(other), signature.parts[other + 1],
+                        parameterUse(nullptr, other, signature));
+                });
+                if (actual == error) return error;
+                call.remember(other, actual);
+            }
+
+            auto& checked = record(file, callee);
+            checked.target = match.ref;
+            checked.traitDeclaration = requirement;
+            if (direct) checked.trait = trait;
+            checked.instance = match.instance;
+            if (const auto instance = result.operatorInstances.find({match.ref->file, match.ref->declaration.index, owner});
+                !checked.instance && instance != result.operatorInstances.end()) checked.instance = instance->second;
+            return finish(file, callee, sig, deferred, false);
+        }
+
+        inline ID qualifiedOperator(FileID file, ExprID callee, const PathExpr& path, NormalizedCall& call) {
+            const auto& args = call.arguments;
             const auto& operation = *path.segment.operation;
             const auto name = interner.text(*operation.spelling);
-            const auto* explicitArgs = path.segment.arguments ? &*path.segment.arguments : nullptr;
+            const auto at = ast(file).exprs[callee.index].source;
             auto owner = pathOwner(file, callee, path);
-            if (owner == deferred || owner == error) return owner;
+            const bool direct = isTraitPath(file, path, owner);
             std::optional<ID> trait;
-            if (const auto& query = result.table[owner]; query.form == TypeForm::TraitImplementation) {
-                owner = query.parts.front();
-                trait = query.parts[1];
+            if (direct) {
+                trait = pathTrait(file, path, owner, operation.at.source);
+                if (trait->index <= inferred.index) return *trait;
+            }
+            else {
+                if (owner.index <= inferred.index) return owner;
+                if (const auto& query = result.table[owner]; query.form == TypeForm::TraitImplementation) {
+                    owner = query.parts.front();
+                    trait = query.parts[1];
+                }
             }
             if (!trait && name == "if" && args.items.size() == 1 && (result.table[owner].name == "bool" || result.table[owner].form == TypeForm::Nullable)) {
-                if (explicitArgs) return fail(explicitArgs->at.source, "type.argument-count", "This operator has no compile-time parameters.");
+                if (path.segment.arguments) return fail(path.segment.arguments->at.source, "type.argument-count", "This operator has no compile-time parameters.");
                 record(file, callee).builtin = "condition";
                 return finish(file, callee, callableType({TypeForm::Closure, {}, {result.table.primitive("bool"), owner}, {false}}), deferred, false);
             }
-            ArgumentFailure rejected;
-            for (std::size_t receiver = 0; receiver < args.items.size(); ++receiver) {
-                auto match = trait ?
-                    lookupOperator(ast(file).exprs[callee.index].source, owner, name, args.items.size(), receiver, trait)
-                    : OperatorMatch{ownOperator(owner, name, args.items.size(), receiver)};
-                if (!match.ref) continue;
-                // Reject the wrong receiver position before instantiating a generic operator body.
-                if (const auto self = args.items[receiver].value) {
-                    if (literals(file).matches(*self)) {
-                        if (result.table[owner].form != TypeForm::Primitive) continue;
-                    }
-                    else {
-                        const auto actual = expression(file, *self);
-                        if (actual == error) return error;
-                        if (!result.table.accepts(owner, actual, false)) continue;
-                    }
+            OperatorMatch matches[2]{};
+            std::optional<DeclarationRef> requirements[2]{};
+            std::vector<std::size_t> forms;
+            for (std::size_t receiver = 0; receiver < std::min<std::size_t>(args.items.size(), 2); ++receiver) {
+                if (direct) {
+                    const auto& operators = traits.at(*result.table[*trait].declaration).operators;
+                    requirements[receiver] = findOperator(operators, name, args.items.size(), receiver);
+                    if (requirements[receiver]) forms.push_back(receiver);
+                } else {
+                    matches[receiver] = trait ? lookupOperator(at, owner, name, args.items.size(), receiver, trait)
+                        : OperatorMatch{ownOperator(owner, name, args.items.size(), receiver)};
+                    if (matches[receiver].ref) forms.push_back(receiver);
                 }
-                const auto operand = args.items.size() == 2 ? args.items[receiver ? 0 : 1].value : std::nullopt;
-                const auto requirement = trait && explicitArgs ? match.ref : std::nullopt;
-                const auto sig = selectOperator(file, callee, match, owner, receiver, operand, deferred, &rejected, explicitArgs);
-                if (sig == deferred && rejected.parameter) continue;
-                if (sig == deferred || sig == error) return sig;
-                const auto ref = match.ref;
-                bool accepts = true;
-                for (std::size_t i = 0; i < args.items.size(); ++i) {
-                    if (i == receiver || !args.items[i].value || literals(file).matches(*args.items[i].value)) continue;
-                    const auto actual = expression(file, *args.items[i].value);
-                    accepts &= result.table.accepts(result.table[sig].parts[i + 1], actual, false);
-                }
-                if (!accepts) continue;
-                record(file, callee).target = ref;
-                record(file, callee).traitDeclaration = requirement;
-                const auto instance = result.operatorInstances.find({ref->file, ref->declaration.index, owner});
-                if (match.instance) record(file, callee).instance = match.instance;
-                else if (instance != result.operatorInstances.end()) record(file, callee).instance = instance->second;
-                return finish(file, callee, sig, deferred, false);
             }
-            const auto at = ast(file).exprs[callee.index].source;
-            if (rejected.parameter) return argumentFailure(at, rejected);
+            const auto apply = [&](TypeChecker& checker, NormalizedCall& prepared, std::size_t slot, QualifiedOperatorTrial* trial = nullptr) {
+                return checker.qualifiedOperatorForm(file, callee, path, prepared, slot, owner, trait, direct,
+                    matches[slot], requirements[slot], trial);
+            };
+            if (forms.size() == 1) return apply(*this, call, forms.front());
+            if (forms.size() == 2) {
+                const OperatorOperandScope reuse{*this, args.at.source};
+                for (std::size_t i = 0; i < 2; ++i) {
+                    if (const auto expr = args.items[i].value) {
+                        const auto actual = inExpansion(call.frames[i], [&] { return probeOperand(file, *expr); });
+                        if (actual == error) return error;
+                        if (actual) call.remember(i, *actual);
+                    }
+                }
+                const auto attempt = [&](std::size_t slot) {
+                    return checkingTrial([&](TypeChecker& checker) {
+                        auto prepared = call;
+                        QualifiedOperatorTrial outcome;
+                        const auto sig = apply(checker, prepared, slot, &outcome);
+                        const auto& diagnostics = checker.result.diagnostics;
+                        const auto issue = std::ranges::find(diagnostics, DiagnosticSeverity::Error, &Diagnostic::severity);
+                        const auto unknown = std::ranges::find_if(diagnostics, [&](const Diagnostic& diagnostic) {
+                            if (diagnostic.code != "type.unknown-name") return false;
+                            return std::ranges::any_of(args.items, [&](const Argument& arg) {
+                                const auto range = arg.at.source;
+                                return range.file == diagnostic.range.file && range.begin <= diagnostic.range.begin && diagnostic.range.end <= range.end;
+                            });
+                        });
+                        outcome.operandError |= unknown != diagnostics.end();
+                        outcome.viable = sig.index > inferred.index && issue == diagnostics.end();
+                        outcome.failure = sig == error ? error : deferred;
+                        if (unknown != diagnostics.end()) outcome.diagnostic = *unknown;
+                        else if (issue != diagnostics.end()) outcome.diagnostic = *issue;
+                        return outcome;
+                    });
+                };
+                auto left = attempt(0);
+                if (left.viable) return apply(*this, call, 0);
+                auto right = attempt(1);
+                if (right.viable) return apply(*this, call, 1);
+                const bool preferRight = !left.operandError && (right.operandError || (!left.receiverMatches && right.receiverMatches));
+                auto& failure = preferRight ? right : left;
+                return failure.diagnostic ? fail(std::move(*failure.diagnostic)) : failure.failure;
+            }
             if (trait) return fail(at, "type.qualified-operator", "This trait implementation has no matching operator form.");
             if (const auto* members = membersOf(owner)) {
                 if (std::ranges::any_of(members->operators, [&](auto ref) { return operatorDecl(ref).operation.spelling == operation.spelling; }))
@@ -8748,9 +9382,21 @@ namespace AOO {
             }
             const auto& syntax = ast(file).exprs[calleeID.index].syntax;
             const auto* path = std::get_if<PathExpr>(&syntax);
-            const auto callee = path && path->segment.operation && path->segment.operation->spelling ?
-                qualifiedOperator(file, calleeID, *path, call.arguments) :
-                expression(file, call.callee, fixedType(deferred), false, ExpressionUse::Callee);
+            std::optional<NormalizedCall> normalized;
+            ID callee;
+            if (path && path->segment.operation && path->segment.operation->spelling) {
+                const auto before = result.diagnostics.size();
+                normalized = normalizeCall(file, call.arguments);
+                if (!normalized) return before == result.diagnostics.size() ? deferred : error;
+                callee = qualifiedOperator(file, calleeID, *path, *normalized);
+                if (call.callee != calleeID) record(file, call.callee) = record(file, calleeID);
+            }
+            else if (path && path->segment.name && entry && entry->target.kind == "type-dependent"
+                && isTraitPath(file, *path, pathOwner(file, calleeID, *path))) {
+                callee = namedTraitCall(file, calleeID, *path, pathOwner(file, calleeID, *path), call.arguments, normalized);
+                if (call.callee != calleeID) record(file, call.callee) = record(file, calleeID);
+            }
+            else callee = expression(file, call.callee, fixedType(deferred), false, ExpressionUse::Callee);
             if (path && path->segment.name && !identity(entry) && record(file, calleeID).target && !record(file, calleeID).trait) {
                 const auto ref = *record(file, calleeID).target;
                 const auto* fn = std::get_if<FunctionDecl>(&ast(ref.file).decls[ref.declaration.index].syntax);
@@ -8771,7 +9417,7 @@ namespace AOO {
                     pattern->signature = traitSignature(ref, *selected.traitOwner, *selected.trait, pattern->parameters);
                     const ComptimeParameterList empty{};
                     return genericCall(file, id, call, expected, ref, fn, fn.comptimeParameters ? *fn.comptimeParameters : empty,
-                        *pattern, mode, {}, deferred, selected.receiver);
+                        *pattern, mode, {}, deferred, selected.receiver, normalized ? &*normalized : nullptr);
                 }
                 if (member && selected.target && !selected.receiver.empty()) {
                     const auto ref = *selected.target;
@@ -8799,7 +9445,7 @@ namespace AOO {
                 if (result.table[returns].name == "void") return returns;
             }
             if (callee == deferred || callee == error) {
-                for (const auto& arg : call.arguments.items)
+                if (!normalized) for (const auto& arg : call.arguments.items)
                     if (arg.value && std::holds_alternative<CallExpr>(ast(file).exprs[arg.value->index].syntax)) expression(file, *arg.value);
                 return callee;
             }
@@ -8812,7 +9458,7 @@ namespace AOO {
             if (shape.form != TypeForm::Function && shape.form != TypeForm::Closure)
                 return fail(ast(file).exprs[call.callee.index].source, "type.not-callable", "A value of type " + diagnosticCode(result.table.spelling(callee)) + " cannot be called.");
             const auto diagnostics = result.diagnostics.size();
-            const auto normalized = normalizeCall(file, call.arguments);
+            if (!normalized) normalized = normalizeCall(file, call.arguments);
             if (!normalized) return result.diagnostics.size() == diagnostics ? deferred : error;
             if (!normalized->pieces.empty())
                 return fail(normalized->pieces.front().source, "type.argument-count", "This callable takes no compile-time arguments for the formatted string.");
@@ -8853,6 +9499,12 @@ namespace AOO {
                     const auto slot = slots[i] + 1;
                     const auto pattern = knownSignature ? patterns[slot] : inferred;
                     if (inExpansion(normalized->frames[i], [&] {
+                        if (const auto actual = normalized->checked(i)) {
+                            const auto& valueInfo = record(file, *value);
+                            const auto want = result.table.valueType(shape.parts[slot]);
+                            if (valueInfo.type == *actual && valueInfo.expected == want) return *actual;
+                            return finish(file, *value, *actual, want, true);
+                        }
                         return expression(file, *value, {shape.parts[slot], pattern}, true, parameterUse(function, slots[i], shape));
                     }) == error) argumentsOK = false;
                 }
@@ -8933,6 +9585,10 @@ namespace AOO {
                 if (reachable) {
                     if (continuing) controls[n - 1].continues = true;
                     else controls[n - 1].exits = true;
+                }
+                if (operatorOperandRange && (value || reachable)) {
+                    const auto* expr = std::get_if<ExprID>(&frame.target.node);
+                    operandExits.push_back(expr ? ast(file).exprs[expr->index].source : ast(file).stmts[std::get<StmtID>(frame.target.node).index].source);
                 }
                 return frame.target;
             }
@@ -9248,6 +9904,7 @@ namespace AOO {
                 return false;
             }
             else if (const auto* ret = std::get_if<ReturnStmt>(&syntax)) {
+                if (operatorOperandRange) operandExits.emplace_back();
                 if (result.table[returns].name == "^") {
                     if (!ret->value || result.table[expression(file, *ret->value)].name != "^")
                         fail(node.source, "type.noreturn", "A function returning `^` cannot return.");

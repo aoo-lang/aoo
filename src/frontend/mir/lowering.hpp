@@ -601,6 +601,10 @@ namespace AOO::MIR {
                         const auto equal = block(), done = block();
                         branch(result, done, equal, at);
                         current = equal;
+                        if (const auto& conversion = t.equalityConversion) {
+                            auto& operand = args[conversion->right ? 1 : 0].place;
+                            operand = convert(std::move(operand), at, conversion->steps);
+                        }
                         auto second = t.equalityOperator ?
                             operatorCall(*t.equalityOperator, type, at, ordered(t.equalityReversed), t.equalityInstance)
                             : value(type, "==", at, std::move(args));
