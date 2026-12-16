@@ -51,8 +51,35 @@ namespace AOO::Boot {
     struct HeaderDiagnostics {
         std::vector<HeaderDiagnostic> items;
         std::set<std::filesystem::path> included;
+        std::optional<std::set<std::filesystem::path>> lookups;
         std::string text;
         llvm::raw_string_ostream stream{text};
+    };
+
+    // Track Clang's actual search, including failed lookups. A new header
+    // can satisfy a missing include or shadow one found later on the path.
+    struct HeaderSearchFileSystem final : llvm::vfs::ProxyFileSystem {
+        std::set<std::filesystem::path>& lookups;
+
+        inline HeaderSearchFileSystem(llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> fs, std::set<std::filesystem::path>& lookups) :
+            ProxyFileSystem(std::move(fs)), lookups(lookups) {}
+
+        inline llvm::ErrorOr<llvm::vfs::Status> status(const llvm::Twine& path) override {
+            auto result = ProxyFileSystem::status(path);
+            if (!result || !result->isDirectory()) record(path);
+            return result;
+        }
+
+        inline llvm::ErrorOr<std::unique_ptr<llvm::vfs::File>> openFileForRead(const llvm::Twine& path) override {
+            record(path);
+            return ProxyFileSystem::openFileForRead(path);
+        }
+
+    private:
+        inline void record(const llvm::Twine& path) {
+            auto name = SourceInputs::filesystemPath(path.str());
+            if (!name.empty()) lookups.emplace(std::filesystem::absolute(name).lexically_normal());
+        }
     };
 
     // Keep Clang's exact CLI formatting (including source lines and carets)
@@ -185,7 +212,9 @@ namespace AOO::Boot {
         for (const auto& arg : args) argv.push_back(arg.c_str());
         auto invocation = std::make_shared<clang::CompilerInvocation>();
         if (!clang::CompilerInvocation::CreateFromArgs(*invocation, argv, *diagnostics)) return {};
-        auto files = llvm::makeIntrusiveRefCnt<clang::FileManager>(invocation->getFileSystemOpts(), fs);
+        llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> search = fs;
+        if (output.lookups) search = llvm::makeIntrusiveRefCnt<HeaderSearchFileSystem>(fs, *output.lookups);
+        auto files = llvm::makeIntrusiveRefCnt<clang::FileManager>(invocation->getFileSystemOpts(), search);
         auto unit = clang::ASTUnit::LoadFromCompilerInvocation(
             std::move(invocation),
             std::make_shared<clang::PCHContainerOperations>(),

@@ -1211,8 +1211,7 @@ namespace AOO::detail {
             const auto start = mark();
             if (kind() == TokenKind::Label && text(1) == ":" && text(2) != "match") {
                 bump();
-                if (!adjacent()) error("parse.label-adjacency", "A label must touch its `:` separator.");
-                bump();
+                labelSeparator();
                 if (!at("if") && !at("for")) {
                     error("parse.label-target", "A label must name an `if`, `for`, or `match`.");
                 }

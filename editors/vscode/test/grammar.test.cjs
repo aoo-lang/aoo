@@ -100,9 +100,11 @@ test("generic functions and documentation comments in hover code", () => {
 });
 
 test("pack signatures and their hover results use AOO highlighting", () => {
-    const has = scan('void write<u8[auto]... Pieces, type... Ts>(Ts... values)\nPieces = (pack "x=", "")\nTs = (pack u32, bool)');
+    const signature = "void write<u8[auto]... Pieces, type... Ts>(Ts... values)";
+    const has = scan(signature + '\nPieces = (pack "x=", "")\nTs = (pack u32, bool)');
     has("write", "entity.name.function");
-    has("...", "keyword.operator");
+    assert.deepEqual(tokenize(signature).filter(([value]) => /^\.{1,3}$/.test(value)),
+        Array.from({ length: 3 }, () => ["...", "entity.name.type.aoo"]));
     has("x=", "string.quoted.double");
     has("u32", "entity.name.type");
     has("bool", "entity.name.type");
@@ -168,6 +170,10 @@ test("hover names and signatures use the semantic fallback scopes", () => {
     const cases = [
         ["(view) T![] items", "items", "aooConstant"],
         ["(view) i32! counter", "counter", "aooMutable"],
+        ["(parameter) i64 fe", "fe", "aooConstant"],
+        ["(parameter) ~i64 fe", "fe", "aooConstant"],
+        ["(parameter) i64! fe", "fe", "aooMutable"],
+        ["(parameter) ~i64! fe", "fe", "aooMutable"],
         ["(local) ~u32!* ptr", "ptr", "aooConstant"],
         ["(capture) u64! count", "count", "aooMutable"],
         ["(capture) auto base", "base", "aooConstant"],
@@ -198,6 +204,54 @@ test("hover names and signatures use the semantic fallback scopes", () => {
     for (const name of ["op++", "op--", "op+", "op in!"]) scan("void " + name + "(self!)")(name, scopes.aooOperator[0]);
     for (const word of ["*", "!", "~", ".."]) scan("a * b; x!; ~x; 0..n")(word, "keyword.operator");
     assert.deepEqual(scopes.aooOperator, ["entity.name.operator", "entity.name.function"]);
+});
+
+test("label hover keeps the label scope separate from the category", () => {
+    const has = scan("(label) 'outer");
+    has("(label)", "storage.modifier");
+    has("'outer", "entity.name.label");
+});
+
+test("type names, null literals and default placeholders in hover code", () => {
+    const literal = scopes.aooLiteral[0];
+    const pointer = scan("(literal) void*? = void");
+    pointer("void", scopes.type[0]);
+    pointer("void", literal);
+    scan("(literal) []i32()? = void")("void", literal);
+    scan("(parameter) i64*? ptr := void")("void", literal);
+    scan("(default) auto")("auto", literal);
+    scan("f(auto, x)")("auto", literal);
+    scan("u8[auto] bytes")("auto", scopes.type[0]);
+    scan("(skip) void")("void", "keyword.other");
+    for (const word of ["auto", "void"]) scan("dup = " + word)(word, "keyword.other");
+});
+
+test("parameter pack suffixes use one type-colored token", () => {
+    const type = scopes.type[0] + ".aoo";
+    const cases = [
+        ["void write<u8[auto]... Pieces, type... Ts>(Ts... values) {}", 3],
+        ["void kinds<trait... Traits, enum... Enums, usize... Sizes>()", 3],
+        ["void compound(lower... a, Box<Item>... b, u8*?... c, []u8()... d, (usize..usize)... e)", 5],
+        ["void iterators(u32~>^... xs) {}", 1],
+        ["void spaced(lower...name,\n    u8... /* comment */ bytes,\n    u16...\n    words)", 3]
+    ];
+    for (const [source, count] of cases) {
+        const dots = tokenize(source).filter(([value]) => /^\.{1,3}$/.test(value) && value !== "..");
+        assert.deepEqual(dots, Array.from({ length: count }, () => ["...", type]), source);
+    }
+});
+
+test("other ellipses retain their syntax scopes", () => {
+    const operator = "keyword.operator.aoo";
+    const source = "f<...Pieces>(...args); ...+(xs); ...+'fold(xs); ...|(Ts); { ... } { ... = obj }";
+    assert.deepEqual(tokenize(source).filter(([value]) => /^\.{1,3}$/.test(value)),
+        Array.from({ length: 7 }, () => ["...", operator]));
+    const has = scan('a.member; 0..n; 0..=n; "type... Ts"; /* u8... bytes */');
+    has(".", "punctuation.separator");
+    has("..", "keyword.operator");
+    has("..=", "keyword.operator");
+    has("type... Ts", "string.quoted.double");
+    has(" u8... bytes ", "comment.block");
 });
 
 test("AOO style defaults only contribute the two font properties", () => {
@@ -255,4 +309,24 @@ test("hover grammar skips ordinary import statements and qualified calls", () =>
     const has = scan("    Counter:add(c!, 3);");
     has("Counter", "entity.name.type");
     has("add", "entity.name.function");
+});
+
+test("styled import hovers include qualified paths and compile-time constraints", () => {
+    let has = scan("import ^ std:panic(u8[] message)");
+    has("std", "entity.name.namespace");
+    has("panic", "entity.name.function");
+    has("message", "variable.other.constant");
+    has = scan("import void std:io:print<u8[auto]... Pieces, type... Ts>(Ts... args) if Pieces:len == 0");
+    has("io", "entity.name.namespace");
+    has("print", "entity.name.function");
+    has("if", "keyword.control");
+    has = scan("export type std:container:Array<type T>");
+    has("container", "entity.name.namespace");
+    has("Array", "entity.name.type");
+    has = scan("(alias = std:container:Array) type Arr<type T>");
+    has("(alias = std:container:Array)", "storage.modifier");
+    has("Arr", "entity.name.type");
+    has = scan("(alias = std:io) module io2");
+    has("(alias = std:io)", "storage.modifier");
+    has("io2", "entity.name.namespace");
 });

@@ -164,6 +164,17 @@ namespace AOO {
         bool includeSource = false;
     };
 
+    struct DiagnosticEdit {
+        SourceRange range;
+        std::string replacement;
+    };
+
+    struct DiagnosticFix {
+        std::string title;
+        std::vector<DiagnosticEdit> edits;
+        bool preferred = false;
+    };
+
     struct Diagnostic {
         std::string code;
         std::string message;
@@ -172,6 +183,7 @@ namespace AOO {
         DiagnosticSeverity severity = DiagnosticSeverity::Error;
         std::string context = {};
         std::string help = {};
+        std::vector<DiagnosticFix> fixes = {};
     };
 
     inline std::string diagnosticCode(std::string_view text) {

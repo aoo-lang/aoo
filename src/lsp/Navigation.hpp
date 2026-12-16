@@ -30,7 +30,9 @@ namespace AOO::LSP {
         Method,
         Operator,
         Macro,
-        Label
+        Label,
+        Literal,
+        Keyword
     };
 
     inline json::Object semanticTokensProvider() {
@@ -51,7 +53,9 @@ namespace AOO::LSP {
             "method",
             "operator",
             "macro",
-            "label"
+            "label",
+            "aooLiteral",
+            "keyword"
         };
         json::Object legend{{"tokenTypes", std::move(types)}, {"tokenModifiers", json::Array{"declaration", "defaultLibrary", "aooView", "aooModification"}}};
         // Header edits participate in analysis, but their own language server owns highlighting.
@@ -86,6 +90,7 @@ namespace AOO::LSP {
             std::string documentation;
             std::string prototype{};
             std::string details{};
+            std::string expression{};
         };
 
         struct Lexeme : SourceRange {
@@ -103,6 +108,8 @@ namespace AOO::LSP {
         // Hover-only ranges (keywords and built-ins) never change the semantic
         // tokens or the definition selected at the boundary between two names.
         std::map<std::size_t, Hover> hovers{};
+        // Prefixes can sit inside an independently hoverable folded literal.
+        std::map<std::size_t, Hover> prefixHovers{};
         std::map<std::size_t, Item> items{};
         std::vector<Lexeme> tokens{};
         std::vector<InlayHint> hints{};
@@ -163,8 +170,12 @@ namespace AOO::LSP {
                 const auto after = std::ranges::upper_bound(symbolSites, *offset, {}, &SourceRange::begin);
                 if (after != symbolSites.begin()) {
                     const auto& at = *std::prev(after);
-                    const bool boundary = *offset == at.end && !starts
-                        && (*offset == source.bytes().size() || std::string_view(" \t\r\n").contains(source.bytes()[*offset]));
+                    // At print|() the editor still selects print. A participating
+                    // operator on the right already wins the symbol-site lookup.
+                    const bool separator = starts && left && (left->name || left->kind == TokenKind::Keyword)
+                        && right->kind == TokenKind::Punctuation && std::string_view("(){},;:").contains(source.bytes()[*offset]);
+                    const bool boundary = *offset == at.end && (separator || *offset == source.bytes().size()
+                        || std::string_view(" \t\r\n").contains(source.bytes()[*offset]));
                     if (*offset < at.end || boundary) {
                         json::Array result;
                         for (const auto& match : symbols.at(at.group))
@@ -177,6 +188,7 @@ namespace AOO::LSP {
                 return json::Array{};
             }
             if (method == "textDocument/hover") {
+                if (const auto prefix = prefixHovers.find(*offset); prefix != prefixHovers.end()) return hover(prefix->second);
                 auto it = hovers.upper_bound(*offset);
                 if (it != hovers.begin()) {
                     const auto& value = std::prev(it)->second;
@@ -221,20 +233,34 @@ namespace AOO::LSP {
         }
 
         inline json::Value hover(const Hover& value) const {
-            const auto& [at, code, documentation, prototype, details] = value;
-            if (code.empty()) return nullptr;
-            std::string text = code;
+            const auto& [at, code, documentation, prototype, details, expression] = value;
+            if (code.empty() && expression.empty()) return nullptr;
+            json::Array blocks;
+            std::string text;
             auto fenced = [](std::string_view block, std::string_view language) {
                 std::string fence = "```";
                 while (block.contains(fence)) fence += '`';
                 return fence + std::string(language) + "\n" + std::string(block) + "\n" + fence;
             };
-            if (markdown) text = fenced(code, "aoo");
-            if (!prototype.empty()) text += markdown ? "\n\n" + fenced(prototype, "c") : "\n" + prototype;
-            if (!details.empty()) text += markdown ? "\n\n" + fenced(details, "aoo") : "\n" + details;
-            if (!documentation.empty()) text += (markdown ? "\n\n---\n\n" : "\n\n") + documentation;
-            json::Object contents{{"kind", markdown ? "markdown" : "plaintext"}, {"value", json::fixUTF8(text)}};
-            return json::Object{{"range", range(source, at.begin, at.end)}, {"contents", std::move(contents)}};
+            auto append = [&](const std::string& block, std::string_view language = {}) {
+                if (block.empty()) return;
+                if (markdown) {
+                    // Each Markdown string becomes its own hover block in the editor.
+                    blocks.push_back(json::fixUTF8(language.empty() ? block : fenced(block, language)));
+                } else {
+                    if (!text.empty()) text += "\n\n";
+                    text += block;
+                }
+            };
+            append(expression, "aoo");
+            append(code, "aoo");
+            append(prototype, "c");
+            append(details, "aoo");
+            append(documentation);
+            json::Object result{{"range", range(source, at.begin, at.end)}};
+            if (markdown) result["contents"] = std::move(blocks);
+            else result["contents"] = json::Object{{"kind", "plaintext"}, {"value", json::fixUTF8(text)}};
+            return result;
         }
 
         inline json::Object semanticTokens() const {

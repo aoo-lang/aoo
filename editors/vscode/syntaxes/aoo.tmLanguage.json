@@ -21,6 +21,9 @@
             "include": "#numbers"
         },
         {
+            "include": "#pack-suffix"
+        },
+        {
             "include": "#operators"
         }
     ],
@@ -200,6 +203,25 @@
                     }
                 },
                 {
+                    "match": "\\b(dup)\\s*(=)\\s*(void|auto)\\b",
+                    "captures": {
+                        "1": { "name": "keyword.other.aoo" },
+                        "2": { "name": "keyword.operator.aoo" },
+                        "3": { "name": "keyword.other.aoo" }
+                    }
+                },
+                {
+                    "match": "(:=)\\s*(void|auto)(?=\\s*(?:[,)>;]|$))",
+                    "captures": {
+                        "1": { "name": "keyword.operator.aoo" },
+                        "2": { "name": "constant.language.aoo" }
+                    }
+                },
+                {
+                    "name": "constant.language.aoo",
+                    "match": "\\bauto(?=\\s*[,)>])"
+                },
+                {
                     "include": "#types"
                 },
                 {
@@ -240,6 +262,10 @@
                 }
             ]
         },
+        "pack-suffix": {
+            "name": "entity.name.type.aoo",
+            "match": "(?<!=>|->)(?<=[_\\p{XID_Continue}\\]>)!*?^])\\.\\.\\.(?=[ \\t]*(?:[_\\p{XID_Start}]|//|/\\*|$))"
+        },
         "operators": {
             "patterns": [
                 {
@@ -255,12 +281,12 @@
         "hover": {
             "patterns": [
                 {
-                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\))\\s+)?(type|trait|enum)\\s+((?:[_\\p{XID_Start}][_\\p{XID_Continue}]*:)+)([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*(?:<[^;{}]*>|=[^;{}]*)?\\s*$)",
+                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*\\))\\s+)?(type|trait|enum)\\s+((?:[_\\p{XID_Start}][_\\p{XID_Continue}]*:)+)([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*(?:<[^;{}]*>|=[^;{}]*)?\\s*$)",
                     "captures": {
                         "1": {
                             "patterns": [
                                 {
-                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\)",
+                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*\\)",
                                     "name": "storage.modifier.aoo"
                                 },
                                 {
@@ -294,12 +320,12 @@
                     }
                 },
                 {
-                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\))\\s+)?(module)\\b\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*)\\s*$",
+                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*\\))\\s+)?(module)\\b\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*)\\s*$",
                     "captures": {
                         "1": {
                             "patterns": [
                                 {
-                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\)",
+                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*\\)",
                                     "name": "storage.modifier.aoo"
                                 },
                                 {
@@ -386,12 +412,12 @@
                     }
                 },
                 {
-                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\))\\s+)?(\\((?:view|local|global|comptime|capture)\\))\\s+(.+?!)\\s+((?:[_\\p{XID_Start}][_\\p{XID_Continue}]*:)+)([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*$|<|\\s*:=)",
+                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*\\))\\s+)?(\\((?:view|local|parameter|global|comptime|capture)\\))\\s+(.+?!)\\s+((?:[_\\p{XID_Start}][_\\p{XID_Continue}]*:)+)([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*$|<|\\s*:=)",
                     "captures": {
                         "1": {
                             "patterns": [
                                 {
-                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\)",
+                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*\\)",
                                     "name": "storage.modifier.aoo"
                                 },
                                 {
@@ -432,12 +458,12 @@
                     }
                 },
                 {
-                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\))\\s+)?(\\((?:view|local|global|comptime|capture)\\))\\s+(.+?)\\s+((?:[_\\p{XID_Start}][_\\p{XID_Continue}]*:)+)?(?:(self)|(?<=!\\s)([_\\p{XID_Start}][_\\p{XID_Continue}]*)|([_\\p{XID_Start}][_\\p{XID_Continue}]*))(?=\\s*$|<|\\s*:=)",
+                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*\\))\\s+)?(\\((?:view|local|parameter|global|comptime|capture)\\))\\s+(.+?)\\s+((?:[_\\p{XID_Start}][_\\p{XID_Continue}]*:)+)?(?:(self)|(?<=!\\s)([_\\p{XID_Start}][_\\p{XID_Continue}]*)|([_\\p{XID_Start}][_\\p{XID_Continue}]*))(?=\\s*$|<|\\s*:=)",
                     "captures": {
                         "1": {
                             "patterns": [
                                 {
-                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\)",
+                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*\\)",
                                     "name": "storage.modifier.aoo"
                                 },
                                 {
@@ -484,20 +510,43 @@
                     }
                 },
                 {
-                    "name": "storage.modifier.aoo",
-                    "match": "^\\(literal\\)"
+                    "match": "^(\\(literal\\))\\s+(.+?)\\s+(=)\\s+(void)$",
+                    "captures": {
+                        "1": { "name": "storage.modifier.aoo" },
+                        "2": { "patterns": [{ "include": "$self" }] },
+                        "3": { "name": "keyword.operator.aoo" },
+                        "4": { "name": "constant.language.aoo" }
+                    }
+                },
+                {
+                    "match": "^(\\(default\\))\\s+(auto)$",
+                    "captures": {
+                        "1": { "name": "storage.modifier.aoo" },
+                        "2": { "name": "constant.language.aoo" }
+                    }
+                },
+                {
+                    "match": "^(\\(skip\\))\\s+(void)$",
+                    "captures": {
+                        "1": { "name": "storage.modifier.aoo" },
+                        "2": { "name": "keyword.other.aoo" }
+                    }
                 },
                 {
                     "name": "storage.modifier.aoo",
-                    "match": "^\\s*\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\)"
+                    "match": "^\\(literal\\)|^\\(label\\)(?=\\s+'[_\\p{XID_Start}][_\\p{XID_Continue}]*$)"
                 },
                 {
-                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\))\\s+)?((?!(?:return|yield|if|for|else|match)\\b)[^\\s(=;][^=;\\n]*?)\\s+((?:[_\\p{XID_Start}][_\\p{XID_Continue}]*:)+)([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=(?:<[^<>\\n]*(?:<[^<>\\n]*>[^<>\\n]*)*>)?\\s*\\([^\\n]*\\)\\s*$)",
+                    "name": "storage.modifier.aoo",
+                    "match": "^\\s*\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*\\)"
+                },
+                {
+                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*\\))\\s+)?((?!(?:return|yield|if|for|else|match)\\b)[^\\s(=;][^=;\\n]*?)\\s+((?:[_\\p{XID_Start}][_\\p{XID_Continue}]*:)+)([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=(?:<[^<>\\n]*(?:<[^<>\\n]*>[^<>\\n]*)*>)?\\s*\\([^\\n]*\\)(?:\\s+if\\b[^;{}]*)?\\s*$)",
                     "captures": {
                         "1": {
                             "patterns": [
                                 {
-                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\)",
+                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*\\)",
                                     "name": "storage.modifier.aoo"
                                 },
                                 {
@@ -615,7 +664,7 @@
                             ]
                         }
                     },
-                    "end": "(?<=!)\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*(?:,|\\)|:=|=|;))|\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*(?:,|\\)|:=|=|;))|(?!(?:[!*?\\[]|\\.\\.=?|~>))",
+                    "end": "(?<=!)\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*(?:,|\\)|:=|=|;))|\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*(?:,|\\)|:=|=|;))|(?!(?:[!*?\\[]|\\.\\.(?!\\.)=?|~>))",
                     "endCaptures": {
                         "1": {
                             "name": "variable.other.readwrite.aoo"

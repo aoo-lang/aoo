@@ -42,6 +42,7 @@
             { "id": "aooConstant", "description": "An immutable binding." },
             { "id": "aooMutable", "description": "A mutable binding." },
             { "id": "aooSelf", "description": "A method or destructor receiver." },
+            { "id": "aooLiteral", "description": "A null literal or default argument placeholder." },
             { "id": "aooOperator", "description": "An operator function name." }
         ],
         "semanticTokenModifiers": [
@@ -55,6 +56,7 @@
                     "aooConstant": ["variable.other.constant"],
                     "aooMutable": ["variable.other.readwrite"],
                     "aooSelf": ["variable.language"],
+                    "aooLiteral": ["constant.language"],
                     "aooOperator": ["entity.name.operator", "entity.name.function"],
                     "namespace": ["entity.name.namespace"],
                     "type": ["entity.name.type"],
@@ -85,6 +87,29 @@
                     "minLength": 1,
                     "description": "Compiler executable on PATH or a path relative to the workspace folder."
                 },
+                "aoo.logLevel": {
+                    "type": "string",
+                    "enum": ["off", "error", "info", "verbose"],
+                    "enumDescriptions": [
+                        "Disable language server logs.",
+                        "Log language server errors.",
+                        "Log lifecycle events, requests, and analysis timings.",
+                        "Also log analysis phases, snapshot changes, queued messages, and cancellations."
+                    ],
+                    "default": "info",
+                    "description": "Language server lifecycle, request timings and analysis timings in the AOO output channel."
+                },
+                "aoo.trace.server": {
+                    "type": "string",
+                    "enum": ["off", "messages", "verbose"],
+                    "enumDescriptions": [
+                        "Disable protocol tracing.",
+                        "Trace message names and timings.",
+                        "Trace message contents, which can include source code and other protocol payloads."
+                    ],
+                    "default": "off",
+                    "description": "Trace protocol messages between VS Code and the AOO language server."
+                },
                 "aoo.programs": {
                     "type": "object",
                     "default": {},
@@ -109,6 +134,17 @@
                 "title": "Select Program",
                 "category": "AOO",
                 "enablement": "isWorkspaceTrusted && editorLangId == aoo"
+            },
+            {
+                "command": "aoo.showLanguageServerLog",
+                "title": "Show Language Server Log",
+                "category": "AOO"
+            },
+            {
+                "command": "aoo.restartLanguageServer",
+                "title": "Restart Language Server",
+                "category": "AOO",
+                "enablement": "isWorkspaceTrusted"
             }
         ],
         "menus": {

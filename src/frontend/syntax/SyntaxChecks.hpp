@@ -18,6 +18,11 @@ namespace AOO::detail {
                 if (parent.kind == K::OperatorDecl) checkOperator(parent);
                 for (std::size_t i = 0; i < parent.children.size(); ++i) {
                     const auto& node = tree.nodes[parent.children[i]];
+                    if (i == 1 && (parent.kind == K::NamedArgument || parent.kind == K::NamedComptimeArgument || parent.kind == K::PackExpansion)
+                        && spelling(node) == "=") {
+                        report(node, "parse.named-argument-separator", "Named arguments use `:=` instead of `=`.");
+                        tree.diagnostics.back().fixes.push_back({"Replace `=` with `:=`", {{node.leaf->range, ":="}}, true});
+                    }
                     if (node.kind == K::MatchBody) checkMatch(node, parent, i);
                     if (node.kind == K::RangeExpression || node.kind == K::RangeType) checkRange(node, parent, i);
                     if (parent.kind != K::GroupedType && parent.kind != K::GroupedExpression) checkBuiltin(node, parent, i);

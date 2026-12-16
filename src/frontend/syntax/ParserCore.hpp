@@ -108,6 +108,17 @@ namespace AOO::detail {
             return false;
         }
 
+        inline void labelSeparator() {
+            if (at(":") && !adjacent()) {
+                error("parse.label-adjacency", "A label must touch its `:` separator.");
+                const SourceRange gap{source.id(), previous.end, currentRange().begin};
+                const auto trivia = source.bytes().substr(gap.begin, gap.end - gap.begin);
+                if (trivia.find_first_not_of(" \t\r\n") == std::string_view::npos)
+                    diagnostics.back().fixes.push_back({"Remove whitespace before `:`", {{gap, ""}}, true});
+            }
+            expect(":");
+        }
+
         // Keep both leaves of op<<T> on the original token, just like a
         // nested closing >>. Only op<<(...) and op<<<...> name a shift.
         inline void bumpOperatorSymbol() {

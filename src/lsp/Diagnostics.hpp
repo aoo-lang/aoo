@@ -9,15 +9,20 @@
 #include <utility>
 #include <variant>
 
+#include <llvm/TargetParser/Triple.h>
+
 #include "AnalysisSession.hpp"
+#include "CodeActions.hpp"
 #include "NavigationBuilder.hpp"
+#include "PerformanceLog.hpp"
 #include "SourceLocations.hpp"
+#include "WatchedInputs.hpp"
 #include "Workspace.hpp"
 #include "locations.hpp"
 #include "protocol.hpp"
 
 namespace AOO::LSP {
-    using Diagnostics = std::map<std::string, json::Array>;
+    using Diagnostics = std::map<std::string, DocumentDiagnostics>;
 
     struct DiagnosticWriter {
         SourceLocations& locations;
@@ -46,7 +51,9 @@ namespace AOO::LSP {
                 if (!related.empty()) item["relatedInformation"] = std::move(related);
             }
             item["message"] = json::fixUTF8(message);
-            results[at.uri].push_back(std::move(item));
+            auto& document = results[at.uri];
+            if (diagnostic && !diagnostic->fixes.empty()) document.addFixes(locations, at.uri, item, *diagnostic);
+            document.items.push_back(std::move(item));
         }
 
         inline Diagnostics write() {
@@ -75,13 +82,18 @@ namespace AOO::LSP {
     };
 
     struct Analysis {
+        std::size_t programs = 0;
+        std::size_t files = 0;
+        WatchedInputs inputs;
         Diagnostics diagnostics;
         std::map<std::string, Navigation> navigation;
     };
 
     // Check each active program once. A shared open document only receives
     // diagnostics from the program chosen for that document.
-    inline Analysis analyze(Workspace& workspace, const std::filesystem::path& executable, bool markdown) {
+    inline Analysis analyze(Workspace& workspace, const std::filesystem::path& executable, bool markdown, const PerformanceLog& logger, AnalysisLog* log) {
+        auto phase = [log](const char* name) { log->stage(name); };
+        if (log) phase("workspace inputs");
         workspace.refresh();
         Analysis result;
         std::map<std::string, const Program*> owners;
@@ -98,15 +110,25 @@ namespace AOO::LSP {
             auto focus = active.find(&program);
             if (focus == active.end()) return;
             try {
+                if (log) phase("source files");
                 Boot::AnalysisSession session(program.options, executable, program.paths, workspace.edits);
-                session.analyze(Boot::Stage::MIR, false, true);
+                session.headerDiagnostics.lookups.emplace();
+                if (log) {
+                    ++result.programs;
+                    result.files += session.inputs.size();
+                }
+                session.analyze(Boot::Stage::MIR, false, true, log ? llvm::function_ref<void(const char*)>(phase) : nullptr);
+                result.inputs.add(session);
+                if (log) phase("editor diagnostics");
                 SourceLocations locations{workspace, session, focus->second};
                 for (auto& [uri, items] : DiagnosticWriter{locations}.write()) {
                     if (auto it = owners.find(uri); it != owners.end() && it->second != &program) continue;
                     result.diagnostics.try_emplace(uri, std::move(items));
                 }
                 if (!session.index) return;
+                if (log) phase("navigation and editor hints");
                 Declarations declarations(session);
+                const auto pointerBits = llvm::Triple(program.options.target).getArchPointerBitWidth();
                 for (const auto& syntax : session.syntax) {
                     const auto path = syntax.source.path();
                     // Only an untitled buffer owns the program's literal input.
@@ -114,22 +136,26 @@ namespace AOO::LSP {
                     auto uri = path.starts_with('<') ? focus->second : workspace.uriFor(SourceInputs::filesystemPath(path));
                     auto it = owners.find(uri);
                     if (it == owners.end() || it->second != &program) continue;
-                    result.navigation.emplace(uri, NavigationBuilder(declarations, locations, syntax, markdown).build());
+                    result.navigation.emplace(uri, NavigationBuilder(declarations, locations, syntax, markdown, pointerBits).build());
                 }
             } catch (const std::exception& error) {
+                result.inputs.incomplete = true;
+                if (logger.enabled(PerformanceLog::Error)) logger.write("error", std::format("Program analysis failed for {}", focus->second));
                 showError("AOO analysis failed for " + focus->second + " (" + error.what() + ")");
             }
         };
         for (const auto& program : workspace.programs) check(program);
         for (const auto& [uri, program] : singles) check(program);
         for (const auto& [uri, doc] : workspace.documents) result.diagnostics.try_emplace(uri);
+        if (log) phase(nullptr);
         return result;
     }
 
-    inline void publish(const Workspace& workspace, Diagnostics results, std::set<std::string>& previous) {
+    inline void publish(const Workspace& workspace, Diagnostics& results, std::set<std::string>& previous) {
         for (const auto& uri : previous) results.try_emplace(uri);
         previous.clear();
-        for (auto& [uri, items] : results) {
+        for (auto& [uri, document] : results) {
+            auto& items = document.items;
             if (!items.empty() || workspace.documents.contains(uri)) previous.insert(uri);
             json::Object params{{"uri", uri}, {"diagnostics", std::move(items)}};
             if (auto it = workspace.documents.find(uri); it != workspace.documents.end()) params["version"] = it->second.version;

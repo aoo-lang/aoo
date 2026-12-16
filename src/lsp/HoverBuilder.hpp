@@ -21,6 +21,7 @@ namespace AOO::LSP {
         const Boot::AnalysisSession& session;
         SourceLocations& locations;
         Navigation& result;
+        const unsigned pointerBits;
 
         struct Fact {
             ID type;
@@ -36,6 +37,35 @@ namespace AOO::LSP {
 
         using Binding = Declarations::ImportBinding;
         std::map<std::size_t, Binding> visibleBindings;
+        std::map<std::size_t, SourceRange> namedParameters;
+
+        inline std::string builtinTypeDocumentation(std::string_view name) const {
+            static constexpr std::pair<std::string_view, std::string_view> descriptions[] = {
+                {"u8", "An unsigned 8-bit integer ranging from 0 to 255."},
+                {"u16", "An unsigned 16-bit integer ranging from 0 to 65,535."},
+                {"u32", "An unsigned 32-bit integer ranging from 0 to 4,294,967,295."},
+                {"u64", "An unsigned 64-bit integer ranging from 0 to 18,446,744,073,709,551,615."},
+                {"i8", "A signed 8-bit integer ranging from -128 to 127."},
+                {"i16", "A signed 16-bit integer ranging from -32,768 to 32,767."},
+                {"i32", "A signed 32-bit integer ranging from -2,147,483,648 to 2,147,483,647."},
+                {"i64", "A signed 64-bit integer ranging from -9,223,372,036,854,775,808 to 9,223,372,036,854,775,807."},
+                {"f32", "A 32-bit IEEE 754 single-precision floating-point number."},
+                {"f64", "A 64-bit IEEE 754 double-precision floating-point number."},
+                {"bool", "A 1-byte Boolean type with the values `true` and `false`."},
+                {"void", "A 0-byte type with no values."},
+                {"^", "The ear of a manul that has gone into hiding and will not come back. A function with this return type never returns."},
+                {"auto", "The type is inferred from context."}
+            };
+            if (name == "usize" || name == "isize") {
+                std::string docs = name == "usize" ? "An unsigned" : "A signed";
+                docs += ", pointer-sized integer used for sizes, lengths and indexes.";
+                if (pointerBits) docs += " " + std::to_string(pointerBits) + " bits on the current target.";
+                return docs;
+            }
+            for (const auto& [spelling, description] : descriptions)
+                if (name == spelling) return std::string(description);
+            return {};
+        }
 
         inline std::string modulePrefix(FileID file) const {
             auto scope = session.graph.files.find(file);
@@ -50,8 +80,8 @@ namespace AOO::LSP {
             return prefix;
         }
 
-        inline HoverBuilder(const Declarations& declarations, SourceLocations& locations, Navigation& result) :
-            declarations(declarations), session(declarations.session), locations(locations), result(result) {
+        inline HoverBuilder(const Declarations& declarations, SourceLocations& locations, Navigation& result, unsigned pointerBits) :
+            declarations(declarations), session(declarations.session), locations(locations), result(result), pointerBits(pointerBits) {
             auto collect = [&](const auto& entries, const FunctionInstance* instance) {
                 for (const auto& entry : entries)
                     bindings[{entry.site.file, entry.site.begin}].push_back({entry.type, instance});
@@ -346,32 +376,40 @@ namespace AOO::LSP {
                 else add({type, nullptr});
             }
             auto code = entry.exported + entry.signature;
+            if (auto param = namedParameters.find(at.begin); param != namedParameters.end())
+                code = "(parameter) " + declarations.text(param->second);
             auto prototype = entry.prototype.empty() ? std::string{} : "(C) " + entry.prototype;
             if (auto location = visibleBindings.find(at.begin); location != visibleBindings.end()) {
                 const auto& binding = location->second;
                 const auto local = declarations.text(at);
                 const auto label = binding.alias ? "(alias = " + binding.original + ") " : binding.reexport ? "export " : "import ";
-                if (entry.kind == SymbolKind::Namespace) code = label + "module " + local + "\n" + entry.signature;
+                if (entry.kind == SymbolKind::Namespace) {
+                    const auto origin = entry.signature.substr(std::string_view("module ").size());
+                    code = binding.alias || local != declarations.text(entry.name)
+                        ? "(alias = " + origin + ") module " + local : label + entry.signature;
+                }
                 else if (entry.signatureName && !entry.nativeOnly) {
                     const auto offset = *entry.signatureName;
                     auto name = declarations.text(entry.name);
                     if (entry.signature.compare(offset, name.size(), name) != 0 && !prototype.empty() && name.starts_with('#'))
                         name.erase(0, 1);
                     if (entry.signature.compare(offset, name.size(), name) == 0) {
-                        auto localSignature = entry.signature;
-                        localSignature.replace(offset, name.size(), local);
-                        code = label + localSignature;
-                        if (prototype.empty()) {
-                            auto origin = entry.signature;
-                            origin.insert(offset, modulePrefix(entry.name.file));
-                            code += "\n" + origin;
+                        auto signature = entry.signature;
+                        if (!prototype.empty()) {
+                            signature.replace(offset, name.size(), local);
+                            code = label + signature;
+                        }
+                        else {
+                            const auto origin = modulePrefix(entry.name.file) + name;
+                            const bool alias = binding.alias || local != name;
+                            signature.replace(offset, name.size(), alias ? local : origin);
+                            code = (alias ? "(alias = " + origin + ") " : label) + signature;
                         }
                     }
                 }
                 else if (entry.nativeOnly) code = label + local;
             }
             auto details = format(results);
-            if (prototype.empty() && !details.empty()) code += "\n" + std::exchange(details, {});
             if (entry.type && at.file == entry.name.file && at.begin == entry.name.begin) {
                 const auto source = session.index->files.at(at.file)->ast.types[entry.type->index].source;
                 const auto first = std::ranges::lower_bound(result.tokens, source.begin, {}, &SourceRange::begin);

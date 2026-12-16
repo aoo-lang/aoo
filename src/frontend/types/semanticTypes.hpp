@@ -493,6 +493,8 @@ namespace AOO {
         std::map<std::size_t, TypedStatement> statements;
         std::vector<TypedBinding> declarations;
         std::map<std::size_t, std::set<SemanticTypeID>> aliasApplications{};
+        // The same literal syntax can denote a value or a compile-time type argument.
+        std::set<std::size_t> typeLiterals{};
     };
 
     struct TypedExpansion {

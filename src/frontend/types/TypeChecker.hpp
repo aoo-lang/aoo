@@ -2485,8 +2485,10 @@ namespace AOO {
             if (const auto* wrapped = std::get_if<TypeOperandExpr>(&node.syntax)) return type(file, wrapped->type);
             if (const auto* group = std::get_if<GroupExpr>(&node.syntax)) return typeArgument(file, group->expression);
             if (const auto* folded = std::get_if<FoldExpr>(&node.syntax)) return combinationFold(file, id, *folded);
-            if (const auto* literal = std::get_if<LiteralExpr>(&node.syntax); literal && interner.text(literal->spelling) == "void")
+            if (const auto* literal = std::get_if<LiteralExpr>(&node.syntax); literal && interner.text(literal->spelling) == "void") {
+                result.files.at(file).typeLiterals.insert(id.index);
                 return result.table.primitive("void");
+            }
             if (const auto* path = std::get_if<PathExpr>(&node.syntax))
                 if (auto element = reflectedElement(file, path->base, path->segment)) return *element;
             if (const auto* args = typeArguments(file, id)) return appliedType(file, use(file, id), *args);

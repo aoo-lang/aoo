@@ -1,7 +1,9 @@
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 
 import * as vscode from "vscode";
-import { LanguageClient, State } from "vscode-languageclient/node";
+import { State } from "vscode-languageclient/node";
+
+import { AooLanguageClient, type LogLevel } from "./languageServer";
 
 import { runProgram, type ProgramInfo, type RunInfo } from "./run";
 
@@ -12,6 +14,10 @@ function settings() {
 function programs() {
     const entries = settings().get<Record<string, string[]>>("programs", {});
     return { programs: Object.entries(entries).map(([name, args]) => ({ name, arguments: args })) };
+}
+
+function logLevel() {
+    return settings().get<LogLevel>("logLevel", "info");
 }
 
 function compilerPath() {
@@ -26,7 +32,7 @@ function activeDocument() {
     return document?.languageId === "aoo" ? document : undefined;
 }
 
-let client: LanguageClient | undefined;
+let client: AooLanguageClient | undefined;
 let starting = Promise.resolve();
 
 async function disposeClient() {
@@ -34,9 +40,7 @@ async function disposeClient() {
     client = undefined;
     if (!previous) return;
     try {
-        // A failed start leaves a diagnostic collection but no connection to stop.
-        if (previous.state === State.Stopped) previous.diagnostics?.dispose();
-        else await previous.dispose();
+        await previous.stopServer();
     } catch (error) {
         console.warn("Could not stop the AOO language client.", error);
     }
@@ -65,46 +69,60 @@ export function activate(context: vscode.ExtensionContext) {
         }
     }
 
+    function refreshActiveFile(uri: vscode.Uri) {
+        // The server tracks dependencies. Only re-query the status bar when
+        // the file whose program we display was itself created or deleted.
+        const active = activeDocument()?.uri;
+        if (active?.scheme === "file" && uri.scheme === "file" && relative(active.fsPath, uri.fsPath) === "") {
+            return refresh();
+        }
+        return undefined;
+    }
+
     function start() {
         if (!vscode.workspace.isTrusted) return;
         starting = starting.then(async () => {
             ++revision;
             status.hide();
             await disposeClient();
-            const server = new LanguageClient("aoo", "AOO", { command: compilerPath(), args: ["lsp"] }, {
+            const server = new AooLanguageClient(compilerPath(), output, {
                 documentSelector: [
                     { language: "aoo", scheme: "file" },
                     { language: "aoo", scheme: "untitled" },
                     { pattern: "**/*.h", scheme: "file" }
                 ],
-                initializationOptions: programs,
+                initializationOptions: () => ({ ...programs(), logLevel: logLevel() }),
                 synchronize: { fileEvents: watcher },
-                connectionOptions: { maxRestartCount: 4 },
                 outputChannel: output
-            });
+            }, logLevel());
             client = server;
             server.onDidChangeState(event => {
                 if (client !== server) return;
                 if (event.newState !== State.Running) status.hide();
                 else void server.start().then(refresh, () => status.hide());
             });
-            await server.start();
-        }).catch(error => {
-            status.hide();
-            void vscode.window.showErrorMessage(`Could not start AOO. Check aoo.path. ${error}`);
+            void server.start().catch(error => {
+                if (client !== server) return;
+                status.hide();
+                void vscode.window.showErrorMessage(`Could not start AOO. Check aoo.path. ${error}`);
+            });
         });
+        return starting;
     }
 
-    function command(name: string, action: (server: LanguageClient, doc: vscode.TextDocument) => Promise<void>) {
+    function command(name: string, action: (server: AooLanguageClient, doc: vscode.TextDocument) => Promise<void>) {
         return vscode.commands.registerCommand(name, async () => {
             const doc = activeDocument();
             if (!doc || !vscode.workspace.isTrusted) return;
             await starting;
+            const server = client;
             try {
-                if (client?.state !== State.Running) throw new Error("The AOO language server is unavailable. Check aoo.path.");
-                await action(client, doc);
+                await server?.start();
+                if (client !== server) return;
+                if (server?.state !== State.Running) throw new Error("The AOO language server is unavailable. Check aoo.path.");
+                await action(server, doc);
             } catch (error) {
-                void vscode.window.showErrorMessage(String(error));
+                if (client === server) void vscode.window.showErrorMessage(String(error));
             }
         });
     }
@@ -115,14 +133,27 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.workspace.onDidChangeWorkspaceFolders(start),
         vscode.workspace.onDidChangeConfiguration(event => {
             const programsChanged = event.affectsConfiguration("aoo.programs");
-            if (event.affectsConfiguration("aoo.path") || (programsChanged && client?.state === State.Stopped)) start();
-            else if (programsChanged && client?.state === State.Running) {
-                void client.sendNotification("workspace/didChangeConfiguration", { settings: programs() }).then(refresh);
+            const logChanged = event.affectsConfiguration("aoo.logLevel");
+            if (event.affectsConfiguration("aoo.path") || (programsChanged && client?.state === State.Stopped)) {
+                start();
+            } else if (client && (programsChanged || logChanged)) {
+                const server = client;
+                const configuration = { ...(programsChanged ? programs() : {}), ...(logChanged ? { logLevel: logLevel() } : {}) };
+                if (logChanged) server.setLogLevel(logLevel());
+                void server.start().then(async () => {
+                    if (client !== server) return;
+                    await server.sendNotification("workspace/didChangeConfiguration", { settings: configuration });
+                    if (programsChanged) await refresh();
+                }).catch(error => {
+                    if (client === server) output.appendLine(String(error));
+                });
             }
         }),
+        vscode.commands.registerCommand("aoo.showLanguageServerLog", () => output.show()),
+        vscode.commands.registerCommand("aoo.restartLanguageServer", start),
         vscode.window.onDidChangeActiveTextEditor(refresh),
-        watcher.onDidCreate(refresh),
-        watcher.onDidDelete(refresh),
+        watcher.onDidCreate(refreshActiveFile),
+        watcher.onDidDelete(refreshActiveFile),
         command("aoo.selectProgram", async (server, doc) => {
             const uri = doc.uri.toString();
             const info = await server.sendRequest<ProgramInfo>("aoo/programs", { uri });

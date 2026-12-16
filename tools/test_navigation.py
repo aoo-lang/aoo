@@ -61,10 +61,15 @@ def definition(client: Client, uri: str, code: str, offset: int) -> Message | li
     return client.request("textDocument/definition", textDocument={"uri": uri}, position=point(code, offset))
 
 
+def hover_text(answer: Message) -> str:
+    contents = answer["contents"]
+    return "\n\n".join(contents) if isinstance(contents, list) else contents["value"]
+
+
 def hover(client: Client, uri: str, code: str, offset: int, word: str, signature: str) -> None:
     answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, offset))
     check(answer and answer["range"] == span(code, offset, word), f"{word}: {answer}")
-    check(signature in answer["contents"]["value"], f"{signature}: {answer}")
+    check(signature in hover_text(answer), f"{signature}: {answer}")
 
 
 def repository(compiler: Path) -> None:
@@ -77,8 +82,8 @@ def repository(compiler: Path) -> None:
     runtime = std / "targets" / "x86_64-windows-msvc" / "runtime.h"
     output = std / "io" / "print.aoo"
     cases = [
-        (examples / "alloc.aoo", "return obj", "obj", "aooConstant", "T!* obj", "T!* obj", examples / "alloc.aoo"),
-        (examples / "helloworld.aoo", 'println("Hello', "println", "function", "void println<u8[auto]... Pieces, type... Ts>(Ts... args)", "void println", output),
+        (std / "mem.aoo", "return obj", "obj", "aooConstant", "T!* obj", "T!* obj", std / "mem.aoo"),
+        (examples / "helloworld.aoo", 'println("Hello', "println", "function", "void std:io:println<u8[auto]... Pieces, type... Ts>(Ts... args)", "void println", output),
         (examples / "json.aoo", "wrap(obj[i]", "wrap", "function", "wrap<type T>(T obj)", "wrap<type T>", examples / "json.aoo"),
         (examples / "parameters_and_pointers.aoo", "self.b", "b", "property", "(field) i32 A:b", "a, b", examples / "parameters_and_pointers.aoo"),
         (examples / "shared_ptr.aoo", "cb??->strongCount", "strongCount", "property", "(field) u64 ControlBlock<T>:strongCount", "u64 strongCount;", examples / "shared_ptr.aoo"),
@@ -89,7 +94,7 @@ def repository(compiler: Path) -> None:
         (output, "aoo_stdout()", "aoo_stdout", "function", "aoo_stdout(void)", "aoo_stdout(void)", runtime),
         (std / "iterator.aoo", "Yielded(Y)", "Y", "typeParameter", "type Y", "type Y", std / "iterator.aoo"),
         (std / "mem.aoo", "allocRaw(T", "allocRaw", "function", "allocRaw(usize size)", "void*? allocRaw", std / "mem.aoo"),
-        (std / "std.aoo", "eprintln(message)", "eprintln", "function", "void eprintln", "void eprintln", output),
+        (std / "std.aoo", "eprintln(message)", "eprintln", "function", "void std:io:eprintln", "void eprintln", output),
         (std / "container/string.aoo", "Array<u8> bytes;", "Array", "struct", "type Array<type T>", "type Array<", std / "container/array.aoo"),
         (run / "unwrap_blocks.aoo", "Failed(d)", "Failed", "enumMember", "Failed(Digit)", "Failed(Digit)", run / "unwrap_blocks.aoo"),
         (trait, "base.add<N := 21>", "N", "aooConstant", "i32 N := 2", "add<i32 N", trait),
@@ -162,6 +167,52 @@ def edits(compiler: Path, root: Path) -> None:
         }, "lost untitled URI")
 
 
+def trait_path_calls(compiler: Path, root: Path) -> None:
+    path = root / "trait_path_calls.aoo"
+    uri = path.as_uri()
+    declarations = ("trait Source { i32 read(self, i32 amount); i32 op-(self); }\n"
+                    "type Value { trait Source { i32 read(self, i32 n) => n; i32 op-(self) => 1; } }\n")
+    code = (declarations + "i32 use(Value v) => Source:read(v, amount := 3);\n"
+            "i32 explicit(Value v) => (Source in Value):read(v, amount := 4);\n"
+            "i32 generic<Source T>(T v) => Source:read(v, amount := 3);")
+    with server(compiler, root, capabilities=MARKDOWN) as client:
+        client.open(path, code)
+        issues = client.diagnostics(path)
+        check(not issues, repr(issues))
+        marked = token_map(client, uri, code)
+        check_use(client, path, code, marked, "Source:read", "Source", "trait Source", "interface", "trait Source")
+        direct = code.index("Source:read") + len("Source:")
+        explicit = code.index(":read(v, amount := 4)") + 1
+        expected = definition(client, uri, code, explicit)
+        check(expected and definition(client, uri, code, direct) == expected, repr(expected))
+        for site in (direct, explicit):
+            hover(client, uri, code, site, "read", "i32 Value:read(self, i32 n)")
+        pos = point(code, direct)
+        check(marked.get((pos["line"], pos["character"])) == Token("read", "method", False), repr(marked))
+        highlights = client.request("textDocument/documentHighlight", textDocument={"uri": uri}, position=pos)
+        check(highlights and all({"range": span(code, site, "read"), "kind": 1} in highlights for site in (direct, explicit)),
+              repr(highlights))
+        amount = code.index("amount := 3")
+        check(definition(client, uri, code, amount) == {"uri": uri, "range": span(code, code.index("amount"), "amount")},
+              "The named argument should point to the trait parameter.")
+
+        incomplete = declarations + "i32 use(Value v) => Source:read("
+        client.edit(path, 2, incomplete)
+        check(client.diagnostics(path, 2), "expected a diagnostic for the incomplete call")
+        site = incomplete.rindex("read")
+        check(definition(client, uri, incomplete, site) == {"uri": uri, "range": span(incomplete, incomplete.index("read"), "read")},
+              "The incomplete call should point to the trait requirement.")
+        hover(client, uri, incomplete, site, "read", "i32 Source:read(self, i32 amount)")
+
+        operator = declarations + "i32 use(Value v) => Source:op-("
+        client.edit(path, 3, operator)
+        check(client.diagnostics(path, 3), "expected a diagnostic for the incomplete operator call")
+        site = operator.rindex("op-")
+        check(definition(client, uri, operator, site) == {"uri": uri, "range": span(operator, operator.index("op-"), "op-")},
+              "The incomplete operator call should point to the trait operator.")
+        hover(client, uri, operator, site, "op-", "op-")
+
+
 def members(compiler: Path, root: Path) -> None:
     path = root / "members.aoo"
     uri = path.as_uri()
@@ -205,7 +256,7 @@ def check_use(client: Client, path: Path, code: str, marked: dict[tuple[int, int
     for offset in (start, start + len(word) - 1):
         answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, offset))
         check(answer and answer["range"] == span(code, start, word), f"{use} at {offset}: {answer}")
-        check(signature in answer["contents"]["value"], f"{signature}: {answer}")
+        check(signature in hover_text(answer), f"{signature}: {answer}")
 
 
 def boundaries(compiler: Path, root: Path) -> None:
@@ -282,7 +333,7 @@ def reflection(compiler: Path, root: Path) -> None:
             for offset in (start, start + len(word) - 1):
                 answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, offset))
                 check(answer and answer["range"] == span(code, start, word), f"{word}: {answer}")
-                check(answer["contents"]["value"] == type_name, repr(answer))
+                check(hover_text(answer) == type_name, repr(answer))
                 check(definition(client, uri, code, offset) is None, f"unexpected declaration of {word}")
         marked = token_map(client, uri, code)
         for use in ("s = P:id", "{ P:id", "P:id:name"):
@@ -379,7 +430,7 @@ def incomplete_types(compiler: Path, root: Path) -> None:
                 check(answer is None, f"{word}: {answer}")
         for offset in (code.index("f ="), code.index("f(1)")):
             answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(code, offset))
-            check(answer["contents"]["value"] == "(local) auto f", repr(answer))
+            check(hover_text(answer) == "(local) auto f", repr(answer))
         # Even a fully known surrounding closure type does not describe a missing name.
         updated = "i32 main() { auto f = [] i32 () { return missing; }; return f(); }"
         client.edit(path, 2, updated)
@@ -417,7 +468,7 @@ def programs(compiler: Path, root: Path) -> None:
             for offset in (code.index("answer"), code.index("get"), code.rindex("get")):
                 got = definition(client, uri, code, offset)
                 check(got == target, f"{got} != {target}")
-            hover(client, uri, code, code.rindex("get"), "get", "(alias = answer) i32 get()\ni32 lib:answer()")
+            hover(client, uri, code, code.rindex("get"), "get", "(alias = lib:answer) i32 get()")
 
         check_target(first, source)
         updated = "// 😺\r\n" + source
@@ -435,7 +486,7 @@ def programs(compiler: Path, root: Path) -> None:
         check_target(second, updated)
         literal: Message = {"name": "inline", "arguments": [path.name, "api.aoo", "--no-std", "--literal-code", source]}
         client.send("workspace/didChangeConfiguration", {"settings": {"programs": [literal]}})
-        hover(client, uri, code, code.rindex("get"), "get", "(alias = answer) i32 get()\ni32 lib:answer()")
+        hover(client, uri, code, code.rindex("get"), "get", "(alias = lib:answer) i32 get()")
         check(definition(client, uri, code, code.rindex("get")) is None, "inline source has no file to jump to")
         check(Token("main", "function", True) in tokens(client, uri, code), "inline source replaced the open file")
 
@@ -458,7 +509,7 @@ def headers(compiler: Path, root: Path) -> None:
             for snippet in ("answer;", "answer(42)"):
                 actual = definition(client, path.as_uri(), code, code.index(snippet))
                 check(actual == expected, f"{actual} != {expected}")
-                exact(client, path, code, snippet, "answer", "import i32 answer(~i32 value)\n(C) int answer(int value)", plaintext=True)
+                exact(client, path, code, snippet, "answer", "import i32 answer(~i32 value)", plaintext=True, prototype="(C) int answer(int value)")
             if text == updated:
                 check(client.request("textDocument/semanticTokens/full", textDocument={"uri": header.as_uri()}) is None, "header claimed")
                 client.close(header)
@@ -477,16 +528,162 @@ def headers(compiler: Path, root: Path) -> None:
 MARKDOWN: Message = {"textDocument": {"hover": {"contentFormat": ["plaintext", "markdown"]}}}
 
 
-def exact(client: Client, path: Path, code: str, snippet: str, word: str, declaration: str,
-          documentation: str = "", *, plaintext: bool = False) -> None:
+def exact(client: Client, path: Path, code: str, snippet: str, word: str, declaration: str | tuple[str, str],
+          documentation: str = "", *, plaintext: bool = False, prototype: str = "", expression: str = "") -> None:
     offset = code.index(snippet) + snippet.index(word)
     answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(code, offset))
-    value = declaration if plaintext else f"```aoo\n{declaration}\n```"
-    if documentation:
-        value += ("\n\n" if plaintext else "\n\n---\n\n") + documentation
-    expected = {"kind": "plaintext" if plaintext else "markdown", "value": value}
+    signature, details = (declaration, "") if isinstance(declaration, str) else declaration
+    fence = chr(96) * 3
+    blocks = [(value, language) for value, language in
+              ((expression, "aoo"), (signature, "aoo"), (prototype, "c"), (details, "aoo"), (documentation, ""))
+              if value]
+    if plaintext:
+        expected = {"kind": "plaintext", "value": "\n\n".join(value for value, _ in blocks)}
+    else:
+        expected = []
+        for value, language in blocks:
+            delimiter = fence
+            while delimiter in value:
+                delimiter += chr(96)
+            expected.append(f"{delimiter}{language}\n{value}\n{delimiter}" if language else value)
     check(answer and answer["range"] == span(code, offset, word) and answer["contents"] == expected,
           f"{snippet} ({word}): {answer} != {expected}")
+
+
+def builtin_types(compiler: Path, root: Path) -> None:
+    path = root / "builtin_types.aoo"
+    unsigned = (
+        (8, "255"), (16, "65,535"), (32, "4,294,967,295"), (64, "18,446,744,073,709,551,615"),
+    )
+    signed = (
+        (8, "-128", "127"), (16, "-32,768", "32,767"), (32, "-2,147,483,648", "2,147,483,647"),
+        (64, "-9,223,372,036,854,775,808", "9,223,372,036,854,775,807"),
+    )
+    # This driver runs against x86_64-windows-msvc, the currently supported target.
+    descriptions = {
+        **{f"u{bits}": f"An unsigned {bits}-bit integer ranging from 0 to {end}." for bits, end in unsigned},
+        **{f"i{bits}": f"A signed {bits}-bit integer ranging from {first} to {last}." for bits, first, last in signed},
+        "usize": "An unsigned, pointer-sized integer used for sizes, lengths and indexes. 64 bits on the current target.",
+        "isize": "A signed, pointer-sized integer used for sizes, lengths and indexes. 64 bits on the current target.",
+        "f32": "A 32-bit IEEE 754 single-precision floating-point number.",
+        "f64": "A 64-bit IEEE 754 double-precision floating-point number.",
+        "bool": "A 1-byte Boolean type with the values `true` and `false`.",
+        "void": "A 0-byte type with no values.",
+    }
+    code = "\n".join(f"type Alias_{name} = {name};" for name in descriptions) + """
+type Cell<type T> { public T value; }
+type UIntCell = Cell<u32>;
+type VoidCell = Cell<void>;
+usize size() => u32:type:size;
+bool same() => u32 == u32;
+^ halt() { for {} }
+type Callback = []^();
+type Derives { dup = auto; public u8 value; }
+u32 xor(u32 x, u32 y) => x ^ y;
+void sample(Alias_u32 n) {
+    auto answer = n;
+    i32*? nope = void;
+    bool yes = true;
+    bool no = false;
+    u8[auto] bytes = [1, 2];
+}
+void unresolved() { auto unknown = missing; }
+"""
+    for plaintext in (False, True):
+        with server(compiler, root, capabilities=None if plaintext else MARKDOWN) as client:
+            client.open(path, code)
+            issues = client.diagnostics(path)
+            check({item["code"] for item in issues} == {"type.unknown-name"}, repr(issues))
+            for name, docs in descriptions.items():
+                exact(client, path, code, f"= {name};", name, name, docs, plaintext=plaintext)
+            for snippet, name in (("Cell<u32>", "u32"), ("Cell<void>", "void"), ("u32:type:size", "u32"),
+                                  ("u32 ==", "u32"), ("== u32", "u32")):
+                exact(client, path, code, snippet, name, name, descriptions[name], plaintext=plaintext)
+            for snippet in ("^ halt", "[]^()"):
+                exact(client, path, code, snippet, "^", "^",
+                      "The ear of a manul that has gone into hiding and will not come back. A function with this return type never returns.",
+                      plaintext=plaintext)
+            for snippet, word, signature, docs in (
+                ("auto answer", "auto", "auto = Alias_u32", ""),
+                ("auto unknown", "auto", "auto", "The type is inferred from context."),
+                ("[auto]", "auto", "auto = 2", ""),
+                ("nope = void", "void", "(literal) i32*? = void", "The null value of a nullable pointer. It points to no object."),
+                ("yes = true", "true", "(literal) bool = true", ""),
+                ("no = false", "false", "(literal) bool = false", ""),
+                ("x ^ y", "^", "u32 u32:op^(self, u32 other)", "Built-in operator."),
+            ):
+                exact(client, path, code, snippet, word, signature, docs, plaintext=plaintext)
+            hover(client, path.as_uri(), code, code.index("Alias_u32 n"), "Alias_u32", "type Alias_u32 = u32")
+            exact(client, path, code, "dup = auto", "auto", "dup = auto",
+                  "Allows implicit duplication of this type.", plaintext=plaintext)
+
+
+def keyword_roles(compiler: Path, root: Path) -> None:
+    path = root / "roles.aoo"
+    code = """type Disabled { dup = void; }
+type Pair [
+    public u8 a = 1;
+    public u8 b = 2;
+]
+bool isVoid<type T>() => T == void;
+void config<u8 N := 1>(u8 value := N) {}
+void pack(u8... xs := 1; 2) {}
+void inspect(~i64 fe, i64 size) { i64 arg = fe + size; }
+void sample(~i64 fe, i64 size) {
+    i32*? p = void;
+    bool empty = p == void;
+    []i32()? f = void;
+    bool none = f == void;
+    Pair x = [auto, 2];
+    Pair y = [auto; 2];
+    auto [a, void] = x;
+    config<auto>(auto);
+    config<N := auto>(value := auto);
+    pack(xs := auto);
+    isVoid<u8>();
+    inspect(fe := fe, size := size);
+}"""
+    with server(compiler, root, capabilities=MARKDOWN) as client:
+        client.open(path, code)
+        issues = client.diagnostics(path)
+        check(not issues, repr(issues))
+        styles: dict[tuple[int, int], set[str]] = {}
+        marked = token_map(client, path.as_uri(), code, styles)
+
+        def role(snippet: str, word: str, kind: str, signature: str, docs: str = "") -> None:
+            pos = point(code, code.index(snippet) + snippet.index(word))
+            site = pos["line"], pos["character"]
+            check(site in marked and marked[site].kind == kind, f"{snippet}: {marked.get(site)}")
+            exact(client, path, code, snippet, word, signature, docs)
+
+        role("dup = void", "void", "keyword", "dup = void", "Disables duplication of this type.")
+        role("T == void", "void", "type", "void", "A 0-byte type with no values.")
+        for snippet in ("i32*? p = void", "p == void"):
+            role(snippet, "void", "aooLiteral", "(literal) i32*? = void",
+                 "The null value of a nullable pointer. It points to no object.")
+        for snippet in ("f = void", "f == void"):
+            role(snippet, "void", "aooLiteral", "(literal) []i32()? = void",
+                 "The null value of a nullable closure. No function is bound.")
+        role("[a, void]", "void", "keyword", "(skip) void", "Skips this field or element without binding, moving or duplicating it.")
+        for snippet in ("[auto, 2]", "[auto; 2]"):
+            role(snippet, "auto", "aooLiteral", "(default) auto", "Uses the default value of each corresponding field.")
+        for snippet in ("<auto>", "(auto)", "N := auto", "value := auto", "xs := auto"):
+            role(snippet, "auto", "aooLiteral", "(default) auto",
+                 "Uses the default value of this parameter. A parameter pack uses all its defaults.")
+        for snippet, word, expected in (
+            ("~i64 fe", "fe", "(local) ~i64 fe"),
+            ("fe +", "fe", "(local) ~i64 fe"),
+            ("fe :=", "fe", "(parameter) ~i64 fe"),
+            (":= fe,", "fe", "(local) ~i64 fe"),
+            ("i64 size", "size", "(view) i64 size"),
+            ("+ size", "size", "(view) i64 size"),
+            ("size :=", "size", "(parameter) i64 size"),
+            (":= size)", "size", "(view) i64 size"),
+        ):
+            role(snippet, word, "aooConstant", expected)
+            pos = point(code, code.index(snippet) + snippet.index(word))
+            modifiers = styles[pos["line"], pos["character"]]
+            check(("aooView" in modifiers) == (word == "size"), f"{snippet}: {modifiers}")
 
 
 def documentation(compiler: Path, root: Path) -> None:
@@ -577,7 +774,7 @@ def standard_documentation(compiler: Path, root: Path) -> None:
         client.open(app, code)
         check(not client.diagnostics(app), "standard library warnings leaked into the application")
         for snippet in ("sample:number", "number()"):
-            exact(client, app, code, snippet, "number", "import i32 number()\ni32 std:sample:number()", "Returns a number. See `absent`.")
+            exact(client, app, code, snippet, "number", "import i32 std:sample:number()", "Returns a number. See `absent`.")
         issues = client.diagnostics(library, None)
         check(len(issues) == 2, repr(issues))
         for name, word in (("unknown-path", "absent"), ("unattached", "/// Unattached.")):
@@ -674,27 +871,27 @@ def documentation_program(compiler: Path, root: Path) -> None:
         issues = client.diagnostics(app)
         check(issues and all(item["severity"] == 1 for item in issues), repr(issues))
         for path, snippet, word, signature in (
-            (api, "geo:create", "create", "export Point create()"),
-            (app, "api:create", "create", "import Point create()"),
-            (app, "as build", "build", "(alias = create) Point build()"),
-            (app, "build()", "build", "(alias = create) Point build()"),
+            (api, "geo:create", "create", "export Point geo:create()"),
+            (app, "api:create", "create", "import Point geo:create()"),
+            (app, "as build", "build", "(alias = geo:create) Point build()"),
+            (app, "build()", "build", "(alias = geo:create) Point build()"),
         ):
-            exact(client, path, files[path], snippet, word, signature + "\nPoint geo:create()",
+            exact(client, path, files[path], snippet, word, signature,
                   f"Returns [`Point`]({a.as_uri()}#L4).")
         for path in (peer, relay):
-            exact(client, path, files[path], "create()", "create", "export Point create()\nPoint geo:create()",
+            exact(client, path, files[path], "create()", "create", "export Point geo:create()",
                   f"Returns [`Point`]({a.as_uri()}#L4).")
         for path in (a, b):
             exact(client, path, files[path], "module geo", "geo", "module geo", "First module.\n\nSecond module.")
-        exact(client, app, files[app], "as g", "g", "(alias = geo) module g\nmodule geo", "First module.\n\nSecond module.")
-        exact(client, app, files[app], "Point p", "Point", "import type Point\ntype geo:Point",
+        exact(client, app, files[app], "as g", "g", "(alias = geo) module g", "First module.\n\nSecond module.")
+        exact(client, app, files[app], "Point p", "Point", "import type geo:Point",
               f"First block. See [`Point:x`]({a.as_uri()}#L4).\n\nSecond block.")
         exact(client, app, files[app], "use()", "use", "void use()",
               f"[`g:Point:x`]({a.as_uri()}#L4) [`build`]({a.as_uri()}#L6) [`api:create`]({a.as_uri()}#L6)")
         exact(client, app, files[app], "Point p", "p", "(local) Point p")
-        exact(client, app, files[app], "c = build", "c", "(local) auto c\nauto = Point")
+        exact(client, app, files[app], "c = build", "c", ("(local) auto c", "auto = Point"))
         client.edit(a, 2, files[a].replace("Returns", "Creates"))
-        exact(client, app, files[app], "build()", "build", "(alias = create) Point build()\nPoint geo:create()", f"Creates [`Point`]({a.as_uri()}#L4).")
+        exact(client, app, files[app], "build()", "build", "(alias = geo:create) Point build()", f"Creates [`Point`]({a.as_uri()}#L4).")
 
 
 def declarations(compiler: Path, root: Path) -> None:
@@ -745,13 +942,13 @@ void broken() { missing; }"""
             ("total<u64", "total", "(comptime) u64 total<u64 N>"), ("u64 N", "N", "(comptime) u64 N"),
             ("take(~", "take", "void take(~i32 t, i64 n, i64! m)"), ("~i32 t", "t", "(local) ~i32 t"),
             ("i64 n", "n", "(view) i64 n"), ("i64! m", "m", "(view) i64! m"),
-            ("Vec2 a", "a", "(local) Vec2 a"), ("c = a", "c", "(local) auto c\nauto = Vec2"),
-            ("auto c", "auto", "auto = Vec2"), ("size = 2", "size", "(local) Size size\nSize = u64"),
-            ("digit =", "digit", "(local) u8[1] digit"), ("arr =", "arr", "(local) i32[auto] arr\nauto = 3"),
+            ("Vec2 a", "a", "(local) Vec2 a"), ("c = a", "c", ("(local) auto c", "auto = Vec2")),
+            ("auto c", "auto", "auto = Vec2"), ("size = 2", "size", ("(local) Size size", "Size = u64")),
+            ("digit =", "digit", "(local) u8[1] digit"), ("arr =", "arr", ("(local) i32[auto] arr", "auto = 3")),
             ("auto] arr", "auto", "auto = 3"), ("i in 0", "i", "(view) u8 i"),
-            ("j++", "j", "(view) auto! j\nauto = u8"), ("=> v;", "v", "(view) auto v\nauto = i32"),
-            ("=> w;", "w", "(view) auto! w\nauto = i32"), ("=> k;", "k", "(local) auto k\nauto = i32"),
-            ("=> p;", "p", "(local) auto p\nauto = i32"),
+            ("j++", "j", ("(view) auto! j", "auto = u8")), ("=> v;", "v", ("(view) auto v", "auto = i32")),
+            ("=> w;", "w", ("(view) auto! w", "auto = i32")), ("=> k;", "k", ("(local) auto k", "auto = i32")),
+            ("=> p;", "p", ("(local) auto p", "auto = i32")),
         ):
             exact(client, path, code, snippet, word, signature)
         exact(client, path, code, "i32 count", "count", "(field) i32 Read:count", "A required field.")
@@ -774,19 +971,19 @@ def instantiations(compiler: Path, root: Path) -> None:
                 client.edit(path, version, code)
             issues = client.diagnostics(path, version)
             check(not issues, repr(issues))
-            exact(client, path, code, "pick<i32", "pick", "T pick<type T, u64 N>(T a)\nT = i32\nN = 7")
-            exact(client, path, code, "amount<5>", "amount", "(comptime) u64 amount<u64 N>\nN = 5")
-            exact(client, path, code, "amount<5>;", "amount", "(comptime) u64 amount<u64 N>\nN = 5")
+            exact(client, path, code, "pick<i32", "pick", ("T pick<type T, u64 N>(T a)", "T = i32\nN = 7"))
+            exact(client, path, code, "amount<5>", "amount", ("(comptime) u64 amount<u64 N>", "N = 5"))
+            exact(client, path, code, "amount<5>;", "amount", ("(comptime) u64 amount<u64 N>", "N = 5"))
             if count:
-                exact(client, path, code, "first(1i32", "first", "T first<type T>(T a)\nT = i32")
-                exact(client, path, code, "same =", "same", "(local) auto same\nauto = i32")
+                exact(client, path, code, "first(1i32", "first", ("T first<type T>(T a)", "T = i32"))
+                exact(client, path, code, "same =", "same", ("(local) auto same", "auto = i32"))
                 sums = "\n".join(f"auto = {t} (T = {t})" for t in types[:min(count, 5)])
                 if count > 5:
                     sums += f"\n... and {count - 5} more"
                 exact(client, path, code, "auto sum", "auto", sums)
             exact(client, path, code, "auto x", "auto", "auto = T")
             for snippet in ("x = a", "return x"):
-                exact(client, path, code, snippet, "x", "(local) auto x\nauto = T")
+                exact(client, path, code, snippet, "x", ("(local) auto x", "auto = T"))
 
         code = ("T gen<type T, u64 N := 2>(T a) { auto v = a; return v; }\n"
                 "i32 x() => gen(1i32);\nu8 y() => gen(1u8);")
@@ -796,7 +993,7 @@ def instantiations(compiler: Path, root: Path) -> None:
         for snippet in ("T a", "v = a"):
             exact(client, path, code, snippet, "a", "(view) T a")
         exact(client, path, code, "auto v", "auto", "auto = T")
-        exact(client, path, code, "gen(1i32", "gen", "T gen<type T, u64 N := 2>(T a)\nT = i32\nN = 2")
+        exact(client, path, code, "gen(1i32", "gen", ("T gen<type T, u64 N := 2>(T a)", "T = i32\nN = 2"))
         invalid = code.replace("N := 2", "N = 2")
         client.edit(path, 6, invalid)
         issues = client.diagnostics(path, 6)
@@ -875,9 +1072,9 @@ void f(Num! a, Num b, i64! i, i64 j, u8 small, i32*? p, Gate gate) {
             ("a += b", "+=", "Num Num:op+(self, Num other)"),
             ("a != b", "!=", "bool Num:op==(self, Num other)"),
             ("a >= b", ">=", "bool Num:op>(self, Num other)\nbool Num:op==(self, Num other)"),
-            ("as i64", "as", "Num as i64\nNum:op i64(~self)"),
         ):
             exact(client, path, code, snippet, word, signature)
+        exact(client, path, code, "as i64", "as", "Num:op i64(~self)", expression="Num as i64")
         for snippet, word, signature in (
             ("if i <", "if", "bool bool:op if(self)"),
             ("i < j", "<", "bool i64:op<(self, i64 other)"),
@@ -930,6 +1127,168 @@ void f(Num! a, Num b, i64! i, i64 j, u8 small, i32*? p, Gate gate) {
                               "targetRange": destination, "targetSelectionRange": destination}], f"{snippet}: {actual}")
 
 
+def prefix_operator_hovers(compiler: Path, root: Path) -> None:
+    path = root / "prefix_operator_hovers.aoo"
+    source = """type Box<type Item> {
+    Item![] storage;
+    public void clear(self!) { /* 中文𐐀 */ ~self.storage[0]; }
+}
+void probe<type Arg>(Arg input, Arg! input2, Arg* ptr, Arg!* writable, Arg** outer, Arg![] elements) {
+    Arg value = input; Arg! mut = input2;
+    /* 中文𐐀 */ Arg* addr = &value;
+    Arg!* granted = &(mut!);
+    Arg* viewed = &(mut);
+    Arg* nested = &*ptr;
+    Arg* indexed = &elements[0];
+    Arg read = *ptr;
+    Arg write = *writable;
+    Arg* inner = *outer;
+    Arg twice = **outer;
+    Arg same = +value;
+    Arg local = value;
+    ~local;
+    Arg flipped = !value;
+    Arg sum = value + read;
+    Arg product = value * read;
+    Arg bits = value & read;
+    bool equal = value == read;
+}
+type Pointer<type Element> = Element*;
+type Wrapped<type Element> = Pointer<Element>;
+void typeShapes<type Arg>(Wrapped<Arg> p, (Arg*) grouped, Arg*? nullable, Arg left, Arg right) {
+    Arg aliasRead = *p;
+    Arg groupedRead = *grouped;
+    if nullable { Arg present = *nullable??; }
+    Arg compound = +(left + right);
+}
+void concrete(u8 input, u8! input2, u8* p) {
+    u8 value = input; u8! mut = input2;
+    u8* addr = &value;
+    u8!* granted = &mut!;
+    u8 unchanged = +value;
+    u8 literal = +1u8;
+    u8 folded = +1;
+    u8 twoLiterals = (+1u8 + 2u8);
+    u8 dereferenced = *p;
+    ~unchanged;
+}
+void acrossLines() {
+    u8[
+        2
+    ] box = u8[2] [1, 2];
+    auto address = &box;
+}
+void take(~u8 consumed) { ~consumed; }
+void markers() { u8 input = 4; take(~input); }
+type Number {
+    i32 op-(self) => 0;
+    i32 op+(self, Number other) => 0;
+}
+void overloads(Number n, Number m) { -n; n + m; }
+type Empty { ~self {} }
+void invalid() { &1u8; *1u8; +true; ~1u8; }
+"""
+
+    def instance(type_name: str) -> str:
+        return (f"void use{type_name}(Box<{type_name}>! box, {type_name} v, {type_name}! u, "
+                f"{type_name}* p, {type_name}!* q, {type_name}** r, {type_name}![] s, {type_name}*? n) "
+                f"{{ box.clear(); probe<{type_name}>(v, u!, p, q, r, s); typeShapes<{type_name}>(p, p, n, v, v); }}\n")
+
+    take_address = "Takes the address of the place."
+    mutable_address = "Takes the address of the place with mutable access."
+    dereference = "Accesses the place pointed to by the pointer."
+    plus = "Returns the operand unchanged."
+    destroy = "Destroys the value of the place immediately."
+    chain = "".join(f"    auto level{i + 1} = level{i} + level{i};\n" for i in range(24))
+    source += "void repeated(u32 level0) {\n" + chain + "    u32 value = +level24;\n}\n"
+    examples = (
+        ("~self.storage[0]", "~", "~Item → void", destroy),
+        ("&value", "&", "&Arg → Arg*", take_address),
+        ("&(mut!)", "&", "&Arg! → Arg!*", mutable_address),
+        ("&(mut)", "&", "&Arg → Arg*", take_address),
+        ("&*ptr", "&", "&Arg → Arg*", take_address),
+        ("&elements[0]", "&", "&Arg → Arg*", take_address),
+        ("read = *ptr", "*", "*Arg* → Arg", dereference),
+        ("*writable", "*", "*Arg!* → Arg", dereference),
+        ("*outer;", "*", "*Arg** → Arg*", dereference),
+        ("**outer", "*", "*Arg* → Arg", dereference),
+        ("+value", "+", "+Arg → Arg", plus),
+        ("~local", "~", "~Arg → void", destroy),
+        ("aliasRead = *p", "*", "*Wrapped<Arg> → Arg", dereference),
+        ("*grouped", "*", "*(Arg*) → Arg", dereference),
+        ("*nullable??", "*", "*Arg* → Arg", dereference),
+        ("u8* addr = &value", "&", "&u8 → u8*", take_address),
+        ("&mut!", "&", "&u8! → u8!*", mutable_address),
+        ("u8 unchanged = +value", "+", "+u8 → u8", plus),
+        ("+1u8", "+", "+u8 → u8", plus),
+        ("+1;", "+", "+u8 → u8", plus),
+        ("+level24", "+", "+u32 → u32", plus),
+        ("u8 dereferenced = *p", "*", "*u8* → u8", dereference),
+        ("~unchanged", "~", "~u8 → void", destroy),
+        ("~consumed", "~", "~u8 → void", destroy),
+        ("&box", "&", "&u8[ 2 ] → u8[ 2 ]*", take_address),
+    )
+    instances = ("", instance("u8"), instance("u32"), instance("u8") + instance("u32"), "")
+    program: Message = {"name": "prefix-operators", "arguments": ["--no-std", path.name]}
+    for plaintext in (False, True):
+        with server(compiler, root, [program], capabilities=None if plaintext else MARKDOWN) as client:
+            for version, suffix in enumerate(instances, 1):
+                code = source + suffix
+                if version == 1:
+                    client.open(path, code)
+                else:
+                    client.edit(path, version, code)
+                issues = client.diagnostics(path, version)
+                check({item["code"] for item in issues} ==
+                      {"type.address-place", "type.dereference", "type.unary-operator", "type.void-place"}, repr(issues))
+                for snippet, word, signature, docs in examples:
+                    exact(client, path, code, snippet, word, signature, docs, plaintext=plaintext)
+                    offset = code.index(snippet) + snippet.index(word)
+                    check(not definition(client, path.as_uri(), code, offset), snippet)
+                exact(client, path, code, "~self.storage[0]", "[", "Item* Item![]:op[](self, usize index)",
+                      "Built-in operator.", plaintext=plaintext)
+                exact(client, path, code, "~self.storage[0]", "storage", "(field) Item![] Box<Item>:storage",
+                      plaintext=plaintext)
+                folded = code.index("+1;")
+                answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()},
+                                        position=point(code, folded + 1))
+                check(answer and answer["range"] == span(code, folded, "+1"), repr(answer))
+                lines = hover_text(answer).splitlines()
+                check(lines[0 if plaintext else 1] == "(literal) u8 = 1", repr(answer))
+                for snippet, word, value in (("literal = +1u8", "1u8", 1), ("2u8)", "2u8", 2)):
+                    offset = code.index(snippet) + snippet.index(word)
+                    answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()},
+                                            position=point(code, offset))
+                    check(answer and answer["range"] == span(code, offset, word), repr(answer))
+                    lines = hover_text(answer).splitlines()
+                    check(lines[0 if plaintext else 1] == f"(literal) u8 = {value}", repr(answer))
+                exact(client, path, code, "*outer", "*", "*Arg** → Arg*", dereference, plaintext=plaintext)
+                exact(client, path, code, "if nullable", "if", "bool Arg*?:op if(self)", "Built-in operator.",
+                      plaintext=plaintext)
+                for snippet, word in (("~input", "~"), ("~u8", "~"), ("~self {}", "~"), ("Arg** outer", "*"),
+                                      ("&1u8", "&"), ("*1u8", "*"), ("+true", "+"), ("~1u8", "~")):
+                    offset = code.index(snippet) + snippet.index(word)
+                    answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(code, offset))
+                    check(not answer, f"{snippet}: {answer}")
+                for snippet, word, signature in (("-n", "-", "i32 Number:op-(self)"),
+                                                 ("n + m", "+", "i32 Number:op+(self, Number other)")):
+                    exact(client, path, code, snippet, word, signature, plaintext=plaintext)
+                    offset = code.index(snippet) + snippet.index(word)
+                    declaration = code.index("op" + word)
+                    check(definition(client, path.as_uri(), code, offset) ==
+                          {"uri": path.as_uri(), "range": span(code, declaration, "op" + word)}, snippet)
+                if suffix:
+                    exact(client, path, code, "+(left + right)", "+", "+Arg → Arg", plus, plaintext=plaintext)
+                    for snippet, word, signature in (
+                        ("!value", "!", "Arg Arg:op!(self)"),
+                        ("value + read", "+", "Arg Arg:op+(self, Arg other)"),
+                        ("value * read", "*", "Arg Arg:op*(self, Arg other)"),
+                        ("value & read", "&", "Arg Arg:op&(self, Arg other)"),
+                        ("value == read", "==", "bool Arg:op==(self, Arg other)"),
+                    ):
+                        exact(client, path, code, snippet, word, signature, "Built-in operator.", plaintext=plaintext)
+
+
 def comparison_operators(compiler: Path, root: Path) -> None:
     path = root / "comparison_operators.aoo"
     code = """type Num { bool op<(self, Num other) => false; }
@@ -958,8 +1317,8 @@ bool builtin(i32 a, i32 b) => a > b;
         for offset, word, declaration, target, fragments in (
             (greater, ">", code.index("op<"), "op<", ("Num:op<",)),
             (different, "!=", equality_declaration, "op==", ("Price:op==", "U = Budget")),
-            (affordable, "<=", order_declaration, "op>", ("op>", "T = Price", "Price:op==", "U = Budget")),
-            (covers, ">=", order_declaration, "op>", ("op>", "T = Price", "Price:op==", "U = Budget")),
+            (affordable, "<=", order_declaration, "op>", ("op>", "Price:op==", "T = Price", "U = Budget")),
+            (covers, ">=", order_declaration, "op>", ("op>", "Price:op==", "T = Price", "U = Budget")),
         ):
             start = point(code, offset)
             check(marked[start["line"], start["character"]] == Token(word, "operator", False), repr(start))
@@ -967,9 +1326,13 @@ bool builtin(i32 a, i32 b) => a > b;
                 check(definition(client, uri, code, offset + i) == {"uri": uri, "range": span(code, declaration, target)}, word)
             answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=start)
             check(answer and answer["range"] == span(code, offset, word), repr(answer))
-            hover_text = cast(str, answer["contents"]["value"])
-            indices = [hover_text.find(fragment) for fragment in fragments]
-            check(all(index >= 0 for index in indices) and indices == sorted(indices), hover_text)
+            text = hover_text(answer)
+            indices = [text.find(fragment) for fragment in fragments]
+            check(all(index >= 0 for index in indices) and indices == sorted(indices), text)
+        for snippet, word in (("a <= b", "<="), ("b >= a", ">=")):
+            exact(client, path, code, snippet, word,
+                  ("bool Budget:op><type T>(self, T other)\nbool Price:op==<type U>(self, U other)",
+                   "T = Price\nU = Budget"))
         check(definition(client, uri, code, code.rindex("a > b") + 2) is None, "builtin comparison linked to an overload")
         equality_uses = client.request("textDocument/documentHighlight", textDocument={"uri": uri},
                                        position=point(code, equality_declaration))
@@ -1208,10 +1571,14 @@ void other(usize..usize range, i32*? address) {
             else:
                 client.edit(path, version, code)
             issues = client.diagnostics(path, version)
-            check(not issues, repr(issues))
+            discarded = "pair(3, 4);"
+            check(len(issues) == 1 and issues[0]["code"] == "flow.unreachable" and issues[0]["severity"] == 2
+                  and issues[0]["tags"] == [1] and issues[0]["message"] == "Unreachable code. The condition is always true."
+                  and issues[0]["range"] == span(code, code.index(discarded), discarded), repr(issues))
+            exact(client, path, code, "raw as", "as", "void*?:op T!*?(~self)", builtin, expression="void*? as T!*?")
+            exact(client, path, code, "ptr??", "??", "T!*?:op T!*(~self)", builtin, expression="T!*? as T!*")
+            exact(client, path, code, "address??", "??", "i32*?:op i32*(~self)", builtin, expression="i32*? as i32*")
             for snippet, word, declaration, docs in (
-                ("raw as", "as", "void*? as T!*?\nvoid*?:op T!*?(~self)", builtin),
-                ("ptr??", "??", "T!*? as T!*\nT!*?:op T!*(~self)", builtin),
                 ("items.len", "len", "usize T![]:len(self)", "Built-in method."),
                 ("items.ptr", "ptr", "T!* T![]:ptr(self)", "Built-in method."),
                 ("r.start", "start", "(field) T T..=T:start", "Built-in field."),
@@ -1232,13 +1599,12 @@ void other(usize..usize range, i32*? address) {
                 ("1..=5", "..=", "u8..=u8", inclusive),
                 ("0..10", "..", "u8..u8", exclusive),
                 ("range.start", "start", "(field) usize usize..usize:start", "Built-in field."),
-                ("address??", "??", "i32*? as i32*\ni32*?:op i32*(~self)", builtin),
                 ('"abc"', '"abc"', "(literal) u8[]", "Type inferred from context, otherwise `u8[3]`.\nLength: 3"),
                 ('"😀"', '"😀"', "(literal) u16[]", "Type inferred from context, otherwise `u8[4]`.\nLength: 2"),
                 ('c"abc"', 'c"abc"', "(literal) u8*", "Length: 3 (excluding the terminating zero)."),
                 ("'a'", "'a'", "(literal) u8 = 97", ""),
                 ("true", "true", "(literal) bool = true", ""),
-                ("nope = void", "void", "(literal) i32*? = void", ""),
+                ("nope = void", "void", "(literal) i32*? = void", "The null value of a nullable pointer. It points to no object."),
                 ("0x7F", "0x7F", "(literal) u8 = 127" if version > 1 else "(literal) 127",
                  "Smallest integer type that holds the value." if version > 1 else ""),
                 ("16777217f32", "16777217f32", "(literal) f32 = 16777216", ""),
@@ -1250,14 +1616,14 @@ void other(usize..usize range, i32*? address) {
                 exact(client, path, code, expr, expr, "(literal) " + value, "" if expr == "1 < 2" else inferred)
                 for offset in range(start + 1, start + len(expr)):
                     answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(code, offset))
-                    check(answer and answer["range"] == span(code, start, expr) and value in answer["contents"]["value"], repr(answer))
+                    check(answer and answer["range"] == span(code, start, expr) and value in hover_text(answer), repr(answer))
             for snippet, word in (("pair(1, 2)", "("), ("pair(1, 2)", ","), ("pair(1, 2)", ")"), ("else {", "else"),
                                   ("items.len()", "."), ("true;", ";")):
                 offset = code.index(snippet) + snippet.index(word)
                 answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(code, offset))
                 check(answer is None, f"{snippet}: {answer}")
-            cast = "T as u64" + ("\nT:op u64(~self)" if version > 1 else "")
-            exact(client, path, code, "tmp as u64", "as", cast, builtin if version > 1 else "")
+            exact(client, path, code, "tmp as u64", "as", "T:op u64(~self)" if version > 1 else "",
+                  builtin if version > 1 else "", expression="T as u64")
 
 
 def literal_ranges(compiler: Path, root: Path) -> None:
@@ -1366,11 +1732,11 @@ void noInstances<type T>(~Buf<T, 3> original, Buf<u8[], 1> container) {
         for base, element, length in (("self", "T", "N"), ("b", "u8", "4"), ("other", "T*", "M")):
             exact(client, path, code, base + ".data.len", "len", f"usize {element}![]:len(self)", "Built-in method.")
             exact(client, path, code, base + ".head as void*", "as",
-                  f"{element}* as void*\n{element}*:op void*(~self)", "Built-in operator.")
+                  f"{element}*:op void*(~self)", "Built-in operator.", expression=f"{element}* as void*")
             exact(client, path, code, base + ".maybe??", "??",
-                  f"{element}*? as {element}*\n{element}*?:op {element}*(~self)", "Built-in operator.")
+                  f"{element}*?:op {element}*(~self)", "Built-in operator.", expression=f"{element}*? as {element}*")
             exact(client, path, code, base + ".array[..]", "..", "usize..usize", sliced + "end = " + length)
-        exact(client, path, code, "b.value as u16", "as", "u8 as u16\nu8:op u16(~self)", "Built-in operator.")
+        exact(client, path, code, "b.value as u16", "as", "u8:op u16(~self)", "Built-in operator.", expression="u8 as u16")
         exact(client, path, code, "self.value as u16", "as", "T as u16")
         exact(client, path, code, "fixed.value as u16", "as", "u32 as u16")
         for base, span_name, element in (("self", "self", "T"), ("b", "r", "u8"), ("fixed", "s", "u32")):
@@ -1520,34 +1886,34 @@ void accept<type A>(A arg) {}
                 ("self.data", "data", "(field) T![] Box<T>:data"),
                 ("T value", "value", "(view) T value"), ("local = value", "value", "(view) T value"),
                 ("local = value", "local", "(local) T local"), ("self.other()", "other", "void Box<T>:other(self)"),
-                ("auto d =", "auto", "auto = T![]"), ("d = self.data", "d", "(local) auto d\nauto = T![]"),
-                ("k = self.n", "k", "(local) auto k\nauto = usize"),
-                ("self.b.data", "data", "(field) T![] Box<T>:data\nT = K"),
-                ("self.b.other", "other", "void Box<T>:other(self)\nT = K"),
-                ("view = self.b", "view", "(local) auto view\nauto = K![]"),
-                ("p.data", "data", "(field) T![] Box<T>:data\nT = T*"),
-                ("p.other", "other", "void Box<T>:other(self)\nT = T*"),
+                ("auto d =", "auto", "auto = T![]"), ("d = self.data", "d", ("(local) auto d", "auto = T![]")),
+                ("k = self.n", "k", ("(local) auto k", "auto = usize")),
+                ("self.b.data", "data", ("(field) T![] Box<T>:data", "T = K")),
+                ("self.b.other", "other", ("void Box<T>:other(self)", "T = K")),
+                ("view = self.b", "view", ("(local) auto view", "auto = K![]")),
+                ("p.data", "data", ("(field) T![] Box<T>:data", "T = T*")),
+                ("p.other", "other", ("void Box<T>:other(self)", "T = T*")),
                 ("t.data", "data", "(field) T![] Box<T>:data"),
                 ("t.other", "other", "void Box<T>:other(self)"),
                 ("self.values;", "values", "(field) U[N] Sized<U, N>:values"),
-                ("arr = self.values", "arr", "(local) auto arr\nauto = U[N]"),
-                ("s.values;", "values", "(field) U[N] Sized<U, N>:values\nU = E\nN = Count"),
-                ("s.inspect", "inspect", "void Sized<U, N>:inspect(self)\nU = E\nN = Count"),
-                ("arr = s.values", "arr", "(local) auto arr\nauto = E[Count]"),
+                ("arr = self.values", "arr", ("(local) auto arr", "auto = U[N]")),
+                ("s.values;", "values", ("(field) U[N] Sized<U, N>:values", "U = E\nN = Count")),
+                ("s.inspect", "inspect", ("void Sized<U, N>:inspect(self)", "U = E\nN = Count")),
+                ("arr = s.values", "arr", ("(local) auto arr", "auto = E[Count]")),
                 ("usize Count", "Count", "(comptime) usize Count"),
-                ("accept(x)", "accept", "void accept<type A>(A arg)\nA = V"),
+                ("accept(x)", "accept", ("void accept<type A>(A arg)", "A = V")),
             ):
                 exact(client, path, code, snippet, word, declaration)
             exact(client, path, code, "self.data.len()", "len", "usize T![]:len(self)", "Built-in method.")
-            exact(client, path, code, "ptr() as void*", "as", "T!* as void*\nT!*:op void*(~self)", "Built-in operator.")
+            exact(client, path, code, "ptr() as void*", "as", "T!*:op void*(~self)", "Built-in operator.", expression="T!* as void*")
             exact(client, path, code, "num = 5", "5", "(literal) T = 5", "Type inferred from context.")
             exact(client, path, code, "value..value", "..", "T..T", "Includes start, excludes end.")
             exact(client, path, code, "self.values[..]", "..", "usize..usize",
                   "Includes start, excludes end.\n\nstart = 0\n\nend = N")
             if version > 1:
                 exact(client, path, code, "data = b.data", "b", "(view) Box<u8> b")
-                exact(client, path, code, "b.data;\n    b.fill", "data", "(field) T![] Box<T>:data\nT = u8")
-                exact(client, path, code, "b.fill(1)", "fill", "void Box<T>:fill(self, T value)\nT = u8")
+                exact(client, path, code, "b.data;\n    b.fill", "data", ("(field) T![] Box<T>:data", "T = u8"))
+                exact(client, path, code, "b.fill(1)", "fill", ("void Box<T>:fill(self, T value)", "T = u8"))
                 sums = "auto = u8 (T = u8)" + ("\nauto = u32 (T = u32)" if version == 3 else "")
                 exact(client, path, code, "auto sum", "auto", sums)
             if version == 3:
@@ -1560,7 +1926,10 @@ def comptime_mutability(compiler: Path, root: Path) -> None:
     with server(compiler, root) as client:
         client.open(path, source)
         diagnostics = client.diagnostics(path)
-        check(not diagnostics, repr(diagnostics))
+        discarded = "return 16;"
+        check(len(diagnostics) == 1 and diagnostics[0]["code"] == "flow.unreachable" and diagnostics[0]["severity"] == 2
+              and diagnostics[0]["tags"] == [1] and diagnostics[0]["message"] == "Unreachable code. The condition is always false."
+              and diagnostics[0]["range"] == span(source, source.index(discarded), discarded), repr(diagnostics))
         marked = token_map(client, path.as_uri(), source)
         for use, word, target, signature in (
             ("=> value;", "value", "T value)", "(view) T value"),
@@ -1590,16 +1959,16 @@ void inspect<type T>(T input) {
         client.open(path, code)
         for version, (name, results) in enumerate((
             ("", ""),
-            ("One", "\nauto = u8![] (T = One)"),
-            ("Two", "\nauto = u8![]"),
-            ("Three", "\nauto = u8![] (T = One)\nauto = u8![] (T = Two)\nauto = u16![] (T = Three)"),
+            ("One", "auto = u8![] (T = One)"),
+            ("Two", "auto = u8![]"),
+            ("Three", "auto = u8![] (T = One)\nauto = u8![] (T = Two)\nauto = u16![] (T = Three)"),
         ), 1):
             if name:
                 code += f"void run{version}({name} a) {{ inspect<{name}>(a); }}\n"
                 client.edit(path, version, code)
             issues = client.diagnostics(path, version)
             check(not issues, repr(issues))
-            exact(client, path, code, "d = input.data", "d", "(local) auto d" + results)
+            exact(client, path, code, "d = input.data", "d", ("(local) auto d", results))
 
 
 def string_contexts(compiler: Path, root: Path) -> None:
@@ -1706,9 +2075,12 @@ def container_contexts(compiler: Path) -> None:
             if code[offset].isspace():
                 continue
             answer = client.request("textDocument/hover", textDocument=doc, position=point(code, offset))
-            check(not answer or "T = u8" not in answer["contents"]["value"], f"{offset}: {answer}")
+            check(not answer or "T = u8" not in hover_text(answer), f"{offset}: {answer}")
         exact(client, path, code, 'panic("allocation failed")', '"allocation failed"', "(literal) u8[]",
               "Type inferred from context, otherwise `u8[17]`.\nLength: 17")
+        exact(client, path, code, "~self.storage[self.count]", "~", "~T → void", "Destroys the value of the place immediately.")
+        exact(client, path, code, "~self.storage[self.count]", "storage", "(field) T![] Array<T>:storage")
+        exact(client, path, code, "~self.storage[self.count]", "[", "T* T![]:op[](self, usize index)", "Built-in operator.")
         exact(client, path, code, "next[i] :=", "[", "T* T![]:op[](self, usize index)", "Built-in operator.")
         exact(client, path, code, "self.storage[..self.count][index]", "[",
               "T![] T![]:op[..](self, usize..usize range)", "Built-in operator.")
@@ -1726,8 +2098,8 @@ def container_contexts(compiler: Path) -> None:
         check(marked[(pos["line"], pos["character"])].kind == "type", "lost type color of u8![]")
         bang = (pos["line"], pos["character"] + len("u8"))
         check(marked[bang].kind == "type" and "aooModification" not in styles[bang], "marked a type qualifier as a mutation")
-        exact(client, path, code, "self.bytes.len()", "len", "usize Array<T>:len(self)\nT = u8")
-        exact(client, path, code, "self.bytes.clear()", "clear", "void Array<T>:clear(self!)\nT = u8",
+        exact(client, path, code, "self.bytes.len()", "len", ("usize Array<T>:len(self)", "T = u8"))
+        exact(client, path, code, "self.bytes.clear()", "clear", ("void Array<T>:clear(self!)", "T = u8"),
               "Destroys the elements in reverse order and keeps the capacity.")
         client.close(path)
         path = ROOT / "tests/examples/shared_ptr.aoo"
@@ -1772,8 +2144,8 @@ void sample<type T>() { free(malloc(1)); }
                 ("stop", "stop", "^ stop(~i32)", "void stop(int)"),
                 ("callback", "callback", "void callback(~[]i32(~u8*?)? fn)", "void callback(int (*fn)(const char *))"),
             ):
-                exact(client, path, code, snippet, word, "import " + aoo + "\n```\n\n```c\n(C) " + c)
-            exact(client, path, code, "total", "total", "import (global) i32! total\n```\n\n```c\n(C) extern int total")
+                exact(client, path, code, snippet, word, "import " + aoo, prototype="(C) " + c)
+            exact(client, path, code, "total", "total", "import (global) i32! total", prototype="(C) extern int total")
             for snippet, word, translated, original in (
                 ("match_ as", "match_", "import i32 match_(~i32 n)", "int match(int n)"),
                 ("as dispatch", "dispatch", "(alias = match_) i32 dispatch(~i32 n)", "int match(int n)"),
@@ -1782,7 +2154,7 @@ void sample<type T>() { free(malloc(1)); }
                 ("as Offset", "Offset", "(alias = Index) type Offset = u32", "typedef unsigned long Index"),
                 ("as Shade", "Shade", "(alias = Dark) (global) i32 Shade", "Dark"),
             ):
-                exact(client, path, code, snippet, word, translated + "\n```\n\n```c\n(C) " + original)
+                exact(client, path, code, snippet, word, translated, prototype="(C) " + original)
 
 
 def hints(client: Client, path: Path, code: str, requested: Message | None = None) -> list[Message]:
@@ -1941,11 +2313,11 @@ i32 main() => specialized<i32>(9) + sample(3) as i32;
             for snippet, word, target, signature in (
                 ("count = base", "count", "count = base", "(capture) u64! count"),
                 ("return count", "count", "count = base", "(capture) u64! count"),
-                ("[base] u64 () {", "base", "sample(u64 base)", "(capture) auto base\nauto = u64"),
-                ("[base] u64 () =>", "base", "[base] u64 () {", "(capture) auto base\nauto = u64"),
-                ("=> base;", "base", "[base] u64 () =>", "(capture) auto base\nauto = u64"),
-                ("[genericBase] T", "genericBase", "(T genericBase)", f"(capture) auto genericBase\nauto = {facts} (T = {facts})"),
-                ("=> genericBase;", "genericBase", "[genericBase] T", f"(capture) auto genericBase\nauto = {facts} (T = {facts})"),
+                ("[base] u64 () {", "base", "sample(u64 base)", "(capture) auto base\n\nauto = u64"),
+                ("[base] u64 () =>", "base", "[base] u64 () {", "(capture) auto base\n\nauto = u64"),
+                ("=> base;", "base", "[base] u64 () =>", "(capture) auto base\n\nauto = u64"),
+                ("[genericBase] T", "genericBase", "(T genericBase)", f"(capture) auto genericBase\n\nauto = {facts} (T = {facts})"),
+                ("=> genericBase;", "genericBase", "[genericBase] T", f"(capture) auto genericBase\n\nauto = {facts} (T = {facts})"),
             ):
                 at = code.index(snippet) + snippet.index(word)
                 dest = code.index(target) + target.index(word)
@@ -2216,6 +2588,42 @@ def type_aliases(compiler: Path, root: Path) -> None:
         hover(client, app.as_uri(), code, code.index("values"), "values", "i32[2]")
 
 
+def pack_colors(compiler: Path, root: Path) -> None:
+    path = root / "pack_colors.aoo"
+    source = """void collect<u8[auto]... Pieces, type... Ts>(Ts... values) {}
+void forward<u8[auto]... Parts, type... Us>(Us... args) {
+    collect<...Parts>(...args);
+}
+type lower = u32;
+void kinds<trait... Traits, enum... Enums, usize... Sizes>() {}
+void compound(lower*?... pointers, (usize..usize)... ranges, []u8()... callbacks) { ... }
+void iterators(u32~>^... sequences) {}
+type Pair { public u32 count; }
+Pair copy(Pair value) => Pair { ... = value };
+trait Join<type... Members> = ...|(Members);
+u32 sum(u32... parts) => ...+(parts);
+"""
+    with server(compiler, root) as client:
+        client.open(path, source)
+        issues = client.diagnostics(path)
+        check([item["code"] for item in issues] == ["parse.hole"], repr(issues))
+        marked = token_map(client, path.as_uri(), source)
+        for snippet, is_suffix in (
+            ("u8[auto]... Pieces", True), ("type... Ts", True), ("Ts... values", True),
+            ("u8[auto]... Parts", True), ("type... Us", True), ("Us... args", True),
+            ("trait... Traits", True), ("enum... Enums", True), ("usize... Sizes", True),
+            ("lower*?... pointers", True), ("(usize..usize)... ranges", True), ("[]u8()... callbacks", True),
+            ("u32~>^... sequences", True), ("u32... parts", True), ("type... Members", True),
+            ("...Parts>", False), ("...args);", False), ("{ ... }", False), ("{ ... = value }", False),
+            ("...+(parts)", False), ("...|(Members)", False),
+        ):
+            at = source.index(snippet) + snippet.index("...")
+            pos = point(source, at)
+            actual = marked.get((pos["line"], pos["character"]))
+            expected = Token("...", "type", False) if is_suffix else None
+            check(actual == expected, f"{snippet}: {actual} != {expected}")
+
+
 def pack_hovers(compiler: Path, root: Path) -> None:
     path = root / "pack_hovers.aoo"
     source = '''void collect<u8[auto]... Pieces, type... Ts>(Ts... values) {}
@@ -2261,7 +2669,8 @@ void update(u8! value) {
 }'''
         client.edit(path, 4, source)
         issues = client.diagnostics(path, 4)
-        check(not issues, repr(issues))
+        check(len(issues) == 1 and issues[0]["code"] == "flow.unreachable" and issues[0]["severity"] == 2
+              and issues[0]["range"] == span(source, source.rindex("0u32"), "0u32"), repr(issues))
         styles: dict[tuple[int, int], set[str]] = {}
         marked = token_map(client, uri, source, styles)
         pos = point(source, source.index("value!)}"))
@@ -2272,6 +2681,41 @@ void update(u8! value) {
 
 
 
+def control_labels(compiler: Path, root: Path) -> None:
+    path = root / "control_labels.aoo"
+    code = """void jump(bool test, u8 key) {
+    'a: for 0..3 {
+        if test { continue 'a; }
+        break 'a;
+    }
+    'branch: if test { break 'branch; }
+    'cases: match key { 1 { break 'cases; } else {} };
+    u8 x = 'pick: if (test) { break 'pick 0; } else 1;
+    u8 y = 'choose: match key { 1 { break 'choose x; } else => 2; };
+    'unused: for 0..2 {}
+}"""
+    with server(compiler, root, capabilities=MARKDOWN) as client:
+        client.open(path, code)
+        check(not client.diagnostics(path), "valid control labels have diagnostics")
+        uri = path.as_uri()
+        marked = token_map(client, uri, code)
+        for name in ("'a", "'branch", "'cases", "'pick", "'choose", "'unused"):
+            sites = []
+            for prefix in ("", "continue ", "break "):
+                snippet = prefix + name
+                if snippet not in code:
+                    continue
+                at = code.index(snippet) + len(prefix)
+                sites.append(at)
+                pos = point(code, at)
+                check(marked[pos["line"], pos["character"]] == Token(name, "label", at == sites[0]), name)
+                exact(client, path, code, snippet, name, "(label) " + name)
+                if at != sites[0]:
+                    check(definition(client, uri, code, at) == {"uri": uri, "range": span(code, sites[0], name)}, name)
+            highlights = client.request("textDocument/documentHighlight", textDocument={"uri": uri}, position=point(code, sites[0]))
+            check(highlights == [{"range": span(code, at, name), "kind": 1} for at in sites], repr(highlights))
+
+
 def expansion_labels(compiler: Path, root: Path) -> None:
     path = root / "expansion_labels.aoo"
     source = """void sink(u8... values) {}
@@ -2279,6 +2723,7 @@ u8 row(u8... values) => values:len as u8;
 u8 add(u8 a, u8 b) => a + b;
 void forward(u8... xs) {
     sink(...'outer(row(...'inner(add(xs'outer, xs'inner)))), ...'outer(xs'outer));
+    sink(...'unused(xs));
 }
 void exercise() { forward(1, 2); }
 void types<type... Ts>() {}
@@ -2289,9 +2734,12 @@ u8 sum(u8... xs) => ...+'foldLabel(xs'foldLabel);"""
         client.open(path, source)
         check(not client.diagnostics(path), "valid nested expansion has diagnostics")
         uri = path.as_uri()
+        exact(client, path, source, "'unused(", "'unused", "(label) 'unused")
         for name in ("'typesLabel", "'traitLabel", "'foldLabel"):
             begin = source.rindex(name)
             end = source.index(name)
+            exact(client, path, source, name + "(", name, "(label) " + name)
+            exact(client, path, source, name + ")", name, "(label) " + name)
             check(definition(client, uri, source, begin + 1) == {"uri": uri, "range": span(source, end, name)},
                   f"wrong expansion declaration for {name}")
         for version, code in enumerate((source, source.replace("'inner", "'renamed")), 1):
@@ -2299,6 +2747,8 @@ u8 sum(u8... xs) => ...+'foldLabel(xs'foldLabel);"""
                 client.edit(path, version, code)
                 check(not client.diagnostics(path, version), "renaming left stale expansion bindings")
             inner = "'inner" if version == 1 else "'renamed"
+            exact(client, path, code, inner + "(", inner, "(label) " + inner)
+            exact(client, path, code, "xs" + inner, inner, "(label) " + inner)
             first_outer = code.index("'outer(")
             first_use = code.index("xs'outer") + 2
             for start, destination, name in (
@@ -2320,6 +2770,46 @@ u8 sum(u8... xs) => ...+'foldLabel(xs'foldLabel);"""
         check(not client.diagnostics(path, 4), "nested delimiter recovery left stale diagnostics")
 
 
+def hover_sections(compiler: Path, root: Path) -> None:
+    path = root / "hover_sections.aoo"
+    code = ('import std:io:print;\nimport module std:io;\nimport std:panic;\n'
+            'i32 main() { print("Hello, World!\\n"); return 0; }')
+    declaration = ("import void std:io:print<u8[auto]... Pieces, type... Ts>(Ts... args) "
+                   "if piecesLenValid<Pieces:len, Ts:len>")
+    details = "Pieces = (pack)\nTs = (pack u8[14])\nargs:len = 1"
+    for plaintext in (False, True):
+        with server(compiler, root, capabilities=None if plaintext else MARKDOWN) as client:
+            client.open(path, code)
+            check(not client.diagnostics(path), "valid hover example has diagnostics")
+            exact(client, path, code, 'print("', "print", (declaration, details), "Writes to standard output.",
+                  plaintext=plaintext)
+            exact(client, path, code, "module std:io", "io", "import module std:io", plaintext=plaintext)
+            exact(client, path, code, "std:panic", "panic", "import ^ std:panic(u8[] message)", plaintext=plaintext)
+
+
+def generic_reexport_hover(compiler: Path, root: Path) -> None:
+    library, relay, app = (root / name for name in ("hover_base.aoo", "hover_relay.aoo", "hover_app.aoo"))
+    files = {
+        library: "module base:types; export type Item<type T> {}",
+        relay: "module relay; export base:types:Item;",
+        app: "import relay:Item; import relay:Item as Local; void use(Item<u8> first, Local<i32> second) {}",
+    }
+    for path, contents in files.items():
+        path.write_bytes(contents.encode())
+    program: Message = {"name": "hover-reexport", "arguments": ["--no-std", *(path.name for path in files)]}
+    with server(compiler, root, [program], capabilities=MARKDOWN) as client:
+        for path, contents in files.items():
+            client.open(path, contents)
+        check(not client.diagnostics(app), "valid re-export has diagnostics")
+        exact(client, library, files[library], "type Item", "Item", "export type Item<type T>")
+        exact(client, relay, files[relay], "types:Item", "Item", "export type base:types:Item<type T>")
+        exact(client, app, files[app], "Item<u8>", "Item", "import type base:types:Item<type T>")
+        exact(client, app, files[app], "Local<i32>", "Local", "(alias = base:types:Item) type Local<type T>")
+        check(definition(client, app.as_uri(), files[app], files[app].index("Local<i32>")) ==
+              {"uri": library.as_uri(), "range": span(files[library], files[library].index("Item"), "Item")},
+              "aliased re-export lost the original definition")
+
+
 def sticky_hover_bindings(compiler: Path, root: Path) -> None:
     container, memory, client_file = (ROOT / "std/container/array.aoo", ROOT / "std/mem.aoo", root / "bindings.aoo")
     imported = ("import std:container:Array as Arr;\r\n"
@@ -2337,22 +2827,22 @@ def sticky_hover_bindings(compiler: Path, root: Path) -> None:
         for snippet in ("type Array<", "Array<T> new"):
             exact(client, container, container_text, snippet, "Array", "export type Array<type T>", array_docs, plaintext=True)
         for snippet in ("std:{Clone", "if Clone in T"):
-            exact(client, container, container_text, snippet, "Clone", "import trait Clone\ntrait std:Clone", clone_docs, plaintext=True)
+            exact(client, container, container_text, snippet, "Clone", "import trait std:Clone", clone_docs, plaintext=True)
         exact(client, container, container_text, "mem:{allocRaw", "allocRaw",
-              "import void*? allocRaw(usize size)\nvoid*? std:mem:allocRaw(usize size)", plaintext=True)
+              "import void*? std:mem:allocRaw(usize size)", plaintext=True)
         exact(client, client_file, imported, ":Array as Arr", "Array",
-              "import type Array<type T>\ntype std:container:Array<type T>", array_docs, plaintext=True)
+              "import type std:container:Array<type T>", array_docs, plaintext=True)
         for name, snippets in (("Arr", ("as Arr", "Arr<u8>")), ("Buffer", ("as Buffer", "Buffer<u8>"))):
             for snippet in snippets:
-                expected = f"(alias = Array) type {name}<type T>\ntype std:container:Array<type T>"
+                expected = f"(alias = std:container:Array) type {name}<type T>"
                 exact(client, client_file, imported, snippet, name, expected, array_docs, plaintext=True)
         exact(client, client_file, imported, "Array same", "Array", "type Array", plaintext=True)
         for snippet in ("as io2", "io2:println"):
-            exact(client, client_file, imported, snippet, "io2", "(alias = io) module io2\nmodule std:io", plaintext=True)
-        exact(client, memory, memory_text, "free as", "free", "import void free(~void*? _Block)\n(C) void free(void *_Block)", plaintext=True)
+            exact(client, client_file, imported, snippet, "io2", "(alias = std:io) module io2", plaintext=True)
+        exact(client, memory, memory_text, "free as", "free", "import void free(~void*? _Block)", plaintext=True, prototype="(C) void free(void *_Block)")
         for snippet in ("as release", "release(p as"):
             exact(client, memory, memory_text, snippet, "release",
-                  "(alias = free) void release(~void*? _Block)\n(C) void free(void *_Block)", plaintext=True)
+                  "(alias = free) void release(~void*? _Block)", plaintext=True, prototype="(C) void free(void *_Block)")
         exact(client, memory, memory_text, "free<", "free", "export void free<type T>(T!* p)", plaintext=True)
 
 def main() -> None:
@@ -2364,6 +2854,7 @@ def main() -> None:
         root = Path(directory)
         edits(compiler, root)
         members(compiler, root)
+        trait_path_calls(compiler, root)
         boundaries(compiler, root)
         patterns_and_fields(compiler, root)
         reflection(compiler, root)
@@ -2373,6 +2864,8 @@ def main() -> None:
         incomplete_types(compiler, root)
         programs(compiler, root)
         headers(compiler, root)
+        builtin_types(compiler, root)
+        keyword_roles(compiler, root)
         documentation(compiler, root)
         documentation_program(compiler, root)
         standard_documentation(compiler, root)
@@ -2382,6 +2875,7 @@ def main() -> None:
         declarations(compiler, root)
         instantiations(compiler, root)
         operators(compiler, root)
+        prefix_operator_hovers(compiler, root)
         comparison_operators(compiler, root)
         angle_brackets(compiler, root)
         colors(compiler, root)
@@ -2390,7 +2884,9 @@ def main() -> None:
         receiver_hovers(compiler, root)
         literal_contexts(compiler, root)
         generic_contexts(compiler, root)
+        pack_colors(compiler, root)
         pack_hovers(compiler, root)
+        control_labels(compiler, root)
         expansion_labels(compiler, root)
         comptime_mutability(compiler, root)
         type_aliases(compiler, root)
@@ -2400,6 +2896,8 @@ def main() -> None:
         storage_grants(compiler, root)
         container_contexts(compiler)
         c_signatures(compiler, root)
+        hover_sections(compiler, root)
+        generic_reexport_hover(compiler, root)
         sticky_hover_bindings(compiler, root)
         inlay_hints(compiler, root)
         generic_inlay_hints(compiler, root)

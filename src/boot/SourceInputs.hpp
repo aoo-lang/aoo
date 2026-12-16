@@ -158,6 +158,8 @@ namespace AOO::Boot {
             std::sort(standardHeaders.begin(), standardHeaders.end());
         }
 
+        inline const auto& directories() const { return knownDirectories; }
+
     private:
         std::map<std::filesystem::path, std::size_t> knownFiles;
         std::set<std::pair<std::filesystem::path, std::string>> knownDirectories;

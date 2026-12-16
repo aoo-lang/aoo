@@ -24,7 +24,7 @@ namespace AOO::LSP {
         using Entry = Declarations::Entry;
         using Site = Declarations::Site;
 
-        inline NavigationBuilder(const Declarations& declarations, SourceLocations& locations, const Boot::AnalysisSession::Syntax& syntax, bool markdown) :
+        inline NavigationBuilder(const Declarations& declarations, SourceLocations& locations, const Boot::AnalysisSession::Syntax& syntax, bool markdown, unsigned pointerBits) :
             declarations(declarations),
             locations(locations),
             session(declarations.session),
@@ -33,7 +33,7 @@ namespace AOO::LSP {
             ast(session.index->files.at(syntax.source.id())->ast),
             names(session.resolved.at(ast.file)),
             result{syntax.source, markdown},
-            hover(declarations, locations, result),
+            hover(declarations, locations, result, pointerBits),
             expressions(ast.exprs.size()) {
             for (const auto& token : syntax.lexed.tokens) {
                 if (token.kind == TokenKind::End) continue;
@@ -58,6 +58,7 @@ namespace AOO::LSP {
             const auto& module = session.graph.modules[scope.module.index];
             aliases(module.names, module.nameSites);
             for (const auto& use : names.uses) reference(use);
+            details.sourceOperandTypes.resize(ast.exprs.size());
             // Initializers and arguments may point at names later in the file.
             for (const auto& [at, entry, type, ref] : pending) {
                 const auto context = details.describe(*entry, ref);
@@ -144,6 +145,7 @@ namespace AOO::LSP {
         };
         std::vector<PendingHover> pending;
         std::map<std::size_t, TypeOrExpr> constructors;
+        std::set<std::size_t> potentialVoidMarkers;
 
         // Navigation can only follow a common target. Hover keeps the individual
         // checked bindings and calls as well, including disagreeing instances.
@@ -224,6 +226,13 @@ namespace AOO::LSP {
                 else if (const auto* trait = std::get_if<TraitCombinationType>(&type.syntax))
                     roles[type.origin] = session.names.text(trait->operation) == "|" ? K::TraitUnion : K::TraitIntersection;
             }
+            // The parser also represents void in Cell<void> and T == void as a literal.
+            const auto typeLiterals = [&](const ProgramTypes& types) {
+                if (auto file = types.files.find(ast.file); file != types.files.end())
+                    for (auto i : file->second.typeLiterals) roles[ast.exprs[i].origin] = K::BuiltinType;
+            };
+            typeLiterals(session.types);
+            if (session.genericDefinitions) typeLiterals(session.genericDefinitions->types);
             const auto isRange = [](const TypeTable& table, SemanticTypeID type) {
                 const auto form = table[table.valueType(type)].form;
                 return form == TypeForm::Range || form == TypeForm::InclusiveRange;
@@ -294,7 +303,13 @@ namespace AOO::LSP {
                 }
             };
             for (const auto& node : ast.exprs) {
-                if (const auto* call = std::get_if<CallExpr>(&node.syntax)) details.calls.emplace(details.ungroup(call->callee).index, call);
+                if (const auto* call = std::get_if<CallExpr>(&node.syntax)) {
+                    details.calls.emplace(details.ungroup(call->callee).index, call);
+                    for (const auto& arg : call->arguments.items)
+                        if (arg.value) potentialVoidMarkers.insert(details.ungroup(*arg.value).index);
+                }
+                if (const auto* match = std::get_if<MatchExpr>(&node.syntax))
+                    potentialVoidMarkers.insert(details.ungroup(match->scrutinee).index);
                 if (const auto* construct = std::get_if<ConstructionExpr>(&node.syntax))
                     constructor(construct->initializer, construct->constructor);
                 if (const auto* branch = std::get_if<IfExpr>(&node.syntax); branch && branch->head.name) {
@@ -354,10 +369,10 @@ namespace AOO::LSP {
             else result.hovers.try_emplace(at.begin, hover.describe(at, actual, type, calls));
         }
 
-        inline void builtin(SourceRange at, Kind kind, std::string description) {
+        inline void builtin(SourceRange at, Kind kind, std::string code, std::string documentation = {}) {
             result.items.try_emplace(at.begin, Navigation::Item{at, kind});
             result.highlights.try_emplace(at.begin, Navigation::Highlight{at, kind, false, false, false, true});
-            result.hovers.try_emplace(at.begin, Navigation::Hover{at, std::move(description), {}});
+            result.hovers.try_emplace(at.begin, Navigation::Hover{at, std::move(code), std::move(documentation)});
         }
 
         inline void aliases(const SymbolTable<ModuleBinding>& targets, const SymbolTable<SourceRange>& sites) {
@@ -461,6 +476,54 @@ namespace AOO::LSP {
             }
         }
 
+        // A partially written call may have no checked receiver yet.
+        inline const Entry* declaredTraitPath(const PathExpr& path) const {
+            auto file = ast.file;
+            auto base = path.base;
+            std::set<Site> aliases;
+            for (;;) {
+                const auto& tree = session.index->files.at(file)->ast;
+                if (const auto* expr = std::get_if<ExprID>(&base)) {
+                    const auto& syntax = tree.exprs[expr->index].syntax;
+                    if (const auto* group = std::get_if<GroupExpr>(&syntax)) { base = group->expression; continue; }
+                    if (const auto* wrapped = std::get_if<TypeOperandExpr>(&syntax)) { base = wrapped->type; continue; }
+                }
+                else if (const auto* group = std::get_if<GroupType>(&tree.types[std::get<TypeID>(base).index].syntax)) {
+                    base = group->type;
+                    continue;
+                }
+                const auto* use = declarations.primary(file, base);
+                if (!use || !use->target.identity) return nullptr;
+                const auto* ref = std::get_if<DeclarationRef>(&*use->target.identity);
+                if (!ref) return nullptr;
+                const Site site{ref->file, ref->declaration.index};
+                const auto& target = session.index->files.at(ref->file)->ast;
+                const auto& syntax = target.decls[ref->declaration.index].syntax;
+                if (const auto* alias = std::get_if<AliasDecl>(&syntax)) {
+                    if (!alias->trait || !aliases.insert(site).second) return nullptr;
+                    file = ref->file;
+                    base = alias->target;
+                    continue;
+                }
+                if (!std::holds_alternative<TraitDecl>(syntax)) return nullptr;
+                if (path.segment.name) {
+                    const auto* entry = member(site, path.segment.name->symbol, true);
+                    return entry && entry->kind == Kind::Method ? entry : nullptr;
+                }
+                if (!path.segment.operation || !path.segment.operation->spelling) return nullptr;
+                const Entry* entry = nullptr;
+                const auto found = declarations.traits.find(site);
+                if (found == declarations.traits.end()) return nullptr;
+                for (auto candidate : found->second.operators) {
+                    const auto& op = std::get<OperatorDecl>(target.decls[candidate.declaration.index].syntax);
+                    if (op.operation.spelling != path.segment.operation->spelling) continue;
+                    if (entry) return nullptr;
+                    entry = declarations.find(candidate);
+                }
+                return entry;
+            }
+        }
+
         inline void payloadBindings(ExprID subject, const MatchBody& body) {
             while (const auto* group = std::get_if<GroupExpr>(&ast.exprs[subject.index].syntax)) subject = group->expression;
             const auto& syntax = ast.exprs[subject.index].syntax;
@@ -519,7 +582,7 @@ namespace AOO::LSP {
             }
         }
 
-        inline const Entry* argument(const NameUse& use) const {
+        inline const Entry* argument(const NameUse& use) {
             const Entry* owner = nullptr;
             bool runtime = false;
             if (const auto* id = std::get_if<ExprID>(&use.node)) {
@@ -538,7 +601,10 @@ namespace AOO::LSP {
             auto find = [&](const auto* list) -> const Entry* {
                 if (list)
                     for (const auto& param : list->items)
-                        if (param.name && param.name->symbol == use.name) return declarations.find(param.name->at.source);
+                        if (param.name && param.name->symbol == use.name) {
+                            if (runtime) hover.namedParameters.emplace(use.range.begin, param.at.source);
+                            return declarations.find(param.name->at.source);
+                        }
                 return nullptr;
             };
             return runtime ? find(owner->runtime) : find(owner->comptime);
@@ -637,9 +703,11 @@ namespace AOO::LSP {
                             return;
                         }
                     }
-                    if (!entry && use.name && !expr.target.ambiguous) {
-                        if (const auto* path = std::get_if<PathExpr>(&syntax))
-                            if (const auto* base = std::get_if<ExprID>(&path->base)) entry = receiverMember(*base, *use.name);
+                    if (!entry && !expr.target.ambiguous) {
+                        if (const auto* path = std::get_if<PathExpr>(&syntax)) {
+                            entry = declaredTraitPath(*path);
+                            if (const auto* base = std::get_if<ExprID>(&path->base); !entry && use.name && base) entry = receiverMember(*base, *use.name);
+                        }
                     }
                     expr.resolved = entry;
                     details.resolved[id->index] = entry;
@@ -663,7 +731,11 @@ namespace AOO::LSP {
                     insert(at, *entry, type, false, {}, *expr);
                 else insert(at, *entry, type);
             }
-            else if (target.status == NameStatus::Builtin && target.kind == "type") builtin(at, Kind::Type, declarations.text(at));
+            else if (target.status == NameStatus::Builtin && target.kind == "type") {
+                auto spelling = declarations.text(at);
+                auto documentation = hover.builtinTypeDocumentation(spelling);
+                builtin(at, Kind::Type, std::move(spelling), std::move(documentation));
+            }
             else if (target.kind == "compiler") builtin(at, Kind::Macro, declarations.text(at));
             else if (target.identity) {
                 if (const auto* keyword = std::get_if<CKeywordType>(&*target.identity))
@@ -805,14 +877,40 @@ namespace AOO::LSP {
             auto symbol = [&](std::size_t start, std::size_t end, std::string_view word) {
                 if (auto at = details.token(start, end, word)) type(*at);
             };
+            using K = CSTKind;
+            for (const auto& site : result.symbolSites) {
+                const auto& [role, word] = site.group;
+                if (word != "auto" && word != "void") continue;
+                auto describe = [&](Kind kind, std::string code, std::string docs) {
+                    result.highlights.insert_or_assign(site.begin, Navigation::Highlight{site, kind});
+                    result.hovers.insert_or_assign(site.begin, Navigation::Hover{site, std::move(code), std::move(docs)});
+                };
+                if (role == K::DupDecl) {
+                    describe(Kind::Keyword, "dup = " + word, word == "auto" ?
+                        "Allows implicit duplication of this type." : "Disables duplication of this type.");
+                }
+                else if (role == K::Destructuring && word == "void")
+                    describe(Kind::Keyword, "(skip) void", "Skips this field or element without binding, moving or duplicating it.");
+                else if (word == "auto" && (role == K::Argument || role == K::ComptimeArgument))
+                    describe(Kind::Literal, "(default) auto", "Uses the default value of this parameter. A parameter pack uses all its defaults.");
+                else if (word == "auto" && role == K::PositionalInitializer)
+                    describe(Kind::Literal, "(default) auto", "Uses the default value of each corresponding field.");
+                else if (role == K::BuiltinType || role == K::Destructuring || role == K::ArrayType) {
+                    type(site);
+                    result.hovers.try_emplace(site.begin, Navigation::Hover{site, word, role == K::ArrayType ?
+                        "The array length is inferred from context." : hover.builtinTypeDocumentation(word)});
+                }
+            }
             // The parser splits nested >> and the two halves of op<<type T>.
             for (const auto& node : parsed.nodes) {
-                if (node.kind != CSTKind::ComptimeParameters && node.kind != CSTKind::ComptimeArguments) continue;
+                const bool angles = node.kind == K::ComptimeParameters || node.kind == K::ComptimeArguments;
+                const bool parameter = node.kind == K::Parameter || node.kind == K::ComptimeParameter;
+                if (!angles && !parameter) continue;
                 for (auto child : node.children) {
                     const auto& leaf = parsed.nodes[child].leaf;
                     if (!leaf) continue;
                     const auto word = declarations.text(leaf->range);
-                    if (word == "<" || word == ">") type(leaf->range);
+                    if ((angles && (word == "<" || word == ">")) || (parameter && word == "...")) type(leaf->range);
                 }
             }
             if (auto it = declarations.parameterMarkers.find(ast.file); it != declarations.parameterMarkers.end())
@@ -864,9 +962,14 @@ namespace AOO::LSP {
         }
 
         static inline void append(Navigation::Hover& value, const Navigation::Hover& part) {
-            if (part.code.empty() || value.code == part.code) return;
-            if (!value.code.empty()) value.code += '\n';
-            value.code += part.code;
+            if (part.code.empty()) return;
+            auto appendLines = [](std::string& text, const std::string& lines) {
+                if (lines.empty() || text == lines) return;
+                if (!text.empty()) text += '\n';
+                text += lines;
+            };
+            appendLines(value.code, part.code);
+            appendLines(value.details, part.details);
             if (!part.documentation.empty() && value.documentation != part.documentation) {
                 if (!value.documentation.empty()) value.documentation += "\n\n";
                 value.documentation += part.documentation;
@@ -879,10 +982,28 @@ namespace AOO::LSP {
                 if (const auto* entry = declarations.find(*expr.condition.ref))
                     return hover.describe(at, *entry, expr.type, expr.conditionCalls, details.receiverContext(*entry, operand));
             }
+            if (expr.condition.ambiguous) return {at};
+            const auto declared = details.sourceOperandType(operand);
+            auto shape = ExpressionHovers::ungroupType(declared);
+            if (!shape.ends_with('?')) {
+                if (auto expanded = details.expandedAlias(operand); !expanded.empty())
+                    shape = ExpressionHovers::ungroupType(std::move(expanded));
+            }
+            auto builtin = [&](const std::string& name) -> Navigation::Hover {
+                return {at, "bool " + name + ":op if(self)", "Built-in operator."};
+            };
+            if (!declared.empty() && (shape == "bool" || shape.ends_with('?'))) {
+                bool compatible = true;
+                details.each(operand, [&](ExpressionHovers::Instance, const TypedExpression& value) {
+                    const auto& type = session.types.table[value.type];
+                    if (value.type != TypeTable::deferred && (value.condition || (type.name != "bool" && type.form != TypeForm::Nullable)))
+                        compatible = false;
+                });
+                if (compatible) return builtin(declared);
+            }
             const auto& type = session.types.table[expr.type];
             if (type.name == "bool" || type.form == TypeForm::Nullable || type.form == TypeForm::TraitImplementation) {
-                if (auto name = hover.spelling(expr.type); !name.empty())
-                    return {at, "bool " + name + ":op if(self)", "Built-in operator."};
+                if (auto name = hover.spelling(expr.type); !name.empty()) return builtin(name);
             }
             return {at};
         }
@@ -938,6 +1059,102 @@ namespace AOO::LSP {
             }
         }
 
+        inline bool sourceNumeric(ExprID operand, const std::string& type) {
+            if (TypeTable::width(type)) return true;
+            operand = details.origin(operand);
+            const auto* entry = details.resolved[operand.index];
+            if (!entry || !entry->type) return false;
+            const auto file = entry->name.file;
+            const auto& tree = session.index->files.at(file)->ast;
+            TypeOrExpr id = *entry->type;
+            while (const auto* typeID = std::get_if<TypeID>(&id)) {
+                const auto& syntax = tree.types[typeID->index].syntax;
+                if (const auto* group = std::get_if<GroupType>(&syntax)) id = group->type;
+                else if (const auto* qual = std::get_if<QualifierType>(&syntax); qual && session.names.text(qual->qualifier) == "!")
+                    id = qual->type;
+                else break;
+            }
+            const auto* use = declarations.primary(file, id);
+            const auto* parameter = use ? declarations.find(use->target) : nullptr;
+            return parameter && parameter->kind == Kind::TypeParameter;
+        }
+
+        static inline std::string typeLine(std::string_view type) {
+            if (type.find_first_of("\r\n") == std::string_view::npos) return std::string(type);
+            std::string text;
+            for (llvm::StringRef parts(type); !parts.empty();) {
+                const auto [line, rest] = parts.split('\n');
+                if (const auto trimmed = line.trim(); !trimmed.empty()) {
+                    if (!text.empty()) text += ' ';
+                    text += trimmed.str();
+                }
+                parts = rest;
+            }
+            return text;
+        }
+
+        inline void prefixOperation(ExprID id, SourceRange at, const PrefixExpr& prefix, std::string_view op) {
+            const auto& table = session.types.table;
+            const auto operand = prefix.operand;
+            const bool mutableAddress = op == "&" && details.mutableMarker(operand);
+            auto description = op == "&" ? mutableAddress ? "Takes the address of the place with mutable access." :
+                "Takes the address of the place." : op == "*" ? "Accesses the place pointed to by the pointer." :
+                op == "+" ? "Returns the operand unchanged." : "Destroys the value of the place immediately.";
+            auto signature = [&](std::string owner, const std::string& returns) {
+                if (owner.empty() || returns.empty()) return std::string{};
+                if (op == "&") owner = ExpressionHovers::suffixBase(std::move(owner));
+                return std::string(op) + typeLine(owner) + (mutableAddress ? "!" : "") + " → " + typeLine(returns);
+            };
+            auto owner = details.sourceOperandType(operand);
+            auto returns = op == "~" ? std::string("void") : details.prefixType(prefix, owner);
+            bool checked = false;
+            bool valid = false;
+            HoverBuilder::Results concrete;
+            details.each(id, [&](ExpressionHovers::Instance instance, const TypedExpression& value) {
+                if (value.type == TypeTable::deferred) return;
+                checked = true;
+                if (value.type == TypeTable::error || value.target || table[value.type].name == "^") return;
+                if (op == "~" && table[value.type].name != "void") return;
+                valid = true;
+                if (owner.empty() || returns.empty()) {
+                    const auto raw = op == "+" ? value.type : details.checked(operand, instance).type;
+                    concrete.add({}, signature(owner.empty() ? hover.spelling(raw) : owner, hover.spelling(value.type)), instance);
+                }
+            });
+            if (checked && !valid) return;
+            if (!checked) {
+                if (op == "~" && potentialVoidMarkers.contains(id.index)) return;
+                if ((op == "&" || op == "~") && !details.writtenPlace(operand)) return;
+                if (op == "+" && !sourceNumeric(operand, owner)) return;
+            }
+            auto code = signature(std::move(owner), returns);
+            if (code.empty()) code = hover.format(concrete);
+            if (!code.empty()) result.prefixHovers.emplace(at.begin, Navigation::Hover{at, std::move(code), description});
+        }
+
+        // A source type describes a built-in operand only when its instances
+        // agree that no conversion was needed. Result types can be different,
+        // for example for comparisons, condition tests and pointer subtraction.
+        inline void symbolicOperand(ExprID operation, ExprID operand, std::string& input, std::string* output = nullptr) {
+            bool usable = false, unchanged = true, sameResult = true;
+            if (details.instances[operation.index].empty()) return;
+            details.each(operation, [&](ExpressionHovers::Instance instance, const TypedExpression& value) {
+                if (value.type.index <= TypeTable::inferred.index || value.target) return;
+                usable = true;
+                const auto& arg = details.checked(operand, instance);
+                unchanged &= arg.conversions.empty();
+                sameResult &= arg.type == value.type;
+                if (const auto* prefix = std::get_if<PrefixExpr>(&ast.exprs[operation.index].syntax);
+                    prefix && session.names.text(prefix->operation) == "!" && session.types.table[arg.type].name == "bool")
+                    sameResult = false;
+            });
+            if (!usable || !unchanged) return;
+            if (auto type = details.sourceOperandType(operand); !type.empty()) {
+                input = std::move(type);
+                if (output && sameResult) *output = input;
+            }
+        }
+
         inline void operation(std::size_t i) {
             const auto& node = ast.exprs[i];
             const auto& checked = expressions[i];
@@ -983,6 +1200,8 @@ namespace AOO::LSP {
             if (!token) return;
             auto op = declarations.text(*token);
             if (op == "in" || op == "dup" || op == "=" || op == ":=") return;
+            if (prefix && !entry && (op == "&" || op == "*" || op == "+" || op == "~"))
+                return prefixOperation(ExprID{i}, *token, *prefix, op);
             if (assignment && op.ends_with('=')) op.pop_back();
             if (op == "!=") op = "==";
             const bool inclusive = op == ">=" || op == "<=";
@@ -1010,8 +1229,17 @@ namespace AOO::LSP {
             if (!entry || checked.builtin == "inclusive-comparison") {
                 const auto& lhs = expressions[left->index];
                 auto owner = hover.spelling(lhs.converted);
-                const auto other = right ? hover.spelling(expressions[right->index].converted) : std::string{};
+                auto other = right ? hover.spelling(expressions[right->index].converted) : std::string{};
                 auto returns = hover.spelling(checked.type);
+                if (!entry && op != "&&" && op != "||") {
+                    const bool comparison = std::holds_alternative<ComparisonExpr>(node.syntax);
+                    const auto writtenLeft = details.sourceOperandType(*left);
+                    const bool symbolicResult = !comparison && (!right || op == "<<" || op == ">>"
+                        || writtenLeft == details.sourceOperandType(*right)
+                        || ((op == "+" || op == "-") && writtenLeft.ends_with('*')));
+                    symbolicOperand(ExprID{i}, *left, owner, symbolicResult ? &returns : nullptr);
+                    if (right) symbolicOperand(ExprID{i}, *right, other);
+                }
                 if (index) {
                     // The checker may only have seen one instantiation of T[].
                     // Use the same element spelling as the receiver's hover.
@@ -1020,7 +1248,10 @@ namespace AOO::LSP {
                         returns = std::move(element);
                     }
                 }
-                if (owner.empty() || returns.empty() || (right && other.empty())) return;
+                if (op == "&&" || op == "||") {
+                    if (returns != "bool") return;
+                }
+                else if (owner.empty() || returns.empty() || (right && other.empty())) return;
                 if (assignment) returns = owner;
                 auto builtin = [&](std::string signature) {
                     append(value, {*token, std::move(signature), "Built-in operator."});
@@ -1054,7 +1285,7 @@ namespace AOO::LSP {
                     if (!entry) binary(op);
                     if (inclusive) binary("==");
                 }
-                else if (op != "~" || returns == "void")
+                else
                     builtin(returns + " " + owner + ":op" + op + (op == "++" || op == "--" ? "(self!)" : "(self)"));
             }
             if (!value.code.empty()) result.hovers.insert_or_assign(token->begin, std::move(value));

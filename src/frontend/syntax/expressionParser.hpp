@@ -225,10 +225,7 @@ namespace AOO::detail {
             if (kind() != TokenKind::Label) return;
             const auto start = mark();
             bump();
-            if (at(":") && !adjacent()) {
-                error("parse.label-adjacency", "The `:` separator must directly follow a label name.");
-            }
-            expect(":");
+            labelSeparator();
             finish(start, CSTKind::Label);
         }
 
@@ -346,7 +343,7 @@ namespace AOO::detail {
                     }
                 }
                 else if (
-                    token == ":="
+                    (token == ":=" || token == "=")
                     && kind(i - 1) == TokenKind::Identifier
                     && i >= 2
                     && oneOf(text(i - 2), {"<", ","})
@@ -510,6 +507,15 @@ namespace AOO::detail {
             return {context.comptime && oneOf(op, {"|", "&"}), false};
         }
 
+        // Keep the misspelled separator in the tree for SyntaxChecks. This
+        // also lets speculative parses recognize the surrounding call.
+        inline bool namedArgumentPrefix() {
+            if (kind() != TokenKind::Identifier || !oneOf(text(1), {":=", "="})) return false;
+            bump();
+            bump();
+            return true;
+        }
+
         inline void comptimeItem() {
             const auto start = mark();
             if (implementationArguments != ImplementationArguments::None && beginsImplementationParameter()) {
@@ -519,11 +525,7 @@ namespace AOO::detail {
                 derived().comptimeParameter();
                 return;
             }
-            const bool named = kind() == TokenKind::Identifier && text(1) == ":=";
-            if (named) {
-                bump();
-                bump();
-            }
+            const bool named = namedArgumentPrefix();
             if (at("...") && !foldStart()) return listExpansion(start, {false, true}, !named);
             if (!eat("auto")) comptimeArgument();
             oldExpansion();
@@ -1099,11 +1101,7 @@ namespace AOO::detail {
                             canBeType = false;
                             return;
                         }
-                        const bool named = kind() == TokenKind::Identifier && text(1) == ":=";
-                        if (named) {
-                            bump();
-                            bump();
-                        }
+                        const bool named = namedArgumentPrefix();
                         if (at("...") && !foldStart()) {
                             canBeType = false;
                             return listExpansion(argument, {}, !named);

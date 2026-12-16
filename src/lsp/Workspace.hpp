@@ -97,7 +97,6 @@ namespace AOO::LSP {
                 configure(params.getObject("settings"));
                 return true;
             }
-            if (method == "workspace/didChangeWatchedFiles") return true;
             const auto* item = params.getObject("textDocument");
             if (!item) return false;
             const auto uri = item->getString("uri").value_or("").str();

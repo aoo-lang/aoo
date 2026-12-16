@@ -12,7 +12,7 @@ from queue import Queue
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, cast
 
 from instantiation_cases import COUNT, COUNTER, DEPTH, limited_cases, stress_cases
 from test_frontend import ROOT, RunnerOptions, check, diagnostic_messages
@@ -184,6 +184,99 @@ def subcommand(compiler: Path, root: Path) -> None:
         invalid = subprocess.run([compiler, "lsp", *args], cwd=root, capture_output=True, timeout=10, check=False)
         check(invalid.returncode == 1 and not invalid.stdout
               and invalid.stderr.splitlines() == [b"Usage: aoo lsp [--stdio]"], repr(invalid))
+
+
+def named_argument_fixes(compiler: Path, root: Path) -> None:
+    path = root / "named arguments.aoo"
+    document = {"uri": path.as_uri()}
+    line = "    /* 😺 */ f<T = i64>(fe = vr as i64, flag = vr == 20);"
+    code = ("void f<type T>(~T fe, bool flag) {}\ni32 main() {\n    i32 vr = 20;\n"
+            + line + "\n    return 0;\n}")
+    path.write_text(code, encoding="utf-8")
+    with server(compiler, root) as client:
+        check(client.capabilities["codeActionProvider"]["codeActionKinds"] == ["quickfix"], repr(client.capabilities))
+        client.open(path, code)
+        issues = client.diagnostics(path)
+        compare(compiler, path, issues)
+        check(len(issues) == 3 and all(d["code"] == "parse.named-argument-separator"
+              and d["message"] == "Named arguments use `:=` instead of `=`." for d in issues), repr(issues))
+
+        def actions(span: Message, diagnostics: list[Message], **context: Any) -> list[Message]:
+            return client.request("textDocument/codeAction", textDocument=document, range=span,
+                                  context={"diagnostics": diagnostics, **context})
+
+        def pos(index: int) -> Message:
+            return {"line": 3, "character": units(line[:index])}
+
+        indexes = [line.index("=", line.index(name)) for name in ("T ", "fe ", "flag ")]
+        whole = {"start": pos(0), "end": pos(len(line))}
+        check(len(actions(whole, issues, only=["quickfix"])) == 3, repr(issues))
+        check(not actions(whole, issues, only=["refactor"]), "ignored action filter")
+        check(not actions(whole, [{**issues[0], "source": "other"}]), "accepted another source")
+        check(not actions({"start": pos(0), "end": pos(1)}, issues), "ignored requested range")
+        check(not actions(issues[0]["range"], issues[1:]), "ignored diagnostic context")
+
+        client.edit(path, 2, code + "\n")
+        current = client.diagnostics(path, 2)
+        check(not actions(whole, issues), "accepted stale diagnostics")
+        edits = []
+        for index, issue in zip(indexes, current, strict=True):
+            span = {"start": pos(index), "end": pos(index + 1)}
+            check(issue["range"] == span, repr(issue))
+            action, = actions({"start": pos(index), "end": pos(index)}, current)
+            check(action["kind"] == "quickfix" and action["isPreferred"] and action["title"] == "Replace `=` with `:=`"
+                  and action["diagnostics"] == [issue], repr(action))
+            change, = action["edit"]["documentChanges"]
+            check(change["textDocument"] == {**document, "version": 2}, repr(change))
+            edit, = change["edits"]
+            check(edit == {"range": span, "newText": ":="}, repr(edit))
+            edits.append((index, edit["newText"]))
+        fixed = line
+        for index, replacement in reversed(edits):
+            fixed = fixed[:index] + replacement + fixed[index + 1:]
+        client.edit(path, 3, code.replace(line, fixed) + "\n")
+        check(not actions(whole, current), "retained stale fixes on edit")
+        check(not (remaining := client.diagnostics(path, 3)), repr(remaining))
+        check(not actions(whole, current), "retained stale fixes after analysis")
+
+
+def label_separator_fixes(compiler: Path, root: Path) -> None:
+    path = root / "label_fixes.aoo"
+    document = {"uri": path.as_uri()}
+    program = {"name": "labels", "arguments": ["--no-std", path.name]}
+    with server(compiler, root, [program]) as client:
+        version = 0
+        for prefix, gap, suffix in (
+            ("/* 😺 */ 'outer", " ", "for { break 'outer; }"),
+            ("'named", "\t  ", "match tag { 1 { break 'named; } else {} };"),
+            ("u8 n = 'found", " \r\n  ", "if (flag) { break 'found 4; } else 1;"),
+            ("'block", " /* preserve */ ", "for { break 'block; }"),
+            ("'line", " // preserve\n  ", "for { break 'line; }"),
+        ):
+            code = f"void f(bool flag, u8 tag) {{\n{prefix}{gap}: {suffix}\n}}"
+            version += 1
+            if version == 1:
+                client.open(path, code)
+            else:
+                client.edit(path, version, code)
+            issue, = client.diagnostics(path, version)
+            colon = {"line": 1 + gap.count("\n"), "character": units((prefix + gap).split("\n")[-1])}
+            check(issue["code"] == "parse.label-adjacency" and issue["range"]["start"] == colon, repr(issue))
+            actions = client.request("textDocument/codeAction", textDocument=document, range=issue["range"],
+                                     context={"diagnostics": [issue], "only": ["quickfix"]})
+            if not gap.isspace():
+                check(not actions, "label fix would delete a comment")
+                continue
+            action, = actions
+            check(action["isPreferred"] and action["title"] == "Remove whitespace before `:`", repr(action))
+            change, = action["edit"]["documentChanges"]
+            check(change["textDocument"] == {**document, "version": version}, repr(change))
+            edit, = change["edits"]
+            gap_range = {"start": {"line": 1, "character": units(prefix)}, "end": colon}
+            check(edit == {"range": gap_range, "newText": ""}, repr(edit))
+            version += 1
+            client.edit(path, version, edit["newText"], edit["range"])
+            check(not (remaining := client.diagnostics(path, version)), repr(remaining))
 
 
 def single_file(compiler: Path, root: Path) -> None:
@@ -402,6 +495,27 @@ def unreachable(compiler: Path, root: Path) -> None:
         check([d["code"] for d in items] == ["flow.unreachable"], repr(items))
         client.edit(path, 3, "bool f() { u8 x = 1; return true; }")
         check(not client.diagnostics(path, 3), "unreachable warning survived a corrected return")
+
+        for version, (source, discarded, condition) in enumerate((
+            ("/* 😀 */ i32 a() { if 1 == 3 { return 1; } else for {} }", "return 1;", "false"),
+            ("i32 a() { if true { for {} } else { missing(); } }", "missing();", "true"),
+            ("i32 a() { for (; false; ) { return 1; } for {} }", "return 1;", "false"),
+        ), 4):
+            path.write_bytes(source.encode())
+            client.edit(path, version, source)
+            items = client.diagnostics(path, version)
+            compare(compiler, path, items, "--no-std")
+            check(len(items) == 2, repr(items))
+            for item, code, text in zip(items, ("flow.never-returns", "flow.unreachable"), ("i32", discarded)):
+                column = units(source[:source.index(text)])
+                check(item["severity"] == 2 and item["code"] == code and item["range"] == {
+                    "start": {"line": 0, "character": column}, "end": {"line": 0, "character": column + units(text)},
+                }, repr(item))
+            check("tags" not in items[0] and items[1]["tags"] == [1]
+                  and items[1]["message"] == f"Unreachable code. The condition is always {condition}.", repr(items))
+        source = "i32 a(bool b) { if b { return 1; } else for {} }"
+        client.edit(path, 7, source)
+        check(not client.diagnostics(path, 7), "constant-condition diagnostics survived an edit")
 
 
 def generic_bodies(compiler: Path, root: Path) -> None:
@@ -656,7 +770,9 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
                 for shift in range(len(spelling)):
                     result = query({**start, "character": start["character"] + shift})
                     if spelling in excluded:
-                        check(result == [], f"Excluded punctuation {spelling!r}: {result!r}")
+                        # A caret directly after an identifier still belongs to it.
+                        expected = [] if site is sites[0] else query({**start, "character": start["character"] - 1})
+                        check(result == expected, f"Excluded punctuation {spelling!r}: {result!r}")
                     else:
                         check(result and site in result and all(item in lexed[spelling] for item in result),
                               f"{spelling!r} at {start} + {shift}: {result!r}")
@@ -671,6 +787,10 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
 
         adjacent = "void f(i32! a, i32 b) { a=b; i32 x:=b; a+++b; }\n[]i32() g() => []i32()=>2;"
         client.edit(path, 4, adjacent)
+        for snippet in ("f(", "a,", "b)", "b;"):
+            offset = adjacent.index(snippet)
+            matches = query(position(offset, adjacent.encode()))
+            check(matches and query(position(offset + 1, adjacent.encode())) == matches, f"trailing caret: {snippet}")
         for snippet, spelling in (("a=b", "="), ("x:=b", ":="), ("a+++b", "++"), ("+++b", "+"), ("()=>", "=>")):
             start = adjacent.index(snippet) + snippet.index(spelling)
             if snippet == "+++b":
@@ -740,13 +860,20 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
                   item["range"]["end"]["character"] - item["range"]["start"]["character"] == 1
                   for item in result), f"member name at shared caret boundary: {result!r}")
 
-        for name, folds in (
-            ("array.aoo", ((14, 124), (34, 124), (36, 39))),
-            ("string.aoo", ((9, 65), (12, 65), (26, 29))),
+        for name, declaration, member in (
+            ("array.aoo", "export type Array<", "    Array<T> new("),
+            ("string.aoo", "export type String {", "    String fromFormat<"),
         ):
             container = ROOT / "std/container" / name
             original = container.read_bytes()
-            client.open(container, original.decode())
+            source = original.decode()
+            lines = source.splitlines()
+            begin = next(i for i, line in enumerate(lines) if line.startswith(declaration))
+            end = lines.index("}", begin) - 1
+            public = lines.index("public:", begin, end)
+            method = next(i for i in range(public, end) if lines[i].startswith(member))
+            folds = ((begin, end), (public, end), (method, lines.index("    }", method, end) - 1))
+            client.open(container, source)
             document = {"uri": container.as_uri()}
             ranges = client.request("textDocument/foldingRange", textDocument=document)
             check(all({"startLine": begin, "endLine": end} in ranges for begin, end in folds), repr(ranges))
@@ -767,14 +894,13 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
                 expected.setdefault(label, []).extend({"kind": 1, "range": {
                     "start": position(first, original), "end": position(last, original),
                 }} for first, last in spans)
-            lines = original.decode().splitlines()
             expected["expression body"] = lexed["=>"]
             for item in lexed.get(":=", []):
-                line, column = (item["range"]["start"][part] for part in ("line", "character"))
+                line, column = (cast(int, item["range"]["start"][part]) for part in ("line", "character"))
                 role = "transfer assignment" if lines[line][:column].rstrip().endswith("]") else "transfer initializer"
                 expected.setdefault(role, []).append(item)
             for item in lexed["="]:
-                line, column = (item["range"]["start"][part] for part in ("line", "character"))
+                line, column = (cast(int, item["range"]["start"][part]) for part in ("line", "character"))
                 prefix = lines[line][:column]
                 if "{" in prefix and re.search(r"\{\w+\s*$", prefix):
                     role = "field initializer"
@@ -873,7 +999,7 @@ u16 operatorPath(Buffer b) => Buffer:@{op index|op[]}(b, 0)??;
     path = root / "highlight-roles.aoo"
     groups: dict[str, list[tuple[int, int]]] = {}
     cursor = 0
-    pieces = []
+    pieces: list[str] = []
     size = 0
     for marker in re.finditer(r"@\{([^|]+)\|([^}]+)\}", marked):
         before = marked[cursor:marker.start()]
@@ -912,6 +1038,129 @@ u16 operatorPath(Buffer b) => Buffer:@{op index|op[]}(b, 0)??;
         client.edit(path, 2, text)
         check(query(text.rindex("[")) == [], "an unmatched bracket paired with another construct")
 
+def watched_inputs(compiler: Path, root: Path) -> None:
+    def notify(client: Client, path: Path, kind: int) -> None:
+        client.send("workspace/didChangeWatchedFiles", {"changes": [
+            {"uri": (root / "unrelated.aoo").as_uri(), "type": 2},
+            {"uri": path.as_uri(), "type": kind},
+        ]})
+
+    app = root / "watched.aoo"
+    source = root / "watched-src"
+    source.mkdir()
+    library = source / "new" / "module.aoo"
+    program: Message = {"name": "source", "arguments": [app.name, source.name, "--no-std"]}
+    with server(compiler, root, [program]) as client:
+        client.open(app, "import lib:answer; i32 main() => answer();")
+        check(client.diagnostics(app), "expected a missing module")
+        library.parent.mkdir()
+        library.write_bytes(b"module lib; export i32 answer() => 42;")
+        notify(client, library, 1)
+        check(not client.diagnostics(app), "new source subtree was ignored")
+        library.unlink()
+        notify(client, library, 3)
+        check(client.diagnostics(app), "deleted module was ignored")
+
+    entry = root / "watched.h"
+    entry.write_bytes(b"#include <choice.h>")
+    low = root / "include-low"
+    low.mkdir()
+    high = root / "include-high"
+    dependency = low / "choice.h"
+    shadow = high / "choice.h"
+    dependency.write_bytes(b"int answer(void);")
+    program = {"name": "headers", "arguments": [
+        app.name, "--no-std", entry.name, "-I", high.name, "-I", low.name,
+    ]}
+    with server(compiler, root, [program]) as client:
+        client.open(app, 'import "C":answer; i32 main() => answer();')
+        check(not client.diagnostics(app), "initial header lookup failed")
+        high.mkdir()
+        shadow.write_bytes(b"int other(void);")
+        notify(client, shadow, 1)
+        check(client.diagnostics(app), "new higher priority include directory was ignored")
+        shadow.unlink()
+        notify(client, shadow, 3)
+        check(not client.diagnostics(app), "header fallback was ignored")
+        dependency.write_bytes(b"int other(void);")
+        notify(client, dependency.with_name("CHOICE.H") if root.drive else dependency, 2)
+        check(client.diagnostics(app), "transitive header changes were ignored")
+        entry.write_bytes(b'#include "nested/missing.h"')
+        notify(client, entry, 2)
+        check(client.diagnostics(app), "an invalid include was ignored")
+        missing = root / "nested" / "missing.h"
+        missing.parent.mkdir()
+        missing.write_bytes(b"int answer(void);")
+        notify(client, missing, 1)
+        check(not client.diagnostics(app), "newly resolved include was ignored")
+
+
+def performance_logs(compiler: Path, root: Path) -> None:
+    path = root / "log_sample.aoo"
+    path.write_bytes(b"i32 main() => 42; // AOO_LOG_SOURCE_SENTINEL")
+    settings = {"programs": [{"name": "log-sample", "arguments": [path.name]},
+                             {"name": "inactive", "arguments": ["unrelated.aoo"]}], "logLevel": "info"}
+    log = root / "server.stderr"
+    with log.open("wb") as stderr, subprocess.Popen(
+        [compiler, "lsp"], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr
+    ) as process:
+        try:
+            client = Client(process)
+            client.request("initialize", rootUri=root.as_uri(), initializationOptions=settings)
+            client.send("initialized", {})
+            client.open(path, path.read_text(encoding="utf-8"))
+            hover = {"textDocument": {"uri": path.as_uri()}, "position": {"line": 0, "character": 4}}
+            check(client.request("textDocument/hover", **hover), "info hover has no result")
+            check(not client.diagnostics(path), "logging test input has diagnostics")
+
+            def configure(level: str) -> None:
+                client.send("workspace/didChangeConfiguration", {"settings": {"logLevel": level}})
+                check(client.request("aoo/programs", uri=path.as_uri())["selected"] == "log-sample",
+                      f"setting {level} changed the selected program")
+
+            configure("verbose")
+            client.send("workspace/didChangeWatchedFiles", {"changes": [
+                {"uri": (root / name).as_uri(), "type": kind}
+                for name in ("unrelated.aoo", "tmp/example.aoo", "tmp/sample.h", "unused.h")
+                for kind in (1, 2, 3)
+            ]})
+            check(client.request("textDocument/hover", **hover), "hover lost after enabling verbose")
+            client.send("$/cancelRequest", {"id": "cancelled-hover"})
+            client.edit(path, 2, "i32 main() => 43; // AOO_LOG_SOURCE_SENTINEL")
+            check(client.request("textDocument/hover", **hover), "hover lost after editing")
+            check(not client.diagnostics(path, 2), "logging test edit has diagnostics")
+
+            configure("off")
+            check(client.request("textDocument/hover", **hover), "off hover has no result")
+            configure("error")
+            check(client.request("textDocument/hover", **hover), "error hover has no result")
+            client.channel.write(b"Content-Length: 1\r\n\r\n[")
+            client.channel.flush()
+            rejected = client.inbox.get(timeout=client.timeout)
+            check(isinstance(rejected, dict) and rejected.get("error", {}).get("code") == -32700, repr(rejected))
+            check(client.request("shutdown") is None, "missing shutdown response")
+            client.send("exit", {})
+            check(process.wait(timeout=10) == 0, f"exit {process.returncode}")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+    lines = log.read_text(encoding="utf-8")
+    check(re.search(r"^\[\d{4}-\d{2}-\d{2}T[\d:]+\.\d{3}Z\] \[info\] Server started pid=\d+ executable=", lines), lines)
+    check("Request received textDocument/hover id=" in lines and path.as_uri() in lines, lines)
+    check(re.search(r"Request completed textDocument/hover .* total=\d+ ms queued=\d+ ms handling=\d+ ms", lines), lines)
+    check(lines.count("Request received textDocument/hover") == 3, lines)
+    check(lines.count("Analysis #") >= 4 and lines.count(" started trigger=") == 2, lines)
+    for message in ("phase=source files", "phase=parse and lower AST", "phase=modules and names",
+                    "phase=types", "phase=MIR", "phase=editor diagnostics", "phase=navigation and editor hints",
+                    "Snapshot reused for textDocument/hover", "Snapshot invalidated by textDocument/didChange",
+                    "Ignored workspace/didChangeWatchedFiles: no affected snapshot",
+                    'Queued $/cancelRequest id="cancelled-hover"'):
+        check(message in lines, f"missing {message}: {lines}")
+    check("[error] Could not parse an incoming message" in lines, lines)
+    check("AOO_LOG_SOURCE_SENTINEL" not in lines, lines)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -919,6 +1168,10 @@ def main() -> None:
     with TemporaryDirectory(dir=compiler.parent) as directory:
         root = Path(directory)
         subcommand(compiler, root)
+        performance_logs(compiler, root)
+        watched_inputs(compiler, root)
+        named_argument_fixes(compiler, root)
+        label_separator_fixes(compiler, root)
         single_file(compiler, root)
         type_depth(compiler, root)
         instantiation_limits(compiler, root)

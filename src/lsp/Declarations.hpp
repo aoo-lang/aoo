@@ -186,7 +186,8 @@ namespace AOO::LSP {
                 if (param.receiver && !receiver.empty())
                     description = (param.transfer ? "~" : "") + receiver + (param.mutableReceiver ? "! self" : " self");
                 const auto kind = param.receiver ? Kind::Self : binding(param.at.source.file, param.type);
-                if (auto* entry = add(param.name->at.source, kind, (param.transfer ? "(local) " : "(view) ") + description, param.type))
+                const auto label = param.transfer ? "(local) " : "(view) ";
+                if (auto* entry = add(param.name->at.source, kind, label + description, param.type))
                     entry->view = !param.receiver && !param.transfer;
             }
         }
@@ -232,8 +233,12 @@ namespace AOO::LSP {
             return owner;
         }
 
+        inline void label(SourceRange at) {
+            add(at, Kind::Label, "(label) " + text(at));
+        }
+
         inline void label(const std::optional<SpelledName>& name) {
-            if (name) add(name->at.source, Kind::Label, text(name->at.source));
+            if (name) label(name->at.source);
         }
 
         inline void module(const AST& ast) {
@@ -469,8 +474,10 @@ namespace AOO::LSP {
             }
             // Pattern bindings can be expressions syntactically.
             for (const auto& use : session.resolved.at(ast.file).uses) {
-                if (use.target.status == NameStatus::Local && use.target.binding && !find(*use.target.binding))
-                    add(*use.target.binding, use.target.kind == "expansion-label" ? Kind::Label : Kind::Constant, text(*use.target.binding));
+                if (use.target.status != NameStatus::Local || !use.target.binding || find(*use.target.binding)) continue;
+                const auto at = *use.target.binding;
+                if (use.target.kind == "expansion-label") label(at);
+                else add(at, Kind::Constant, text(at));
             }
         }
     };

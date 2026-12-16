@@ -11,6 +11,8 @@
 #include <variant>
 #include <vector>
 
+#include <llvm/ADT/STLFunctionalExtras.h>
+
 #include "boot/SourceInputs.hpp"
 #include "boot/cHeaders.hpp"
 #include "frontend.hpp"
@@ -101,7 +103,8 @@ namespace AOO::Boot {
             failed = !paths.errors.empty() || inputs.empty();
         }
 
-        inline void analyze(Stage last, bool localAST = false, bool editorHints = false) {
+        inline void analyze(Stage last, bool localAST = false, bool editorHints = false, llvm::function_ref<void(const char*)> phase = {}) {
+            if (phase) phase("parse and lower AST");
             for (const auto* source : inputs) {
                 auto& file = syntax.emplace_back(Syntax{*source, lex(*source), {}, {}});
                 if (last == Stage::Token) continue;
@@ -119,7 +122,11 @@ namespace AOO::Boot {
                     if (diagnostic.severity == DiagnosticSeverity::Error && diagnostic.code != "parse.hole") unit.syntaxErrors.push_back(diagnostic.range);
             }
             if (last > Stage::AST && !program.empty()) {
-                if (!paths.headers.empty() || !paths.standardHeaders.empty()) importHeaders();
+                if (!paths.headers.empty() || !paths.standardHeaders.empty()) {
+                    if (phase) phase("C headers");
+                    importHeaders();
+                }
+                if (phase) phase("modules and names");
                 graph = resolveModules(program, names, &imports);
                 index.emplace(graph, program, imports);
                 for (const auto& file : program)
@@ -131,11 +138,13 @@ namespace AOO::Boot {
                     docs->collect(file.source, file.lexed);
                 }
                 if (last >= Stage::Types) {
+                    if (phase) phase("types");
                     auto* definitions = editorHints ? &genericDefinitions.emplace() : nullptr;
                     types = checkTypes(*index, resolved, names, options.instantiationDepth, definitions);
                     for (auto& [file, result] : resolved)
                         std::erase_if(result.diagnostics, [&](const Diagnostic& d) { return types.discarded(d.range); });
                     if (last >= Stage::MIR && !types.stopped) {
+                        if (phase) phase("MIR");
                         const MIR::Options options{.checkWrappable = !this->options.unchecked, .recordImplicitCopies = editorHints};
                         mir = lowerMIR(*index, resolved, names, types, options);
                         if (definitions && !definitions->bodies.empty())
@@ -143,6 +152,7 @@ namespace AOO::Boot {
                     }
                 }
             }
+            if (phase) phase("compiler diagnostics");
             auto check = [&](const Diagnostic& item) { failed |= item.severity == DiagnosticSeverity::Error; };
             forEachDiagnostic(check, [] {});
             if (!failed && last >= Stage::IR && cNative.units.empty() && !mir.cClosures.empty()) {
