@@ -1,0 +1,55 @@
+u8! trace = 0;
+
+u8 next(u8 n) {
+    trace = trace * 10 + n;
+    return n;
+}
+
+u8 bytes<u8[auto]... Pieces, type... Ts>(Ts... args) if Pieces:len == 3 && Ts:len == 2 {
+    if Pieces[0] != "中\t" || Pieces[1] != "\x00" || Pieces[2] != "" { return 90; }
+    return args[0] + args[1];
+}
+
+bool wide<u16[auto]... Pieces>(u8 n) if Pieces:len == 2 {
+    u16[0] trailing = "";
+    return Pieces[0][0] == 0xd83d && Pieces[0][1] == 0xde00 && Pieces[1] == trailing && n == 7;
+}
+
+bool scalar<u32[auto]... Pieces>(u8 n) if Pieces:len == 2 {
+    return Pieces[0][0] == 0x1f600 && Pieces[1][0] == 0x4e2d && type(Pieces[1]):type:len == 1 && n == 7;
+}
+
+u8 echo<u8[auto]... Pieces>(u8 n) if Pieces:len == 2 {
+    return if (Pieces[0] == "" && Pieces[1] == "") n else 99;
+}
+
+bool fenced<u8[auto]... Pieces>(u8 n) if Pieces:len == 2 {
+    return Pieces[0] == "say \"\\{" && Pieces[1] == "}\"" && n == 7;
+}
+
+bool empty<u8[auto]... Pieces>() if Pieces:len == 1 => Pieces[0] == "";
+
+bool emptyScalar<u32[auto]... Pieces>() if Pieces:len == 1 {
+    u32[0] expected = "";
+    return Pieces[0] == expected;
+}
+
+bool fixedWide<type K := u16[1], K Piece>() => Piece[0] == 0xe9;
+
+u8 folded(u8... values) => ...+(values);
+
+bool expandedInterpolation(u8... values) {
+    return echo(f"{...+(values)}") == 6 && echo(f"{folded(...values)}") == 6;
+}
+
+i32 main() {
+    if bytes(f"中\t{next(1)}\x00{next(2)}") != 3 || trace != 12 { return 1; }
+    if bytes<"中\t", "\x00", "">(1u8, 2u8) != 3 { return 2; }
+    if !wide(f"😀{7u8}") || !scalar(f"😀{7u8}中") { return 3; }
+    if !wide<"😀", "">(7u8) || !scalar<"😀", "中">(7u8) { return 3; }
+    if !fenced(fr##"say "\{{{echo(f"{7u8}")}}}""##) { return 4; }
+    if !empty(f"") || !emptyScalar(f"") || !emptyScalar<"">() { return 5; }
+    if !fixedWide<u16[1]>(f"é") || !fixedWide<auto>(f"é") { return 6; }
+    if !expandedInterpolation(1, 2, 3) { return 7; }
+    return 0;
+}

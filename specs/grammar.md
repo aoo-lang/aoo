@@ -2,7 +2,7 @@
 
 This appendix collects the syntax of AOO into one grammar. It isn't normative: the chapters define the language, and where this grammar and a chapter disagree, the chapter is right and the grammar is to be fixed. Each part links to the sections that define what its constructs mean.
 
-The grammar describes which sequences of tokens form a program. A program that it accepts can still be a compile error, for example because it uses a keyword as a name, writes `~` on a prvalue or puts a field into an enum body. Such rules restrict a construct without changing how it's parsed, so they're left to the chapters.
+The grammar describes which sequences of tokens form a program. A program that it accepts can still be a compile error, for example because it uses a keyword as a name, writes `~` on a prvalue or puts a field into an enum body. Such rules restrict a construct without changing how it's parsed, so they're left to the chapters. The implementation may limit how deeply the code is nested, and exceeding the limit is a compile error.
 
 ## Notation
 
@@ -91,8 +91,8 @@ The chapters report some text that the lexical grammar reads as two tokens as a 
 
 The productions below are context-free, but some tokens can only be classified, and some productions only chosen, with the rules of the chapters. The grammar relies on these rules:
 
-1. A `*` token is classified as `PTR_STAR`, the pointer type constructor, `DEREF_STAR`, the prefix dereference operator, or `MUL_STAR`, binary multiplication, by the procedure of [The `*` token](expressions.md#the--token). In a type expression, `*` is always `PTR_STAR`. After `op`, every operator is the name of an operator function ([Operator overloading](expressions.md#operator-overloading)).
-2. A `<` directly after a name is classified as `ARGS_LT`, which begins a comptime argument list, or as the relational `<`, by the procedure of [The `<` token](expressions.md#the--token-1). In a type expression that isn't part of a value expression, a `<` after a name is always `ARGS_LT`. The `>` that matches an `ARGS_LT` is `ARGS_GT`, and a `>>` or `>>=` token is split where its first `>` is an `ARGS_GT` ([Operators and punctuation](lexical.md#operators-and-punctuation)). The name of an operator function counts as a name here, and a `<<` after `op` is split into the name `<` and an `ARGS_LT` unless the next token is `(` or `<`.
+1. A `*` directly after `...` is a fold operator. Otherwise a `*` token is classified as `PTR_STAR`, the pointer type constructor, `DEREF_STAR`, the prefix dereference operator, or `MUL_STAR`, binary multiplication, by the procedure of [The `*` token](expressions.md#the--token). In a type expression, a `*` used to construct a pointer is `PTR_STAR`. After `op`, every operator is the name of an operator function ([Operator overloading](expressions.md#operator-overloading)).
+2. Skip the fold operator directly after `...` when matching angle brackets. A `<` directly after a name is classified as `ARGS_LT`, which begins a comptime argument list, or as the relational `<`, by the procedure of [The `<` token](expressions.md#the--token-1). In a type expression that isn't part of a value expression, a `<` after a name is always `ARGS_LT`. The `>` that matches an `ARGS_LT` is `ARGS_GT`, and a `>>` or `>>=` token is split where its first `>` is an `ARGS_GT` ([Operators and punctuation](lexical.md#operators-and-punctuation)). The name of an operator function counts as a name here, and a `<<` after `op` is split into the name `<` and an `ARGS_LT` unless the next token is `(` or `<`.
 3. Where both a declaration and an expression can begin, such as at the start of a statement or in the head of an `if`, the tokens are a declaration if they begin with a complete type expression followed by a declaration name, and an expression otherwise ([Grouping and disambiguation](types.md#grouping-and-disambiguation), [Unwrapping declarations](statements.md#unwrapping-declarations)).
 4. A `{` where a block can be written always begins a block, and a `{` where only an expression can be written always begins an initializer list ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)). A head that is directly followed by a block, such as the head of `if ready {`, ends at the `{` of the block, so a `{` at its top level never begins the initializer list of a value construction.
 5. The `(` of a call and the `[` of indexing directly follow their operand, and a `[` after trivia that follows a type begins a positional initializer list ([Postfix operators](expressions.md#postfix-operators)).
@@ -100,7 +100,7 @@ The productions below are context-free, but some tokens can only be classified, 
 7. The parameter list of a closure type and of a lambda is the first `(` after the return type, so a return type that is a function type is written in grouping parentheses ([Closure type construct](types.md#closure-type-construct), [Lambdas and captures](functions.md#lambdas-and-captures)). Of a conversion operator, as in `op T(~self)`, the last parenthesized list before the body is the parameter list.
 8. When `if` is directly followed by `(`, the matching `)` ends the condition ([`if`](statements.md#if)). After `op`, `if` is the name of the condition operator, and the `(` after it begins its parameter list ([Condition operator](expressions.md#condition-operator)).
 9. The `else` branch of a value `if` and the expression body of a lambda extend as far to the right as possible ([`if`](statements.md#if), [Converting closure values to function values](types.md#converting-closure-values-to-function-values)).
-10. A `...` that is the whole content of a body is a hole ([Holes](program.md#holes)). Otherwise a `...` before an operand is a spread, a `...` after a complete item of a list is a list expansion, and a `...` as the right operand of `|` or `&` is a fold ([Expansion](compile-time.md#expansion)).
+10. A `...` alone in a body is a [hole](program.md#holes). In parameter declarations it follows the complete kind or type. In an initializer, `...` separated from `=` by trivia introduces a spread. A binary operator touching a leading `...` introduces a fold, even if the operator also has a unary form. A leading `...` followed immediately by `(` or a label starts a delimited list expansion. The short list form is available only outside all other expansion patterns, and its first token cannot be `(`, a label or a prefix operator. See [Expansion](compile-time.md#expansion).
 11. A prefix `in` has no left operand, and a trait query `Trait in Type` has one ([Iteration](statements.md#iteration), [Operator precedence](expressions.md#operator-precedence)).
 12. `:=` in a parameter declaration or after the parameter name of a named argument is a delimiter, and elsewhere it's the transfer operator ([Operator precedence](expressions.md#operator-precedence)).
 13. Some token sequences are both a type expression and a value expression, such as `a:b`, `a<b>`, `a[n]`, `a(b)` and `(a)`. Where both can be written, which is an operand of `==`, `!=` and a trait query and a comptime argument ([Type expressions](types.md#type-expressions)), the parser reads them once, and the declarations that the names refer to decide which one they are ([Type expressions](types.md#type-expressions)).
@@ -226,7 +226,8 @@ PartialVoid     = "~" · ( IDENT | "self" ) ( "." IDENT )+ ;
 DeclCondition   = "if" Expr ;
 
 Param           = Receiver
-                | ( "~" · )? Type ( · "..." )? IDENT ( ":=" Expr )? ;
+                | ( "~" · )? Type ( · "..." )? IDENT ( ":=" RuntimeDefault )? ;
+RuntimeDefault  = Expr ( ";" Expr )* ;                    (* several values only for a pack *)
 Receiver        = ( "~" · )? "self" ( · "!" )? ;
 ```
 
@@ -242,11 +243,11 @@ ComptimeDefault = ComptimeArg ( ";" ComptimeArg )* ;     (* several values only 
 
 ComptimeArgs    = ARGS_LT List(ComptimeArgItem)? ARGS_GT ;
 ComptimeArgItem = ( IDENT ":=" )? ( ComptimeArg | "auto" )
-                | ComptimeArg · "..." ;
+                | ComptimeExpansion ;
 ComptimeArg     = TraitExpr | Expr ;
 ```
 
-A comparison, `&&` or `||` in a comptime argument or in the default value of a comptime parameter is written in parentheses ([The `<` token](expressions.md#the--token-1)). See [Comptime parameters](compile-time.md#comptime-parameters), [Parameter packs](compile-time.md#parameter-packs) and [Distributing arguments](compile-time.md#distributing-arguments).
+An ordinary comparison, `&&` or `||` in a comptime argument or in the default value of a comptime parameter requires parentheses. A fold operator such as the `&&` in `...&&(Bs)` needs no extra grouping ([The `<` token](expressions.md#the--token-1)). See [Comptime parameters](compile-time.md#comptime-parameters), [Parameter packs](compile-time.md#parameter-packs) and [Distributing arguments](compile-time.md#distributing-arguments).
 
 ## Type expressions
 
@@ -255,7 +256,8 @@ Type            = PostfixType
                 | PostfixType "~>" PostfixType
                 | PostfixType ( ".." | "..=" ) PostfixType ;
 PostfixType     = TypeAtom TypeConstruct* ;
-TypeConstruct   = · PTR_STAR
+TypeConstruct   = · LABEL
+                | · PTR_STAR
                 | · "?"
                 | · "!"
                 | · "[" ( Expr | "auto" )? "]"
@@ -274,9 +276,9 @@ ClosureType     = "[" List(Type)? "]" ClosureReturn · "(" List(CallableParam)? 
 ClosureReturn   = TypeAtom ReturnConstruct* ;           (* every TypeConstruct except · "(" ... ")" *)
 CallableParam   = ( "~" · )? Type ;
 
-TraitExpr       = TraitTerm ( "|" ( TraitTerm | "..." ) )* ;
-TraitTerm       = TraitAtom ( "&" ( TraitAtom | "..." ) )* ;
-TraitAtom       = Type | "(" TraitExpr ")" ;
+TraitExpr       = TraitTerm ( "|" TraitTerm )* ;
+TraitTerm       = TraitAtom ( "&" TraitAtom )* ;
+TraitAtom       = Type | "(" TraitExpr ")" | TraitFold ;
 ```
 
 `~>` and the range type constructs don't chain or combine, so their operands that are themselves such types are written in grouping parentheses. See [Postfix type constructs](types.md#postfix-type-constructs), [Closure type construct](types.md#closure-type-construct), [Grouping and disambiguation](types.md#grouping-and-disambiguation), [Iterator type construct](types.md#iterator-type-construct), [Range types](types.md#range-types), [NoReturn type](types.md#noreturn-type), [Unions and intersections](traits.md#unions-and-intersections) and [Expansion](compile-time.md#expansion).
@@ -407,7 +409,8 @@ A value `if`, a prefix `in` and a lambda with an expression body are written in 
 
 ```
 PostfixExpr     = PrimaryExpr PostfixOp* ;
-PostfixOp       = · "(" List(Argument)? ")"
+PostfixOp       = · LABEL
+                | · "(" List(Argument)? ")"
                 | · "[" ( Expr | ".." ) "]"
                 | "." Member
                 | "->" Member
@@ -422,7 +425,7 @@ PostfixOp       = · "(" List(Argument)? ")"
 Member          = IDENT ( · ComptimeArgs )?
                 | "(" Expr ")" ;                        (* a field handle *)
 
-PrimaryExpr     = INT | FLOAT | STRING | CHAR
+PrimaryExpr     = INT | FLOAT | STRING | CHAR | ValueFold
                 | PathRoot ( · ComptimeArgs )?
                 | "self"
                 | "void"
@@ -434,11 +437,28 @@ PrimaryExpr     = INT | FLOAT | STRING | CHAR
 PathRoot        = IDENT | C_ROOT | HASH_IDENT ;
 
 Argument        = ( IDENT ":=" )? ( IfLevel | "auto" )
-                | IfLevel · "..."
+                | ValueExpansion
                 | FSTRING ;
 ```
 
 See [Member access](expressions.md#member-access), [Indexing and slicing](expressions.md#indexing-and-slicing), [Paths](program.md#paths), [Operator overloading](expressions.md#operator-overloading), [Reflection items](reflection.md#reflection-items), [Field handles](reflection.md#field-handles), [Mutability](ownership.md#mutability), [Nullable pointers](types.md#nullable-pointers), [Named arguments](functions.md#named-arguments), [Formatted string arguments](functions.md#formatted-string-arguments) and [Expansion](compile-time.md#expansion).
+
+### Expansions
+
+```
+ValueExpansion  = "..." · PostfixExpr
+                | "..." · PatternOpen IfLevel ")" ;
+ComptimeExpansion
+                = "..." · ( PostfixType | PostfixExpr )
+                | "..." · PatternOpen ComptimeArg ")" ;
+PatternOpen     = "(" | LABEL · "(" ;
+ValueFold       = "..." · FoldOp · PatternOpen IfLevel ")" ;
+TraitFold       = "..." · ( "|" | "&" ) · PatternOpen TraitExpr ")" ;
+FoldOp          = "+" | "-" | "*" | "/" | "%" | "<<" | ">>"
+                | "&" | "|" | "^" | "&&" | "||" ;
+```
+
+The short alternatives of `ValueExpansion` and `ComptimeExpansion` are subject to rule 10 above. A value pattern is used in a runtime argument or positional initializer and a comptime pattern in a comptime argument. The `...` of a fold starts a single operand even at the beginning of a list item. A delimited expansion ends at its matching `)`. Only a fold can be an operand. A postfix `LABEL` selects an element of a pack at an enclosing expansion. Parentheses around a pattern preserve the argument position of a call-site marker. See [Expansion](compile-time.md#expansion).
 
 ### Initializer lists and lambdas
 
@@ -447,10 +467,11 @@ InitList        = "{" ( "..." | List(FieldInit) )? "}"
                 | "[" ( "..." | List(PositionalInit) )? "]" ;
 FieldInit       = IDENT "=" IfLevel
                 | IDENT
-                | "..." · IfLevel ;
+                | Spread ;
 PositionalInit  = ( IfLevel | "auto" ) ( ";" IfLevel )?
-                | "..." · IfLevel
-                | IfLevel · "..." ;
+                | Spread
+                | ValueExpansion ;
+Spread          = "..." ␣ "=" IfLevel ;
 
 LambdaHead      = "[" List(Capture)? "]" ClosureReturn "(" List(Param)? ")" ;
 Capture         = Type IDENT "=" IfLevel

@@ -119,6 +119,10 @@ namespace AOO::Debug {
                             << node.source.end
                             << ",\"errors\":";
                         writeValue(node.errors);
+                        if (node.selection) {
+                            output << ",\"selection\":";
+                            writeValue(node.selection);
+                        }
                         output << ",\"fields\":";
                         writeValue(syntax);
                         output.put('}');

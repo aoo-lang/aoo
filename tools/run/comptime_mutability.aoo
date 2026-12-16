@@ -1,0 +1,83 @@
+u8 read<type T>(T value) => value;
+u8 take<type T>(~T value) => value;
+void write<type T>(T! value) { value = 9; }
+void writeOwned<type T>(~T! value) { value = 9; }
+
+u8 readSlice<type T>(T[] items) {
+    T saved = items[0];
+    auto inferred = items[1];
+    u8! sum = read<T>(items[0]);
+    for T item in items { sum += item; }
+    for T index in 0u8..2u8 { sum += index; }
+    return sum + saved + inferred;
+}
+
+u8 readPointer<type T>(T* pointer) => *pointer;
+
+u8 readCapture<type T>(T item) {
+    auto callback = [T captured = item]u8() => captured;
+    return callback();
+}
+
+bool signatures<type T>() => u8(T) == u8(u8) && u8(T!) == u8(u8!);
+
+bool writeThrough<type T>(T* pointer, T[] items) {
+    *pointer = 13;
+    items[1] = 17;
+    return T == u8!;
+}
+
+enum Maybe<type T> { Some(T), else: None }
+
+u8 readMaybe<type T>(~Maybe<T> value) {
+    if (T payload = value) { return payload; }
+    return 0;
+}
+
+trait ReadValue<type T> { u8 viaTrait(self, T input); }
+
+type Holder<type T> {
+    public u8 stored;
+    public u8 readInput(self, T input) => input;
+    public u8 readGeneric<type U>(self, U input) => input;
+    public void set(self!, T input) { self.stored = input; }
+    u8 op+(self, T input) => self.stored + input;
+    trait ReadValue<T> { u8 viaTrait(self, T input) => input; }
+}
+
+i32 main() {
+    u8! byte = 7;
+    if read<u8>(byte) != 7 || read<u8!>(byte) != 7 || byte != 7 { return 1; }
+    if take<u8>(3u8) != 3 || take<u8!>(4u8) != 4 { return 2; }
+    write<u8>(byte!);
+    if byte != 9 { return 3; }
+    byte = 5;
+    write<u8!>(byte!);
+    if byte != 9 { return 4; }
+    writeOwned<u8>(3u8);
+    writeOwned<u8!>(4u8);
+    if byte != 9 { return 5; }
+
+    u8[2]! values = [3, 4];
+    u8[] fixed = values[..];
+    if readSlice(fixed) != 18 || readPointer(&values[0]) != 3 { return 6; }
+    u8![] writable = values[..];
+    if readSlice(writable) != 18 || readPointer(&writable[0]!) != 3 { return 7; }
+    if values[0] != 3 || values[1] != 4 { return 8; }
+    if !writeThrough(&writable[0]!, writable) || values[0] != 13 || values[1] != 17 { return 9; }
+    if readMaybe<u8>(Maybe<u8>:Some(10u8)) != 10 || readMaybe<u8!>(Maybe<u8!>:Some(11u8)) != 11 { return 10; }
+
+    Holder<u8>! plain = {stored = 1};
+    Holder<u8!>! qualified = {stored = 2};
+    if plain.readInput(byte) != 9 || qualified.readInput(byte) != 9 { return 11; }
+    if plain.readGeneric<u8>(byte) != 9 || qualified.readGeneric<u8!>(byte) != 9 { return 12; }
+    if plain.viaTrait(byte) != 9 || qualified.viaTrait(byte) != 9 { return 13; }
+    if plain + byte != 10 || qualified + byte != 11 { return 14; }
+    plain.set(byte);
+    qualified.set(byte);
+    if plain.stored != 9 || qualified.stored != 9 || byte != 9 { return 15; }
+    if Holder<u8> == Holder<u8!> { return 16; }
+    if readCapture<u8>(byte) != 9 || readCapture<u8!>(byte) != 9 { return 17; }
+    if !signatures<u8>() || !signatures<u8!>() { return 18; }
+    return 42;
+}

@@ -26,7 +26,7 @@ type Number {
 
     bool op==(self, Number other) => self.value == other.value;
     bool op<(self, Number other) => self.value < other.value;
-    bool op>(self, Number other) => self.value > other.value;
+    // Comparisons with another `Number` need only these two declarations.
 
     op i32(~self) => self.value;
 }
@@ -63,13 +63,13 @@ void operators() {
     auto bit_xor = number ^ other_number;
     auto bit_not = !number;
 
-    bool equal = number == other_number;
-    bool less = number < other_number;
-    bool greater = number > other_number;
+    bool equal = number == other_number; // OK: Both lookups find the same function.
+    bool less = number < other_number; // OK: Calls `Number:op<(number, other_number)`.
+    bool greater = number > other_number; // OK: Calls `Number:op<(other_number, number)`.
 
     bool not_equal = number != other_number; // OK: Generated using `op==`.
     bool less_or_equal = number <= other_number; // OK: Generated using `op<` and `op==`.
-    bool greater_or_equal = number >= other_number; // OK: Generated using `op>` and `op==`.
+    bool greater_or_equal = number >= other_number; // OK: Uses `other_number < number`, then `number == other_number` if needed.
 
     number += other_number; // OK: Calls `op+` with the value of `number` and `other_number`, then assigns the result to `number`, which is evaluated only once.
 
@@ -136,7 +136,7 @@ type Words {
 
 void neverSwapped(Words words, u8 suffix) {
     Words appended = words + suffix; // OK
-    Words prepended = suffix + words; // Error: Neither `u8` nor `Words` declares an `op+` with `u8` on the left and `Words` on the right. Operands are never swapped.
+    Words prepended = suffix + words; // Error: Neither `u8` nor `Words` declares an `op+` with `u8` on the left and `Words` on the right. The operands of `+` are never swapped.
 }
 
 type Symmetric {
@@ -158,7 +158,7 @@ type AssignmentOperator {
 
 type GeneratedOperators {
     bool op!=(self, GeneratedOperators other) => false; // Error: Operator `!=` cannot be overloaded; it is generated using `op==`.
-    bool op>=(self, GeneratedOperators other) => false; // Error: Operator `>=` cannot be overloaded; it is generated using `op>` and `op==`.
+    bool op>=(self, GeneratedOperators other) => false; // Error: Operator `>=` is generated from `>` and `==`.
 }
 
 type DifferentReturn {
@@ -257,4 +257,102 @@ void genericOperators(Generic generic, PlainShift plain) {
     i32 shifted_path = Generic:op<<<u8>(generic, 1); // OK: Calls `op<<`.
     i32 plain_path = PlainShift:op<<(plain, 1); // OK
     i32 converted = Generic:op i32(Generic {}); // Error: A conversion operator is only called by `as`. Write `Generic {} as i32`.
+}
+
+type Count {
+    public i32 value;
+
+    bool op==(self, i32 n) => self.value == n;
+    bool op<(self, i32 n) => self.value < n;
+    bool op>(self, i32 n) => self.value > n;
+}
+
+void compareCount(Count count, i32 n) {
+    bool same = n == count; // OK: Calls `Count:op==(count, n)`.
+    bool different = n != count; // OK: Negates the same call.
+    bool less = n < count; // OK: Calls `Count:op>(count, n)`.
+    bool greater = n > count; // OK: Calls `Count:op<(count, n)`.
+    bool at_most = 3 <= count; // OK: Both functions take an `i32`.
+    bool at_least = n >= count; // OK: Uses `count < n` and `count == n`.
+    bool explicit_call = Count:op<(count, n); // OK
+    bool reversed_call = Count:op<(n, count); // Error: A path call keeps the declared parameter order.
+}
+
+i32! comparison_order = 0;
+
+i32 nextValue(i32 digit) {
+    comparison_order = comparison_order * 10 + digit;
+    return digit;
+}
+
+void comparisonOrder() {
+    comparison_order = 0;
+    bool result = nextValue(1) >= Count {value = nextValue(2)}; // OK: `false`. Both comparisons run and `comparison_order` is 12.
+}
+
+type LowerBound {
+    bool op<(self, u8 n) => n > 0;
+}
+
+void oneRelation(LowerBound bound, u8 n) {
+    bool above = n > bound; // OK
+    bool below = n < bound; // Error: Neither `u8` nor `LowerBound` supplies this relation.
+    bool inclusive = n >= bound; // Error: There is no equality comparison.
+}
+
+type Reading {
+    bool op==<type T>(self, T other) if T == u8 => other == 0;
+}
+
+type Limit {
+    bool op==(self, Reading r) => true;
+}
+
+void compareReading(Reading r, Limit limit) {
+    bool direct = r == 0u8; // OK
+    bool reversed = 0u8 == r; // OK: Deduces `T` from the left operand.
+    bool fallback = r == limit; // OK: The condition on `Reading:op==` is false, so `Limit:op==` applies.
+    bool equal = limit == r; // OK: The same function applies in either order.
+    bool unavailable = r == 0u16; // Error: The condition is false and no other function applies.
+}
+
+type First {
+    bool op==(self, Second other) => true;
+    bool op<(self, Second other) => false;
+}
+
+type Second {
+    bool op==(self, First other) => true;
+    bool op>(self, First other) => false;
+}
+
+void conflictingComparisons(First a, Second b) {
+    bool equal = a == b; // Error: Both types supply equality.
+    bool different = b != a; // Error: Equality is ambiguous in either order.
+    bool less = a < b; // Error: Both `First:op<` and `Second:op>` apply.
+    bool greater = b > a; // Error: The same two functions apply.
+    bool named = First:op<(a, b); // OK: Names one function explicitly.
+}
+
+type GreaterOnly {
+    bool op>(self, GreaterOnly other) => false;
+}
+
+bool lessThan(GreaterOnly a, GreaterOnly b) => a < b; // OK: Calls `GreaterOnly:op>(b, a)`.
+bool missingPath(GreaterOnly a, GreaterOnly b) => GreaterOnly:op<(a, b); // Error: A comparison doesn't declare an `op<` function.
+
+type BothOrders {
+    bool op<(self, BothOrders other) => false;
+    bool op>(self, BothOrders other) => false;
+}
+
+void redundantOrdering(BothOrders a, BothOrders b) {
+    bool less = a < b; // Error: The two different functions apply even for a single type.
+    bool greater = a > b; // Error: Both `op>` and `op<` apply.
+}
+
+type InvalidComparisons {
+    bool op==(u8 n, self) => true; // Error: `op==` takes `self` first.
+    bool op<(u8 n, self) => true; // Error: Write `op>(self, u8 n)`.
+    bool op>(u8 n, self) => true; // Error: Write `op<(self, u8 n)`.
 }

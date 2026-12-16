@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <map>
 #include <ostream>
+#include <string_view>
 #include <vector>
 
 #include "dump.hpp"
@@ -12,6 +13,10 @@
 namespace AOO::Debug {
     struct TypesWriter {
         std::ostream& output;
+
+        struct PackBoundary {
+            std::size_t slot, start, length;
+        };
 
         inline void writeExpression(std::size_t index, SourceRange range, const TypedExpression& expr) {
             output << "{\"index\":" << index << ",\"begin\":" << range.begin << ",\"end\":" << range.end << ",\"type\":" << expr.type.index;
@@ -30,6 +35,13 @@ namespace AOO::Debug {
                 output << ",\"target\":";
                 writeTarget(*expr.target);
             }
+            if (expr.comparisonReversed) output << ",\"comparisonReversed\":true";
+            if (expr.equalityOperator) {
+                output << ",\"equalityTarget\":";
+                writeTarget(*expr.equalityOperator);
+            }
+            if (expr.equalityInstance) output << ",\"equalityInstance\":" << *expr.equalityInstance;
+            if (expr.equalityReversed) output << ",\"equalityReversed\":true";
             if (!expr.receiver.empty()) output << ",\"receiver\":\"" << expr.receiver << '"';
             if (!expr.builtin.empty()) output << ",\"builtin\":\"" << expr.builtin << '"';
             if (expr.condition) { output << ",\"condition\":"; writeTarget(*expr.condition); }
@@ -71,6 +83,17 @@ namespace AOO::Debug {
             if (expr.stringSliceLength) output << ",\"stringSliceLength\":" << *expr.stringSliceLength;
             if (expr.expected != TypeTable::deferred) output << ",\"expected\":" << expr.expected.index;
             if (expr.instance) output << ",\"instance\":" << *expr.instance;
+            if (expr.packElement) output << ",\"packElement\":" << *expr.packElement;
+            if (!expr.foldPatterns.empty()) {
+                output << ",\"foldPatterns\":[";
+                bool first = true;
+                for (const auto& path : expr.foldPatterns) {
+                    if (!first) output << ',';
+                    first = false;
+                    writeExpansionPath(path);
+                }
+                output << ']';
+            }
             output << '}';
         }
 
@@ -109,6 +132,90 @@ namespace AOO::Debug {
                 output << "{\"name\":";
                 writeJSONString(output, names.text(decl.name));
                 output << ",\"begin\":" << decl.site.begin << ",\"end\":" << decl.site.end << ",\"type\":" << decl.type.index << '}';
+            }
+            output << ']';
+        }
+
+        inline void writePackBoundaries(std::string_view name, const std::vector<PackBoundary>& packs) {
+            if (packs.empty()) return;
+            output << ",\"" << name << "\":[";
+            for (std::size_t i = 0; i < packs.size(); ++i) {
+                if (i) output << ',';
+                const auto [slot, start, length] = packs[i];
+                output << "{\"slot\":" << slot << ",\"start\":" << start << ",\"length\":" << length << '}';
+            }
+            output << ']';
+        }
+
+        inline void writeArguments(const std::vector<SemanticTypeID>& arguments, const TypeTable& table) {
+            std::vector<PackBoundary> packs;
+            std::size_t count = 0;
+            const auto writeArgument = [&](SemanticTypeID argument) {
+                if (count++) output << ',';
+                output << argument.index;
+            };
+            output << ",\"arguments\":[";
+            for (std::size_t slot = 0; slot < arguments.size(); ++slot) {
+                const auto argument = arguments[slot];
+                const auto& type = table[argument];
+                if (type.form == TypeForm::Pack) {
+                    packs.push_back({slot, count, type.parts.size()});
+                    for (const auto element : type.parts) writeArgument(element);
+                } else writeArgument(argument);
+            }
+            output << ']';
+            writePackBoundaries("argumentPacks", packs);
+        }
+
+        inline void writeRuntimePacks(const FunctionInstance& instance, const AST& ast) {
+            const auto* fn = std::get_if<FunctionDecl>(&ast.decls[instance.declaration.index].syntax);
+            if (!fn) return;
+            std::vector<PackBoundary> packs;
+            std::size_t next = 0;
+            for (std::size_t slot = 0; slot < fn->parameters.items.size(); ++slot) {
+                const auto start = next;
+                while (next < instance.parameterSlots.size() && instance.parameterSlots[next] == slot) ++next;
+                if (fn->parameters.items[slot].pack) packs.push_back({slot, start, next - start});
+            }
+            writePackBoundaries("runtimePacks", packs);
+        }
+
+        inline void writeInstanceBody(const auto& body, const AST& ast, const Interner& names) {
+            output << ',';
+            writeDeclarations(body.declarations, names);
+            writeStatements(body.statements);
+            output << ",\"expressions\":[";
+            bool first = true;
+            for (const auto& [index, expr] : body.expressions) {
+                if (!first) output << ',';
+                first = false;
+                writeExpression(index, ast.exprs[index].source, expr);
+            }
+            output << ']';
+        }
+
+        inline void writeExpansionPath(const ExpansionPath& path) {
+            output << '[';
+            bool first = true;
+            for (const auto& [site, element] : path) {
+                if (!first) output << ',';
+                first = false;
+                output << "{\"site\":" << site << ",\"element\":" << element << '}';
+            }
+            output << ']';
+        }
+
+        inline void writeExpansions(const std::map<ExpansionPath, TypedExpansion>& expansions, const AST& ast, const Interner& names) {
+            if (expansions.empty()) return;
+            output << ",\"expansions\":[";
+            bool first = true;
+            for (const auto& [path, expansion] : expansions) {
+                if (!first) output << ',';
+                first = false;
+                output << "{\"path\":";
+                writeExpansionPath(path);
+                writeInstanceBody(expansion, ast, names);
+                output << '}';
             }
             output << ']';
         }
@@ -160,21 +267,12 @@ namespace AOO::Debug {
                     << ",\"declaration\":"
                     << instance.declaration.index
                     << ",\"signature\":"
-                    << instance.signature.index
-                    << ",\"arguments\":[";
-                for (std::size_t j = 0; j < instance.arguments.size(); ++j) {
-                    if (j) output << ',';
-                    output << instance.arguments[j].index;
-                }
-                output << "],";
-                writeDeclarations(instance.declarations, names);
-                writeStatements(instance.statements);
-                output << ",\"expressions\":[";
-                for (const auto& [index, expr] : instance.expressions) {
-                    if (index != instance.expressions.begin()->first) output << ',';
-                    writeExpression(index, ast.exprs[index].source, expr);
-                }
-                output << "]}";
+                    << instance.signature.index;
+                writeArguments(instance.arguments, program.table);
+                writeRuntimePacks(instance, ast);
+                writeInstanceBody(instance, ast, names);
+                writeExpansions(instance.expansions, ast, names);
+                output << '}';
             }
             output << "]}\n";
         }

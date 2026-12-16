@@ -471,7 +471,7 @@ namespace AOO {
                                 const auto offset = at.end - line.size();
                                 const SourceRange range{at.file, offset + i + 2, offset + end};
                                 auto target = resolve(declaration, range, path);
-                                if (!target) warn(range, "doc.unknown-path", "No declaration found for '" + std::string(path) + "'.");
+                                if (!target) warn(range, "doc.unknown-path", "No declaration found for " + diagnosticCode(path) + ".");
                                 text.links.push_back({base + i, base + end + 2, target});
                                 i = end + 2;
                                 continue;

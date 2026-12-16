@@ -55,7 +55,12 @@ namespace AOO {
                     return {8, 8};
                 case TypeForm::Closure: {
                     Layout closure{8, 8, {0}};
-                    for (const auto capture : t.captures) append(closure, get(capture));
+                    if (!t.captures.empty()) {
+                        const auto group = captureGroup(t.captures);
+                        append(closure, group);
+                        for (std::size_t i = 1; i < group.offsets.size(); ++i)
+                            closure.offsets.push_back(add(closure.offsets[1], group.offsets[i]));
+                    }
                     closure.size = align(closure.size, closure.alignment);
                     return closure;
                 }
@@ -106,6 +111,22 @@ namespace AOO {
             members(std::move(members)),
             types(types)
         {}
+        inline Layout captureGroup(const std::vector<SemanticTypeID>& captures) {
+            Layout group;
+            for (auto capture : captures) append(group, get(capture));
+            group.size = align(group.size, group.alignment);
+            return group;
+        }
+        inline Layout functionBlock(const Layout& group) {
+            Layout block;
+            append(block, {8, 8});
+            append(block, {8, 8});
+            append(block, group);
+            block.size = align(block.size, block.alignment);
+            return block;
+        }
+        // All supported x64 layouts have alignment at most that of a pointer.
+        inline Layout functionBlockPrefix() { return functionBlock({0, 8}); }
         inline const Layout& get(SemanticTypeID id) {
             id = types.valueType(id);
             if (auto it = known.find(id); it != known.end()) return it->second;

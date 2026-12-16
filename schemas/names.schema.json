@@ -23,6 +23,7 @@
         "inDeclarator": {"type": "integer"},
         "kind": {"type": "string"},
         "binding": {"$ref": "#/$defs/location"},
+        "expansion": {"$ref": "#/$defs/location"},
         "outsideLambda": {"$ref": "#/$defs/location"},
         "declaration": {
           "type": "object",

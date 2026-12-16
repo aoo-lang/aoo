@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -159,9 +160,12 @@ namespace AOO::detail {
                 offset += scalar.width;
             }
 
-            while (pos < input.size()) {
-                skipTrivia();
-                if (pos < input.size()) scanToken();
+            while (pos < input.size() || !formats.empty()) {
+                if (!formats.empty()) scanFormat();
+                else {
+                    skipTrivia();
+                    if (pos < input.size()) scanToken();
+                }
             }
             emit(TokenKind::End, input.size(), input.size());
             return std::move(result);
@@ -175,13 +179,25 @@ namespace AOO::detail {
         bool nonRawInterpolation = false;
         LexResult result;
 
+        struct Interpolation {
+            std::size_t begin;
+            std::size_t braces = 0;
+            bool hasTokens = false;
+        };
+        struct Format {
+            std::size_t begin, fence, textStart;
+            bool raw, cString, enclosingRestriction;
+            std::optional<Interpolation> interpolation{};
+        };
+        std::vector<Format> formats;
+
         inline void emit(TokenKind kind, std::size_t begin, std::size_t end) {
             result.tokens.push_back({kind, {file, begin, end}, {file, previousEnd, begin}, {file, end, end}});
             previousEnd = end;
         }
 
-        inline void error(std::string code, std::string message, std::size_t begin, std::size_t end) {
-            result.diagnostics.push_back({std::move(code), std::move(message), {file, begin, end}});
+        inline void error(std::string code, std::string message, std::size_t begin, std::size_t end, std::string help = {}) {
+            result.diagnostics.push_back({std::move(code), std::move(message), {file, begin, end}, {}, DiagnosticSeverity::Error, {}, std::move(help)});
         }
 
         inline void skipTrivia(bool interpolation = false, bool allowLineBreak = true) {
@@ -276,7 +292,7 @@ namespace AOO::detail {
                 error("lex.reserved-character", "This character is reserved for macros.", begin, pos);
             }
             else if (compilerIdentifier) {
-                error("lex.compiler-identifier", "Expected an identifier immediately after '#'.", begin, pos);
+                error("lex.compiler-identifier", "Expected an identifier immediately after `#`.", begin, pos);
             }
             else if (scalar.value >= 0 && scalar.value != 0xfeff) {
                 error("lex.unexpected-character", "Unexpected character outside a comment or literal.", begin, pos);
@@ -314,7 +330,7 @@ namespace AOO::detail {
                 if (!prefix.empty()) {
                     error("lex.character-prefix", "A character literal cannot have a prefix.", begin, pos);
                 }
-                scanQuoted(begin, quote, false, false, false, 0);
+                scanQuoted(begin, quote, false, false, 0);
                 return true;
             }
 
@@ -326,13 +342,16 @@ namespace AOO::detail {
             pos = afterFence + 1;
 
             if (!(prefix.empty() || prefix == "c" || prefix == "f" || prefix == "r" || prefix == "cr" || prefix == "fr")) {
-                error("lex.string-prefix", "A string prefix must be c, f, r, cr, or fr.", begin, pos);
+                error("lex.string-prefix", "A string prefix must be `c`, `f`, `r`, `cr`, or `fr`.", begin, pos);
             }
             else if (fence != 0 && !raw) {
                 error("lex.string-fence", "Only a raw string can have a fence.", quoteAt, afterFence);
             }
 
-            scanQuoted(begin, quote, raw || fence != 0, cString, formatted, fence);
+            if (formatted) {
+                emit(TokenKind::FormatStart, begin, pos);
+                formats.push_back({begin, fence, pos, raw || fence != 0, cString, nonRawInterpolation});
+            } else scanQuoted(begin, quote, raw || fence != 0, cString, fence);
             return true;
         }
 
@@ -369,7 +388,7 @@ namespace AOO::detail {
                 case 'u': {
                     ++pos;
                     if (pos == input.size() || input[pos] != '{') {
-                        error("lex.unicode-escape", "Write the hexadecimal digits of a Unicode escape inside braces.", begin, pos);
+                        error("lex.unicode-escape", "Write the hexadecimal digits of a Unicode escape inside `{` and `}`.", begin, pos);
                         return false;
                     }
                     const auto digits = ++pos;
@@ -382,7 +401,7 @@ namespace AOO::detail {
                     if (pos == input.size() || input[pos] != '}') {
                         error(
                             "lex.unicode-escape",
-                            "A Unicode escape requires one to six hexadecimal digits and a closing brace.",
+                            "A Unicode escape requires one to six hexadecimal digits and a closing `}`.",
                             begin,
                             pos
                         );
@@ -408,20 +427,19 @@ namespace AOO::detail {
             }
         }
 
-        inline void scanQuoted(std::size_t begin, char quote, bool raw, bool cString, bool formatted, std::size_t fence) {
+        // Return true when formatted text pauses at the start of an interpolation.
+        inline bool scanQuoted(std::size_t begin, char quote, bool raw, bool cString, std::size_t fence, std::optional<std::size_t> textStart = {}) {
             const bool character = quote == '\'';
             const auto kind = character ? TokenKind::Character : TokenKind::String;
-            auto textStart = pos;
             std::size_t units = 0;
-            if (formatted) emit(TokenKind::FormatStart, begin, pos);
 
             while (pos < input.size()) {
                 const char byte = input[pos];
                 if (byte == quote) {
                     const auto close = raw ? literals::fenceEnd(input, pos + 1) : pos + 1;
                     if (close - (pos + 1) == fence) {
-                        if (formatted) {
-                            emit(TokenKind::FormatText, textStart, pos);
+                        if (textStart) {
+                            emit(TokenKind::FormatText, *textStart, pos);
                             emit(TokenKind::FormatEnd, pos, close);
                         }
                         else {
@@ -436,7 +454,7 @@ namespace AOO::detail {
                             emit(kind, begin, close);
                         }
                         pos = close;
-                        return;
+                        return false;
                     }
 
                     pos = close;
@@ -450,9 +468,9 @@ namespace AOO::detail {
                     // quote looks like the end of this literal.
                     const auto closing = literals::findQuoteOnLine(input, next, quote);
                     if (closing == std::string_view::npos || !literals::looksLikeLiteralEnd(input, closing + 1)) {
-                        if (formatted) emit(TokenKind::FormatText, textStart, pos);
+                        if (textStart) emit(TokenKind::FormatText, *textStart, pos);
                         else emit(kind, begin, pos);
-                        return;
+                        return false;
                     }
                     pos = next;
                     continue;
@@ -468,19 +486,18 @@ namespace AOO::detail {
                     continue;
                 }
 
-                if (formatted && (byte == '{' || byte == '}')) {
+                if (textStart && (byte == '{' || byte == '}')) {
                     if (pos + 1 < input.size() && input[pos + 1] == byte) {
                         pos += 2;
                     }
                     else if (byte == '{') {
-                        emit(TokenKind::FormatText, textStart, pos);
+                        emit(TokenKind::FormatText, *textStart, pos);
                         emit(TokenKind::InterpolationStart, pos, pos + 1);
                         ++pos;
-                        if (!scanInterpolation(raw, fence)) return;
-                        textStart = pos;
+                        return true;
                     }
                     else {
-                        error("lex.format-brace", "Write a literal closing brace as }}.", pos, pos + 1);
+                        error("lex.format-brace", "A literal `}` must be escaped in formatted text.", pos, pos + 1, "Write `}}` for a literal closing brace.");
                         ++pos;
                     }
                     continue;
@@ -497,63 +514,77 @@ namespace AOO::detail {
             }
 
             error("lex.unterminated-literal", "Unterminated literal.", begin, pos);
-            if (formatted) emit(TokenKind::FormatText, textStart, pos);
+            if (textStart) emit(TokenKind::FormatText, *textStart, pos);
             else emit(kind, begin, pos);
+            return false;
         }
 
-        inline bool scanInterpolation(bool raw, std::size_t fence) {
-            const auto begin = pos - 1;
-            std::size_t depth = 0;
-            bool hasTokens = false;
-            const bool enclosingRestriction = nonRawInterpolation;
-            const bool allowLineBreak = raw && !enclosingRestriction;
+        inline void closeFormat() {
+            nonRawInterpolation = formats.back().enclosingRestriction;
+            formats.pop_back();
+        }
 
-            while (true) {
-                skipTrivia(true, allowLineBreak);
-                if (pos == input.size()) {
-                    error("lex.unterminated-interpolation", "Unterminated formatted string interpolation.", begin, pos);
-                    return false;
-                }
-                if (input[pos] == '"') {
-                    // An ordinary quoted token in an interpolation needs its own
-                    // closing quote on the same line. Otherwise a matching outer
-                    // fence can recover a missing interpolation brace.
-                    const auto close = raw ? literals::fenceEnd(input, pos + 1) : pos + 1;
-                    if (close - pos - 1 == fence && literals::looksLikeLiteralEnd(input, close) && literals::findQuoteOnLine(input, pos + 1, '"') == std::string_view::npos) {
-                        error(
-                            "lex.unterminated-interpolation",
-                            "Expected a closing brace before the formatted string ends.",
-                            begin,
-                            close
-                        );
-                        return true;
-                    }
-                }
-                if (input[pos] == '}') {
-                    if (depth == 0) {
-                        if (!hasTokens) {
-                            error(
-                                "lex.empty-interpolation",
-                                "A formatted string interpolation must contain an expression.",
-                                begin,
-                                pos + 1
-                            );
-                        }
-                        emit(TokenKind::InterpolationEnd, pos, pos + 1);
-                        ++pos;
-                        return true;
-                    }
-                    --depth;
-                }
-                else if (input[pos] == '{') {
-                    ++depth;
-                }
+        inline void scanFormat() {
+            // A nested formatted string pushes another frame when scanToken reads its opening quote.
+            auto& format = formats.back();
+            if (format.interpolation) scanInterpolation(format);
+            else if (scanQuoted(format.begin, '"', format.raw, format.cString, format.fence, format.textStart)) {
+                format.interpolation.emplace(pos - 1);
+                nonRawInterpolation = !format.raw || format.enclosingRestriction;
+            } else closeFormat();
+        }
 
-                nonRawInterpolation = !allowLineBreak;
-                scanToken();
-                nonRawInterpolation = enclosingRestriction;
-                hasTokens = true;
+        inline void resumeFormat(Format& format) {
+            format.textStart = pos;
+            format.interpolation.reset();
+            nonRawInterpolation = format.enclosingRestriction;
+        }
+
+        inline void scanInterpolation(Format& format) {
+            auto& interpolation = *format.interpolation;
+            skipTrivia(true, !nonRawInterpolation);
+            if (pos == input.size()) {
+                error("lex.unterminated-interpolation", "Unterminated formatted string interpolation.", interpolation.begin, pos);
+                closeFormat();
+                return;
             }
+            if (input[pos] == '"') {
+                // An ordinary quoted token in an interpolation needs its own
+                // closing quote on the same line. Otherwise a matching outer
+                // fence can recover a missing interpolation brace.
+                const auto close = format.raw ? literals::fenceEnd(input, pos + 1) : pos + 1;
+                if (close - pos - 1 == format.fence && literals::looksLikeLiteralEnd(input, close) && literals::findQuoteOnLine(input, pos + 1, '"') == std::string_view::npos) {
+                    error(
+                        "lex.unterminated-interpolation",
+                        "Expected a closing `}` before the formatted string ends.",
+                        interpolation.begin,
+                        close
+                    );
+                    resumeFormat(format);
+                    return;
+                }
+            }
+            if (input[pos] == '}') {
+                if (interpolation.braces == 0) {
+                    if (!interpolation.hasTokens) {
+                        error(
+                            "lex.empty-interpolation",
+                            "A formatted string interpolation must contain an expression.",
+                            interpolation.begin,
+                            pos + 1
+                        );
+                    }
+                    emit(TokenKind::InterpolationEnd, pos, pos + 1);
+                    ++pos;
+                    resumeFormat(format);
+                    return;
+                }
+                --interpolation.braces;
+            }
+            else if (input[pos] == '{') ++interpolation.braces;
+
+            interpolation.hasTokens = true;
+            scanToken();
         }
 
         inline void scanNumber() {
@@ -592,7 +623,7 @@ namespace AOO::detail {
                             resemblesLiteral = resemblesLiteral || hexEnd >= identifier || hasExponent || hasSuffix;
                         }
                         if (resemblesLiteral) {
-                            error("lex.base-prefix-case", "Use a lowercase base prefix ('0x', '0b' or '0o').", pos, afterPrefix);
+                            error("lex.base-prefix-case", "Use a lowercase base prefix (`0x`, `0b` or `0o`).", pos, afterPrefix);
                         }
                     }
                     else if (isDigit(next, prefixedBase) || identifier == afterPrefix) {
@@ -612,7 +643,7 @@ namespace AOO::detail {
                 error("lex.missing-base-digits", "A base prefix must be followed by a digit.", begin, pos);
             }
             else if (base == 10 && integerDigits > 1 && input[digitStart] == '0') {
-                error("lex.leading-zero", "A decimal literal cannot start with '0'. Use '0o' for an octal literal.", begin, pos);
+                error("lex.leading-zero", "A multi-digit decimal literal cannot start with `0`.", begin, pos, "Use `0o` for an octal literal.");
             }
 
             const auto isExponent = [this](std::size_t offset, char marker) {
@@ -641,10 +672,10 @@ namespace AOO::detail {
                         floating = true;
                     }
                     else if (isExponent(fractionEnd, 'P')) {
-                        error("lex.exponent-case", "Use the lowercase exponent marker 'p'.", fractionEnd, fractionEnd + 1);
+                        error("lex.exponent-case", "Use the lowercase exponent marker `p`.", fractionEnd, fractionEnd + 1);
                     }
                     else if (isDecimal(following)) {
-                        error("lex.hex-exponent", "A hexadecimal floating-point literal needs an exponent. Add 'p0'.", begin, fractionEnd);
+                        error("lex.hex-exponent", "A hexadecimal floating-point literal needs an exponent.", begin, fractionEnd, "Add an exponent such as `p0`.");
                     }
                 }
                 else {
@@ -662,7 +693,7 @@ namespace AOO::detail {
                 floating = true;
             }
             else if ((base == 10 && isExponent(pos, 'E')) || (base == 16 && isExponent(pos, 'P'))) {
-                error("lex.exponent-case", "Use a lowercase exponent marker ('e' or 'p').", pos, pos + 1);
+                error("lex.exponent-case", "Use a lowercase exponent marker (`e` or `p`).", pos, pos + 1);
             }
 
             const auto suffix = input.substr(pos);
@@ -692,7 +723,7 @@ namespace AOO::detail {
                 }
             }
             if (byteAt(input, pos) == '_' && isDecimal(byteAt(input, pos + 1))) {
-                error("lex.underscore-separator", "Use a single quote instead of an underscore to separate digits.", pos, pos + 1);
+                error("lex.underscore-separator", "`_` cannot separate digits in a literal.", pos, pos + 1, "Use a single quote (`'`) to separate digits.");
             }
 
             emit(floating ? TokenKind::Float : TokenKind::Integer, begin, pos);

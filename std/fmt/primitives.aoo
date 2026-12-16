@@ -1,0 +1,81 @@
+module std:fmt;
+
+import std:io:ByteSink;
+
+void writeUnsigned<ByteSink S>(S! out, u64 value) {
+    u8[20]! digits = [0; 20];
+    usize! start = 20;
+    u64! remaining = value;
+    for {
+        start--;
+        digits[start] = (remaining % 10) as u8 + '0';
+        remaining /= 10;
+        if remaining == 0 { break; }
+    }
+    (ByteSink in out).append(digits[start..]);
+}
+
+void writeSigned<ByteSink S>(S! out, i64 value) {
+    if value < 0 {
+        (ByteSink in out).append("-");
+        // Add one before negating so the minimum signed value fits as well.
+        writeUnsigned(out!, (-(value + 1)) as u64 + 1);
+    } else {
+        writeUnsigned(out!, value as u64);
+    }
+}
+
+trait Display in u8 {
+    void format<ByteSink S>(self, S! out) => writeUnsigned(out!, self as u64);
+}
+
+trait Display in u16 {
+    void format<ByteSink S>(self, S! out) => writeUnsigned(out!, self as u64);
+}
+
+trait Display in u32 {
+    void format<ByteSink S>(self, S! out) => writeUnsigned(out!, self as u64);
+}
+
+trait Display in u64 {
+    void format<ByteSink S>(self, S! out) => writeUnsigned(out!, self);
+}
+
+trait Display in usize {
+    void format<ByteSink S>(self, S! out) => writeUnsigned(out!, self as u64);
+}
+
+trait Display in i8 {
+    void format<ByteSink S>(self, S! out) => writeSigned(out!, self as i64);
+}
+
+trait Display in i16 {
+    void format<ByteSink S>(self, S! out) => writeSigned(out!, self as i64);
+}
+
+trait Display in i32 {
+    void format<ByteSink S>(self, S! out) => writeSigned(out!, self as i64);
+}
+
+trait Display in i64 {
+    void format<ByteSink S>(self, S! out) => writeSigned(out!, self);
+}
+
+trait Display in isize {
+    void format<ByteSink S>(self, S! out) => writeSigned(out!, self as i64);
+}
+
+trait Display in bool {
+    void format<ByteSink S>(self, S! out) {
+        if self { (ByteSink in out).append("true"); }
+        else { (ByteSink in out).append("false"); }
+    }
+}
+
+trait Display in u8[] {
+    void format<ByteSink S>(self, S! out) => (ByteSink in out).append(self);
+}
+
+trait Display in u8![] {
+    void format<ByteSink S>(self, S! out) => (ByteSink in out).append(self as u8[]);
+}

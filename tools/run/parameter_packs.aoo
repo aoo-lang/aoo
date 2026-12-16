@@ -1,0 +1,68 @@
+type Separator {}
+type Pair<type T, type U> [public T first; public U second;]
+type Alias<type... Ts> = Pair<...Ts>;
+
+trait Allowed<type... Ts> = ...|(Ts);
+trait Both<trait... Rs> = ...&(Rs);
+trait First {}
+trait Second {}
+type Mark {
+    trait First {}
+    trait Second {}
+}
+
+u32! trace = 0;
+
+u8 next(u8 n) {
+    trace = trace * 10 + (n as u32);
+    return n;
+}
+
+u32 sum(u32... values := 40; 2) {
+    u32! total = 0;
+    for u32 n in values { total += n; }
+    return total;
+}
+
+u32 toWide<Allowed<u8, u16, u32> T>(T n) => if (T == u32) n else n as u32;
+
+u32 forward<type... Ts>(Ts... values) => sum(...toWide<Ts>(values));
+
+bool locks<type... Ks, type... Vs>(Ks... keys, Separator sep, Vs... values) if Ks:len == Vs:len {
+    return forward(...keys) == forward(...values);
+}
+
+u8 packThenLast(u8... values, u8 last) => last;
+
+u32 lengths<type... Ts := u8; u16>() => Ts:len as u32;
+
+bool empty<type... Ts>(Ts... values) => Ts:len == 0 && values:len == 0;
+
+bool mark<Both<First, Second> T>(T value) => true;
+
+bool order<type... Ts>(Ts... values, u8 left, u8 right) {
+    return values:len == 1 && values[0] == 1 && left == 3 && right == 2;
+}
+
+usize countTyped<type... Ts>(Ts... values) => values:len;
+usize countBytes(u8... values) => values:len;
+u32 knownDefaults<type... Ts>(Ts... values := 19; 23) => forward(...values);
+
+i32 main() {
+    if !empty() || sum(auto) != 42 || sum(values := auto) != 42 { return 1; }
+    if lengths<auto>() != 2 || lengths<Ts := auto>() != 2 { return 2; }
+    if forward(1u8, 2u16, 39u32) != 42 { return 3; }
+    if !locks(1u8, 2u16, Separator {}, 2u32, 1u8) { return 4; }
+    if packThenLast(1, 2, 3) != 3 { return 5; }
+    Alias<u8, u16> pair = [2, 40];
+    if forward(pair.first, pair.second) != 42 || !mark(Mark {}) { return 6; }
+    if !order(next(1), right := next(2), left := next(3)) || trace != 123 { return 7; }
+
+    []usize() zero = countTyped<>;
+    []usize(u8, bool) explicitTypes = countTyped<u8, bool>;
+    []usize(u8, bool) deducedTypes = countTyped;
+    []usize(u8, u8) bytes = countBytes;
+    if zero() != 0 || explicitTypes(1, true) != 2 || deducedTypes(1, false) != 2 || bytes(1, 2) != 2 { return 8; }
+    if knownDefaults<u8, u16>(auto) != 42 { return 9; }
+    return 0;
+}

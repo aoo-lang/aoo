@@ -60,8 +60,8 @@ ConfigResult parseConfig(String text) {
 Result<Config, Error> load(String path) {
     String text = readFile(path) else return;
     Config config = parseConfig(text) else match {
-        Syntax(e) { return Err(Error {message = String:format(f"Syntax error: {e.message}")}); }
-        Runtime(e) { return Err(Error {message = String:format(f"Runtime error: {e.message}")}); }
+        Syntax(e) { return Err(Error {message = String:fromFormat(f"Syntax error: {e.message}")}); }
+        Runtime(e) { return Err(Error {message = String:fromFormat(f"Runtime error: {e.message}")}); }
     };
     return Ok(config);
 }

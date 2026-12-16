@@ -222,3 +222,52 @@ void traitMethodPaths() {
     u8 from_trait = SourceA:source(one_trait); // Error: The name of a trait doesn't lead to its methods. Write `(SourceA in one_trait).source()`.
     u8 from_type_name = HasOneTraitMethod:source(one_trait); // Error: `HasOneTraitMethod` declares no method `source` itself. Write `(SourceA in HasOneTraitMethod):source(one_trait)`.
 }
+
+type Price {
+    public u32 amount;
+
+    bool op==(self, Budget budget) => self.amount == budget.amount;
+    bool op>(self, Offer offer) => true;
+}
+
+trait AbovePrice {
+    bool op>(self, Price price);
+}
+
+type Budget {
+    public u32 amount;
+
+    trait AbovePrice {
+        bool op>(self, Price price) => self.amount > price.amount;
+    }
+}
+
+void comparePrice(Price price, Budget budget) {
+    bool above = budget > price; // OK: Uses `AbovePrice` on `Budget`.
+    bool below = price < budget; // OK: Finds the same trait operator on the right.
+    bool affordable = price <= budget; // OK: Ordering uses `budget`, equality uses `price`.
+    bool covers = budget >= price; // OK: The same two functions in the other operand order.
+}
+
+trait EqualPrice {
+    bool op==(self, Price price);
+}
+
+trait BelowPrice {
+    bool op<(self, Price price);
+}
+
+type Offer {
+    trait BelowPrice {
+        bool op<(self, Price price) => true;
+    }
+
+    trait EqualPrice {
+        bool op==(self, Price price) => true;
+    }
+}
+
+void compareOffer(Offer offer, Price price) {
+    bool less = offer < price; // Error: Both `BelowPrice` on `Offer` and `Price:op>` apply.
+    bool equal = price == offer; // OK: `Price:op==` accepts only `Budget`, so the trait on `Offer` supplies equality.
+}

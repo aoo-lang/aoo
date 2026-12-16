@@ -68,25 +68,25 @@ trait Factory {
     type(self) make();
 }
 
-void useFactory(Factory* factory) {} // Error: `Factory` cannot be the pointee of a pointer, because `make` has no `self` receiver.
+void useFactory(Factory* factory) {} // OK
 
 trait Consumer {
     void finish(~self);
 }
 
-void useConsumer(Consumer* consumer) {} // Error: `Consumer` cannot be the pointee of a pointer, because `finish` consumes `~self`.
+void useConsumer(Consumer* consumer) {} // OK
 
 trait Converter {
     T convert<type T>(self);
 }
 
-void useConverter(Converter* converter) {} // Error: `Converter` cannot be the pointee of a pointer, because `convert` has comptime parameters.
+void useConverter(Converter* converter) {} // OK
 
 trait Combinable {
     type(self) combine(self, type(self) other);
 }
 
-void useCombinable(Combinable* combinable) {} // Error: `Combinable` cannot be the pointee of a pointer, because `combine` mentions `type(self)` outside of its receiver.
+void useCombinable(Combinable* combinable) {} // OK
 
 trait Sized {
     usize length;
@@ -116,4 +116,35 @@ trait Linked {
     type(self)*? next;
 }
 
-void useLinked(Linked* linked) {} // Error: `Linked` cannot be the pointee of a pointer, because the type of its field requirement `next` mentions `type(self)`.
+void useLinked(Linked* linked) {} // OK
+
+void unavailable(Factory* factory, Consumer!* consumer, Converter* converter, Combinable* pair, Linked* linked) {
+    factory->make(); // Error: A static function has no receiver.
+    consumer->finish(); // Error: A pointer can't transfer ownership of its pointee.
+    converter->convert<u32>(); // Error: The method has a comptime parameter.
+    pair->combine(1u8); // Error: Its signature depends on the concrete type.
+    auto next = linked->next; // Error: The field type depends on the concrete type.
+}
+
+trait Marker {}
+type Flag { trait Marker {} }
+
+void markers() {
+    Flag flag = {};
+    Marker* p = &flag as Marker*; // OK: No members are needed.
+    bool same = p == &flag as Marker*; // OK
+}
+
+trait Reader<type U> {
+    type(self)*? next;
+    usize length;
+    T readAs<type T>(self);
+    U read(self) => self.readAs<U>();
+}
+
+void readThrough(Reader<u32>* reader) {
+    usize n = reader->length; // OK: The other field doesn't hide this one.
+    u32 value = reader->read(); // OK: The default body knows the concrete receiver.
+    reader->readAs<u32>(); // Error: Only the trait's own arguments are fixed by the pointer type.
+    auto other = reader->next; // Error: This field mentions `type(self)`.
+}

@@ -23,8 +23,8 @@ void loops() {
     for 0..3 {...} // OK
 }
 
-Table copyTable(Table table) => Table {...table}; // OK: A spread, not a hole.
-trait AnyOf<type... Ts> = Ts | ...; // OK: A fold, not a hole.
+Table copyTable(Table table) => Table {... = table}; // OK: A spread, not a hole.
+trait AnyOf<type... Ts> = ...|(Ts); // OK: A fold, not a hole.
 
 u8 zero = ...; // Error: A hole must be the whole content of a body.
 Table call() => parseTable(...); // Error: A hole must be the whole content of a body.

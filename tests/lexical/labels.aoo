@@ -8,7 +8,7 @@ u8 two = 'ab'; // Error: A character literal holds one character.
 
 void scan() {
     'outer: for u8 i in 0..10 { // OK
-        'inner : for u8 j in 0..10 { // Error: A label is declared with `:` directly after its name.
+        'inner : for u8 j in 0..10 { // Error: A statement label is declared with `:` directly after its name.
             break 'outer ; // OK: Trivia can follow a label name.
         }
         continue 'outer; // OK
@@ -21,4 +21,20 @@ u8 pick(u8 x) {
     } else {
         break 'found ':'; // OK
     };
+}
+
+void receive(u8... values) {}
+void expansionLabels(u8... xs) {
+    receive(...'a(xs'a), 'a'); // OK: Two labels followed by a character literal.
+    receive(...'a(xs), ...'a(xs'a)); // OK: The two declarations are siblings.
+    receive(...'a (xs)); // Error: A label must touch the opening parenthesis.
+    receive(... 'a(xs)); // Error: A label must touch `...`.
+    receive(...'a(xs 'a)); // Error: An element label must touch its pack.
+    receive(...'a(xs'missing)); // Error: Unknown expansion label.
+    receive(xs'a); // Error: The label is out of scope.
+    'loop: for {
+        receive(...'loop(xs)); // Error: The statement label is still visible.
+        receive(...(xs'loop)); // Error: A loop cannot supply an expansion index.
+        break 'loop;
+    }
 }

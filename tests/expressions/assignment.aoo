@@ -36,3 +36,14 @@ void evaluationOrder() {
     u8[4]! x = u8[4] [0, 0, 0, 0];
     x[next()] = make(); // `next()` runs first and returns `1`, then `make()` returns `10`, so `x[1]` is `10`.
 }
+
+void selfAssignment(u8 x) {
+    x = x; // Error: Even a self-assignment requires a mutable destination.
+    u8 local = 1;
+    local = local; // Error: The immutable binding still holds a value.
+    ~local;
+    local = local; // Error: The right-hand side reads a voided variable.
+    local = 2; // OK: The whole variable was voided.
+    u8! writable = 3;
+    writable = writable; // OK: Emits a warning and leaves the value alone.
+}

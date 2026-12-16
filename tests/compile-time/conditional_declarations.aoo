@@ -25,8 +25,8 @@ void fill<type T, type... Ts>(T! target, Ts... values) if Ts:len == 3 {...} // O
 u8 sum<type T>(T value) if T:type:is_array => value[0] + value[1]; // OK: The condition precedes the expression body.
 
 void conditions(u8! target, u8[2] pair, u8 one) {
-    fill(target!, 1, 2, 3); // OK
-    fill(target!, 1, 2); // Error: The condition `Ts:len == 3` of `fill` is `false`.
+    fill(target!, 1u8, 2u8, 3u8); // OK
+    fill(target!, 1u8, 2u8); // Error: The condition `Ts:len == 3` of `fill` is `false`.
     u8 a = sum(pair); // OK
     u8 b = sum(one); // Error: The condition `T:type:is_array` of `sum` is `false`. The body isn't checked for `u8`.
 }

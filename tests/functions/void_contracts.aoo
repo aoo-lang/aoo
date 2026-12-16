@@ -56,7 +56,7 @@ u8 halve(~u8! byte) {
     return byte;
 }
 
-void dropId(Label tag) ~tag.id {} // OK: The partial void contract is redundant because `u8` has implicit `dup`, but emits a warning.
+void dropId(Label tag) ~tag.id {} // OK: The contract voids `id` even though `u8` has implicit `dup`.
 
 void bytes() {
     u8 byte = 1;
@@ -92,6 +92,17 @@ String getStr(Person p) ~p.name { // Voiding requires ownership, not mutability.
     return p.name;
 }
 
+String getStrAndResetAge(Person! p) ~p.name {
+    p.age = 0;
+    return p.name;
+}
+
+u8 resetAge() {
+    Person! p {name = String:new("Alice"), age = 30};
+    auto name = getStrAndResetAge(p := ~p!); // OK: The call takes `p.name` and updates the caller's `p.age`.
+    return p.age;
+}
+
 Person returnPartiallyVoidedObject() {
     Person p {
         name = String:new("Alice"),
@@ -118,7 +129,7 @@ Person returnPartiallyVoidedObject_restored2() {
     };
     auto name = getStr(~p);
     return Person {
-        ...p,
+        ... = p,
         name = String:new("")
     };
 }

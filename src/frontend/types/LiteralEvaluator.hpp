@@ -19,6 +19,22 @@ namespace AOO {
         FunctionInstance* instance;
 
         std::vector<std::optional<bool>>& literalSubtrees;
+        TypedExpansion* expansion = nullptr;
+        bool shortCircuited = false;
+
+        inline bool fits(ExprID id, SemanticTypeID target) {
+            auto at = ast.exprs[id.index].source;
+            const auto& shape = program.table[target];
+            const auto width = TypeTable::width(shape.name);
+            if (shape.form != TypeForm::Primitive || !width) return false;
+            try {
+                const auto value = evaluate(id, at, false);
+                if (shape.name.front() == 'f') return value.floatBits(width).has_value();
+                return !value.floating && value.integral() && value.integerBits(width, shape.name.front() == 'i').has_value();
+            } catch (const ExactNumber::Error&) {
+                return false;
+            }
+        }
 
         inline bool matches(ExprID id) const {
             auto& cached = literalSubtrees[id.index];
@@ -29,12 +45,17 @@ namespace AOO {
         // An explicit suffix is allowed on a single leaf, never inside a folded operator subtree.
         inline SemanticTypeID number(ExprID id, SemanticTypeID expected, std::string_view suffix = {}) {
             auto at = ast.exprs[id.index].source;
+            const auto target = suffix.empty() ? expected : program.table.primitive(suffix);
             try {
                 const auto value = evaluate(id, at);
-                const auto target = suffix.empty() ? expected : program.table.primitive(suffix);
                 return materialize(id, value, target);
             } catch (const ExactNumber::Error& err) {
-                program.diagnostics.push_back({err.code, err.message, at});
+                const auto& shape = program.table[target];
+                if (shortCircuited && arithmeticFailure(err) && shape.form == TypeForm::Primitive && TypeTable::width(shape.name)) {
+                    record(id).unevaluatedConstant = true;
+                    return target;
+                }
+                program.diagnostics.push_back({.code = err.code, .message = err.message, .range = at, .help = err.help});
                 return TypeTable::error;
             }
         }
@@ -45,7 +66,7 @@ namespace AOO {
                 auto value = evaluate(id, at);
                 return materialize(id, value, program.table.primitive(value.floating ? "f64" : "i32"));
             } catch (const ExactNumber::Error& err) {
-                program.diagnostics.push_back({err.code, err.message, at});
+                program.diagnostics.push_back({.code = err.code, .message = err.message, .range = at, .help = err.help});
                 return TypeTable::error;
             }
         }
@@ -59,7 +80,11 @@ namespace AOO {
                 record(id).constantBits = a.compare(b, op);
                 return program.table.primitive("bool");
             } catch (const ExactNumber::Error& err) {
-                program.diagnostics.push_back({err.code, err.message, at});
+                if (shortCircuited && arithmeticFailure(err)) {
+                    record(id).unevaluatedConstant = true;
+                    return program.table.primitive("bool");
+                }
+                program.diagnostics.push_back({.code = err.code, .message = err.message, .range = at, .help = err.help});
                 return TypeTable::error;
             }
         }
@@ -88,12 +113,16 @@ namespace AOO {
                 }
                 throw ExactNumber::Error{"type.literal-range", "No integer type can hold both range bounds."};
             } catch (const ExactNumber::Error& err) {
-                program.diagnostics.push_back({err.code, err.message, at});
+                program.diagnostics.push_back({.code = err.code, .message = err.message, .range = at, .help = err.help});
                 return TypeTable::error;
             }
         }
 
     private:
+        static inline bool arithmeticFailure(const ExactNumber::Error& error) {
+            return error.code == "type.literal-zero" || error.code == "type.literal-shift";
+        }
+
         inline bool matchSyntax(ExprID id) const {
             const auto& syntax = ast.exprs[id.index].syntax;
             if (const auto* lit = std::get_if<LiteralExpr>(&syntax)) {
@@ -125,34 +154,39 @@ namespace AOO {
             return false;
         }
 
-        inline TypedExpression& record(ExprID id) { return program.expression(ast.exprs[id.index].source, id, instance); }
+        inline TypedExpression& record(ExprID id) {
+            if (expansion) return expansion->expressions[id.index];
+            return program.expression(ast.exprs[id.index].source, id, instance);
+        }
 
-        inline ExactNumber evaluate(ExprID id, SourceRange& at) {
+        inline ExactNumber evaluate(ExprID id, SourceRange& at, bool recordTypes = true) {
             const auto& node = ast.exprs[id.index];
             const auto& syntax = node.syntax;
             at = node.source;
             auto value = [&]() -> ExactNumber {
                 if (const auto* lit = std::get_if<LiteralExpr>(&syntax))
                     return ExactNumber::parse(NumericLiteral(names.text(lit->spelling), lit->tokenKind == TokenKind::Float));
-                if (const auto* group = std::get_if<GroupExpr>(&syntax)) return evaluate(group->expression, at);
+                if (const auto* group = std::get_if<GroupExpr>(&syntax)) return evaluate(group->expression, at, recordTypes);
                 if (const auto* prefix = std::get_if<PrefixExpr>(&syntax)) {
-                    auto child = evaluate(prefix->operand, at);
+                    auto child = evaluate(prefix->operand, at, recordTypes);
                     at = node.source;
                     const auto op = names.text(prefix->operation);
-                    if (op == "!") throw ExactNumber::Error{"type.literal-width", "Bitwise complement requires a typed operand. Add a type suffix."};
+                    if (op == "!") throw ExactNumber::Error{"type.literal-width", "Bitwise complement requires a typed operand.", "Add a type suffix."};
                     if (op == "-") child.negate();
                     return child;
                 }
                 const auto& binary = std::get<BinaryExpr>(syntax);
-                auto left = evaluate(binary.left, at);
-                const auto right = evaluate(binary.right, at);
+                auto left = evaluate(binary.left, at, recordTypes);
+                const auto right = evaluate(binary.right, at, recordTypes);
                 at = node.source;
                 left.apply(names.text(binary.operation), right);
                 return left;
             }();
             at = node.source;
-            record(id).category = ValueCategory::Prvalue;
-            record(id).type = program.table.intern({TypeForm::Literal, value.floating ? "untyped float" : "untyped integer"});
+            if (recordTypes) {
+                record(id).category = ValueCategory::Prvalue;
+                record(id).type = program.table.intern({TypeForm::Literal, value.floating ? "untyped float" : "untyped integer"});
+            }
             return value;
         }
 
@@ -174,7 +208,7 @@ namespace AOO {
             const auto& shape = program.table[target];
             const auto width = TypeTable::width(shape.name);
             if (shape.form != TypeForm::Primitive || !width)
-                throw ExactNumber::Error{"type.literal-type", "A numeric literal cannot have type " + program.table.spelling(target) + "."};
+                throw ExactNumber::Error{"type.literal-type", "A numeric literal cannot have type " + diagnosticCode(program.table.spelling(target)) + "."};
             std::optional<std::uint64_t> bits;
             if (shape.name.front() == 'f') bits = value.floatBits(width);
             else {
@@ -182,7 +216,7 @@ namespace AOO {
                     throw ExactNumber::Error{"type.literal-type", "This literal expression requires a floating-point type."};
                 bits = value.integerBits(width, shape.name.front() == 'i');
             }
-            if (!bits) throw ExactNumber::Error{"type.literal-range", "The result is outside the range of " + shape.name + "."};
+            if (!bits) throw ExactNumber::Error{"type.literal-range", "The result is outside the range of " + diagnosticCode(shape.name) + "."};
             record(id).constantBits = *bits;
             return target;
         }

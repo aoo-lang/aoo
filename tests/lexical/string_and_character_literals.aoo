@@ -1,6 +1,6 @@
 import std:io:print;
 
-void prefixes() {
+void prefixes(u32 x, u32 n) {
     auto a = c"text"; // OK
     auto b = cr"C:\path"; // OK: Raw, so `\p` isn't an escape.
     auto c = cr#"say "hi""#; // OK: The fences directly follow `r`.

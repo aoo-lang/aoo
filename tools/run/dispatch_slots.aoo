@@ -1,0 +1,62 @@
+trait Marker {}
+
+type Inner {
+    public u32 first;
+    trait Marker {}
+}
+
+type Outer {
+    public Inner inner;
+    trait Marker {}
+}
+
+trait Read {
+    type(self)*? next;
+    u32 count;
+    T identity<type T>(self, T value);
+    u32 read(self) => self.identity<u32>(self.count);
+    void increment(self!) { self.count++; }
+}
+
+type Entry {
+    public u8 padding;
+    public Entry*? next = void;
+    public u32 count;
+
+    trait Read {
+        T identity<type T>(self, T value) => value;
+    }
+}
+
+trait Count {
+    usize count(self, u8... values);
+}
+
+type FirstCounter {
+    trait Count { usize count(self, u8... values) => 10 + values:len; }
+}
+
+type SecondCounter {
+    trait Count { usize count(self, u8... values) => 20 + values:len; }
+}
+
+i32 main() {
+    Outer outer = {inner = Inner {first = 1}};
+    Marker* parent = &outer as Marker*;
+    Marker* child = &outer.inner as Marker*;
+    if parent as void* != child as void* || parent == child || parent != &outer as Marker* { return 1; }
+
+    Entry! entry = {padding = 12, count = 3};
+    Read!* reader = &entry! as Read!*;
+    if reader->count != 3 || reader->read() != 3 { return 2; }
+    reader->count = 17;
+    reader->increment();
+    if entry.padding != 12 || reader->read() != 18 || entry.count != 18 { return 3; }
+
+    FirstCounter first = {};
+    SecondCounter second = {};
+    Count* a = &first as Count*;
+    Count* b = &second as Count*;
+    if a->count() != 10 || b->count(1, 2) != 22 || a->count(1, 2) != 12 || b->count() != 20 { return 4; }
+    return 0;
+}

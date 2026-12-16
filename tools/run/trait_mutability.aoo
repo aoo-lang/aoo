@@ -1,0 +1,99 @@
+trait Show {
+    u32 show(self);
+}
+
+trait Show in u8 {
+    u32 show(self) => if (type(self) == u8) 7 else 70;
+}
+
+trait Unsigned = u8 | u16 | u32 | u64;
+trait Byte = u8!;
+type MutableByte = u8!;
+type Callback = u64(u64);
+
+type Box<type T> {
+    public T value;
+}
+
+trait Show in Box<type T> if Show in T {
+    u32 show(self) => self.value.show();
+}
+
+type Point {
+    public u8 x;
+    trait Show { u32 show(self) => self.x as u32; }
+}
+
+enum Forward<type T> for Show { Value(T) }
+enum Light as u8 { Off = 2, On = 4 }
+
+type Buffer = u8[4]!;
+type Elements = u8![4]!;
+type MutablePoint = Point!;
+type MutableLight = Light!;
+type Element = Buffer:type:ElementType;
+type MutableElement = Elements:type:ElementType;
+
+i32 outermostMutability() {
+    bool named = Show in u8!;
+    bool aliased = Show in MutableByte;
+    bool missing = Show in u32!;
+    bool union = Unsigned in u8!;
+    bool written = (u8! | u16) in u8;
+    bool callable = u64(u64) in Callback!;
+    bool conditional = Show in Box<u8!>;
+    bool element = (u8[] | u16[]) in u8![];
+    bool nullable = (u8* | u16*) in u8*?;
+    bool same = u8! == u8;
+    if !named { return 1; }
+    if !aliased { return 2; }
+    if missing { return 3; }
+    if !union { return 4; }
+    if !written { return 5; }
+    if !callable { return 6; }
+    if !conditional { return 7; }
+    if element { return 8; }
+    if nullable { return 9; }
+    if same { return 10; }
+    if !(Show in Point!) { return 11; }
+    if !((Show & Byte) in u8!) { return 12; }
+    return 42;
+}
+
+usize count<Unsigned T>(T[] items) => items.len();
+usize countIf<type T>(T[] items) if Unsigned in T => items.len();
+u32 showFirst<Show T>(T[] items) => items[0].show();
+u32 showThrough<Show T>(T[] items) => (Show in T):show(items[0]);
+usize countEnums<enum E>(E[] items) => if (E == Light!) items.len() else 0;
+
+bool writeFirst<Show T>(T* pointer) {
+    *pointer = 9;
+    return T == u8!;
+}
+
+i32 main() {
+    i32 queries = outermostMutability();
+    if queries != 42 { return queries; }
+    u8[2]! bytes = [3, 4];
+    u8![] buffer = bytes[..];
+    if count(buffer) != 2 { return 13; }
+    if countIf(buffer) != 2 { return 14; }
+    if showFirst(buffer) != 7 { return 15; }
+    if showThrough(buffer) != 7 { return 16; }
+    if ((Show in buffer[0]).show() != 7) { return 17; }
+    if !writeFirst(&buffer[0]!) || bytes[0] != 9 { return 18; }
+    Forward<u8!> forwarded = Forward<u8!>:Value(5u8);
+    if forwarded.show() != 7 { return 19; }
+    Light[2]! lights = [Light:Off, Light:On];
+    Light![] lightView = lights[..];
+    if countEnums(lightView) != 2 { return 20; }
+    if !Buffer:type:is_array { return 21; }
+    if Buffer:type:len != 4 { return 22; }
+    if Element != u8 || MutableElement != u8! { return 23; }
+    if !MutablePoint:type:is_compound { return 24; }
+    if MutablePoint:type:size != Point:type:size { return 25; }
+    if MutablePoint:type:align != Point:type:align { return 26; }
+    if MutablePoint:type:fields:len != 1 || Point:x:index != 0 { return 27; }
+    if MutableLight:enum:tag_of(lights[1]) != 4 { return 28; }
+    return 42;
+}

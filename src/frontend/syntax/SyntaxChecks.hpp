@@ -34,8 +34,8 @@ namespace AOO::detail {
             return source.bytes().substr(range.begin, range.end - range.begin);
         }
 
-        inline void report(const CSTNode& token, std::string code, std::string message) {
-            tree.diagnostics.push_back({std::move(code), std::move(message), token.leaf->range});
+        inline void report(const CSTNode& token, std::string code, std::string message, std::string help = {}) {
+            tree.diagnostics.push_back({std::move(code), std::move(message), token.leaf->range, {}, DiagnosticSeverity::Error, {}, std::move(help)});
         }
 
         inline const CSTNode& ungroup(const CSTNode& node) const {
@@ -52,20 +52,20 @@ namespace AOO::detail {
             if (arm.kind != K::MatchArm || arm.children.empty()) return;
             const auto& token = tree.nodes[arm.children.front()];
             if (spelling(token) != "else") return;
-            std::string message = "A match with only an 'else' arm always runs that arm. ";
-            if (parent.kind == K::UnwrapHandler) message += "Write a block handler after 'else', using 'break value;' for a fallback.";
+            std::string help;
+            if (parent.kind == K::UnwrapHandler) help = "Write a block handler after `else`, using `break value;` for a fallback.";
             else {
-                message += "Write the arm body directly.";
+                help = "Write the arm body directly.";
                 const auto& subject = ungroup(tree.nodes[parent.children[index - 1]]);
                 if (subject.kind == K::PrefixExpression && subject.children.size() == 2 && spelling(tree.nodes[subject.children.front()]) == "~") {
                     const auto& place = ungroup(tree.nodes[subject.children.back()]);
                     if (place.kind == K::NameExpression && place.children.size() == 1)
-                        message += " Then write '~" + std::string(spelling(tree.nodes[place.children.front()])) + ";'.";
-                    else message += " Then void the consumed place with '~'.";
+                        help += " Then write " + diagnosticCode("~" + std::string(spelling(tree.nodes[place.children.front()])) + ";") + ".";
+                    else help += " Then void the consumed place with `~`.";
                 }
-                else message += " Evaluate the matched expression first if it has side effects.";
+                else help += " Evaluate the matched expression first if it has side effects.";
             }
-            report(token, "parse.match-only-else", std::move(message));
+            report(token, "parse.match-only-else", "A `match` with only an `else` arm always runs that arm.", std::move(help));
         }
 
         inline void checkRange(const CSTNode& node, const CSTNode& parent, std::size_t index) {
@@ -80,7 +80,7 @@ namespace AOO::detail {
                     report(op, "parse.range-type-bounds", "Write both bound types of a range.");
                 }
                 else if (word == "..=" && !end) {
-                    report(op, "parse.range-inclusive-end", "An inclusive range needs an end. For an open-ended slice, use '..'.");
+                    report(op, "parse.range-inclusive-end", "An inclusive range needs an end.", "For an open-ended slice, use `..`.");
                 }
                 else if (parent.kind != K::SliceExpression || index != 2) {
                     report(op, "parse.range-bounds", "Write both range bounds. A bound may be omitted only in the whole index of a slice.");
@@ -111,9 +111,9 @@ namespace AOO::detail {
                         || kind == K::QualifiedType
                     )
                 ) {
-                    report(token, "parse.noreturn-postfix", "A postfix type construct cannot be applied to NoReturn.");
+                    report(token, "parse.noreturn-postfix", "A postfix type construct cannot be applied to `^`.");
                 }
-                else report(token, "parse.noreturn-context", "Use NoReturn only as a direct return type of a function, closure or iterator.");
+                else report(token, "parse.noreturn-context", "The type `^` can only be a direct return type of a function, closure or iterator.");
             }
             else if (spelling(token) == "void") {
                 if (
@@ -125,7 +125,7 @@ namespace AOO::detail {
                     || kind == K::VariantDecl
                     || (kind == K::ArrayType && index == 0)
                 ) {
-                    report(token, "parse.void-storage", "A variable, field, parameter, array element or variant payload cannot be declared with the type 'void'.");
+                    report(token, "parse.void-storage", "A variable, field, parameter, array element or variant payload cannot be declared with the type `void`.");
                 }
             }
         }
@@ -149,6 +149,7 @@ namespace AOO::detail {
         inline void checkOperands(const CSTNode& params, std::string_view name) {
             const bool conversion = name.empty();
             const bool mutableReceiver = name == "++" || name == "--" || name == "[]!" || name == "[..]!" || name == "in!";
+            bool sawOperand = false;
             for (const auto child : params.children) {
                 const auto& param = tree.nodes[child];
                 if (param.kind != K::Parameter && param.kind != K::Receiver) continue;
@@ -173,8 +174,14 @@ namespace AOO::detail {
                         if (spelling(marker) == "!") report(marker, "parse.operator-mutability", "This operator requires an immutable operand.");
                     }
                 }
-                if (self && conversion && !transfer) report(*self, "parse.operator-receiver", "A conversion operator requires a '~self' receiver.");
-                if (self && mutableReceiver && !mutableView) report(*self, "parse.operator-receiver", "This operator requires a 'self!' receiver.");
+                if (self && sawOperand && (name == "==" || name == "<" || name == ">")) {
+                    const std::string replacement = name == "<" ? "op>" : name == ">" ? "op<" : "op==";
+                    report(*self, "parse.comparison-receiver", "A comparison operator takes its receiver first.",
+                        "Write " + diagnosticCode(replacement + "(self, U other)") + " with the other operand second.");
+                }
+                sawOperand = true;
+                if (self && conversion && !transfer) report(*self, "parse.operator-receiver", "A conversion operator requires a `~self` receiver.");
+                if (self && mutableReceiver && !mutableView) report(*self, "parse.operator-receiver", "This operator requires a `self!` receiver.");
             }
         }
     };

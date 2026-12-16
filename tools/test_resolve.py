@@ -264,7 +264,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     executable = parser.parse_args(namespace=Options()).executable.resolve()
-    with TemporaryDirectory() as temporary:
+    with TemporaryDirectory(dir=executable.parent) as temporary:
         root = Path(temporary)
         check_scopes(executable)
         check_c_headers(executable, root)

@@ -55,13 +55,18 @@ def check_inputs(executable: Path, root: Path) -> None:
         check(result.returncode != 0 and message in result.stderr, "invalid directory input succeeded")
 
 
-def check_standard_inputs(executable: Path, root: Path) -> None:
+def install_compiler(executable: Path, root: Path) -> Path:
     installed = root / "bin" / executable.name
     installed.parent.mkdir(parents=True)
     try:
         os.link(executable, installed)
     except OSError:
         shutil.copyfile(executable, installed)
+    return installed
+
+
+def check_standard_inputs(executable: Path, root: Path) -> None:
+    installed = install_compiler(executable, root)
     library = root / "lib/aoo/std"
     write(library, "lib.aoo", 'module std:lib; import "C":hidden; export i32 first() => hidden();')
     write(library, "sub.aoo", "module std:lib:sub; export i32 child() => 1;")
@@ -78,6 +83,47 @@ def check_standard_inputs(executable: Path, root: Path) -> None:
                        "--literal-code", "import std:lib:{second, sub:child};"], shipped_std=True)
     expect(installed, ["--no-std", addition, "--literal-code", "import std:lib:first;"],
            ("<literal-code>", 1, "resolve.missing-export"))
+
+
+def check_split_standard_library(executable: Path, root: Path) -> None:
+    development = Path(__file__).resolve().parents[1] / "std"
+    installed = install_compiler(executable, root)
+    library = root / "lib/aoo/std"
+    shutil.copytree(development, library)
+    code = ('import std:{container:{String, Array}, fmt:Display, io:println}; '
+            'i32 main() { Array<u8> values = Array<u8>:new(); '
+            'usize count = values.len(); Display* item = &count as Display*; '
+            'String text = String:fromFormat(f"len={item}"); println(text); return 0; }')
+    arguments = ("--emit", "mir", "--literal-code", code)
+
+    for compiler, standard_library in ((executable, development), (installed, library)):
+        paths = sorted(standard_library.rglob("*.aoo"))
+        ordered_dump: bytes | None = None
+        for order in (paths, [*paths, *paths], [], list(reversed(paths))):
+            result = run(compiler, *order, *arguments, shipped_std=True)
+            check(result.returncode == 0 and not result.stderr, result.stderr.decode(errors="replace"))
+            if ordered_dump is None:
+                ordered_dump = result.stdout
+            elif order == [*paths, *paths]:
+                check(result.stdout == ordered_dump, "duplicate explicit standard library files changed MIR")
+            bodies = records("mir", result.stdout)
+            check(bodies and all(row["complete"] for row in bodies), "split standard library has incomplete MIR")
+            check(any(row["function"] == "format_dyn" for row in bodies), "Display lost its default dynamic method")
+            files = {Path(str(row["file"])) for row in bodies}
+            check({standard_library / path for path in ("container/array.aoo", "container/string.aoo",
+                                                         "fmt/primitives.aoo", "io/print.aoo")} <= files,
+                  "standard library did not load the expected split sources")
+
+    replacement = write(root, "replacements.aoo", "module std:container; export type Array<type T> { public T item; } "
+                        "export type String { public u8 item; }")
+    use_replacement = ('import std:container:{Array, String}; i32 main() { Array<u8> a = {item = 21}; '
+                       'String b = {item = 21}; return (a.item + b.item) as i32; }')
+    result = run(installed, "--no-std-module", "std:container", replacement, "--emit", "mir", "--literal-code",
+                 use_replacement, shipped_std=True)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode(errors="replace"))
+    bodies = records("mir", result.stdout)
+    check(bodies and all(row["complete"] and Path(str(row["file"])).parent != library / "container" for row in bodies),
+          "excluding std:container kept part of the original module")
 
 
 def check_imports(executable: Path, root: Path) -> None:
@@ -133,7 +179,7 @@ def check_reexports(executable: Path, root: Path) -> None:
         expect(executable, list(order), (ring[0].name, 4, "resolve.reexport-cycle"),
                (ring[1].name, 4, "resolve.reexport-cycle"))
         result = run(executable, *order)
-        check(b"loop:a -> loop:b -> loop:a" in result.stderr and b"loop:b -> loop:a -> loop:b" in result.stderr,
+        check(b"`loop:a` -> `loop:b` -> `loop:a`" in result.stderr and b"`loop:b` -> `loop:a` -> `loop:b`" in result.stderr,
               "re-export errors must identify the loop")
     lib = root / "conflicts"
     write(lib, "a.aoo", "module a; export u8 x = 0;")
@@ -149,6 +195,20 @@ def check_reexports(executable: Path, root: Path) -> None:
            (cycle_b.name, 2, "resolve.duplicate-export"))
     expect(executable, [lib, "--literal-code", "module app; export a:absent;"],
            ("<literal-code>", 1, "resolve.missing-export"))
+
+
+def check_aliases(executable: Path, root: Path) -> None:
+    lib = write(root, "alias_library.aoo",
+                "module alias_library; usize padding = 1; export type Bytes<usize N> = u8[N + padding]; "
+                "type Box<type T> { public T value; } export type Both = Box;")
+    api = write(root, "alias_api.aoo", "module alias_api; export alias_library:{Bytes, Both};")
+    user = write(root, "alias_user.aoo",
+                 "import alias_api:Bytes as Data; import module alias_api as lib; usize padding = 2; "
+                 "i32 main() { Data<padding> bytes = [1, 2, 3]; lib:Both<u8> box {value = bytes[2]}; "
+                 "return box.value as i32; }")
+    for order in ((lib, api, user), (user, api, lib)):
+        result = run(executable, "--emit", "ir", *order)
+        check(result.returncode == 0 and not result.stderr and b"define" in result.stdout, result.stderr.decode())
 
 
 def check_blocks(executable: Path, root: Path) -> None:
@@ -170,7 +230,7 @@ def check_blocks(executable: Path, root: Path) -> None:
     old = "trait Named {} enum Sign for Named as u8 { Plus, Minus } i32 next() => 1;"
     result = run(executable, "--emit", "mir", "--literal-code", old)
     check([d[-1] for d in diagnostics(result)] == ["parse.enum-clause-order"]
-          and b"'as' before 'for'" in result.stderr, result.stderr.decode())
+          and b"`as` before `for`" in result.stderr, result.stderr.decode())
     expect(executable, [first, "--literal-code", "module other; type T [] enum E { Other }"])
     expect(executable, ["--literal-code", "trait A {} trait B {} trait AB = A & B; "
                         "enum E for A & B { X } enum E for B & A {} enum E for AB {}"])
@@ -188,13 +248,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     executable = parser.parse_args(namespace=Options()).executable.resolve()
-    with TemporaryDirectory() as temporary:
+    with TemporaryDirectory(dir=executable.parent) as temporary:
         root = Path(temporary)
         check_inputs(executable, root)
         check_standard_inputs(executable, root / "installed")
+        check_split_standard_library(executable, root / "split")
         check_imports(executable, root)
         check_reexports(executable, root)
         check_blocks(executable, root)
+        check_aliases(executable, root)
     print("Module inputs, imports, re-exports and declaration blocks passed.")
 
 

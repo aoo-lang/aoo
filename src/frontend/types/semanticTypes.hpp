@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "builtinNames.hpp"
 #include "resolve/modules.hpp"
 #include "IntegerValue.hpp"
 
@@ -30,6 +31,7 @@ namespace AOO {
         Literal,
         Primitive,
         Nominal,
+        AliasDeclaration,
         Parameter,
         Mutable,
         Pointer,
@@ -46,7 +48,9 @@ namespace AOO {
         TraitCombination,
         TraitImplementation,
         ValueParameter,
-        ValueArgument
+        ValueArgument,
+        Pack,
+        PackElement
     };
 
     using ConstantTarget = std::tuple<FileID, std::size_t, std::size_t>;
@@ -103,6 +107,7 @@ namespace AOO {
         std::optional<ConstantTarget> variant{};
         std::optional<ConstantFunction> function{};
         std::optional<ArrayLengthExpression> lengthExpression{};
+        std::optional<SourceRange> packIndexSource{};
         inline std::strong_ordering operator<=>(const SemanticType&) const = default;
     };
 
@@ -110,11 +115,21 @@ namespace AOO {
         static inline constexpr SemanticTypeID deferred{0}, error{1}, inferred{2};
         std::deque<SemanticType> entries;
         std::map<SemanticType, SemanticTypeID> ids;
+        // The interned graph shares nodes. Rendering Pair<T, T> visits T
+        // twice, so estimate the expanded size before descending into it.
+        static constexpr unsigned displayLimit = 512;
+        std::vector<unsigned> displaySizes;
+        std::vector<bool> containsApplications;
 
         inline TypeTable() {
             intern({TypeForm::Deferred, "deferred"});
             intern({TypeForm::Error, "error"});
             intern({TypeForm::Auto, "auto"});
+            for (auto name : detail::integerSuffixes) primitive(name);
+            for (auto name : detail::floatSuffixes) primitive(name);
+            primitive("bool");
+            primitive("void");
+            primitive("^");
         }
 
         inline SemanticTypeID intern(SemanticType type) {
@@ -124,7 +139,20 @@ namespace AOO {
                 if (base.form == TypeForm::Mutable || (base.form == TypeForm::Primitive && base.name == "void")) return element;
             }
             const auto [where, added] = ids.try_emplace(type, entries.size());
-            if (added) entries.push_back(std::move(type));
+            if (added) {
+                unsigned size = 1;
+                bool application = type.form == TypeForm::Nominal || type.form == TypeForm::Trait;
+                for (auto part : type.parts) {
+                    size = std::min(displayLimit + 1, size + displaySizes[part.index]);
+                    application |= containsApplications[part.index];
+                }
+                if (type.form == TypeForm::Range || type.form == TypeForm::InclusiveRange) size *= 2;
+                for (auto capture : type.captures) size = std::min(displayLimit + 1, size + displaySizes[capture.index]);
+                for (const auto& [end, element] : type.elements.runs) size = std::min(displayLimit + 1, size + displaySizes[element.index]);
+                displaySizes.push_back(size);
+                containsApplications.push_back(application);
+                entries.push_back(std::move(type));
+            }
             return where->second;
         }
 
@@ -134,6 +162,9 @@ namespace AOO {
             SemanticType argument{TypeForm::ValueArgument, {}, {type}};
             argument.bits = bits;
             return intern(std::move(argument));
+        }
+        inline SemanticTypeID pack(std::vector<SemanticTypeID> elements) {
+            return intern({TypeForm::Pack, {}, std::move(elements)});
         }
         inline SemanticTypeID wrap(TypeForm form, SemanticTypeID element, std::optional<std::uint64_t> length = {}) {
             if (element == deferred || element == error) return element;
@@ -152,8 +183,11 @@ namespace AOO {
             return entries[base.index].form == TypeForm::Trait ? base : deferred;
         }
 
+        inline bool abbreviated(SemanticTypeID id) const { return displaySizes[id.index] > displayLimit; }
+
         inline std::string spelling(SemanticTypeID id) const {
             const auto& type = (*this)[id];
+            if (abbreviated(id)) return type.name.empty() ? "..." : type.name + "<...>";
             if ((type.form == TypeForm::Nominal || type.form == TypeForm::Trait) && !type.parts.empty()) {
                 auto result = type.name + "<";
                 for (std::size_t i = 0; i < type.parts.size(); ++i) {
@@ -165,6 +199,14 @@ namespace AOO {
             if (type.form == TypeForm::TraitCombination) {
                 if (type.parts.size() == 1) return spelling(type.parts.front());
                 return "(" + spelling(type.parts[0]) + " " + type.name + " " + spelling(type.parts[1]) + ")";
+            }
+            if (type.form == TypeForm::Pack) {
+                std::string text;
+                for (auto element : type.parts) {
+                    if (!text.empty()) text += ", ";
+                    text += spelling(element);
+                }
+                return text;
             }
             if (!type.name.empty()) return type.name;
             if (type.form == TypeForm::ValueArgument) {
@@ -213,6 +255,7 @@ namespace AOO {
                 case TypeForm::Range: return base + ".." + base;
                 case TypeForm::InclusiveRange: return base + "..=" + base;
                 case TypeForm::Iterator: return base + "~>" + grouped(type.parts.back());
+                case TypeForm::PackElement:
                 case TypeForm::Array: {
                     if (type.length) return base + "[" + std::to_string(*type.length) + "]";
                     if (type.lengthParameter) return base + "[" + spelling(*type.lengthParameter) + "]";
@@ -363,13 +406,23 @@ namespace AOO {
         SemanticTypeID type{};
         std::optional<SemanticTypeID> iterator{};
         std::optional<ControlTarget> target{};
+        std::optional<std::size_t> packIterations{};
+        bool runtimePack = false;
     };
 
-    struct PrintPart {
-        DeclarationRef writer;
-        SemanticTypeID signature;
-        std::optional<ExprID> value{};
-        std::vector<std::uint32_t> text{};
+    using ExpansionPath = std::vector<std::pair<std::size_t, std::size_t>>;
+
+    struct TypedArgument {
+        ExprID value;
+        SourceRange source;
+        std::size_t slot;
+        ExpansionPath expansion{};
+    };
+
+    struct TypedShorthand {
+        std::size_t use;
+        SemanticTypeID type;
+        std::vector<ImplicitConversion> conversions;
     };
 
     struct TypedExpression {
@@ -387,6 +440,8 @@ namespace AOO {
         std::optional<DeclarationRef> condition{};
         std::optional<std::size_t> conditionInstance{};
         std::optional<DeclarationRef> equalityOperator{};
+        bool comparisonReversed = false;
+        bool equalityReversed = false;
         std::optional<DeclarationRef> iterationOperator{};
         std::vector<DeclarationRef> failures{};
         std::vector<TypedPattern> patterns{};
@@ -408,11 +463,17 @@ namespace AOO {
         std::optional<DeclarationRef> sliceLength{};
         std::optional<std::size_t> lengthInstance{};
         SemanticTypeID rangeType{};
-        std::vector<PrintPart> printParts{};
-        bool errorStream = false;
+        std::optional<std::vector<TypedArgument>> arguments{};
+        std::vector<std::size_t> parameterSlots{};
+        std::map<std::size_t, ExprID> runtimeDefaults{};
+        std::optional<std::vector<std::pair<InitializerItem, ExpansionPath>>> initializers{};
+        std::optional<std::size_t> packElement{};
+        std::vector<ExpansionPath> foldPatterns{};
+        bool unevaluatedConstant = false;
         // A parametric constant is evaluated in an instance, but it isn't a
         // runtime call. Keep its substitutions out of the call target and dump.
         std::optional<std::size_t> constantInstance{};
+        std::vector<std::pair<std::size_t, TypedShorthand>> shorthands{};
     };
 
     struct TypedBinding {
@@ -423,6 +484,13 @@ namespace AOO {
 
     struct FileTypes {
         std::vector<TypedExpression> expressions;
+        std::map<std::size_t, TypedStatement> statements;
+        std::vector<TypedBinding> declarations;
+        std::map<std::size_t, std::set<SemanticTypeID>> aliasApplications{};
+    };
+
+    struct TypedExpansion {
+        std::map<std::size_t, TypedExpression> expressions;
         std::map<std::size_t, TypedStatement> statements;
         std::vector<TypedBinding> declarations;
     };
@@ -440,7 +508,69 @@ namespace AOO {
         std::optional<SemanticTypeID> owner{};
         std::optional<SemanticTypeID> trait{};
         bool defaultMethod = false;
+        std::size_t recursiveDepth = 1;
         std::map<std::pair<std::size_t, std::size_t>, bool> checkedBranches{};
+        std::optional<SourceRange> callSite{};
+        std::map<ExpansionPath, TypedExpansion> expansions{};
+        std::vector<std::size_t> parameterSlots{};
+
+        inline static std::string operatorSpelling(std::string_view name) {
+            return std::string(name == "if" || name == "in" || name == "in!" ? "op " : "op") + std::string(name);
+        }
+
+        inline std::string diagnosticContext(const AST& tree, const TypeTable& table, const Interner& interner) const {
+            const auto& syntax = tree.decls[declaration.index].syntax;
+            const auto* fn = std::get_if<FunctionDecl>(&syntax);
+            const auto* op = std::get_if<OperatorDecl>(&syntax);
+            const auto* params = fn && fn->comptimeParameters ? &*fn->comptimeParameters
+                : op && op->comptimeParameters ? &*op->comptimeParameters : nullptr;
+            const bool genericOwner = owner && !table[*owner].parts.empty();
+            const bool genericTrait = trait && !table[*trait].parts.empty();
+            if (!params && !genericOwner && !genericTrait) return {};
+            std::string specialization;
+            if (owner) {
+                specialization = table.spelling(*owner);
+                if (trait) specialization = "(" + table.spelling(*trait) + " in " + specialization + ")";
+                if (fn || op) specialization += ':';
+            }
+            if (fn) {
+                if (!fn->name) return {};
+                specialization += interner.text(fn->name->symbol);
+            }
+            else if (op) {
+                if (op->operation.spelling) {
+                    specialization += operatorSpelling(interner.text(*op->operation.spelling));
+                }
+                else {
+                    specialization += "op";
+                    const auto& parts = table[signature].parts;
+                    if (!parts.empty()) specialization += " " + table.spelling(parts.front());
+                }
+            }
+            if (params) {
+                const auto offset = arguments.size() - params->items.size();
+                specialization += '<';
+                for (auto i = offset; i < arguments.size(); ++i) {
+                    if (i != offset) specialization += ", ";
+                    specialization += table.spelling(arguments[i]);
+                }
+                specialization += '>';
+            }
+            return (fn || op ? "In " : "In the destructor of ") + diagnosticCode(specialization) + ".";
+        }
+
+        inline void annotate(Diagnostic& diagnostic, const std::string& context) const {
+            if (diagnostic.context.empty()) diagnostic.context = context;
+            if (callSite && *callSite != diagnostic.range) diagnostic.related.push_back({*callSite, "Instantiated here"});
+        }
+
+        inline void annotate(std::vector<Diagnostic>& diagnostics, std::size_t first, const AST& tree, const TypeTable& table, const Interner& interner) const {
+            if (first == diagnostics.size()) return;
+            const auto context = diagnosticContext(tree, table, interner);
+            if (context.empty()) return;
+            for (auto i = first; i < diagnostics.size(); ++i)
+                if (contains(diagnostics[i].range)) annotate(diagnostics[i], context);
+        }
 
         inline bool contains(SourceRange at) const {
             return source.file == at.file && source.begin <= at.begin && at.end <= source.end;
@@ -504,6 +634,7 @@ namespace AOO {
     };
 
     struct ProgramTypes {
+        bool stopped = false;
         std::map<std::pair<SemanticTypeID, SemanticTypeID>, DispatchTable> dispatchTables;
         std::map<std::size_t, std::vector<std::optional<TraitTarget>>> forwarding;
         std::map<FileID, FileBranches> checkedBranches;
@@ -524,11 +655,16 @@ namespace AOO {
         std::map<FileID, FileTypes> files;
         std::map<SemanticTypeID, TypedEnum> enums;
         std::deque<FunctionInstance> instances;
+        std::vector<Diagnostic> definitionWrites;
         std::vector<Diagnostic> diagnostics;
 
         inline TypedExpression& expression(SourceRange at, ExprID id, FunctionInstance* instance) {
             if (instance && instance->contains(at)) return instance->expressions[id.index];
             return files.at(at.file).expressions[id.index];
         }
+    };
+    struct GenericDefinitions {
+        ProgramTypes types;
+        std::vector<std::size_t> bodies;
     };
 } // namespace AOO

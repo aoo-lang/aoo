@@ -15,42 +15,46 @@ void comptimePackDefaults() {
 void legacyRuntimeDefaults(u8... values = 1; 2) {} // Error: Default parameter values use `:=`.
 void legacyComptimeDefaults<type... Ts = u8; u16>() {} // Error: Default parameter values use `:=`.
 
-trait OneOf<type... Ts> = Ts | ...;
-trait AllOf<trait... Ts> = Ts & ...;
-trait PointerTo<type... Ts> = Ts* | ...;
+trait OneOf<type... Ts> = ...|(Ts);
+trait AllOf<trait... Ts> = ...&(Ts);
+trait PointerTo<type... Ts> = ...|(Ts*);
 
 void small<OneOf<u8, u16> T>(T value) {} // OK: `OneOf<u8, u16>` is `u8 | u16`.
 void nothing<OneOf<> T>(T value) {} // Error: Folding an empty pack has no result.
 
-trait Extended<type T, type... Ts> = T | Ts | ...; // OK: The union of `T` and every element of `Ts`.
-trait LeftFold<type... Ts> = ... | Ts; // Error: A fold is written `pattern op ...`.
-trait SumFold<type... Ts> = Ts + ...; // Error: Only `|` and `&` of type expressions can be folded.
+trait Extended<type T, type... Ts> = T | ...|(Ts); // OK: The union of `T` and every element of `Ts`.
+trait LegacyFold<type... Ts> = Ts | ...; // Error: Write `...|(Ts)`.
+trait SplitFold<type... Ts> = ... |(Ts); // Error: The operator must touch `...`.
+trait ArrayUnion<type... Ts> = ...|'a(Ts'a[2]); // OK
+trait RepeatedTrait<trait... Rs> = ...&'a(Rs'a); // OK
+trait SumFold<type... Ts> = ...+(Ts); // Error: A value fold cannot form a trait.
 
 void sink<type... Ts>(Ts... values) {}
 void consumeAll<type... Ts>(~Ts... values) {}
 void bumpAll<type... Ts>(Ts!... values) {}
 
 void forward<type... Ts>(Ts... args) {
-    sink(args...); // OK
-    sink<Ts...>(args...); // OK
-    sink(dup args...); // OK: Expands to `dup a0, dup a1, ...`.
+    sink(...args); // OK
+    sink(args...); // Error: A list expansion starts with `...`.
+    sink<...Ts>(...args); // OK
+    sink(...(dup args)); // OK: Expands to `dup a0, dup a1, ...`.
     sink(args); // Error: A pack must be expanded with `...`.
-    sink(args..., args...); // OK: Views of the same elements don't overlap a mutable access.
+    sink(...args, ...args); // OK: Views of the same elements don't overlap a mutable access.
 }
 
 void forwardOwned<type... Ts>(~Ts... args) {
-    consumeAll(~args...); // OK: Expands to `~a0, ~a1, ...`.
+    consumeAll(...(~args)); // OK: Expands to `~a0, ~a1, ...`.
 }
 
 void forwardMutable<type... Ts>(Ts!... args) {
-    bumpAll(args!...); // OK
-    bumpAll(args...); // Error: Mutable access must be granted explicitly. Write `args!...`.
+    bumpAll(...args!); // OK
+    bumpAll(...args); // Error: Mutable access must be granted explicitly. Write `...args!`.
 }
 
 type Then {}
 
 void lockstep<type... Ks, type... Vs>(Ks... keys, Then sep, Vs... values) {
-    sink(keys..., values...); // OK
+    sink(...keys, ...values); // OK
 }
 
 void adjacentAny<type... Ks, type... Vs>(Ks... keys, Vs... values) {} // Error: Both packs accept every type, so no call could give both of them elements.
@@ -96,20 +100,22 @@ void iterateMutable<type... Ts>(Ts!... args) {
 }
 
 void iterateOwned<type... Ts>(~Ts... args) {
-    for ~auto arg in args {} // Error: A loop variable can't be declared with `~`. Expand the pack with `consumeAll(~args...)`.
+    for ~auto arg in args {} // Error: A loop variable can't be declared with `~`. Expand the pack with `consumeAll(...(~args))`.
     for auto arg in ~args {} // Error: A loop never voids the pack.
     for auto arg in args {
         sink(arg);
     } // OK: `args` isn't voided.
-    consumeAll(~args...); // OK
+    consumeAll(...(~args)); // OK
 }
+
+void acceptTypes<type... Ts>() {}
 
 void lengths<type... Ts>(Ts... args) {
     usize count = Ts:len; // OK
     usize same = args:len; // OK
     usize old = Ts:type:len; // Error: A pack has no namespaces. Write `Ts:len`.
     Ts[0] first = dup args[0]; // OK: The first element.
-    sink<Ts[2]...>(); // OK: Arrays of 2 elements of every type in `Ts`.
+    acceptTypes<...'t(Ts't[2])>(); // OK: Arrays of 2 elements of every type in `Ts`.
     auto missing = args[Ts:len]; // Error: Index out of range.
 }
 
@@ -119,7 +125,7 @@ type Triple [
     public u32 c;
 ]
 
-Triple fromPack<type... Ts>(~Ts... args) => Triple [args...]; // OK: Initializes the fields in declaration order.
+Triple fromPack<type... Ts>(~Ts... args) => Triple [...args]; // OK: Initializes the fields in declaration order.
 
 void initializers(u8 x, u16 y, u32 z) {
     Triple t = fromPack(x, y, z); // OK
@@ -154,4 +160,28 @@ void handlePacks<type T>(T obj) if T:type:is_compound {
         usize offset = f:offset; // OK: `f` is a field handle.
     } // OK
     for auto! f in T:type:fields {} // Error: The loop variable of a pack of compile-time values can't be mutable.
+}
+
+void selectTypes<type... Ts>() {
+    acceptTypes<...Ts*>(); // OK
+    acceptTypes<...'t(Ts't[])>(); // OK: A slice of each type.
+    acceptTypes<...Ts[2]>(); // Error: An index of the pack selects no current elements.
+    acceptTypes<...Ts[]>(); // Error: The pack itself has no slice type constructor.
+    acceptTypes<...Ts[auto]>(); // Error: Brackets apply to the pack itself.
+    acceptTypes<Ts := ...Ts>(); // Error: A list expansion is positional.
+}
+
+void forwardAgain<type... Ts>(Ts!... xs) {
+    bumpAll(...(xs!)); // OK
+    sink(...~xs); // Error: A leading unary operator requires pattern parentheses.
+    sink(...dup xs); // Error: Write `...(dup xs)`.
+    sink(... xs); // Error: The operand must touch `...`.
+}
+
+void repeatAccess<type... Ts>(Ts!... xs) {
+    bumpAll(...xs!, ...xs!);
+}
+
+void overlapping(u8! x) {
+    repeatAccess(x!); // Error: The two expansions in `repeatAccess` both grant mutable access to `x`.
 }

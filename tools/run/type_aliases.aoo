@@ -1,0 +1,57 @@
+type Tuple<type A, type B> {
+    public A first;
+    public B second;
+}
+
+type Pair<type T> = Tuple<T, T>;
+type Same<type T> = Pair<T>;
+type Forward = Same;
+type Both = Tuple;
+type ID<type T> = T;
+type Callback<type T> = []T(T);
+type Bytes<usize N := 2> = u8[N];
+type More<usize N> = Bytes<N + 1>;
+
+trait Two {
+    u32 two(self);
+}
+
+trait Two in ID<u16> {
+    u32 two(self) => 2;
+}
+
+trait First {
+    u16 firstValue(self);
+}
+
+trait First in Forward<type T> if T == u16 {
+    u16 firstValue(self) => self.first;
+}
+
+T identity<type T>(T value) => value;
+T firstOf<type T>(Pair<T> pair) => pair.first;
+
+bool verifyLocal<type T>(T value, usize size) {
+    type With<type U> = Tuple<T, U>;
+    type Again = With<u8>;
+    Again item {first = dup value, second = 3};
+    return With<u8> == Tuple<T, u8> && T:type:size == size && item.first == value && item.second == 3;
+}
+
+i32 main() {
+    if Both != Tuple || Forward != Same || ID<ID<u8>> != u8 || Forward<u8> != Tuple<u8, u8> { return 1; }
+    if ID<u8!*> != u8!* { return 2; }
+    if !verifyLocal(7u16, 2) || !verifyLocal(77u32, 4) { return 3; }
+    Both<u8, u16> tuple {first = 8, second = 9};
+    if tuple.first != 8 || tuple.second != 9 { return 4; }
+    Same<u8> pair {first = 40, second = 7};
+    if firstOf(pair) != 40 { return 5; }
+    Bytes two = [1, 2];
+    More<2> three = [2, 3, 4];
+    if Bytes<auto>:type:len != 2 || More<2> != Bytes<N := 3> || two[1] != 2 || three[2] != 4 { return 6; }
+    if !(Two in u16) || !(Two in ID<u16>) || Two in u32 || tuple.second.two() != 2 { return 7; }
+    Forward<u16> equal {first = 18, second = 19};
+    if !(First in Tuple<u16, u16>) || First in Tuple<u16, u8> || equal.firstValue() != 18 { return 8; }
+    Callback<u8> callback = identity;
+    return (callback(pair.first) + two[1]) as i32;
+}

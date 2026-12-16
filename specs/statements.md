@@ -338,11 +338,11 @@ void byHand(Bag<u32>! bag) {
 3. `break 'label;` and `continue 'label;`: the loop, `match` or `if` with that label. `continue` can only target a loop.
 4. `break 'label value;`: the value match or value `if` with that label.
 
-A label can't be declared on a loop, a `match` or an `if` inside one that has the same label, as in `'a: for { 'a: for {} }`, because a name can't be declared where it's already visible ([Scopes](program.md#scopes)). Labels of statements that don't nest, such as two loops one after the other, can be the same.
+A label can't be declared on a loop, a `match` or an `if` inside one that has the same label, as in `'a: for { 'a: for {} }`, because a name can't be declared where it's already visible ([Scopes](program.md#scopes)). The same rule covers [expansion labels](compile-time.md#binding-pack-elements). No statement or expansion can redeclare a visible label. Labels on siblings can be the same. Only statements can be targeted by `break` or `continue`, and only expansions can be targeted by a pack selection.
 
 The target is decided by the form of the statement alone: a `break` without a value never targets a `match` or an `if` unless it names its label, and a `break` with a value never targets a loop.
 
-A label is introduced with `'name:` before a loop, a `match` or an `if`, and `break` and `continue` name it with the `'` as well ([Labels](lexical.md#labels)). An identifier after `continue` is a compile error, which tells the user that it isn't a label and suggests adding `'` before it. After `break`, an identifier begins the value of `break value;`, as in `break c - '0';`, so the same suggestion is given when such a `break` has no value match or value `if` to target.
+A statement label is introduced with `'name:` before a loop, a `match` or an `if`, and `break` and `continue` name it with the `'` as well ([Labels](lexical.md#labels)). An identifier after `continue` is a compile error, which tells the user that it isn't a label and suggests adding `'` before it. After `break`, an identifier begins the value of `break value;`, as in `break c - '0';`, so the same suggestion is given when such a `break` has no value match or value `if` to target.
 
 ## `return`
 

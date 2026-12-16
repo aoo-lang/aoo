@@ -1,0 +1,21 @@
+import std:mem:SharedPtr;
+
+type Resource { public u64 value; }
+
+u64(u64)(u64) add3From42() {
+    SharedPtr<Resource> a = SharedPtr<Resource>:adopt(Resource {value = 42});
+    return [a] (u64(u64)) (u64 b) {
+        return [SharedPtr<Resource> a = a.share(), b] u64 (u64 c) {
+            return a.get()??->value + b + c;
+        } as auto;
+    } as auto;
+}
+
+i32 main() {
+    if (add3From42()(1)(2) != 45) return 1;
+    auto outer = add3From42();
+    auto inner = outer(1);
+    ~outer;
+    if (inner(2) != 45) return 2;
+    return 42;
+}

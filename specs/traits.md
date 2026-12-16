@@ -74,6 +74,10 @@ An out-of-line implementation for a parametric type declares the comptime parame
 
 An out-of-line implementation must be written in the module that declares the trait or in the module that declares the type. Writing it in any other module is a compile error, so that two modules can't both implement the same trait for the same type. An implementation isn't exported: it can be used wherever both the trait and the type are visible ([Exports](program.md#exports)).
 
+A `!` at the outermost level of a type doesn't affect which traits the type implements, because it only says whether a value can be modified ([Postfix type constructs](types.md#postfix-type-constructs)). `u8!` implements exactly the traits that `u8` implements, through the same implementations, and `type(self)` in them is `u8`. An implementation is therefore written for the type without this `!`, and `trait Show in u8! { ... }` is a compile error.
+
+This applies wherever a type is checked against a trait: the requirement of a comptime parameter ([Comptime parameters](compile-time.md#comptime-parameters)), a trait query ([Trait queries](#trait-queries)) and the payload types of an enum that forwards a trait. It also applies when a type or a function type is written in place of the trait, where a `!` at the outermost level of either side is ignored, so `(u8 | u16) in u8!` is `true`. Every other type attribute counts: `(u8[] | u16[]) in u8![]` and `(u8* | u16*) in u8*?` are `false`. A type comparison doesn't ignore the `!`, so `u8! == u8` is `false` ([Type identity](types.md#type-identity)).
+
 ```aoo
 type Packet {
     u8!* buffer;
@@ -151,7 +155,7 @@ Field requirements' visibility is public by default (same as methods) and is ind
 
 Field requirements must have exact type of the field they require, including mutability, nullability and pointer type. For example, if a trait has a field requirement `Type* fieldName`, the type implementing the trait must have a field named `fieldName` with the exact type `Type*`, not `Type`, `Type*!` or `Type!*?`.
 
-The type of a field requirement can mention `type(self)`, which is the type that implements the trait, as in `type(self)*? next;`. A type `Task` meets this requirement with a field `next` of the type `Task*?`. A trait with such a requirement can't be the pointee of a pointer ([Trait pointers](#trait-pointers)).
+The type of a field requirement can mention `type(self)`, which is the type that implements the trait, as in `type(self)*? next;`. A type `Task` meets this requirement with a field `next` of the type `Task*?`. The field can't be accessed through a pointer to the trait ([Trait pointers](#trait-pointers)).
 
 Field requirements cannot have default values.
 
@@ -167,7 +171,7 @@ A path keeps the two kinds of methods apart. `Type:method` only names a method t
 
 Calling the method from an instance like `instance.method()` will try to call the type's method if it exists. Otherwise, it looks for the method among the traits implemented for the type that are names in scope where the call is written ([Scopes](program.md#scopes)): the traits declared in the module, the traits imported by name, and the trait aliases in scope, which stand for their traits ([Trait aliases](#trait-aliases)). A trait that can only be reached through a path, such as `m:Trait` after `import module m;`, isn't one of them ([Imports](program.md#imports)), so an implementation added in another module never changes what such a call means in a file that doesn't import that trait. The traits are found by the name of the method alone, not by its parameters, because there's no overloading ([Function declarations](functions.md#function-declarations)). If exactly one of them has a method with that name, the call will try to call that method. If more than one has, it's an ambiguity error, which is resolved by naming the trait, as in `(Trait in instance).method()`. If none has, it's a compile error.
 
-These rules also apply to operator overloads, which are just special methods with symbolic names ([Operator overloading](expressions.md#operator-overloading)). When an operator is written in an expression, the built-in operators of a type count as its own, so a trait never changes what a built-in operator does, and the left and right forms of a binary operator are found separately. The condition operator `op if` can't be declared in a trait ([Condition operator](expressions.md#condition-operator)).
+These rules also apply to operator overloads, which are just special methods with symbolic names ([Operator overloading](expressions.md#operator-overloading)). When an operator is written in an expression, the built-in operators of a type count as its own, so a trait never changes what a built-in operator does, and each form of a binary operator is looked up separately. For [comparisons](expressions.md#comparison-operators), lookup on the right operand uses the same operator for equality and the opposite operator for ordering. For example, `a < b` looks for `op<` on the type of `a` and `op>` on the type of `b`. The condition operator `op if` can't be declared in a trait ([Condition operator](expressions.md#condition-operator)).
 
 "Try to call" means the compiler checks whether the method exists and is callable with the given arguments, and:
 
@@ -187,15 +191,15 @@ The trait implementation object has a built-in `op if` ([Condition operator](exp
 
 A trait implementation object can't be the operand of an operator function, so `(Trait in x) + y` and `(Trait in x)[i]` are compile errors, and `!(Trait in x)` always inverts whether the type implements the trait, even if the trait declares `op!`. An operator function of the trait is called through a path instead, as in `(Trait in Type):op+(a, b)` ([Method resolution](#method-resolution)).
 
-In a declaration space query `Trait in Type`, a function type can be written in place of the trait. `(ReturnType(ParamTypes...) in F)` is `true` if `F` is a closure type or a function type with exactly that signature ([Callable types](types.md#callable-types)), and `false` for an iterator type. Combined with a declaration condition ([Conditional declarations](compile-time.md#conditional-declarations)), it lets generic code accept any closure value or function value without converting it to a function type, so no block is allocated. Values of `F` can be called in such a declaration.
+In a declaration space query `Trait in Type`, a function type can be written in place of the trait. `(ReturnType(ParamType1, ParamType2, ...) in F)` is `true` if `F` is a closure type or a function type with exactly that signature ([Callable types](types.md#callable-types)), and `false` for an iterator type. Combined with a declaration condition ([Conditional declarations](compile-time.md#conditional-declarations)), it lets generic code accept any closure value or function value without converting it to a function type, so no block is allocated. Values of `F` can be called in such a declaration.
 
 ## Unions and intersections
 
-Unions and intersections of types and traits are written with `|` and `&` respectively. A union or an intersection of the elements of a pack is written with a fold expansion, as in `Ts | ...` ([Parameter packs](compile-time.md#parameter-packs)).
+Unions and intersections of types and traits are written with `|` and `&` respectively. Use `...|(Ts)` for the union of the elements of a pack and `...&(Rs)` for their intersection. Each [fold](compile-time.md#folds) is a single operand, so `T | ...|(Ts)` requires a nonempty `Ts`. A label can select a type before applying an array constructor, as in `...|'a(Ts'a[2])`.
 
 ## Trait aliases
 
-A trait alias is declared with `trait Name = TraitExpression;`, optionally with comptime parameters, as in `trait OneOf<type... Ts> = Ts | ...;`. A trait expression is made of traits and types combined with `|` and `&` ([Unions and intersections](#unions-and-intersections)), folds of packs ([Parameter packs](compile-time.md#parameter-packs)) and grouping parentheses, as in `trait PrimitiveNumbers = u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64 | f32 | f64;`.
+A trait alias is declared with `trait Name = TraitExpression;`, optionally with comptime parameters, as in `trait OneOf<type... Ts> = ...|(Ts);`. A trait expression is made of traits and types combined with `|` and `&` ([Unions and intersections](#unions-and-intersections)), folds of packs ([Parameter packs](compile-time.md#parameter-packs)) and grouping parentheses, as in `trait PrimitiveNumbers = u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64 | f32 | f64;`.
 
 A trait alias is another name for the trait it stands for, like a type alias for a type ([Type aliases](types.md#type-aliases)). It can be declared at the top level of a file, where it's visible in the whole module, or as a statement in a block, where it's visible from the end of its declaration statement to the end of the block, and it can use the comptime parameters of the enclosing declarations. It can't be declared in the body of a type or a trait.
 
@@ -209,15 +213,29 @@ A trait pointer is created with `as` from a pointer to a type that implements th
 
 Each implementation of a trait for a type has exactly one dispatch table in a program, so the compiler can't emit copies of it with different addresses. Two trait pointers compare equal with `==` exactly when both parts are equal ([Built-in operators](expressions.md#built-in-operators)): the same value seen through the same implementation. Comparing the addresses alone would make a value and its first field equal when both implement the trait, as `&shape as Draw*` and `&shape.outline as Draw*` can be. To compare only the addresses, convert both to `void*` first ([`as`](expressions.md#as)).
 
-A trait can be the pointee of a pointer only if every function it declares:
+A pointer can point to a concrete trait even if none of its members can be used through the pointer. Each member is checked separately. A member function can be called through the pointer if it meets all three requirements below.
 
-1. Has `self` or `self!` as its receiver. Functions without a receiver and functions consuming `~self` can't be called through a pointer.
-2. Has no comptime parameters.
-3. Doesn't mention `type(self)` outside of its receiver.
+1. It has `self` or `self!` as its receiver.
+2. It has no comptime parameters of its own. The comptime arguments of the trait itself are known from the pointer type.
+3. Its signature doesn't mention `type(self)` outside of its receiver.
 
-The types of its field requirements can't mention `type(self)` either, because the type of `p->next` would depend on a type that is only known at runtime. Using a trait that doesn't meet these requirements as a pointee is a compile error naming the offending function or field requirement. Through a `Trait*`, only functions with a `self` receiver can be called; functions with a `self!` receiver need a `Trait!*`.
+A method with a `self` receiver can be called through either `Trait*` or `Trait!*`. A method with a `self!` receiver needs a `Trait!*`. A field requirement can be accessed through the pointer only if its type doesn't mention `type(self)`, because the concrete type of the object is known only at runtime. Trying to call an unavailable method or access an unavailable field is a compile error at the use of that member.
 
-A field requirement of the trait can be reached through a trait pointer with `->`, as in `p->buffer`. The dispatch table holds the offset of the field in the concrete type, so `p->buffer` is the place at the address of the value plus that offset, and its type is the type of the requirement ([Field requirements](#field-requirements)). The place is mutable only through a `Trait!*`, its visibility is the visibility of the requirement in the trait, and like any place reached through a pointer, it can't be voided ([Pointer safety](ownership.md#pointer-safety)).
+A default implementation can call a member that isn't available through the pointer. The default implementation is checked for the concrete type, like any other implementation ([Trait declarations](#trait-declarations)).
+
+```aoo
+trait Converter {
+    T convert<type T>(self);
+    u32 asNumber(self) => self.convert<u32>();
+}
+
+void use(Converter* p) {
+    u32 x = p->asNumber(); // OK
+    u32 y = p->convert<u32>(); // Error: This method has a comptime parameter.
+}
+```
+
+An available field requirement is reached through the pointer with `->`, as in `p->buffer`. The dispatch table holds the offset of the field in the concrete type, so `p->buffer` is the place at the address of the value plus that offset, and its type is the type of the requirement ([Field requirements](#field-requirements)). The place is mutable only through a `Trait!*`, its visibility is the visibility of the requirement in the trait, and like any place reached through a pointer, it can't be voided ([Pointer safety](ownership.md#pointer-safety)).
 
 A trait pointer can't be dereferenced as a whole with `*`, because there is no value whose type is the trait itself. Only member function calls and field requirements with `->` are allowed.
 

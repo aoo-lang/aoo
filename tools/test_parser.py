@@ -17,6 +17,7 @@ from test_frontend import (
     ROOT,
     Token,
     check,
+    diagnostic_messages,
     diagnostics,
     parse_token,
     run,
@@ -268,7 +269,7 @@ def check_cli(executable: Path) -> None:
     _, codes, _ = literal(executable, "i32 main() {...}")
     check(codes == ["parse.hole"], f"body hole did not produce a distinct failure: {codes}")
 
-    with tempfile.TemporaryDirectory() as temporary:
+    with tempfile.TemporaryDirectory(dir=executable.parent) as temporary:
         folder = Path(temporary)
         invalid_file = folder / "invalid.aoo"
         good_file = folder / "good.aoo"
@@ -303,7 +304,7 @@ def check_disambiguation(executable: Path) -> None:
         ("[]i32(i32) callback = f; type T { op i32(i32)(~self) => f; }", {"ClosureType", "OperatorDecl", "FunctionType"}),
         ("i32 f() => if (ready) 1 else 2;", {"IfExpression", "IfHead"}),
         ("i32 f() => if (ready) 1 else 2 + 3;", {"IfExpression", "BinaryExpression"}),
-        ("void f() { auto a = [...xs, ys...]; } trait OneOf<type... Ts> = Ts | ...;", {"Spread", "PackExpansion", "FoldExpansion"}),
+        ("void f() { auto a = [... = xs, ...ys]; } trait OneOf<type... Ts> = ...|(Ts);", {"Spread", "PackExpansion", "TraitFoldExpansion"}),
         ("void f() { in iterator; bool a = Trait in Type; }", {"IterationExpression", "TraitQueryExpression"}),
         ("void f(i32 x := 1) { f(x := 2); x := 3; }", {"NamedArgument", "AssignmentExpression", "Parameter"}),
         ("bool b = A<B> == C<D>;", {"ComparisonExpression", "ComptimeArguments"}),
@@ -347,6 +348,7 @@ def check_prior_deferrals(executable: Path) -> None:
         b"as i32;", b"u32 1st =", b"u32 yield =", b"type u8 {", b"type usize =",
         b"bool true)", b"u32 i64;", b"u64 f32 =", b"'inner :", b"f64 i = 1.;",
         b"f64 j = .5;", b"a +++ b;",
+        b"...'a (xs)", b"... 'a(xs)", b"xs 'a",
     }
     expected_seen: set[bytes] = set()
     semantic = 0
@@ -361,7 +363,7 @@ def check_prior_deferrals(executable: Path) -> None:
                 source = f"type T {{ {source} }}"
             elif snippet == b"'inner :":
                 source = f"void test() {{ {source} }} }}"
-            elif snippet in (b"u64 f32 =", b"a +++ b;"):
+            elif filename == "labels.aoo" or snippet in (b"u64 f32 =", b"a +++ b;"):
                 source = f"void test() {{ {source} }}"
             _, codes, _ = literal(executable, source)
             real_errors = [code for code in codes if code != "parse.hole"]
@@ -477,8 +479,151 @@ def check_revised_syntax(executable: Path) -> None:
         check(tree.nodes[tree.nodes[tree.root].children[-2]].kind == "FunctionDecl", "lost declaration after recovery")
 
 
+NESTING_LIMIT = 1024
+NESTING_DIAGNOSTIC = "The code is nested more than 1024 levels deep."
+WRONG_TYPE = "\nu8 wrong = true;"
+
+
+@dataclass(frozen=True)
+class NestingCase:
+    prefix: str
+    value: str
+    suffix: str
+    enclosing: int = 0
+    first_kind: str | None = None
+
+    def source(self, depth: int) -> str:
+        groups = depth - self.enclosing
+        return self.prefix + "(" * groups + self.value + ")" * groups + self.suffix
+
+    def failure_site(self) -> tuple[int, int]:
+        return self.prefix.count("\n") + 1, len(self.prefix.rsplit("\n", 1)[-1]) + NESTING_LIMIT + 1 - self.enclosing
+
+
+DEFAULT_DEPTH = NestingCase("void f(u8 x := ", "1", ") {}\nvoid g() { f(); }")
+CONDITION_DEPTH = NestingCase(
+    "void f<u8 N>() if if (", "true", ") { yield true; } else { yield false; } {}", 1,
+)
+TYPE_CONDITION_DEPTH = NestingCase("type T if ", "true", " {}\nvoid g(T x) {}", first_kind="TypeDecl")
+TYPE_DEFAULT_DEPTH = NestingCase("type T<u8 N := ", "1", "> {}\nvoid g(T x) {}", 1, "TypeDecl")
+ALIAS_DEFAULT_DEPTH = NestingCase("type T<usize N := ", "1", "> = u8[N];\nvoid g(T x) {}", 1, "AliasDecl")
+
+
+def check_depth_diagnostics(
+    executable: Path, source: str, expected: list[tuple[int, int, str]], *emit: str,
+) -> None:
+    result = run(executable, "--literal-code", source, "--emit", "ir", *emit)
+    actual: list[tuple[int, int, str]] = []
+    for match, message in diagnostic_messages(result):
+        line = match[0]
+        check(match[6] == "error", f"unexpected diagnostic: {line}")
+        site = int(match[2]), int(match[3]), match[7]
+        if match[7] == "parse.nesting-depth":
+            check(message == NESTING_DIAGNOSTIC and not match[4], f"wrong depth message or range: {line}")
+            check(source.splitlines()[site[0] - 1][site[1] - 1] == "(", f"depth error must point at '(': {line}")
+        actual.append(site)
+    check(result.returncode == int(bool(expected)), f"wrong exit code {result.returncode}: {actual!r}")
+    check(actual == expected, f"expected {expected!r}, got {actual!r}")
+
+
+def check_nesting_recovery(executable: Path) -> None:
+    too_deep = "(" * (NESTING_LIMIT + 32) + "xs" + ")" * (NESTING_LIMIT + 32)
+    for body in (f"take(...({too_deep}));", f"auto n = ...+({too_deep});"):
+        _, codes, _ = literal(executable, "void take(i32... values) {}\n"
+                              + f"void bad(i32... xs) {{ {body} }}\n"
+                              + "void recovered(i32... xs) { take(...xs); }")
+        check(codes == ["parse.nesting-depth"], f"expansion depth leaked past recovery: {codes}")
+
+    cases = {
+        "parameter type": NestingCase("void f(", "u8", " x) {}\nvoid g() { f(0); }"),
+        "parameter default": DEFAULT_DEPTH,
+        "compile-time parameter default": NestingCase(
+            "void f<u8 N := ", "1", ">() {}\nvoid g() { f<0>(); }", 1,
+        ),
+        "enum tag": NestingCase("enum E { A = ", "1", ", B }\nvoid g(E arg) {}", 1),
+        "declarator list": NestingCase("u8 a = ", "1", ", b = 1;\nu8 caller() => b;"),
+        "initializer list comma": NestingCase(
+            "u8[2] a = [", "1", ", 2], b = [1, 2];\nu8 caller() => b[0];", 1,
+        ),
+        "compile-time argument comma": NestingCase(
+            "u8 pick<u8 A, u8 B> = B;\nu8 a = pick<", "1", ", 2>, b = 1;\nu8 caller() => b;", 1,
+        ),
+        "adjacent comparison": NestingCase(
+            "bool a = if (", "true", ") 1<2 else true, b = true;\nbool caller() => b;", 1,
+        ),
+        "if condition": CONDITION_DEPTH,
+        "match condition": NestingCase(
+            "void f<u8 N>() if match ", "0u8", " { 0 { yield true; } else { yield false; } } {}", 1,
+        ),
+        "expression body after condition": NestingCase(
+            "u8 f<u8 N>() if if (", "true", ") { yield true; } else { yield false; } => 1;", 1,
+        ),
+        "function body": NestingCase("u8 f() => ", "1", ";\nu8 g() => f();"),
+        "type alias": NestingCase("type T = ", "u8", ";\nvoid g(T x) {}", first_kind="AliasDecl"),
+        "type condition": TYPE_CONDITION_DEPTH,
+        "type parameter default": TYPE_DEFAULT_DEPTH,
+        "alias parameter default": ALIAS_DEFAULT_DEPTH,
+        "positional type condition": NestingCase(
+            "type T<u8 N> if if (", "true", ") { yield true; } else { yield false; } [ public u8 a; ]\n"
+            "type T<u8 N> []\nvoid g(T x) {}",
+            1, "TypeDecl",
+        ),
+        "dependent type body": NestingCase(
+            "type T<usize N := ", "1", "> if N > 0 [ public u8[N] data; ]\ntype T<usize N := 1> []\nvoid g(T x) {}",
+            1, "TypeDecl",
+        ),
+        "positional type field": NestingCase(
+            "type T [ public ", "u8", " x; ]\ntype T []\nvoid g(T x) {}", 1, "TypeDecl",
+        ),
+    }
+    with tempfile.TemporaryDirectory(dir=executable.parent) as directory:
+        token, cst, ast = (Path(directory) / stage for stage in ("token", "cst", "ast"))
+        dumps = tuple(arg for path in (token, cst, ast) for arg in ("--emit", f"{path.name}={path}"))
+        for label, case in cases.items():
+            try:
+                check_depth_diagnostics(executable, case.source(NESTING_LIMIT), [])
+                deep = case.source(NESTING_LIMIT + 1)
+                limit = (*case.failure_site(), "parse.nesting-depth")
+                check_depth_diagnostics(executable, deep, [limit])
+                source = deep + WRONG_TYPE
+                check_depth_diagnostics(executable, source, [limit, (source.count("\n") + 1, 12, "type.mismatch")], *dumps)
+                path = "<literal-code>"
+                inspect_tree(path, source.encode(), read_trees(cst.read_bytes())[path], read_tokens(token.read_bytes())[path])
+                file, = records("ast", ast.read_bytes())
+                decls = array_field(file.get("decls"))
+                following = [object_fields(decls[int_field(object_fields(ref).get("index"))])
+                             for ref in array_field(file.get("declarations"))]
+                if case.first_kind:
+                    check(following and following[0].get("kind") == case.first_kind, f"expected a recovered {case.first_kind}")
+                check(sum(decl.get("kind") == "VariableDecl" and decl.get("begin") == len(deep) + 1
+                          and decl.get("end") == len(source) for decl in following) == 1,
+                      "the declaration after recovery must occur exactly once in the AST")
+            except ValueError as error:
+                raise ValueError(f"{label}: {error}") from error
+
+    default = DEFAULT_DEPTH.source(NESTING_LIMIT + 1)
+    enumeration = cases["enum tag"].source(NESTING_LIMIT + 1).replace("void g(", "void useEnum(")
+    combined = default + "\n" + enumeration + WRONG_TYPE + "\nu8 unknown() => missing;"
+    check_depth_diagnostics(executable, combined, [
+        (*DEFAULT_DEPTH.failure_site(), "parse.nesting-depth"),
+        (5, 12, "type.mismatch"),
+        (6, 17, "type.unknown-name"),
+    ])
+    record = NestingCase("type T if ", "true", " { public u8 a; }\nu8 read(T x) => x.a;")
+    check_depth_diagnostics(executable, default + "\n" + record.source(NESTING_LIMIT + 1) + WRONG_TYPE,
+                            [(*DEFAULT_DEPTH.failure_site(), "parse.nesting-depth"), (5, 12, "type.mismatch")])
+    first = NestingCase("u8 a = ", "1", ", ")
+    second = NestingCase("b<u8 N := ", "1", "> = N, c = 1;\nu8 caller() => c;", 1)
+    check_depth_diagnostics(executable, first.source(NESTING_LIMIT + 1) + second.source(NESTING_LIMIT + 1) + WRONG_TYPE,
+                            [(*first.failure_site(), "parse.nesting-depth"), (3, 12, "type.mismatch")])
+    prefix = "u8 f() => "
+    check_depth_diagnostics(executable, prefix + "(" * (NESTING_LIMIT + 1) + "1;",
+                            [(1, len(prefix) + NESTING_LIMIT + 1, "parse.nesting-depth")])
+    print("Nesting depth boundaries and declaration recovery passed")
+
+
 def check_corpus(executable: Path, details: bool) -> None:
-    paths = sorted((*ROOT.glob("tests/**/*.aoo"), *ROOT.glob("examples/**/*.aoo")))
+    paths = sorted(ROOT.glob("tests/**/*.aoo"))
     check(bool(paths), "design corpus is missing")
     lexed = run(executable, "--emit", "token", *paths)
     diagnostics(lexed)
@@ -528,6 +673,7 @@ def main() -> int:
         check_prior_deferrals(executable)
         check_module_imports_and_enum_members(executable)
         check_revised_syntax(executable)
+        check_nesting_recovery(executable)
         if not options.probes_only:
             check_corpus(executable, options.details)
     except (OSError, ValueError) as error:

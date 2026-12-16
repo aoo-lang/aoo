@@ -1,0 +1,83 @@
+trait Marker {}
+trait Other {}
+type Sep {}
+type A { public u8 a; }
+type B { public bool b; }
+enum Left { One }
+enum Right { Two }
+type Item { public u8 value; }
+
+u32! trace = 0;
+
+u8 mark(u8 n) {
+    trace = trace * 10 + (n as u32);
+    return n;
+}
+
+bool same<type... Ts>(Ts... xs, Sep sep, Ts... ys) {
+    return Ts:len == 1 && xs[0] + ys[0] == 3;
+}
+
+bool defaults<type... Ts := u8; bool>(Ts... xs := 7; true) {
+    return Ts:len == 2 && xs[0] == 7 && xs[1];
+}
+
+u8 typedDefaults<type... Ts>(Ts... xs := 6u8; 3u8) => xs[0] + xs[1];
+
+u8 defaultType<type... Ts := u8>(Ts... xs) => xs[0];
+
+bool kinds<type... X, trait... Y>() => X:len == 1 && Y:len == 1 && X[0] == u8;
+
+bool traitCombination<trait... Q>() => Q:len == 1;
+
+bool numbers<u16... X, bool... Y>() => X:len == 1 && Y:len == 1 && X[0] == 2 && Y[0];
+
+bool text<u8[auto]... P, bool... Q>() => P:len == 1 && Q:len == 0 && P[0] == "x";
+
+bool arrays(u8[1]... a, u8[2]... b) => a:len == 1 && b:len == 0 && a[0][0] == 4;
+
+bool arrayPattern<type T := u8>(T[1]... a, u8[2]... b) => a:len == 1 && b:len == 0 && a[0][0] == 4;
+
+bool arrayPatternTail<type T := u8>(T[1]... a, u8[2]... b) => a:len == 0 && b:len == 1 && b[0][1] == 5;
+
+u8[2] pair<type T>(T value) => [5; 2];
+
+bool records(A... a, B... b) => a:len == 1 && b:len == 0 && a[0].a == 5;
+
+bool variants(Left... a, Right... b) => a:len == 1 && b:len == 0 && a[0] == Left:One;
+
+u16 result<type T>(T x) => 9;
+
+bool nested(u16... a, bool... b) => a:len == 1 && b:len == 0 && a[0] == 9;
+
+void take(~u8... xs) { trace = trace * 10 + (xs[0] as u32); }
+void read(u8... xs) { take(...xs); take(...xs); }
+void edit<type... Ts>(u8 tag, Ts!... xs) { xs[0] += tag; }
+void forward<type... Ts>(Ts!... ys) { edit(1u8, ...ys!); }
+
+void useItem(~Item... xs) { trace = trace * 10 + (xs[0].value as u32); }
+void copyItem(Item... ys) { useItem(...(dup ys)); useItem(...(dup ys)); }
+void moveItem(~Item... ys) { useItem(...(~ys)); }
+
+i32 main() {
+    if !same(1, Sep {}, 2u8) || !same(1u8, Sep {}, 2) { return 1; }
+    if !same(mark(1), sep := Sep {}, ys := mark(2)) || trace != 12 { return 2; }
+    if !defaults<auto>(auto) || !defaults<u8, bool>(auto) || !defaults() || !defaults(xs := auto) { return 3; }
+    if typedDefaults(auto) != 9 || defaultType(5) != 5 { return 4; }
+    if !kinds<u8, Marker>() || !numbers<2u16, true>() || !text(f"x") || !text<"x">() { return 5; }
+    if !arrays([4]) || !records({a = 5}) || !variants(One) || !nested(result(1u8)) { return 6; }
+    if !arrayPattern([4]) || !arrayPatternTail([5; 2]) || !arrayPatternTail(pair(5u8)) { return 10; }
+    if !traitCombination<Marker | Other>() { return 11; }
+    trace = 0;
+    read(3);
+    if trace != 33 { return 7; }
+    u8! n = 1;
+    forward(n!);
+    if n != 2 { return 8; }
+    trace = 0;
+    Item item = {value = 4};
+    copyItem(item);
+    moveItem(~item);
+    if trace != 444 { return 9; }
+    return 0;
+}

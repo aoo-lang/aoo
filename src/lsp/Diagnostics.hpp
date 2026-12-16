@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <variant>
 
 #include "AnalysisSession.hpp"
 #include "NavigationBuilder.hpp"
@@ -22,23 +23,29 @@ namespace AOO::LSP {
         SourceLocations& locations;
         Diagnostics results{};
 
-        inline void add(SourceLocations::Location at, int severity, const std::string& code, const std::string& message, const Diagnostic* diagnostic = nullptr) {
+        inline void add(SourceLocations::Location at, int severity, const std::string& code, std::string message, const Diagnostic* diagnostic = nullptr) {
             json::Object item{
                 {"range", std::move(at.range)},
                 {"severity", severity},
                 {"source", "aoo"},
-                {"code", code},
-                {"message", json::fixUTF8(message)}
+                {"code", code}
             };
-            if (diagnostic && diagnostic->previous) {
-                auto previous = locations.location(*diagnostic->previous);
-                item["relatedInformation"] = json::Array{
-                    json::Object{
-                        {"location", json::Object{{"uri", previous.uri}, {"range", std::move(previous.range)}}},
-                        {"message", code == "type.declaration-condition" ? "Declaration condition" : "Previous binding"}
-                    }
-                };
+            if (diagnostic) {
+                if (code == "flow.unreachable") item["tags"] = json::Array{1}; // DiagnosticTag.Unnecessary
+                if (!diagnostic->context.empty()) message += "\n" + diagnostic->context;
+                if (!diagnostic->help.empty()) message += "\nhelp: " + diagnostic->help;
+                json::Array related;
+                for (const auto& note : diagnostic->related) {
+                    const auto* source = std::get_if<SourceRange>(&note.location);
+                    auto target = source ? locations.location(*source) : locations.header(std::get<CLocation>(note.location));
+                    related.push_back(json::Object{
+                        {"location", json::Object{{"uri", target.uri}, {"range", std::move(target.range)}}},
+                        {"message", json::fixUTF8(locations.session.relatedMessage(note))}
+                    });
+                }
+                if (!related.empty()) item["relatedInformation"] = std::move(related);
             }
+            item["message"] = json::fixUTF8(message);
             results[at.uri].push_back(std::move(item));
         }
 
@@ -51,7 +58,7 @@ namespace AOO::LSP {
             }
             session.forEachDiagnostic(
                 [&](const Diagnostic& d) {
-                    add(locations.location(d.range), d.severity == DiagnosticSeverity::Error ? 1 : 2, d.code, session.message(d), &d);
+                    add(locations.location(d.range), d.severity == DiagnosticSeverity::Error ? 1 : 2, d.code, d.message, &d);
                 },
                 [&] {
                     for (const auto& d : session.headerDiagnostics.items) {
@@ -92,7 +99,7 @@ namespace AOO::LSP {
             if (focus == active.end()) return;
             try {
                 Boot::AnalysisSession session(program.options, executable, program.paths, workspace.edits);
-                session.analyze(Boot::Stage::MIR);
+                session.analyze(Boot::Stage::MIR, false, true);
                 SourceLocations locations{workspace, session, focus->second};
                 for (auto& [uri, items] : DiagnosticWriter{locations}.write()) {
                     if (auto it = owners.find(uri); it != owners.end() && it->second != &program) continue;

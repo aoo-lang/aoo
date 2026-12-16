@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <compare>
 #include <cstddef>
 #include <deque>
 #include <filesystem>
@@ -9,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "utf8.hpp"
@@ -20,6 +22,8 @@ namespace AOO {
         FileID file;
         std::size_t begin;
         std::size_t end;
+
+        inline auto operator<=>(const SourceRange&) const = default;
     };
 
     struct SourceLocation {
@@ -143,15 +147,56 @@ namespace AOO {
         SourceRange trailingTrivia;
     };
 
+    struct CLocation {
+        std::string file;
+        unsigned line, column;
+
+        inline std::string spelling() const {
+            return file + ":" + std::to_string(line) + ":" + std::to_string(column);
+        }
+    };
+
     enum struct DiagnosticSeverity { Error, Warning };
+
+    struct DiagnosticRelated {
+        std::variant<SourceRange, CLocation> location;
+        std::string message;
+        bool includeSource = false;
+    };
 
     struct Diagnostic {
         std::string code;
         std::string message;
         SourceRange range;
-        std::optional<SourceRange> previous = {};
+        std::vector<DiagnosticRelated> related = {};
         DiagnosticSeverity severity = DiagnosticSeverity::Error;
+        std::string context = {};
+        std::string help = {};
     };
+
+    inline std::string diagnosticCode(std::string_view text) {
+        std::string quoted;
+        quoted.reserve(text.size() + 2);
+        quoted += '`';
+        for (const char c : text) {
+            switch (c) {
+                case '`': quoted += "\\`"; break;
+                case '\n': quoted += "\\n"; break;
+                case '\r': quoted += "\\r"; break;
+                case '\t': quoted += "\\t"; break;
+                default: quoted += c; break;
+            }
+        }
+        quoted += '`';
+        return quoted;
+    }
+
+    inline std::string typeMismatch(std::string_view expected, std::string_view actual, std::string_view title = "Type mismatch.") {
+        const auto nested = [](std::string_view type) { return std::ranges::count(type, '<') > 1; };
+        if (expected.size() + actual.size() > 48 || nested(expected) || nested(actual))
+            return std::string(title) + "\n  Expected: " + diagnosticCode(expected) + "\n  Got:      " + diagnosticCode(actual);
+        return "Expected " + diagnosticCode(expected) + ", got " + diagnosticCode(actual) + ".";
+    }
 
     struct LexResult {
         std::vector<Token> tokens;

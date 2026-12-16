@@ -135,3 +135,21 @@ bool abortNoReturn = Abort:type:is_noreturn; // true
 bool endlessNoReturn = Endless:type:is_noreturn; // true
 type EndlessItem = Endless:type:YieldType; // u32*
 type Never = Abort:type:ReturnType; // Error: The return type is `^`, so there's no `ReturnType`. Check `is_noreturn` first.
+
+type Quad = u8[4]!;
+bool quadMutable = Quad:type:is_mutable; // true
+bool quadIsArray = Quad:type:is_array; // true: Only `is_mutable` depends on the outermost `!`.
+usize quadLength = Quad:type:len; // 4
+type QuadElement = Quad:type:ElementType; // u8
+
+type Pixel {
+    u8 red;
+}
+
+enum Level { Low, High }
+
+type MutablePixel = Pixel!;
+type MutableLevel = Level!;
+bool pixelIsCompound = MutablePixel:type:is_compound; // true
+bool levelIsEnum = MutableLevel:type:is_enum; // true
+usize levelVariants = MutableLevel:enum:variants:len; // 2

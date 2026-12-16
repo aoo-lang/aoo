@@ -310,7 +310,7 @@ A label name is a `'` directly followed by an identifier, as in `'outer`, and it
 2. If the `'` is followed by an identifier and the character after the identifier is anything else, it's a label name.
 3. Otherwise, such as when the `'` is followed by an escape, trivia, a digit or punctuation, it's a character literal, as in `'\n'`, `' '`, `'1'` or `':'`.
 
-A label is declared with a label name directly followed by `:`, with no trivia between them, as in `'outer: for ...` ([`break` and `continue`](statements.md#break-and-continue)). Everywhere else a label name is an ordinary token, so trivia can follow it, as in `break 'outer ;`.
+A statement label directly precedes `:`, as in `'outer: for ...` ([`break` and `continue`](statements.md#break-and-continue)). An expansion label occurs immediately between `...` or its fold operator and `(`, as in `...'a(xs'a)` and `...+'a(xs'a)`. A pack selection uses the same `LABEL` token directly after its operand, so `Ts'a:type:fields` starts with `IDENT LABEL :`. The colon here begins a path step. Control-flow references allow trivia after a label, as in `break 'outer ;`. See [Binding pack elements](compile-time.md#binding-pack-elements).
 
 > Note: When a label name is followed by another `'` on the same line, as in `'a '`, the compiler can report a character literal of more than one character, which is the likely mistake.
 
@@ -338,6 +338,8 @@ The following are tokens:
 | Punctuation | `(` `)` `[` `]` `{` `}` `,` `;` `:` `:=` `=>` |
 
 The lexer reads the longest token that the remaining text starts with, so `a+++b` is `a ++ + b`. The parser can split a `>>` or `>>=` token into its characters where `>` closes a comptime parameter or argument list, and a `<<` token after `op` where its second `<` begins one ([The `<` token](expressions.md#the--token-1)). It also combines two directly adjacent `*` tokens into a recursive import ([Imports](program.md#imports)).
+
+A fold keeps `...` and the operator as separate, adjacent tokens. For example, `...*(args)` starts with `...` and `*`. A [spread](expressions.md#expanding-a-value) requires trivia between `...` and `=`. Both `... = source` and `.../*rest*/=source` satisfy this rule. `...=source` doesn't, and `=` isn't a fold operator. See [Expansion](compile-time.md#expansion).
 
 `#` and `'` aren't tokens on their own. `#` begins a compiler identifier ([Compiler identifiers](#compiler-identifiers)) or the fence of a raw string ([Raw strings](#raw-strings)), and `'` begins a label name ([Labels](#labels)) or a character literal, or separates digits ([Digit separators](#digit-separators)).
 

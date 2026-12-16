@@ -32,8 +32,10 @@ namespace AOO {
     [[nodiscard]] inline FileNames resolveNames(const ProgramFile& file, const NameIndex& index, const Interner& interner) {
         return NameResolver(file, index, interner).resolve();
     }
-    [[nodiscard]] inline ProgramTypes checkTypes(const NameIndex& index, const std::map<FileID, FileNames>& names, const Interner& interner) {
-        return TypeChecker(index, names, interner).check();
+    [[nodiscard]] inline ProgramTypes checkTypes(const NameIndex& index, const std::map<FileID, FileNames>& names, const Interner& interner,
+        std::size_t depth = InstantiationLimits::defaultDepth, GenericDefinitions* definitions = nullptr
+    ) {
+        return TypeChecker(index, names, interner, depth).check(definitions);
     }
     [[nodiscard]] inline MIR::Program lowerMIR(
         const NameIndex& index,
@@ -43,7 +45,8 @@ namespace AOO {
         MIR::Options options = {}
     ) {
         auto program = MIR::lower(index, names, interner, types, options);
-        MIR::analyze(program, types.table);
+        MIR::analyze(program, types, index, interner);
+        GenericBodyChecks::publish(types.definitionWrites, program.diagnostics);
         return program;
     }
 } // namespace AOO

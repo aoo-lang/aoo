@@ -20,6 +20,7 @@ namespace AOO {
         struct Error {
             std::string code;
             std::string message;
+            std::string help = {};
         };
 
         bool floating = false;

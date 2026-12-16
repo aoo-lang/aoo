@@ -86,6 +86,7 @@
             "layoutType": {"type": "string"},
             "inputs": {"type": "array", "items": {"$ref": "#/$defs/operand"}},
             "target": {"$ref": "#/$defs/target"},
+            "instance": {"type": "integer"},
             "constant": {
               "type": "object",
               "properties": {"file": {"type": "integer"}, "expr": {"type": "integer"}},

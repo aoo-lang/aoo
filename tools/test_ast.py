@@ -103,7 +103,7 @@ CST_ORIGINS = {
         "IteratorType": {"IteratorType"},
         "RangeType": {"RangeType"},
         "TraitCombinationType": {"TraitIntersection", "TraitUnion"},
-        "TraitFoldType": {"FoldExpansion"},
+        "TraitFoldType": {"TraitFoldExpansion"},
     },
     "Pattern": {
         "ErrorPattern": {"Error", "Missing"},
@@ -566,7 +566,7 @@ def check_cli(executable: Path) -> None:
     normal = run(executable, "--emit", "ast", "--literal-code", "i32 main() => 0;")
     check(normal.returncode == 0 and bool(records("ast", normal.stdout)) and not normal.stderr, "normal clean compile failed")
 
-    with tempfile.TemporaryDirectory() as temporary:
+    with tempfile.TemporaryDirectory(dir=executable.parent) as temporary:
         folder = Path(temporary)
         first = folder / "坏.aoo"
         second = folder / "other.aoo"
@@ -602,7 +602,7 @@ def check_probes(executable: Path) -> None:
 
 
 def check_corpus(executable: Path) -> None:
-    paths = sorted((*ROOT.glob("tests/**/*.aoo"), *ROOT.glob("examples/**/*.aoo")))
+    paths = sorted(ROOT.glob("tests/**/*.aoo"))
     check(bool(paths), "design inputs are missing")
     files, csts, errors = stages(executable, *paths)
     check(list(files) == [str(path) for path in paths], "AST corpus output missing input files")

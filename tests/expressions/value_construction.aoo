@@ -63,13 +63,13 @@ void reassign(Endpoint! target) {
 
 void expandFieldByField(Endpoint view) {
     Endpoint source = Endpoint {port = 1, payload = Payload {value = 2}};
-    Endpoint first = {payload = Payload {value = 3}, ...source}; // OK: `port` and `retries` are duplicated, so `source` stays whole.
+    Endpoint first = {payload = Payload {value = 3}, ... = source}; // OK: `port` and `retries` are duplicated, so `source` stays whole.
     Payload taken = source.payload; // OK: `source` is partially voided.
-    Endpoint second = {payload = Payload {value = 4}, ...source}; // OK: `payload` isn't taken from `source`.
-    Endpoint third = {port = 5, ...source}; // Error: `source.payload` is voided.
+    Endpoint second = {payload = Payload {value = 4}, ... = source}; // OK: `payload` isn't taken from `source`.
+    Endpoint third = {port = 5, ... = source}; // Error: `source.payload` is voided.
     Endpoint! local = Endpoint {port = 6, payload = Payload {value = 7}};
-    local = {port = 8, ...local}; // OK: `local.payload` is moved out, and then the rest of the old value is destroyed.
-    Endpoint copy = {port = 9, ...view}; // Error: `view.payload` can't be moved out of a view. Write `payload = dup view.payload`.
+    local = {port = 8, ... = local}; // OK: `local.payload` is moved out, and then the rest of the old value is destroyed.
+    Endpoint copy = {port = 9, ... = view}; // Error: `view.payload` can't be moved out of a view. Write `payload = dup view.payload`.
 }
 
 type Listener {
@@ -96,8 +96,8 @@ void shorthands() {
     Payload payload3_after_copy = payload3; // OK
 
     Payload payload6 = Payload {value = 6};
-    Endpoint with_spread {payload = payload6, ...shorthand_fields}; // OK: `port` and `retries` come from `shorthand_fields`.
-    Endpoint shorthand_with_spread {...with_spread, port}; // OK: The shorthand can be mixed with `...existingValue`.
+    Endpoint with_spread {payload = payload6, ... = shorthand_fields}; // OK: `port` and `retries` come from `shorthand_fields`.
+    Endpoint shorthand_with_spread {... = with_spread, port}; // OK: The shorthand can be mixed with `... = existingValue`.
 
     Endpoint missing_variable {port, payload = Payload {value = 9}, timeout}; // Error: Field `timeout` doesn't exist in type `Endpoint`.
 
@@ -126,7 +126,7 @@ Point mirrored(bool left) => if (left) Point {x = -1} else {}; // Error: The bra
 
 Point bareInitializers(Point! p) {
     Point q = {x = 1}; // OK
-    p = {x = 2, ...q}; // OK
+    p = {x = 2, ... = q}; // OK
     draw({x = 3}); // OK: The parameter's type is the expected type.
     Triple t = [1, 2, 3]; // OK
     auto r = {x = 4}; // Error: There's no expected type. Write `Point {x = 4}`.
@@ -159,4 +159,26 @@ void positional() {
     Triple a = Triple [1, 2, 3]; // OK
     Triple b = Triple[1, 2, 3]; // Error: A `[` directly after `Triple` is indexing. A positional initializer list follows trivia, as in `Triple [1, 2, 3]`.
     u8[4] c = u8[4] [1, 2, 3, 4]; // OK
+}
+
+void spreadSyntax(Point p, Triple triple) {
+    Point q = {... = p}; // OK
+    Point r = {.../*rest*/=p}; // OK: A comment separates the tokens.
+    Point both = {... = p, ... = q}; // OK: The last named spread supplies the fields.
+    Point old = {...p}; // Error: Write `... = p`.
+    Point joined = {...=p}; // Error: A spread requires trivia before `=`.
+    Triple changed = [0, ... = triple]; // OK: The last two fields come from `triple`.
+    Triple oldPositional = [...triple]; // Error: No pack participates in this list expansion.
+    Triple twice = [... = triple, ... = triple]; // Error: Only one positional spread is allowed.
+}
+
+void takeTriples(Triple... values) {}
+void updateEach(Triple... triples) {
+    takeTriples(...Triple [0, ... = triples]); // OK: A spread doesn't introduce a boundary.
+}
+Triple mix(Triple base, u8... values) => Triple [...values, ... = base];
+void mixed(Triple base) {
+    Triple none = mix(base); // OK: The spread supplies all three fields.
+    Triple some = mix(base, 1, 2); // OK: The spread supplies the last field.
+    Triple many = mix(base, 1, 2, 3, 4); // Error: Too many explicit fields.
 }

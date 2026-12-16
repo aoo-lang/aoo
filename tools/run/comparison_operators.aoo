@@ -1,0 +1,168 @@
+i32! trace = 0;
+
+void mark(i32 digit) {
+    trace = trace * 10 + digit;
+}
+
+i32 comparisonTrace(bool strict) => if (strict) 123 else 1234;
+
+type Number {
+    public i32 value;
+
+    bool op<(self, Number other) {
+        mark(3);
+        return self.value < other.value;
+    }
+
+    bool op==<type T>(self, T other) if T == Number {
+        mark(4);
+        return self.value == other.value;
+    }
+}
+
+Number number(i32 value, i32 digit) {
+    mark(digit);
+    return {value = value};
+}
+
+bool numbers(i32 x, i32 y) {
+    trace = 0;
+    bool equal = number(x, 1) == number(y, 2);
+    if equal != (x == y) || trace != 124 { return false; }
+    trace = 0;
+    bool different = number(x, 1) != number(y, 2);
+    if different != (x != y) || trace != 124 { return false; }
+    trace = 0;
+    bool less = number(x, 1) < number(y, 2);
+    if less != (x < y) || trace != 123 { return false; }
+    trace = 0;
+    bool greater = number(x, 1) > number(y, 2);
+    if greater != (x > y) || trace != 123 { return false; }
+    trace = 0;
+    bool atMost = number(x, 1) <= number(y, 2);
+    if atMost != (x <= y) || trace != comparisonTrace(x < y) { return false; }
+    trace = 0;
+    bool atLeast = number(x, 1) >= number(y, 2);
+    return atLeast == (x >= y) && trace == comparisonTrace(x > y);
+}
+
+type Price {
+    public i32 value;
+
+    bool op==<type T>(self, T other) if T == Budget {
+        mark(4);
+        return self.value == other.value;
+    }
+
+    bool op>(self, Budget other) {
+        mark(3);
+        return self.value > other.value;
+    }
+}
+
+trait AbovePrice {
+    bool op>(self, Price other);
+}
+
+type Budget {
+    public i32 value;
+
+    trait AbovePrice {
+        bool op>(self, Price other) {
+            mark(3);
+            return self.value > other.value;
+        }
+    }
+}
+
+Price price(i32 value, i32 digit) {
+    mark(digit);
+    return {value = value};
+}
+
+Budget budget(i32 value, i32 digit) {
+    mark(digit);
+    return {value = value};
+}
+
+bool prices(i32 x, i32 y) {
+    trace = 0;
+    bool equal = price(x, 1) == budget(y, 2);
+    if equal != (x == y) || trace != 124 { return false; }
+    trace = 0;
+    bool reverseEqual = budget(y, 1) == price(x, 2);
+    if reverseEqual != (x == y) || trace != 124 { return false; }
+    trace = 0;
+    bool different = price(x, 1) != budget(y, 2);
+    if different != (x != y) || trace != 124 { return false; }
+    trace = 0;
+    bool reverseDifferent = budget(y, 1) != price(x, 2);
+    if reverseDifferent != (x != y) || trace != 124 { return false; }
+    trace = 0;
+    bool less = price(x, 1) < budget(y, 2);
+    if less != (x < y) || trace != 123 { return false; }
+    trace = 0;
+    bool reverseLess = budget(y, 1) < price(x, 2);
+    if reverseLess != (y < x) || trace != 123 { return false; }
+    trace = 0;
+    bool greater = price(x, 1) > budget(y, 2);
+    if greater != (x > y) || trace != 123 { return false; }
+    trace = 0;
+    bool reverseGreater = budget(y, 1) > price(x, 2);
+    if reverseGreater != (y > x) || trace != 123 { return false; }
+    trace = 0;
+    bool affordable = price(x, 1) <= budget(y, 2);
+    if affordable != (x <= y) || trace != comparisonTrace(x < y) { return false; }
+    trace = 0;
+    bool covers = budget(y, 1) >= price(x, 2);
+    if covers != (y >= x) || trace != comparisonTrace(y > x) { return false; }
+    trace = 0;
+    bool expensive = price(x, 1) >= budget(y, 2);
+    if expensive != (x >= y) || trace != comparisonTrace(x > y) { return false; }
+    trace = 0;
+    bool lower = budget(y, 1) <= price(x, 2);
+    return lower == (y <= x) && trace == comparisonTrace(y < x);
+}
+
+type Count {
+    public i32 value;
+
+    bool op<(self, i32 n) => self.value < n;
+    bool op>(self, i32 n) => self.value > n;
+    bool op==(self, i32 n) => self.value == n;
+}
+
+type Resource {
+    public i32 value;
+
+    ~self { mark(self.value + 4); }
+
+    bool op<(self, Resource other) {
+        mark(3);
+        return self.value < other.value;
+    }
+
+    bool op==(self, Resource other) {
+        mark(4);
+        return self.value == other.value;
+    }
+}
+
+Resource resource(i32 value, i32 digit) {
+    mark(digit);
+    return {value = value};
+}
+
+i32 main() {
+    if !numbers(1, 2) || !numbers(2, 2) || !numbers(3, 2) { return 1; }
+    if !prices(1, 2) || !prices(2, 2) || !prices(3, 2) { return 2; }
+    Count count {value = 3};
+    if !(3 <= count) || !(2 < count) || !(4 > count) || count != 3 { return 3; }
+    trace = 0;
+    bool strict = resource(1, 1) <= resource(2, 2);
+    if !strict || trace != 12365 { return 4; }
+    trace = 0;
+    bool both = resource(2, 1) <= resource(1, 2);
+    if both || trace != 123456 { return 5; }
+    return 42;
+}

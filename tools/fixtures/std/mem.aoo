@@ -6,4 +6,5 @@ export void free<type T>(T!* p) {}
 export type SharedPtr<type T> {
     public SharedPtr<T> adopt(~T value) => SharedPtr<T> {};
     public SharedPtr<T> share(self) => SharedPtr<T> {};
+    public T*? get(self) => void;
 }

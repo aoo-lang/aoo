@@ -61,6 +61,13 @@ DEFERRED: dict[str, dict[bytes, str]] = {
     },
     "labels.aoo": {
         b"'inner :": "label declaration adjacency",
+        b"...'a (xs)": "expansion label adjacency",
+        b"... 'a(xs)": "expansion prefix adjacency",
+        b"xs 'a": "pack selection adjacency",
+        b"xs'missing": "expansion label lookup",
+        b"receive(xs'a)": "expansion label scope",
+        b"...'loop(xs)": "expansion label shadowing",
+        b"...(xs'loop)": "expansion label category",
     },
     "numeric_literals.aoo": {
         b"overflow = 300;": "integer range",
@@ -109,6 +116,8 @@ DIAGNOSTIC = re.compile(
     r"^(.+?):([1-9][0-9]*):([1-9][0-9]*)(?:-([1-9][0-9]*):([1-9][0-9]*))?"
     r": (error|warning)\[([a-z][a-z0-9.-]*)\]: (.+)$"
 )
+SNIPPET = re.compile(r" *(?:[1-9][0-9]* \| .*|\| (?: *\^~*|\.\.\.))")
+NOTE = re.compile(r"note: .+ at .+:[1-9][0-9]*:[1-9][0-9]*\.")
 
 
 def check(condition: object, message: str) -> None:
@@ -123,12 +132,26 @@ def run(executable: Path, *arguments: str | Path, shipped_std: bool = False) -> 
     )
 
 
+def diagnostic_messages(result: subprocess.CompletedProcess[bytes]) -> list[tuple[re.Match[str], str]]:
+    """Read the same message as the LSP, keeping CLI snippets and related locations separate."""
+    messages: list[tuple[re.Match[str], str]] = []
+    for line in result.stderr.decode("utf-8").splitlines():
+        # Source text may itself contain something that looks like a diagnostic.
+        if messages and (SNIPPET.fullmatch(line) or NOTE.fullmatch(line)):
+            continue
+        if messages and line.startswith(("  Expected: ", "  Got: ", "  In ", "help: ")):
+            header, text = messages[-1]
+            messages[-1] = header, text + "\n" + (line[2:] if line.startswith("  In ") else line)
+        elif match := DIAGNOSTIC.fullmatch(line):
+            messages.append((match, match[8]))
+        else:
+            raise ValueError(f"unexpected stderr: {line}")
+    return messages
+
+
 def diagnostics(result: subprocess.CompletedProcess[bytes]) -> list[Diagnostic]:
     errors: list[Diagnostic] = []
-    for line in result.stderr.decode("utf-8").splitlines():
-        match = DIAGNOSTIC.fullmatch(line)
-        if match is None:
-            raise ValueError(f"unexpected stderr: {line}")
+    for match, _ in diagnostic_messages(result):
         path, first, column, last, end_column, severity, code, _ = match.groups("")
         if severity == "error":
             errors.append((path, int(first), int(column), int(last or first), end_column or None, code))
@@ -332,7 +355,42 @@ def check_fixture(executable: Path, path: Path) -> tuple[int, int, int]:
     return sum(kind == b"OK" for kind, _ in markers.values()), len(expected), len(deferred_lines)
 
 
+def check_snippets(executable: Path) -> None:
+    def render(source: str, stage: str = "types") -> list[str]:
+        result = run(executable, "--emit", stage, "--literal-code", source)
+        check(len(diagnostics(result)) == 1, result.stderr.decode())
+        return result.stderr.decode().splitlines()
+
+    lines = render("i32 f() => true;")
+    check(lines == [
+        "<literal-code>:1:12: error[type.mismatch]: Expected `i32`, got `bool`.",
+        "1 | i32 f() => true;",
+        "  |            ^~~~",
+    ], repr(lines))
+    lines = render("i32 f() => 42", "cst")
+    check(lines == [
+        "<literal-code>:1:14: error[parse.expected-token]: Expected `;`.",
+        "1 | i32 f() => 42",
+        "  |              ^",
+    ], repr(lines))
+    lines = render("\ufeff\t/* 中文 */ @", "token")
+    check(lines[0].startswith("<literal-code>:1:11: ") and lines[1:] == [
+        "1 |     /* 中文 */ @",
+        "  | " + " " * 15 + "^",
+    ], repr(lines))
+    lines = render("/* one\r\ntwo\r\nthree\r\nfour\r\nfive", "token")
+    check(lines[0].startswith("<literal-code>:1:1-5:5: ") and lines[1:] == [
+        "1 | /* one", "  | ^~~~~~", "2 | two", "  | ^~~", "  | ...",
+        "4 | four", "  | ^~~~", "5 | five", "  | ^~~~",
+    ], repr(lines))
+    lines = render(" " * 400 + "@ // foo:1:1: error[lookalike]: text", "token")
+    check(lines[1].startswith("1 | ...") and len(lines[1]) < 140
+          and lines[1].index("@") == lines[2].index("^"), repr(lines))
+
+
 def check_probes(executable: Path) -> None:
+    check_snippets(executable)
+
     def literal(
         source: str, wanted: list[tuple[str, str]], expected_errors: tuple[str, ...] | list[str] = (),
     ) -> list[Token]:
@@ -430,7 +488,7 @@ def check_probes(executable: Path) -> None:
     else:
         check(False, "a token swallowing one of several annotations went undetected")
 
-    with tempfile.TemporaryDirectory() as temporary:
+    with tempfile.TemporaryDirectory(dir=executable.parent) as temporary:
         folder = Path(temporary)
         raw_file = folder / "原文.aoo"
         raw = b'r#"x\r\n// Error: inside string\r"# fr"{{{x+\r\ny}}}"\r\n/* // Error: inside comment */\r// OK'
@@ -469,6 +527,8 @@ def check_probes(executable: Path) -> None:
         )
         for offset in (invalid.index(b"\xff"), invalid.index(b"\xfe"), invalid.index(b"\xfc")):
             check(f"byte offset {offset}.".encode() in result.stderr, "invalid UTF-8 diagnostic lost its raw byte offset")
+        check(all(byte in result.stderr for byte in (rb"\xFF", rb"\xFE", rb"\xFC")),
+              "invalid bytes were not escaped in the snippet")
         tokens, markers = inspect_tokens(dump.read_bytes(), {str(raw_file): raw, str(invalid_file): invalid})
         raw_tokens = tokens[str(raw_file)]
         check(raw_tokens[0]["spelling"] == 'r#"x\r\n// Error: inside string\r"#',

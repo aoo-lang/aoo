@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from typing import NotRequired, TypedDict, cast
 
 from stage_schema import records
 from test_annotations import TESTS, inputs_for
-from test_frontend import check, diagnostics, run
+from test_frontend import check, diagnostic_messages, diagnostics, run
 from test_resolve import ROOT, STD, module_fixtures
 
 
@@ -40,10 +41,21 @@ class Instance(TypedDict):
     statements: list[Reference]
 
 
+class Comparison(TypedDict):
+    begin: int
+    target: NotRequired[Reference]
+    instance: NotRequired[int]
+    comparisonReversed: NotRequired[bool]
+    equalityTarget: NotRequired[Reference]
+    equalityInstance: NotRequired[int]
+    equalityReversed: NotRequired[bool]
+
+
 class Types(TypedDict):
     file: str
     statements: list[Reference]
     instances: list[Instance]
+    expressions: list[Comparison]
 
 
 class Local(TypedDict):
@@ -51,12 +63,19 @@ class Local(TypedDict):
     type: str
 
 
+class Projection(TypedDict):
+    kind: str
+    name: NotRequired[str]
+
+
 class Place(TypedDict):
     local: int
     type: str
+    path: list[Projection]
 
 
 class Input(TypedDict):
+    access: str
     place: Place
 
 
@@ -67,15 +86,22 @@ class Instruction(TypedDict):
     begin: int
     inputs: list[Input]
     ifLive: NotRequired[bool]
+    instance: NotRequired[int]
 
 
 class Exit(TypedDict):
     signature: NotRequired[str]
+    target: NotRequired[CallTarget]
+    instance: NotRequired[int]
     kind: str
     op: str
     begin: int
     edges: list[int]
     inputs: list[Input]
+
+
+class CallTarget(TypedDict):
+    decl: int
 
 
 class Block(TypedDict):
@@ -107,7 +133,539 @@ def probe(exe: Path, source: str, codes: tuple[str, ...] = ()) -> list[Function]
     return functions(dump.stdout)
 
 
+def packed_callables(exe: Path) -> None:
+    source = ("usize n<type... Ts>(Ts... args) => args:len; usize s(u8... args) => args:len; "
+              "usize use() { []usize() empty = n<>; []usize(u8,bool) written = n<u8,bool>; "
+              "[]usize(u8,bool) inferred = n; []usize(u8,u8) mono = s; "
+              "return empty() + written(1,true) + inferred(2,false) + mono(3,4); }")
+    bodies = probe(exe, source)
+    check(all(body["complete"] for body in bodies), "a pack function value has incomplete MIR")
+    caller, = (body for body in bodies if body["function"] == "use")
+    exits = [block["exit"] for block in caller["blocks"] if block["exit"]["kind"] == "call"]
+    check([exit["op"] for exit in exits] == ["invoke"] * 4, repr(exits))
+
+    incompatible = "usize n(u8... args) => args:len; void use() { []usize(bool) wrong = n; }"
+    probe(exe, incompatible, ("type.callable-signature",))
+
+    indexed = "Ts[0] first<type... Ts>(Ts... args) => dup args[0]; "
+    bodies = probe(exe, indexed + "u32 use() { []u32(u32,bool) f = first; return f(4u32,true); }")
+    check(all(body["complete"] for body in bodies), "an inferred pack-indexed callable result lost its MIR")
+    probe(exe, indexed + "void use() { []bool(u32,bool) f = first; }", ("type.callable-signature",))
+
+
+def pack_access_overlap(exe: Path) -> None:
+    for parameters, loop, arguments in (
+        ("u8! a, u8! b", "auto! item in values!", "item!, values[0]!"),
+        ("u8! a, u8 b", "auto item in values", "values[0]!, item"),
+    ):
+        probe(exe, f"void take({parameters}) {{}} void through(u8!... values) {{ for {loop} {{ take({arguments}); }} }} "
+              "void use() { u8! byte = 1; through(byte!); }", ("own.access-overlap",))
+
+
+def statement_if(exe: Path) -> None:
+    for condition in ("true", "false"):
+        for extra in ("", " void unrelated() {}", " u8 unrelated() => 2;"):
+            source = f"i32 main() {{ if {condition} {{ return 1; }} else {{ return 0; }} }}{extra}"
+            for shipped_std in (False, True):
+                dump = run(exe, "--emit", "mir", "--literal-code", source, shipped_std=shipped_std)
+                context = f"{source} (standard library: {shipped_std})"
+                check(dump.returncode == 0 and not dump.stderr, f"{context}: {dump.stderr.decode()}")
+                main, = (fn for fn in functions(dump.stdout) if fn["file"] == "<literal-code>" and fn["function"] == "main")
+                locals_types = {local["type"] for local in main["locals"]}
+                check(main["complete"] and "void" in locals_types and "deferred" not in locals_types,
+                      f"{context}: {main['locals']}")
+                ir = run(exe, "--emit", "ir", "--literal-code", source, shipped_std=shipped_std)
+                check(ir.returncode == 0 and not ir.stderr and b"@main(" in ir.stdout, f"{context}: {ir.stderr.decode()}")
+
+    value = probe(exe, "i32 main() { bool flag = false; return if (flag) { break 1; } else 0; }")
+    main, = (fn for fn in value if fn["function"] == "main")
+    check(main["complete"] and main["result"] == "i32" and all(local["type"] != "deferred" for local in main["locals"]),
+          repr(main["locals"]))
+    probe(exe, "i32 main() { if 2 { return 1; } else { return 0; } }", ("type.condition",))
+    probe(exe, "i32 main() { if true { return missing; } else { return 0; } }", ("type.unknown-name",))
+
+
+def self_assignments(exe: Path) -> None:
+    def messages(result: CompletedProcess[bytes]) -> list[tuple[int, int, str, str]]:
+        return [(int(m[2]), int(m[3]), m[6], m[7]) for m, _ in diagnostic_messages(result)]
+
+    def verify(source: str, expected: list[tuple[int, int, str, str]]) -> list[Function]:
+        result = run(exe, "--emit", "mir", "--literal-code", source)
+        check(sorted(messages(result)) == sorted(expected) and result.returncode == int(any(m[2] == "error" for m in expected)),
+              f"{source}\n{result.stderr.decode()}")
+        return functions(result.stdout)
+
+    def at(line: int, column: int, code: str) -> tuple[int, int, str, str]:
+        return (line, column, "warning" if code in {"own.self-assignment", "flow.unreachable"} else "error", code)
+
+    immutable = "own.immutable"
+    warning = "own.self-assignment"
+    voided = "own.use-void"
+    result = run(exe, "--emit", "mir", TESTS / "expressions/assignment.aoo")
+    selected = [m for m in messages(result) if m[0] >= 41 or m[3] == warning]
+    check(result.returncode == 1 and selected == [at(10, 5, warning), at(41, 5, immutable), at(43, 5, immutable),
+                                                 at(45, 5, voided), at(48, 5, warning)], result.stderr.decode())
+
+    views = "void f(u8 x, u8! y) {\n    x = x;\n    (y) = (y);\n}"
+    body = verify(views, [at(2, 5, immutable), at(3, 5, warning)])[0]
+    offset = views.index("(y)")
+    ops = [op for b in body["blocks"] for op in b["instructions"]
+           if op["begin"] == offset and op["place"]["type"] != "void"]
+    check([(op["kind"], op["op"]) for op in ops] == [("observe", "self-assignment")], repr(ops))
+    op = ops[0]
+    check(op["inputs"] == [{"access": "read", "place": op["place"]}]
+          and body["locals"][op["place"]["local"]]["name"] == "y", repr(op))
+
+    verify("u8 frozen = 1; u8! writable = 2;\nvoid f() {\n    frozen = (frozen);\n    writable = writable;\n}",
+           [at(3, 5, immutable), at(4, 5, warning)])
+    verify("void f() {\n    auto frozen = [u8 n = 1] u8 () {\n        n = n;\n        return n;\n    };\n"
+           "    auto! writable = [u8! n = 1] u8 () {\n        (n) = n;\n        return n;\n    };\n}",
+           [at(3, 9, immutable), at(7, 9, warning)])
+    verify("void immutable<type T>(T x) { x = x; }\nvoid writable<type T>(T! x) { x = x; }\n"
+           "void use() { immutable(1u8); immutable(1u16); writable(1u8); writable(1u16); }",
+           [at(1, 31, immutable), at(2, 31, warning)])
+    verify("void f<type T>(T x) { return; x = x; }\nvoid g() { f(1u8); f(1u16); }",
+           [at(1, 31, "flow.unreachable"), at(1, 31, immutable)])
+    verify("void f() {\n    u8! x = 1;\n    return;\n    x = x;\n    ~x;\n    x = x;\n}",
+           [at(4, 5, "flow.unreachable"), at(4, 5, warning), at(6, 5, voided)])
+    verify("void f(bool again) {\n    u8! x = 1;\n    for {\n        x = x;\n        if again { continue; }\n        break;\n    }\n}",
+           [at(4, 9, warning)])
+    verify("void f(u8[2]! x) {\n    for auto y in x {\n        x = x;\n    }\n}", [at(3, 9, "own.loop-overlap")])
+    verify("u8* f() {\n    u8 n = 1;\n    u8*! p = &n;\n    p = p;\n    return p;\n}",
+           [at(4, 5, warning), at(5, 5, "own.pointer-escape")])
+    verify("void f() {\n    u8 x = 1;\n    ~x;\n    x = x;\n    x = 2;\n    auto y = x;\n    u8! w = 1;\n    ~w;\n    w = w;\n}",
+           [at(4, 5, voided), at(9, 5, voided)])
+    verify("type Box { public u8 x, y; }\nvoid f() {\n    Box! x = {x = 1, y = 2};\n    ~x.x;\n    x = x;\n}",
+           [at(5, 5, "own.use-partial")])
+
+    verify("type Box { public u8 x; }\n"
+           "void f(Box box, Box! writable, u8[2] a, u8[2]! b, u8* p, u8!* q) {\n"
+           "    box.x = box.x;\n    a[0] = a[0];\n    *p = *p;\n"
+           "    writable.x = writable.x;\n    b[0] = b[0];\n    *q = *q;\n    u8! n = 1;\n    n = dup n;\n    n := n;\n}",
+           [at(3, 5, immutable), at(4, 5, immutable), at(5, 5, immutable),
+            at(11, 5, "own.transfer-place"), at(11, 5, "own.transfer-live")])
+
+
+def unreachable(exe: Path) -> None:
+    def verify(source: str, errors: tuple[str, ...] = (), warnings: int = 1) -> list[Function]:
+        result = run(exe, "--emit", "mir", "--literal-code", source)
+        actual = [(m[6], m[7]) for m, _ in diagnostic_messages(result)]
+        check([code for level, code in actual if level == "warning"] == ["flow.unreachable"] * warnings,
+              f"{source}\n{result.stderr.decode()}")
+        check(tuple(d[-1] for d in diagnostics(result)) == errors, f"{source}\n{result.stderr.decode()}")
+        return functions(result.stdout)
+
+    dead = "u8 a = 123; a = 1;"
+    immutable = ("own.immutable",)
+    verify(f"bool f() {{ return true; {dead} missing = 1; }}", ("type.unknown-name", "own.immutable"))
+    verify(f"void f() {{ for {{ break; {dead} }} }}", immutable)
+    verify(f"void f(bool b) {{ for {{ if b {{ break; }} continue; {dead} }} }}", immutable)
+    verify(f"^ stop() {{ for {{}} }} void f() {{ stop(); {dead} }}", immutable)
+    verify(f"void f(bool b) {{ if b {{ return; }} else {{ return; }} {dead} }}", immutable)
+    verify(f"enum E {{ A, B }} void f(E e) {{ match e {{ A {{ return; }} B {{ return; }} }}; {dead} }}", immutable)
+    verify("void f(u8 x) { return; x = 2; }", immutable)
+    verify("void f() { return; u8 a = 1; ~a; a = 2; }")
+    verify("void f() { u8 a = 1; ~a; return; a = 2; }")
+    verify("void f() { u8 a = 1; ~a; return; { return; a = 2; } }")
+    verify("void f() { u8 a = 1; ~a; a = 2; return; a = 3; }", immutable)
+    verify("void f() { u8 a = 1; ~a; return; a = 2; return; a = 3; }", immutable)
+    verify("void f(bool b) { u8 a = 1; if b { ~a; return; a = 2; } else { return; a = 2; } }", immutable, 2)
+    verify("void f(bool b) { u8 a = 1; if b { ~a; return; } else { return; } a = 2; }")
+    verify("void f(bool b) { u8 a = 1; if b { return; } else { return; } a = 2; }", immutable)
+    verify("void f() { return; u8 a = 1; ~a; u8 b = a; }", ("own.use-void",))
+    verify("void f() { return; return; { return; u8 x = 1; } }")
+    verify("void f(bool b) { if b { return; } u8 x = 1; }", warnings=0)
+    verify("void f() { for { break; } u8 x = 1; }", warnings=0)
+    verify(f"void f() {{ if false {{ return; {dead} missing = 1; }} }}", warnings=0)
+    verify(f"void f<type T>(T x) {{ return; {dead} }}", immutable)
+    verify(f"void f<type T>(T x) {{ return; {dead} }} void g() {{ f(1u8); }}", immutable)
+    verify("u8 f<type T>(T x) { if T == u8 { return 1; } return 2; } void g() { f(1u8); f(1u16); }", warnings=0)
+    verify("void f<type T>(T x) { if true { return; } u8 n = 1; } void g() { f(1u8); f(1u16); }")
+    verify("void f<type T>(T x) { if T == u8 { return; } return; u8 n = 1; } void g() { f(1u8); f(1u16); }")
+    verify("trait E {} trait D { u8 f(self) { if E in self { return 1; } return 2; } } "
+           "type X { trait E {} trait D {} } type Y { trait D {} }", warnings=0)
+    body = verify("i32 main() { return 42; u8! unused = 1; unused = 2; }")[0]
+    check(body["complete"] and all(local["name"] != "unused" for local in body["locals"]),
+          "diagnostic-only locals escaped into executable MIR")
+
+
+def generic_bodies(exe: Path) -> None:
+    def verify(source: str, *expected: str, sites: tuple[int, ...] = (),
+               inputs: tuple[Path, ...] = ()) -> list[Function]:
+        result = run(exe, "--emit", "mir", "--literal-code", source, *inputs)
+        actual = [(match[7], int(match[3]) - 1) for match, _ in diagnostic_messages(result)]
+        check([code for code, _ in actual] == list(expected), f"{source}\n{result.stderr.decode()}")
+        if sites:
+            check(tuple(site for _, site in actual) == sites, repr(actual))
+        diagnostics(result)
+        return functions(result.stdout)
+
+    unknown, immutable, unreachable = "type.unknown-name", "own.immutable", "flow.unreachable"
+    body = "void f<type T>(T x) { return; u8 n = 1; n = 2; missing = 3; }"
+    for suffix in ("", " void g() { f(1u8); }", " void g() { f(1u8); f(true); f(3u32); }"):
+        verify(body + suffix, unreachable, unknown, immutable)
+    body = "void f<type T>() { return; u8 n = 1; n = 2; missing = 3; }"
+    for count in (0, 1, 100):
+        calls = " ".join(f"f<u8[{size}]>();" for size in range(1, count + 1))
+        rows = verify(body + (f" void g() {{ {calls} }}" if count else ""),
+                      unreachable, unknown, immutable,
+                      sites=(body.index("u8 n"), body.index("missing"), body.index("n = 2")))
+        generic_rows = [row for row in rows if row["function"] == "f"]
+        check(all("instance" in row for row in generic_rows), "f emitted a non-specialized body")
+        instances = {row["instance"] for row in generic_rows if "instance" in row}
+        check(len(instances) == len(generic_rows) == count,
+              f"expected {count} distinct f instances, got {len(instances)} in {len(generic_rows)} bodies")
+    pointer = "void f<type T>(T*? ptr) { auto p = ptr??; }"
+    for calls in ("", "f(p);", "f(p); f(q);"):
+        verify(pointer + (f" void g(u8*? p, u16*? q) {{ {calls} }}" if calls else ""))
+    reassign = "void f<type T>(T*? ptr, T*? q) { auto p = ptr??; ptr = q; }"
+    verify(reassign, immutable, sites=(reassign.index("ptr = q"),))
+    verify(reassign + " void g(u8*? p, u8*? q) { f(p, q); }", immutable,
+           sites=(reassign.index("ptr = q"),))
+    missing_operand = "void f<type T>() { auto p = missing??; }"
+    verify(missing_operand, unknown, sites=(missing_operand.index("missing"),))
+    for declared in ("u8", "auto", "Other"):
+        wrong = f"enum E {{ Red }} enum Other {{ Blue }} void f<type T>(T x) {{ {declared} n = Red; }}"
+        for calls in ("", " void g() { f(1u8); }", " void g() { f(1u8); f(true); }"):
+            verify(wrong + calls, unknown, sites=(wrong.rindex("Red"),))
+    dependent = "enum E { Red } T f<type T>(T x) => Red;"
+    for calls in ("", " void g() { f(E:Red); }", " void g() { f(E:Red); f(1u8); }"):
+        verify(dependent + calls, unknown, sites=(dependent.rindex("Red"),))
+    compare_enum = "enum E { Red } bool f<type T>(T x, E e) => e == Red;"
+    verify(compare_enum, unknown, sites=(compare_enum.rindex("Red"),))
+    verify("enum E { Red } void paint(E e) {} void f<type T>(T x) { paint(Red); } void g() { f(true); }")
+    uses = "enum E { Red } void use(u8 n) {} "
+    for expression in ("bool n = !Red;", "auto y = Red + 1u8;", "auto y = Red && true;",
+                       "auto y = Red.len();", "auto y = Red[0];", "if !Red {}",
+                       "auto y = ~Red;", "use(Red);", "u8! n = 0; n = Red;"):
+        definition = uses + f"void f<type T>() {{ {expression} }}"
+        for calls in ("", " void g() { f<u8>(); f<u16>(); }"):
+            verify(definition + calls, unknown, sites=(definition.rindex("Red"),))
+    assignment = uses + "void f<type T>() { u8 n = 0; n = Red; }"
+    verify(assignment, unknown, immutable, sites=(assignment.rindex("Red"), assignment.index("n = Red")))
+    verify(uses + "void f<type T>() { if (false) { use(Red); } } void g() { f<u8>(); }")
+    verify(uses + "void f<type T>() { if T == u8 { use(Red); } } void g() { f<u16>(); }")
+    verify("enum E { Red } void pick<type T>(T first, T second) {} "
+           "void f<type T>() { pick(E:Red, Red); } void g() { f<u8>(); }")
+    named = "enum E { Red } void use(u8 n, E value) {} "
+    valid = named + "void f<type T>() { use(value:=Red,n:=1); } void g() { f<u8>(); }"
+    verify(valid)
+    wrong = named + "void f<type T>() { use(value:=Red,n:=Red); }"
+    verify(wrong + " void g() { f<u8>(); f<u16>(); }", unknown, sites=(wrong.rindex("Red"),))
+    with TemporaryDirectory(dir=exe.parent) as folder:
+        other = Path(folder) / "palette.aoo"
+        other.write_bytes(b"module palette; export enum E { Red }")
+        wrong = "void f<type T>(T x) { u8 n = Red; }"
+        verify(wrong, unknown, sites=(wrong.index("Red"),), inputs=(other,))
+        other.write_bytes(b"module palette; export enum E { Red } export void use(u8 n, E value) {}")
+        imported = "import palette:use; void f<type T>() { use(value:=Red,n:=1); } void g() { f<u8>(); }"
+        verify(imported, inputs=(other,))
+        imported = imported.replace("n:=1", "n:=Red")
+        verify(imported, unknown, sites=(imported.rindex("Red"),), inputs=(other,))
+        other.write_bytes(b"module flags; export bool off = false;")
+        verify("import flags:off; void f<type T>() if off { missing(); }", inputs=(other,))
+    for tail in ("if b {} else if true {} else { missing(); }",
+                 "u8 n = if (b) 1 else if (true) 2 else missing();"):
+        runtime = f"void f<type T>(T x, bool b) {{ {tail} }}"
+        for calls in ("", " void g() { f(1u8, true); }", " void g() { f(1u8, true); f(1u16, false); }"):
+            verify(runtime + calls, unknown, sites=(runtime.index("missing"),))
+    verify("void f<type T>(T x, bool b) { if b {} else { if true {} else { missing(); } } }")
+    for guard in ("(1 == 2)", "off"):
+        body = ("bool off = false; " if guard == "off" else "") + f"void f<type T>(T x) if {guard} {{ missing(); }}"
+        verify(body)
+        caller = body + " void g() { f(1u8); }"
+        verify(caller, "type.declaration-condition", sites=(caller.index("f(1u8)"),))
+    for head in ("(1 == 1)", "(true && true)", "p"):
+        body = ("bool p = 1 == 1; " if head == "p" else "") + f"if {head} {{ missing(); }}"
+        active = f"void f<type T>(T x) {{ {body} }}"
+        verify(active, unknown, sites=(active.index("missing"),))
+        verify(active + " void g() { f(1u8); f(true); }", unknown, sites=(active.index("missing"),))
+    verify("void f<type T>(T x) { u8 n = 1; ~n; n = 2; n = 3; }", immutable)
+    verify("void f<type T>(T x) { u8! n = 1; n = 2; x.foo(); }")
+    verify("void f<type T>(T x) { if false { missing(); } else { u8 n = 1; n = 2; } }", immutable)
+    verify("void f<type T>(T x) { bool flag = false; if flag { missing(); } else { missing2(); } }", unknown)
+    verify("void f<type T>(bool b) { if b { missing(); } }", unknown)
+    verify("void f<type T>(T x) { u8 a = 1; if T == u8 { ~a; } a = 2; } void g() { f(1u8); }")
+    verify("void f<type T>(T x) { u8 a = 1; if T == u8 { ~a; } a = 2; } void g() { f(1u16); }", immutable)
+    verify("void f<type T>(T x) { u8 a = 1; if T == u8 { u8 b = a; } a = 2; }", immutable)
+    verify("void f<type T>(T x) { if T == u8 { return; } else { return; } u8 a = 1; }", unreachable)
+    verify("void f<type T>(T x) { x.foo(); } void g() { f(1u8); f(1u16); }", "type.unknown-member", "type.unknown-member")
+    verify("type C<type T> { public void f(self) { missing(); } }", unknown)
+    constrained = "type Buffer { bool op==<type U>(self, U other) if U == u8 { missing(); return true; } }"
+    verify(constrained, unknown, sites=(constrained.index("missing"),))
+    verify("enum Maybe<type T> { Some(T), None } Maybe<T> empty<type T>() => None;")
+    guarded = "void f<type T>(T x) { if T == u8 { missing(); u8 n = 0; n = 1; } }"
+    verify(guarded)
+    verify(guarded + " void g() { f(1u16); }")
+    verify(guarded + " void g() { f(1u8); }", unknown, immutable)
+    write = "void set<type T>(T* p) { *p = 1; }"
+    verify(write)
+    verify(write + " void f(u8!* p) { set(p); }")
+    verify(write + " void f(u8* p) { set(p); }", immutable)
+    returns = "u8 f<type T>(T x) { if T == u8 { return 1; } }"
+    verify(returns)
+    verify(returns + " void g() { f(1u8); }")
+    verify(returns + " void g() { f(1u16); }", "type.return-path")
+    verify("u8 f<type T>(T x) {}", "type.return-path")
+    verify("u8 f<type T>(T x) { u8 a = 1; }", "type.return-path")
+
+
+def grouped_arguments(exe: Path) -> None:
+    source = ("void use(u8 n) {} i32 main() { "
+              "use((1)); use(((2))); use((1 + 2)); use((4u8)); use(n := ((5))); return 0; }")
+    rows = probe(exe, source)
+    check(all(row["complete"] for row in rows), "grouped arguments left an incomplete MIR body")
+    main = next(row for row in rows if row["function"] == "main")
+    calls = [block["exit"] for block in main["blocks"] if block["exit"]["kind"] == "call"]
+    check([[arg["place"]["type"] for arg in call["inputs"]] for call in calls] == [["u8"]] * 5,
+          "grouped call arguments lost their resolved u8 type")
+    bits = [item["op"] for block in main["blocks"] for item in block["instructions"]
+            if item["op"].startswith("bits.") and item["place"]["type"] == "u8"]
+    check(bits == [f"bits.{value}" for value in range(1, 6)], f"unexpected grouped values {bits}")
+    ir = run(exe, "--emit", "ir", "--literal-code", source)
+    main_emitted = any(line.startswith(b"define ") and b"@main(" in line for line in ir.stdout.splitlines())
+    check(ir.returncode == 0 and not ir.stderr and main_emitted,
+          f"grouped arguments failed to generate main IR: {ir.stderr.decode()}")
+    probe(exe, "void use(u8 n) {} void f() { use((256)); }", ("type.literal-range",))
+
+    helpers = ("type Item { public u8 n; } type Pair { public Item first, second; } "
+               "void see(Item n) {} void edit(Item! n) {} void take(~Item n) {} "
+               "void takeFirst(Pair pair) ~pair.first {} ")
+    for arguments in (("n", "n!", "~n", "~pair"), ("(n)", "((n!))", "(~n)", "((~pair))")):
+        view, mut, move, partial = arguments
+        body = (f"void f(~Item! n, ~Pair pair) {{ see({view}); edit({mut}); take({move}); "
+                f"takeFirst({partial}); auto remaining = pair.second.n; }}")
+        f = next(row for row in probe(exe, helpers + body) if row["function"] == "f")
+        calls = [block["exit"] for block in f["blocks"] if block["exit"]["kind"] == "call"]
+        check(f["complete"] and [arg["access"] for call in calls for arg in call["inputs"]] ==
+              ["read", "read", "move", "address"], "grouping changed the argument access")
+    for group in ("{}", "({})"):
+        for call, argument, code in (("edit", "n", "own.view-marker"),
+                                     ("see", "n!", "own.view-marker"),
+                                     ("take", "n", "own.missing-void-marker")):
+            probe(exe, helpers + f"void f(~Item! n) {{ {call}({group.format(argument)}); }}", (code,))
+
+    rows = probe(exe, "enum E { A, B(u8) } E empty() => (E:A); E payload() => (E:B)(1); "
+                      "u8 id(u8 n) => n; u8 f() => (id)(1);")
+    check(all(row["complete"] for row in rows), "grouping changed a callable or enum constructor")
+
+
+def partial_void_contracts(exe: Path) -> None:
+    types = ("type Item { public u16 n; } type Cell<type T> { public T value; public u16 id; } "
+             "type Outer { public Cell<Item> cell; public u16 id; } ")
+    readonly = "T read<type T>(Cell<T> c) ~c.value => c.value; "
+    writable = "T take<type T>(Cell<T>! c) ~c.value { c.id = 1; return c.value; } "
+    fixed = "void drop(Cell<u16> c) ~c.value {} "
+    nested = "void dropNested(Outer o) ~o.cell.value.n {} "
+    accepted = types + readonly + writable + fixed + nested + (
+        "u16 fixed(~Cell<u16> c) { drop(~c); return c.id; } "
+        "u16 generic(~Cell<u16> c) { read(~c); return c.id; } "
+        "u16 update(~Outer! x) { take(c := (~(x.cell!))); return x.cell.id + x.id; } "
+        "u16 nested(~Outer o) { dropNested(~o); return o.cell.id + o.id; } "
+        "Cell<Item> make() => {value = {n = 2}, id = 42}; "
+        "Item temporary() => take(make()); "
+        "void takeAll(~Cell<Item>! c) { c.id = 1; } "
+        "void forward(~Cell<Item> c) { takeAll(~c); }"
+    )
+    result = run(exe, "--emit", "mir", "--literal-code", accepted)
+    check(not result.returncode and not result.stderr, result.stderr.decode())
+    by_name = {row["function"]: row for row in functions(result.stdout)}
+    for name, path, kind in (("fixed", ["value"], "u16"), ("generic", ["value"], "u16"),
+                             ("update", ["cell", "value"], "Item"), ("nested", ["cell", "value", "n"], "u16")):
+        function = by_name[name]
+        consumed = [op["place"] for block in function["blocks"] for op in block["instructions"]
+                    if op["op"] == "consume-part"]
+        check(function["complete"] and len(consumed) == 1 and consumed[0]["type"] == kind
+              and [step.get("name") for step in consumed[0]["path"]] == path, repr(consumed))
+
+    for binding, argument, codes in (
+        ("", "~c", ("own.view-marker",)),
+        ("", "~c!", ("own.immutable",)),
+        ("!", "~c", ("own.view-marker",)),
+        ("!", "c!", ("own.missing-void-marker",)),
+        ("!", "c", ("own.view-marker", "own.missing-void-marker")),
+        ("!", "c := (~c)", ("own.view-marker",)),
+    ):
+        probe(exe, types + writable + f"void f(~Cell<Item>{binding} c) {{ take({argument}); }}", codes)
+    for body, code in (
+        ("void f(~Cell<Item>! c) { read(~c!); }", "own.view-marker"),
+        ("void f(Cell<Item> c) { read(~c); }", "own.not-owned"),
+        ("void f(Cell<Item>!* p) { take(~(*p)!); }", "type.void-place"),
+        ("void f(Cell<Item> c) ~c.value, ~c.value.n {}", "own.contract-overlap"),
+        ("type Private { u16 id; } void f(Private p) ~p.id {}", "own.contract-visibility"),
+        ("type Guard { public u16 id; ~self {} } void f(Guard g) ~g.id {}", "own.destructor-field"),
+        ("u16 f(~Cell<u16> c) { drop(~c); return c.value; }", "own.use-void"),
+        ("Cell<u16> f(~Cell<u16> c) { read(~c); return c; }", "own.use-partial"),
+        ("u16 f(~Outer o) { dropNested(~o); return o.cell.value.n; }", "own.use-void"),
+        ("T f<type T>(Cell<T> c) ~c.value { c.id = 1; return c.value; } "
+         "void use(~Cell<Item> c) { f(~c); }", "own.immutable"),
+    ):
+        probe(exe, types + readonly + writable + fixed + nested + body, (code,))
+
+    for modifier, marker in (("!", "~c!"), ("", "~c")):
+        other = "u16" if modifier else "u16!"
+        grant = "" if modifier else "!"
+        overlap = types + f"void cut(Cell<Item>{modifier} c, {other} id) ~c.value {{}} "
+        for arguments in (f"{marker}, c.id{grant}", f"id := c.id{grant}, c := {marker}"):
+            probe(exe, overlap + f"void f(~Cell<Item>! c) {{ cut({arguments}); }}", ("own.access-overlap",))
+    probe(exe, types + "void cut(Cell<Item>! c, u16 id) ~c.value {} "
+          "void f(~Cell<Item>! c) { cut(~c!, dup c.id); }")
+
+    copyable = "type Copy { public u16 value, id; dup = auto; } "
+    probe(exe, copyable + "void cut(Copy c) ~c.value {} u16 f(Copy c) { cut(c); return c.value; }")
+    probe(exe, copyable + "void cut(Copy! c) ~c.value {} void f(~Copy! c) { cut(c!); }",
+          ("own.missing-void-marker",))
+    ir = run(exe, "--emit", "ir", "-O2", "--literal-code", types + writable +
+             "i32 main() { Cell<Item>! c {value = {n = 2}, id = 42}; take(~c!); return c.id as i32; }")
+    check(not ir.returncode and not ir.stderr and b"ret i32 1\n" in ir.stdout.replace(b"\r\n", b"\n"),
+          f"mutable partial contract did not update the caller's field: {ir.stderr!r}\n{ir.stdout!r}")
+
+
+def comptime_mutability(exe: Path) -> None:
+    cases = (
+        ("void read<type T>(T item) {} void call(u8! byte) { read<Actual>(byte!); }",
+         "byte!", "own.view-marker"),
+        ("void edit<type T>(T! item) {} void call(u8! byte) { edit<Actual>(byte); }",
+         "byte);", "own.view-marker"),
+        ("void edit<type T>(T item) { item = 9; } void call(u8! byte) { edit<Actual>(byte); }",
+         "item = 9", "own.immutable"),
+        ("void edit<type T>(~T item) { item = 9; } void call() { edit<Actual>(3u8); }",
+         "item = 9", "own.immutable"),
+        ("void edit<type T>(T[] items) { T saved = items[0]; saved = 9; } "
+         "void call(Actual[] items) { edit(items); }", "saved = 9", "own.immutable"),
+        ("void edit<type T>(T[] items) { auto saved = items[0]; saved = 9; } "
+         "void call(Actual[] items) { edit(items); }", "saved = 9", "own.immutable"),
+        ("void edit<type T>(T[] items) { for T item in items { item = 9; } } "
+         "void call(Actual[] items) { edit(items); }", "item = 9", "own.immutable"),
+        ("void edit<type T>() { for T item in 0u8..2u8 { item = 9; } } "
+         "void call() { edit<Actual>(); }", "item = 9", "own.immutable"),
+        ("enum Maybe<type T> { Some(T), else: None } "
+         "void edit<type T>(~Maybe<T> source) { if (T item = source) { item = 9; } } "
+         "void call() { edit<Actual>(Maybe<Actual>:Some(3u8)); }", "item = 9", "own.immutable"),
+        ("type Holder<type T> { public void edit(self, T item) { item = 9; } } "
+         "void call(Holder<Actual> holder, u8! byte) { holder.edit(byte); }", "item = 9", "own.immutable"),
+        ("void edit<type T>(T item) { auto cb = [T saved = item]void() { saved = 9; }; cb(); } "
+         "void call(u8 byte) { edit<Actual>(byte); }", "saved = 9", "own.immutable"),
+    )
+    for actual in ("u8", "u8!"):
+        for template, marker, code in cases:
+            source = template.replace("Actual", actual)
+            result = run(exe, "--emit", "mir", "--no-std", "--literal-code", source)
+            location = source.index(marker) + 1
+            errors = [(line, column, kind) for _, line, column, _, _, kind in diagnostics(result)]
+            check(result.returncode == 1 and errors == [(1, location, code)], f"{source}\n{result.stderr.decode()}")
+
+    probe(exe, "void edit<type T>(T* pointer) { *pointer = 9; } "
+          "void call(u8* pointer) { edit(pointer); }", ("own.immutable",))
+    probe(exe, "void edit<type T>(T[] items) { items[0] = 9; } "
+          "void call(u8[] items) { edit(items); }", ("own.immutable",))
+
+
+def comparisons(exe: Path) -> None:
+    pair = """type Price { bool op==<type T>(self, T other) => true; }
+trait AbovePrice { bool op><type T>(self, T other); }
+type Budget { trait AbovePrice { bool op><type T>(self, T other) => false; } }
+bool affordable(Price a, Budget b) => a <= b;
+bool covers(Budget b, Price a) => b >= a;"""
+    mir = probe(exe, pair)
+    typed = run(exe, "--emit", "types", "--literal-code", pair)
+    check(typed.returncode == 0, typed.stderr.decode())
+    reported = cast(Types, records("types", typed.stdout)[0])
+    definitions = {row["instance"]: row for row in mir if "instance" in row}
+    check(len(definitions) == 2 and {row["function"] for row in definitions.values()} == {"op>", "op=="}, repr(definitions))
+    for name, text, reverse in (("affordable", "a <= b", True), ("covers", "b >= a", False)):
+        function = next(row for row in mir if row["function"] == name)
+        calls = [(i, b["exit"]) for i, b in enumerate(function["blocks"]) if b["exit"]["op"] == "operator"]
+        check(len(calls) == 2, repr(calls))
+        (_, ordering), (equal_block, equality) = calls
+        branch = function["blocks"][ordering["edges"][0]]["exit"]
+        check(branch["kind"] == "branch" and branch["edges"][1] == equal_block != branch["edges"][0], repr(branch))
+        for call, op, owners, arguments in (
+            (ordering, "op>", ("Budget", "Price"), ("b", "a")),
+            (equality, "op==", ("Price", "Budget"), ("a", "b")),
+        ):
+            check(call.get("signature") == f"[]bool({', '.join(owners)})", repr(call))
+            check(tuple(item["place"]["type"] for item in call["inputs"]) == owners, repr(call))
+            check(tuple(function["locals"][item["place"]["local"]]["name"] for item in call["inputs"]) == arguments, repr(call))
+            check(all(item["access"] == "read" for item in call["inputs"]), repr(call))
+            instance = call.get("instance")
+            assert instance is not None, repr(call)
+            definition = definitions[instance]
+            check(definition["function"] == op and call.get("target", {}).get("decl") == definition["decl"], repr(call))
+        compare = next(expr for expr in reported["expressions"] if expr["begin"] == pair.index(text) and "equalityTarget" in expr)
+        check(compare.get("target", {}).get("index") == ordering.get("target", {}).get("decl")
+              and compare.get("instance") == ordering.get("instance"), repr(compare))
+        check(compare.get("equalityTarget", {}).get("index") == equality.get("target", {}).get("decl")
+              and compare.get("equalityInstance") == equality.get("instance"), repr(compare))
+        check(compare.get("comparisonReversed", False) == reverse and compare.get("equalityReversed", False) != reverse, repr(compare))
+
+    default = ("trait Eq { bool op==<type T>(self, T other) => true; } "
+               "type A { trait Eq {} } type B { trait Eq {} } ")
+    same = probe(exe, default + "bool same(A a, A b) => a == b;")
+    check(sum(row.get("instance") is not None for row in same) == 1, repr(same))
+    probe(exe, default + "bool different(A a, B b) => a == b;", ("type.ambiguous-operator",))
+    overrides = """trait Eq { bool op==<type T>(self, T other); }
+type A { trait Eq { bool op==<type T>(self, T other) => true; } }
+type B { trait Eq { bool op==<type T>(self, T other) => false; } }
+bool different(A a, B b) => a == b;"""
+    ambiguous = run(exe, "--emit", "mir", "--literal-code", overrides)
+    check(tuple(row[-1] for row in diagnostics(ambiguous)) == ("type.ambiguous-operator",), ambiguous.stderr.decode())
+    notes = [line for line in ambiguous.stderr.splitlines() if line.startswith(b"note: Candidate")]
+    check(len(notes) == 2 and b"<literal-code>:2:" in notes[0] and b"<literal-code>:3:" in notes[1], repr(notes))
+    probe(exe, "trait First { bool op==(self, B other) => true; } "
+          "trait Second { bool op==(self, B other) => true; } type A { trait First {} trait Second {} } "
+          "type B { bool op==(self, A other) => true; } bool cmp(A a, B b) => a == b;",
+          ("type.ambiguous-operator",))
+    probe(exe, "trait Eq { bool compare(self); bool op==(self, type(self) other) if true => self.compare(); } "
+          "type A { bool compare(self, u8 n) => false; trait Eq { bool compare(self) => true; } } "
+          "bool equal(A a, A b) => a == b;")
+    fallback = "type B { bool op==(self, A other) => true; } bool cmp(A a, B b) => a == b;"
+    for candidate in (
+        "trait Small = u8 | u16; type A { bool op==<Small T>(self, T other) => false; } ",
+        "type A { bool op==<type Undeduced>(self, B other) => false; } ",
+        "bool allowed<type T> = T == u8; type A { bool op==<type T>(self, T other) if allowed<T> { return false; } } ",
+    ):
+        probe(exe, candidate + fallback)
+        rejected = run(exe, "--emit", "types", "--literal-code", candidate + fallback)
+        result = cast(Types, records("types", rejected.stdout)[0])
+        check(not result["instances"], f"a rejected candidate made instances: {result['instances']}")
+    probe(exe, "bool runtime() => true; type A { bool op==<type T>(self, T other) if runtime() => true; } " + fallback,
+          ("type.declaration-condition",))
+    probe(exe, "type A { bool op==<type T>(self, T other) => other.missing; } "
+          "trait Small = u8 | u16; type B { bool op==<Small T>(self, T other) => true; } bool cmp(A a, B b) => a == b;",
+          ("type.unknown-member",))
+    probe(exe, "type A { bool op>(self, i32 n) => true; bool op==(self, i16 n) => false; } bool cmp(A a) => 3 <= a;",
+          ("type.comparison",))
+    probe(exe, "type A { bool op<(self, u8 n) => true; } bool cmp(A a, u8 n) => n < a;", ("type.comparison",))
+    probe(exe, "type A { bool op<(self, i32 n) => true; } "
+          "bool cmp(A a) { []bool(A, i32) f = A:op<; return f(a, 3); }")
+    probe(exe, 'type A { bool op==(self, u16[1] chars) => true; } bool cmp(A a) => "x" == a;')
+    probe(exe, "enum E as u8 { A, } type B { bool op==(self, E e) => true; } bool cmp(B b) => A == b;")
+    probe(exe, "enum Invalid as u8 { A, bool op<(u8 n, self) => false; } "
+          "trait InvalidRequirement { bool op>(u8 n, self); } "
+          "trait Valid { bool op==(self, u8 n); } type InvalidImplementation { trait Valid { bool op==(u8 n, self) => false; } }",
+          ("parse.comparison-receiver", "parse.comparison-receiver", "parse.comparison-receiver", "type.trait-required"))
+
+    with TemporaryDirectory(dir=exe.parent) as folder:
+        library = Path(folder) / "library.aoo"
+        library.write_text("module comparison_lib; export type Price {} "
+                           "export trait Above { bool op>(self, Price other) => true; } export type Budget { trait Above {} }",
+                           encoding="utf-8")
+        use = "bool covered(lib:Price price, lib:Budget budget) => price < budget;"
+        import_lib = "import module comparison_lib as lib; "
+        for alias, expected in (("trait Alias = lib:Above; ", ()), ("", ("type.comparison",))):
+            result = run(exe, "--emit", "mir", library, "--literal-code", import_lib + alias + use)
+            check(tuple(row[-1] for row in diagnostics(result)) == expected, result.stderr.decode())
+
+    source = "import std:container:String; bool wrong(String s, u16[1] other) => s == other;"
+    result = run(exe, "--emit", "mir", "--literal-code", source, shipped_std=True)
+    check(tuple(row[-1] for row in diagnostics(result)) == ("type.declaration-condition",), result.stderr.decode())
+
+
 def focused(exe: Path) -> None:
+    unreachable(exe)
+    generic_bodies(exe)
+    grouped_arguments(exe)
     rows = probe(exe, "type Flag { bool op if(self) => true; } bool read(Flag x) => !x;")
     check({f["function"] for f in rows} == {"op if", "read"}, "missing condition operator body")
     reader = next(f for f in rows if f["function"] == "read")
@@ -150,7 +708,7 @@ def focused(exe: Path) -> None:
     probe(exe, prefix + "void f(~Box[2] a, usize i) { ~a[0]; auto k = a[i].n; }", ("own.use-partial",))
     probe(exe, prefix + "void f(~Box[2] a, usize i) { ~a[i]; }", ("own.dynamic-element-move",))
     probe(exe, prefix + "void f(~Box[2] a) { ~a[0]; ~a[1]; auto k = a; }", ("own.use-void",))
-    probe(exe, prefix + "void f(~Box[4] a) { Box[4] v = [Box {n = 1}, ...a, Box {n = 2}]; auto left = a[0]; auto right = a[3]; auto middle = a[2]; }", ("own.use-void",))
+    probe(exe, prefix + "void f(~Box[4] a) { Box[4] v = [Box {n = 1}, ... = a, Box {n = 2}]; auto left = a[0]; auto right = a[3]; auto middle = a[2]; }", ("own.use-void",))
     probe(exe, prefix + "void f(Box!* p) { ~*p; *p := Box {n = 1}; }")
 
     view = "type Pair { public Box first, second; } "
@@ -191,7 +749,7 @@ def focused(exe: Path) -> None:
 
 
 def corpus(exe: Path, fixtures: Path) -> None:
-    files = sorted([*TESTS.rglob("*.aoo"), *(ROOT / "examples").rglob("*.aoo")])
+    files = sorted(TESTS.rglob("*.aoo"))
     checked = specializations = complete = 0
     for file in files:
         args: list[str | Path] = [*inputs_for(file), "--no-std", STD, fixtures]
@@ -216,13 +774,49 @@ def corpus(exe: Path, fixtures: Path) -> None:
     print(f"{len(files)} files, {checked} checked bodies, {specializations} concrete instances, {complete} complete MIR bodies.")
 
 
+def callable_values(exe: Path) -> None:
+    source = ROOT / "tools/run/callable_values.aoo"
+    result = run(exe, "--emit", "mir", source)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+    mir = [fn for fn in functions(result.stdout) if Path(fn["file"]) == source]
+    check(mir and all(fn["complete"] for fn in mir), repr([fn["function"] for fn in mir if not fn["complete"]]))
+    main = next(fn for fn in mir if fn["function"] == "main")
+    symbols = {op["op"]: op for block in main["blocks"] for op in block["instructions"]
+               if op["op"] in {"symbol.f", "symbol.id", "symbol.path"} and "instance" in op}
+    check({"symbol.f", "symbol.id"} <= symbols.keys(), repr(symbols))
+    for name, dest in (("symbol.f", "f"), ("symbol.id", "id")):
+        check(any(fn["function"] == dest and fn.get("instance") == symbols[name]["instance"] for fn in mir), repr(symbols))
+    invoke = [block["exit"] for fn in mir for block in fn["blocks"] if block["exit"]["op"] == "invoke"]
+    check(invoke and all("target" not in call and "instance" not in call and call["inputs"]
+                         and call["inputs"][0]["place"]["type"] == call.get("signature") for call in invoke), repr(invoke))
+
+    probe(exe, "i32() leak() { i32 n = 42; return ([i32* p = &n] i32 () => *p) as auto; }",
+          ("own.pointer-escape",))
+    probe(exe, "type Holder { public i32() cb; } Holder leak() { i32 n = 42; "
+          "i32() f = ([i32* p = &n] i32 () => *p) as auto; Holder h = {cb = dup f}; return h; }",
+          ("own.pointer-escape",))
+    probe(exe, "i32 test() { i32(~i32)! f = ([i32 n = 42] i32 (~i32 x) => n + x) as auto; "
+          "return f(if (true) { ~f; break 1; } else 2); }", ("own.access-overlap",))
+    probe(exe, "i32(i32) make(i32 n) => ([n] i32 (i32 x) => n + x) as auto; "
+          "i32 main() { i32(i32)! f = make(40); return f(if (true) { f = make(4); break 2; } else 2); }",
+          ("own.access-overlap",))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     options = parser.parse_args(namespace=Options())
     exe = options.executable.resolve()
+    statement_if(exe)
+    self_assignments(exe)
+    partial_void_contracts(exe)
+    comptime_mutability(exe)
+    callable_values(exe)
+    packed_callables(exe)
+    pack_access_overlap(exe)
+    comparisons(exe)
     focused(exe)
-    with TemporaryDirectory() as root:
+    with TemporaryDirectory(dir=exe.parent) as root:
         corpus(exe, module_fixtures(Path(root)))
     print("MIR control flow, validation and initialization probes passed.")
 

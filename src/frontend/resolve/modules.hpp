@@ -119,14 +119,6 @@ namespace AOO {
         bool incomplete = false;
     };
 
-    struct CLocation {
-        std::string file;
-        unsigned line, column;
-
-        inline std::string spelling() const {
-            return file + ":" + std::to_string(line) + ":" + std::to_string(column);
-        }
-    };
     struct CNamespace {
         SymbolTable<DeclarationRef> items;
         SymbolTable<CLocation> unsupported;

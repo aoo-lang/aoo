@@ -1,0 +1,29 @@
+import std:{container:String, io:{print, println, eprint, eprintln}};
+
+i32 main() {
+    print();
+    eprint();
+    print("x={}", 42u32);
+    println();
+    eprintln();
+
+    u8[3] bytes = "a\0b";
+    u8[3]! mutableBytes = "a\0b";
+    u8[] readable = bytes[..];
+    u8![] editable = mutableBytes[..];
+    String word = String:new("中文");
+    println(f"{word}|{bytes}|{readable}|{editable}|{true}|{false}");
+    if word != "中文" { return 1; }
+
+    println(f"{255u8}|{65535u16}|{4294967295u32}|{18446744073709551615u64}|{!0usize}");
+    println(f"{-127i8 - 1}|{-32767i16 - 1}|{-2147483647i32 - 1}|{-9223372036854775807i64 - 1}|{-1isize}|{0u8}");
+    u8 n = 1;
+    println(f"{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}{n}");
+
+    String! joined = String:fromFormat();
+    joined.appendFormat("left", 5u8, "right");
+    if joined != "left5right" { return 2; }
+    eprint(f"[{{{word}}}]");
+    eprintln("done", false);
+    return 0;
+}

@@ -29,6 +29,7 @@ namespace AOO::Backend {
         std::map<ID, T*> representations;
         std::vector<llvm::Function*> functions;
         std::map<std::size_t, llvm::Function*> callbacks;
+        std::map<std::vector<ID>, llvm::Function*> captureDestructors;
         std::vector<std::size_t> pending;
         std::map<Ref, std::size_t> targets, lambdas;
         std::map<std::tuple<FileID, std::size_t, std::size_t>, llvm::GlobalVariable*> globals;
@@ -80,7 +81,8 @@ namespace AOO::Backend {
             else if (t.form == TypeForm::Function) result = llvm::StructType::get(ir.getPtrTy(), ir.getPtrTy());
             else if (t.form == TypeForm::Iterator) result = llvm::StructType::get(ir.getPtrTy(), ir.getInt64Ty(), ir.getInt64Ty(), ir.getInt64Ty());
             else if (t.form == TypeForm::Range || t.form == TypeForm::InclusiveRange) result = llvm::StructType::get(type(t.parts.front()), type(t.parts.front()));
-            else if (t.form == TypeForm::Array && t.length) result = llvm::ArrayType::get(type(t.parts.front()), *t.length);
+            else if (t.form == TypeForm::Array && t.length)
+                result = *t.length ? llvm::ArrayType::get(type(t.parts.front()), *t.length) : bytes(0);
             else if (t.form == TypeForm::Nominal || t.form == TypeForm::Closure) {
                 const auto& spec = layout.get(id);
                 std::vector<T*> members;
@@ -130,8 +132,22 @@ namespace AOO::Backend {
         inline llvm::Function* closureAddress(std::size_t index) {
             const auto& fn = mir.functions[index];
             auto* impl = reference(index);
-            if (!mir.cClosures.contains(fn.signature)) return impl;
+            if (!shape(fn.signature).captures.empty()) return impl;
             if (auto it = callbacks.find(index); it != callbacks.end()) return it->second;
+            if (!mir.cClosures.contains(fn.signature)) {
+                const auto count = impl->arg_size();
+                auto* wrapper = llvm::Function::Create(signature(fn.result, count + 1),
+                    llvm::GlobalValue::InternalLinkage, (impl->getName() + ".closure").str(), mod);
+                llvm::IRBuilder<> bridge(llvm::BasicBlock::Create(mod.getContext(), "entry", wrapper));
+                std::vector<V*> args;
+                for (std::size_t i = 0; i < count; ++i) args.push_back(wrapper->getArg(i + 1));
+                auto* returned = bridge.CreateCall(impl, args);
+                if (shape(fn.result).name == "^") bridge.CreateUnreachable();
+                else if (unit(fn.result)) bridge.CreateRetVoid();
+                else bridge.CreateRet(returned);
+                callbacks.emplace(index, wrapper);
+                return wrapper;
+            }
             const auto& abi = cABI.signature(fn.signature);
             auto* wrapper = llvm::Function::Create(
                 abi.type,
@@ -283,9 +299,7 @@ namespace AOO::Backend {
                 return ir.CreateSelect(ir.CreateIsNull(v), llvm::Constant::getNullValue(b), result);
             }
             if (shape(from).form == TypeForm::Closure && shape(to).form == TypeForm::Function) {
-                if (!shape(from).captures.empty()) fail("converting a capturing closure to a function requires a later language phase");
-                auto empty = llvm::Constant::getNullValue(b);
-                return ir.CreateInsertValue(empty, v, 0);
+                return functionValue(v, from, b);
             }
             if (a->isIntegerTy() && b->isIntegerTy()) return ir.CreateIntCast(v, b, signedType(from));
             if (a->isFloatingPointTy() && b->isFloatingPointTy()) return ir.CreateFPCast(v, b);
@@ -783,7 +797,8 @@ namespace AOO::Backend {
         inline llvm::BasicBlock* block(const char* name) { return llvm::BasicBlock::Create(mod.getContext(), name, function); }
         using DropParts = decltype(MIR::Instruction::destructionParts);
         inline bool needsDrop(ID id) const {
-            if (shape(id).form == TypeForm::Array) return needsDrop(shape(id).parts.front());
+            if (shape(id).form == TypeForm::Function) return true;
+            if (shape(id).form == TypeForm::Array) return shape(id).length != 0 && needsDrop(shape(id).parts.front());
             if (shape(id).form == TypeForm::Closure) return std::ranges::any_of(shape(id).captures, [&](ID capture) { return needsDrop(capture); });
             auto it = mir.records.find(types.valueType(id));
             if (it == mir.records.end()) return false;
@@ -801,11 +816,93 @@ namespace AOO::Backend {
             }
             return child;
         }
-        inline void drop(ID id, V* addr, bool live, const DropParts& parts, bool fieldsOnly = false) {
+        inline llvm::Function* captureDestructor(const std::vector<ID>& captures, const Layout& group) {
+            if (!std::ranges::any_of(captures, [&](ID id) { return needsDrop(id); })) return nullptr;
+            if (auto found = captureDestructors.find(captures); found != captureDestructors.end()) return found->second;
+            llvm::IRBuilderBase::InsertPointGuard guard(ir);
+            auto* destroy = llvm::Function::Create(llvm::FunctionType::get(ir.getVoidTy(), {ir.getPtrTy()}, false),
+                llvm::GlobalValue::InternalLinkage, "aoo.destroy.captures", mod);
+            captureDestructors.emplace(captures, destroy);
+            auto* saved = std::exchange(function, destroy);
+            ir.SetInsertPoint(block("entry"));
+            for (auto i = captures.size(); i-- > 0;)
+                drop(captures[i], offset(destroy->getArg(0), group.offsets[i]), true, {});
+            ir.CreateRetVoid();
+            function = saved;
+            return destroy;
+        }
+        inline V* functionValue(V* closure, ID from, T* repr) {
+            const auto& captures = shape(from).captures;
+            auto* empty = llvm::Constant::getNullValue(repr);
+            if (captures.empty()) return ir.CreateInsertValue(empty, closure, 0);
+            const auto group = layout.captureGroup(captures);
+            const auto shared = layout.functionBlock(group);
+            auto malloc = mod.getOrInsertFunction("malloc", llvm::FunctionType::get(ir.getPtrTy(), {ir.getInt64Ty()}, false));
+            auto* storage = ir.CreateCall(malloc, {ir.getInt64(shared.size)});
+            auto* failed = block("capture.alloc.failed");
+            auto* ready = block("capture.alloc.ready");
+            ir.CreateCondBr(ir.CreateIsNull(storage), failed, ready);
+            ir.SetInsertPoint(failed);
+            abortAt("function capture allocation failed");
+            ir.SetInsertPoint(ready);
+            write(ir.getInt64(1), offset(storage, shared.offsets[0]));
+            auto* destroy = captureDestructor(captures, group);
+            write(destroy ? static_cast<V*>(destroy) : llvm::ConstantPointerNull::get(ir.getPtrTy()),
+                offset(storage, shared.offsets[1]));
+            const auto& fields = layout.get(from).offsets;
+            unsigned member = 0;
+            std::uint64_t end = 8;
+            for (std::size_t i = 0; i < captures.size(); ++i) {
+                if (end < fields[i + 1]) ++member;
+                auto* value = ir.CreateExtractValue(closure, ++member);
+                write(value, offset(storage, shared.offsets[2] + group.offsets[i]));
+                end = fields[i + 1] + layout.get(captures[i]).size;
+            }
+            auto* callable = ir.CreateInsertValue(empty, ir.CreateExtractValue(closure, 0), 0);
+            return ir.CreateInsertValue(callable, storage, 1);
+        }
+        inline void changeFunctionReferences(ID id, V* addr, bool retain) {
+            const auto prefix = layout.functionBlockPrefix();
+            auto* storage = read(ir.getPtrTy(), offset(addr, layout.get(id).offsets[1]));
+            auto* update = block("capture.ref.update");
+            auto* done = block("capture.ref.done");
+            ir.CreateCondBr(ir.CreateIsNull(storage), done, update);
+            ir.SetInsertPoint(update);
+            auto* count = offset(storage, prefix.offsets[0]);
+            auto* current = read(ir.getInt64Ty(), count);
+            if (retain) {
+                write(ir.CreateAdd(current, ir.getInt64(1)), count);
+                ir.CreateBr(done);
+            }
+            else {
+                auto* last = block("capture.ref.last");
+                auto* release = block("capture.ref.free");
+                auto* destroy = block("capture.ref.destroy");
+                auto* remaining = ir.CreateSub(current, ir.getInt64(1));
+                write(remaining, count);
+                ir.CreateCondBr(ir.CreateIsNull(remaining), last, done);
+                ir.SetInsertPoint(last);
+                auto* destructor = read(ir.getPtrTy(), offset(storage, prefix.offsets[1]));
+                ir.CreateCondBr(ir.CreateIsNull(destructor), release, destroy);
+                ir.SetInsertPoint(destroy);
+                ir.CreateCall(llvm::FunctionType::get(ir.getVoidTy(), {ir.getPtrTy()}, false), destructor, {offset(storage, prefix.offsets[2])});
+                ir.CreateBr(release);
+                ir.SetInsertPoint(release);
+                auto free = mod.getOrInsertFunction("free", llvm::FunctionType::get(ir.getVoidTy(), {ir.getPtrTy()}, false));
+                ir.CreateCall(free, {storage});
+                ir.CreateBr(done);
+            }
+            ir.SetInsertPoint(done);
+        }
+        inline void drop(ID id, V* addr, bool live, const DropParts& parts, bool fieldsOnly = false, bool retain = false) {
             if ((!live && parts.empty()) || !needsDrop(id)) return;
+            if (shape(id).form == TypeForm::Function) {
+                changeFunctionReferences(id, addr, retain);
+                return;
+            }
             if (shape(id).form == TypeForm::Closure) {
                 const auto& captures = shape(id).captures;
-                for (auto i = captures.size(); i > 0; --i) drop(captures[i - 1], offset(addr, layout.get(id).offsets[i]), live, {});
+                for (auto i = captures.size(); i > 0; --i) drop(captures[i - 1], offset(addr, layout.get(id).offsets[i]), live, {}, false, retain);
                 return;
             }
             if (shape(id).form == TypeForm::Array) {
@@ -827,7 +924,7 @@ namespace AOO::Backend {
                     auto nested = childParts(parts, low->second, active);
                     if (!active && nested.empty()) continue;
                     if (high->first - low->first == 1) {
-                        drop(item, element(addr, item, ir.getInt64(low->first)), active, nested);
+                        drop(item, element(addr, item, ir.getInt64(low->first)), active, nested, false, retain);
                         continue;
                     }
                     auto entry = ir.GetInsertBlock(), loop = block("drop.element"), done = block("drop.done");
@@ -836,7 +933,7 @@ namespace AOO::Backend {
                     auto index = ir.CreatePHI(ir.getInt64Ty(), 2);
                     index->addIncoming(ir.getInt64(high->first), entry);
                     auto next = ir.CreateSub(index, ir.getInt64(1));
-                    drop(item, element(addr, item, next), active, nested);
+                    drop(item, element(addr, item, next), active, nested, false, retain);
                     index->addIncoming(next, ir.GetInsertBlock());
                     ir.CreateCondBr(ir.CreateICmpEQ(next, ir.getInt64(low->first)), done, loop);
                     ir.SetInsertPoint(done);
@@ -844,7 +941,7 @@ namespace AOO::Backend {
                 return;
             }
             const auto& record = mir.records.at(types.valueType(id));
-            if (record.destructor && !fieldsOnly) {
+            if (record.destructor && !fieldsOnly && !retain) {
                 ir.CreateCall(reference(targets.at(key(*record.destructor, record.destructorInstance))), {addr});
                 return;
             }
@@ -859,7 +956,7 @@ namespace AOO::Backend {
                     auto arm = block("drop.payload");
                     dispatch->addCase(llvm::cast<llvm::ConstantInt>(bits(type(*record.tag), variant.tag)), arm);
                     ir.SetInsertPoint(arm);
-                    drop(variant.payload, offset(addr, layout.get(id).offsets[1]), true, nested);
+                    drop(variant.payload, offset(addr, layout.get(id).offsets[1]), true, nested, false, retain);
                     ir.CreateBr(done);
                 }
                 ir.SetInsertPoint(done);
@@ -869,7 +966,7 @@ namespace AOO::Backend {
                 const auto& field = record.fields[i];
                 bool active = live;
                 auto nested = childParts(parts, "." + field.name, active);
-                drop(field.type, offset(addr, layout.get(id).offsets[i]), active, nested);
+                drop(field.type, offset(addr, layout.get(id).offsets[i]), active, nested, false, retain);
             }
         }
         inline void setLive(const MIR::Place& p, bool live) {
@@ -953,7 +1050,10 @@ namespace AOO::Backend {
                 for (auto unit : ins.stringUnits) units.push_back(llvm::ConstantInt::get(unitType, unit));
                 if (container.form == TypeForm::Pointer) units.push_back(llvm::ConstantInt::get(unitType, 0));
                 auto chars = llvm::ConstantArray::get(llvm::ArrayType::get(unitType, units.size()), units);
-                if (container.form == TypeForm::Array) v = chars;
+                if (container.form == TypeForm::Array) {
+                    // All zero-length arrays share the backend's zero-byte array type.
+                    v = container.length == 0 && units.empty() ? llvm::Constant::getNullValue(T) : chars;
+                }
                 else {
                     auto data = new llvm::GlobalVariable(mod, chars->getType(), true, llvm::GlobalValue::PrivateLinkage, chars, "literal");
                     if (container.form == TypeForm::Slice) {
@@ -973,6 +1073,7 @@ namespace AOO::Backend {
                 const auto& p = args.at(0).place;
                 if (rangeEnds.contains(p.local)) rangeEnds[dst.local] = rangeEnds.at(p.local);
                 if (iterationSources.contains(p.local)) iterationSources[dst.local] = iterationSources.at(p.local);
+                if (op == "dup") drop(p.type, address(p), true, {}, false, true);
                 v = cast(load(p), p.type, id);
             }
             else if (op == "enum-tag") v = read(T, address(args.at(0).place));
@@ -986,7 +1087,7 @@ namespace AOO::Backend {
                 propagate(args.at(0).place, dst);
                 return;
             }
-            else if (op == "&") v = address(args.at(0).place);
+            else if (op == "&" && args.size() == 1) v = address(args.front().place);
             else if (op == "condition") v = truth(load(args.at(0).place));
             else if (op.starts_with("aggregate")) {
                 aggregate(ins);
@@ -1200,14 +1301,41 @@ namespace AOO::Backend {
                     const auto& callee = e.inputs[0].place;
                     auto sig = types.valueType(callee.type);
                     auto callable = read(ir.getPtrTy(), address(callee));
-                    if (!types[sig].captures.empty()) args.insert(args.begin(), offset(address(callee), layout.get(sig).offsets[1]));
-                    else if (types[sig].form == TypeForm::Function) {
-                        auto closure = types[sig];
+                    const auto& calleeType = types[sig];
+                    if (calleeType.form == TypeForm::Function) {
+                        auto closure = calleeType;
                         closure.form = TypeForm::Closure;
-                        if (auto it = types.ids.find(closure); it != types.ids.end()) sig = it->second;
+                        auto compatible = types.ids.find(closure);
+                        auto* storage = read(ir.getPtrTy(), offset(address(callee), layout.get(sig).offsets[1]));
+                        auto* group = offset(storage, layout.functionBlockPrefix().offsets[2]);
+                        if (compatible != types.ids.end() && mir.cClosures.contains(compatible->second)) {
+                            auto* native = block("invoke.c");
+                            auto* captured = block("invoke.captured");
+                            auto* done = block("invoke.done");
+                            ir.CreateCondBr(ir.CreateIsNull(storage), native, captured);
+                            ir.SetInsertPoint(native);
+                            callClosure(compatible->second, callable, args, address(*e.result));
+                            ir.CreateBr(done);
+                            ir.SetInsertPoint(captured);
+                            args.insert(args.begin(), group);
+                            auto* call = ir.CreateCall(signature(result, args.size()), callable, args);
+                            if (!unit(result)) write(call, address(*e.result));
+                            ir.CreateBr(done);
+                            ir.SetInsertPoint(done);
+                        }
+                        else {
+                            group = ir.CreateSelect(ir.CreateIsNull(storage), llvm::ConstantPointerNull::get(ir.getPtrTy()), group);
+                            args.insert(args.begin(), group);
+                            value = ir.CreateCall(signature(result, args.size()), callable, args);
+                        }
                     }
-                    if (mir.cClosures.contains(sig)) callClosure(sig, callable, args, address(*e.result));
-                    else value = ir.CreateCall(signature(result, args.size()), callable, args);
+                    else if (mir.cClosures.contains(sig)) callClosure(sig, callable, args, address(*e.result));
+                    else {
+                        V* group = llvm::ConstantPointerNull::get(ir.getPtrTy());
+                        if (!calleeType.captures.empty()) group = offset(address(callee), layout.get(sig).offsets[1]);
+                        args.insert(args.begin(), group);
+                        value = ir.CreateCall(signature(result, args.size()), callable, args);
+                    }
                 }
                 else fail("called function has no native definition");
             }

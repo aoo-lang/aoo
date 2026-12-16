@@ -73,8 +73,8 @@ namespace AOO {
             return path.empty() ? "<root>" : path;
         }
 
-        inline void error(SourceRange at, std::string code, std::string message) {
-            graph.diagnostics.push_back({std::move(code), std::move(message), at});
+        inline void error(SourceRange at, std::string code, std::string message, std::vector<DiagnosticRelated> related = {}) {
+            graph.diagnostics.push_back({std::move(code), std::move(message), at, std::move(related)});
         }
 
         inline void registerFile(const ProgramFile& input) {
@@ -152,11 +152,11 @@ namespace AOO {
                 const auto prior = std::get<DeclarationRef>(it->second);
                 const auto& first = byFile.at(prior.file)->ast.decls[prior.declaration.index].syntax;
                 if (!mergeable || first.index() != syntax.index()) {
-                    error(name->at.source, "resolve.duplicate-name", "Duplicate top-level declaration of '" + spelling(key) + "'.");
+                    error(name->at.source, "resolve.duplicate-name", "Duplicate top-level declaration of " + diagnosticCode(spelling(key)) + ".");
                     return;
                 }
                 if (exported != module.exports.contains(key)) {
-                    error(name->at.source, "resolve.block-export", "All declaration blocks must agree on export.");
+                    error(name->at.source, "resolve.block-export", "All declaration blocks must agree on `export`.");
                 }
             }
             else if (exported) module.exports[key].push_back(ref);
@@ -207,9 +207,10 @@ namespace AOO {
                         useName(name, {});
                         file.invalidImports.insert(bound.value_or(name.symbol));
                         const auto invalid = items.unsupported.find(name.symbol);
-                        if (invalid != items.unsupported.end())
-                            error(name.at.source, "resolve.c-type", "This C declaration has no AOO translation. Declared at " + invalid->second.spelling() + ".");
-                        else error(name.at.source, "resolve.c-declaration", "The C headers provide no importable declaration named '" + spelling(name.symbol) + "'.");
+                        if (invalid != items.unsupported.end()) {
+                            error(name.at.source, "resolve.c-type", "This C declaration has no AOO translation.", {{invalid->second, "C declaration"}});
+                        }
+                        else error(name.at.source, "resolve.c-declaration", "The C headers provide no importable declaration named " + diagnosticCode(spelling(name.symbol)) + ".");
                         return;
                     }
                     binding = found->second;
@@ -240,7 +241,7 @@ namespace AOO {
                 if (it == children.end()) {
                     useName(segment, {});
                     if (!star && !use.reexport) file.invalidImports.insert(bound.value_or(path.back().symbol));
-                    error(segment.at.source, "resolve.unknown-module", "No such module '" + spelling(segment.symbol) + "'.");
+                    error(segment.at.source, "resolve.unknown-module", "No such module " + diagnosticCode(spelling(segment.symbol)) + ".");
                     return;
                 }
                 target = it->second;
@@ -333,12 +334,12 @@ namespace AOO {
             for (std::size_t i = 0; i < visit.size(); ++i) {
                 const auto current = visit[i];
                 if (current == owner) {
-                    std::string route = moduleName(current);
+                    std::string route = diagnosticCode(moduleName(current));
                     for (auto id = current; id != rule.target;) {
                         id = *previous[id.index];
-                        route = moduleName(id) + " -> " + route;
+                        route = diagnosticCode(moduleName(id)) + " -> " + route;
                     }
-                    return moduleName(owner) + " -> " + route;
+                    return diagnosticCode(moduleName(owner)) + " -> " + route;
                 }
                 for (const auto index : reexports[current.index]) {
                     const auto& next = rules[index];
@@ -357,7 +358,7 @@ namespace AOO {
             const auto insert = [&](Symbol name, ModuleBinding binding) {
                 const Symbol key = rule.alias.value_or(name);
                 if (!rule.reexport && owner.names.contains(key)) {
-                    error(rule.at, "resolve.import-conflict", "Import '" + spelling(key) + "' conflicts with a top-level declaration.");
+                    error(rule.at, "resolve.import-conflict", "Import " + diagnosticCode(spelling(key)) + " conflicts with a top-level declaration.");
                     return;
                 }
                 auto& names = rule.reexport ? owner.names : scope.imports;
@@ -367,7 +368,7 @@ namespace AOO {
                     error(
                         rule.at,
                         rule.reexport ? "resolve.duplicate-export" : "resolve.import-conflict",
-                        "Two different bindings for '" + spelling(key) + "'."
+                        "Two different bindings for " + diagnosticCode(spelling(key)) + "."
                     );
                 }
             };
@@ -396,9 +397,9 @@ namespace AOO {
                     if (invalidExports[rule.target.index].contains(name)) break;
                     const auto route = rule.reexport ? cycle(rule) : std::string{};
                     if (!route.empty()) {
-                        error(rule.at, "resolve.reexport-cycle", "No declaration of '" + spelling(name) + "' in re-export cycle " + route + ".");
+                        error(rule.at, "resolve.reexport-cycle", "No declaration of " + diagnosticCode(spelling(name)) + " in re-export cycle " + route + ".");
                     }
-                    else error(rule.at, "resolve.missing-export", "Module '" + moduleName(rule.target) + "' does not export '" + spelling(name) + "'.");
+                    else error(rule.at, "resolve.missing-export", "Module " + diagnosticCode(moduleName(rule.target)) + " does not export " + diagnosticCode(spelling(name)) + ".");
                     break;
                 }
             }

@@ -1,21 +1,23 @@
 #pragma once
 
+#include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <iostream>
 #include <optional>
-#include <string>
 #include <string_view>
 #include <utility>
 
 #include <CLI/CLI.hpp>
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/thread.h>
 #ifdef _WIN32
     #include <windows.h>
 #endif
 
 #include "AnalysisSession.hpp"
 #include "CommandLine.hpp"
+#include "Diagnostics.hpp"
 #include "StageOutputs.hpp"
 #include "backend/backend.hpp"
 #include "debug/ASTWriter.hpp"
@@ -24,20 +26,9 @@
 #include "debug/TypesWriter.hpp"
 #include "debug/dump.hpp"
 #include "lsp/Server.hpp"
+#include "types/InstantiationLimits.hpp"
 
 namespace AOO::Boot {
-    inline void reportDiagnostic(const AnalysisSession& session, const Diagnostic& diagnostic) {
-        const auto& source = session.sources.file(diagnostic.range.file);
-        const auto location = source.location(diagnostic.range.begin);
-        const auto end = source.location(diagnostic.range.end);
-        if (const auto* header = session.imports.origin(diagnostic.range)) std::cerr << header->spelling();
-        else {
-            std::cerr << source.path() << ':' << location.line << ':' << location.column;
-            if (end.line != location.line) std::cerr << '-' << end.line << ':' << end.column;
-        }
-        std::cerr << (diagnostic.severity == DiagnosticSeverity::Error ? ": error[" : ": warning[") << diagnostic.code << "]: " << session.message(diagnostic) << '\n';
-    }
-
     inline void writeStages(const AnalysisSession& session, StageOutputs& outputs) {
         for (const auto& file : session.syntax) {
             if (outputs.paths.contains(Stage::Token))
@@ -78,10 +69,7 @@ namespace AOO::Boot {
         if (!outputs.prepare(session.paths, first, hasOutput ? std::optional{options.outputPath} : std::nullopt)) return 1;
         const auto last = outputs.paths.rbegin()->first;
         session.analyze(last, outputs.paths.contains(Stage::AST));
-        session.forEachDiagnostic(
-            [&](const Diagnostic& diagnostic) { reportDiagnostic(session, diagnostic); },
-            [&] { std::cerr << session.headerDiagnostics.text; }
-        );
+        DiagnosticWriter(std::cerr, session).write();
         writeStages(session, outputs);
         bool failed = session.failed;
         if (!failed && last >= Stage::IR) {
@@ -105,22 +93,31 @@ namespace AOO::Boot {
         return outputs.finish() && !failed ? 0 : 1;
     }
 
-    inline int run(int argc, char** argv) {
+    inline int runDriver(int argc, char** argv) {
 #ifdef _WIN32
         SetConsoleOutputCP(CP_UTF8);
 #endif
         CommandLine options;
-        CLI::App app{"The AOO compiler"};
+        CLI::App app;
         const auto* outputOption = options.configure(app);
         try {
-            const auto executable = SourceInputs::filesystemPath(llvm::sys::fs::getMainExecutable(argv[0], reinterpret_cast<void*>(&run)));
+            const auto executable = SourceInputs::filesystemPath(llvm::sys::fs::getMainExecutable(argv[0], reinterpret_cast<void*>(&runDriver)));
             if (argc > 1 && std::string_view(argv[1]) == "lsp") {
                 if (argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--stdio")) return LSP::Server(executable).run();
                 const bool help = argc == 3 && (std::string_view(argv[2]) == "-h" || std::string_view(argv[2]) == "--help");
                 (help ? std::cout : std::cerr) << "Usage: aoo lsp [--stdio]\n";
+                if (help)
+                    std::cout << "\nStart the AOO language server for editors.\n\nOPTIONS:\n"
+                              << HelpFormatter::row("-h, --help", "Display this help and exit.", 14)
+                              << HelpFormatter::row("--stdio",
+                                  "Accepted for compatibility. The language server always uses standard input and output, with or without this option.", 14);
                 return help ? 0 : 1;
             }
             app.parse(argc, app.ensure_utf8(argv));
+            if (argc == 1) {
+                std::cout << app.help();
+                return 0;
+            }
             return compile(options, static_cast<bool>(*outputOption), executable);
         } catch (const CLI::ParseError& error) {
             return app.exit(error);
@@ -128,5 +125,16 @@ namespace AOO::Boot {
             std::cerr << "error: " << error.what() << '\n';
             return 1;
         }
+    }
+
+    inline int run(int argc, char** argv) {
+        int status = 1;
+        llvm::thread worker(std::optional<unsigned>{InstantiationLimits::stackSize}, [&] {
+            const char marker = 0;
+            InstantiationLimits::stackStart = reinterpret_cast<std::uintptr_t>(&marker);
+            status = runDriver(argc, argv);
+        });
+        worker.join();
+        return status;
     }
 } // namespace AOO::Boot

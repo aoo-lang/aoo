@@ -1,0 +1,75 @@
+type Sep {}
+type Triple [public i32 x; public i32 y; public i32 z;]
+
+i32! calls = 0;
+i32! trace = 0;
+i32 next() { calls++; return calls; }
+i32 add(i32 x, i32 y) => x + y;
+void collect(i32... values) {
+    for i32 value in values { trace = trace * 10 + value; }
+}
+i32 row(i32... values) {
+    for i32 value in values { trace = trace * 10 + value; }
+    trace = trace * 10;
+    return values:len as i32;
+}
+void discard<type... Ts>(Ts... values) {}
+void siblings(i32... xs, Sep sep, i32... ys) => collect(...xs, ...ys);
+void rows(i32... xs, Sep sep, i32... ys) => discard(...'a(row(...(add(xs'a, ys)))));
+void samePack(i32... xs) => discard(...'a(row(...(add(xs'a, xs)))));
+void evaluate(i32... xs) => collect(...add(xs, next()));
+void fixed(i32... xs, Sep sep, i32[2]... ys) => collect(...add(xs, ((ys))[0][0]));
+void selected(i32... xs, Sep sep, i32[2]... ys) => collect(...'a(add(xs, ys'a[0])));
+void setValues(i32!... values) {
+    for auto! value in values! { value += 1; }
+}
+void forward(i32!... values) => setValues(...(values!));
+void readPointers(i32*... values) {
+    for i32* value in values { trace = trace * 10 + *value; }
+}
+void addresses(usize... positions) {
+    i32[3] values = [1, 2, 3];
+    readPointers(...(&values[positions]));
+}
+Triple withTail(Triple source, i32... values) => Triple [...values, ... = source];
+void fromRecords(Triple... sources) => discard(...Triple [0, ... = sources]);
+
+i32 main() {
+    siblings(1, 2, Sep {}, 3, 4, 5);
+    if trace != 12345 { return 1; }
+    trace = 0;
+    rows(1, 2, Sep {}, 3, 4, 5);
+    if trace != 45605670 { return 2; }
+    trace = 9;
+    rows(1, 2, Sep {});
+    if trace != 900 { return 3; }
+    rows(Sep {}, 3);
+    if trace != 900 { return 4; }
+    trace = 0;
+    samePack(1, 2);
+    if trace != 230340 { return 5; }
+    trace = 0;
+    evaluate();
+    if calls != 0 { return 6; }
+    evaluate(2, 4);
+    if calls != 2 || trace != 36 { return 7; }
+    trace = 0;
+    fixed(1, 2, Sep {}, [3, 4], [5, 6]);
+    selected(1, 2, Sep {}, [3, 4], [5, 6]);
+    if trace != 4547 { return 8; }
+    trace = 0;
+    addresses(2, 0);
+    addresses();
+    if trace != 31 { return 9; }
+    i32! a = 2;
+    i32! b = 3;
+    forward(a!, b!);
+    if a != 3 || b != 4 { return 10; }
+    Triple source = [1, 2, 3];
+    Triple copied = withTail(source);
+    Triple modified = withTail(source, 8, 9);
+    fromRecords(source);
+    if copied.x != 1 || copied.y != 2 || copied.z != 3 { return 11; }
+    if modified.x != 8 || modified.y != 9 || modified.z != 3 { return 12; }
+    return 0;
+}

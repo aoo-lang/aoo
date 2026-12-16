@@ -16,7 +16,7 @@ void counts() {
 }
 
 void describe<type T>(T value) {
-    if T in Number {
+    if Number in T {
         print(f"number {value}"); // Only checked when `T` implements `Number`.
     }
     else if T == String {

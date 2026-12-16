@@ -143,3 +143,10 @@ void comptimeValues() {
     u32! local = 0;
     Device<&local!> wrong {}; // Error: `&local!` isn't an address constant.
 }
+
+usize countEnums<enum E>(E[] items) => items.len();
+
+void mutableEnumElements(Light![] lights, u8![] bytes) {
+    countEnums(lights); // OK: `E` is `Light!`, and `Light` is an enum type.
+    countEnums(bytes); // Error: `E` is `u8!`, and `u8` isn't an enum type.
+}

@@ -49,6 +49,7 @@ namespace AOO::MIR {
         bool iterationView{};
         std::optional<DeclarationRef> global{};
         std::vector<Place> contract{};
+        std::optional<LocalID> packElementView{};
     };
     enum struct InstructionKind { Live, Dead, Destroy, Assign, Void, Observe };
     struct Instruction {
@@ -123,15 +124,18 @@ namespace AOO::MIR {
         std::optional<std::size_t> destructorInstance{};
     };
     struct Program {
+        std::map<std::pair<FileID, std::size_t>, std::set<const FunctionInstance*>> implicitCopies;
         std::map<std::pair<SemanticTypeID, SemanticTypeID>, DispatchTable> dispatchTables;
         std::set<SemanticTypeID> cClosures;
         std::vector<Function> functions;
         std::vector<Diagnostic> diagnostics;
+        std::set<SourceRange> selfAssignments;
         std::map<SemanticTypeID, std::uint64_t> aggregateSizes;
         std::map<SemanticTypeID, Record> records;
         std::map<ConstantTarget, SemanticTypeID> globalInitializers;
     };
     struct Options {
         bool checkWrappable = true;
+        bool recordImplicitCopies = false;
     };
 } // namespace AOO::MIR

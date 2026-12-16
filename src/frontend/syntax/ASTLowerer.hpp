@@ -169,7 +169,7 @@ namespace AOO::detail {
             }
 
             inline std::optional<NodeID> operand() {
-                return find([&](NodeID id) { return isExpr(lower.category(id)) || isType(lower.category(id)); });
+                return find([&](NodeID id) { return isExpr(lower.category(id)) || lower.isTypeNode(id); });
             }
 
             inline std::optional<NodeID> declaration() {
@@ -276,14 +276,15 @@ namespace AOO::detail {
                     K::IteratorType,
                     K::RangeType,
                     K::TraitUnion,
-                    K::TraitIntersection
+                    K::TraitIntersection,
+                    K::TraitFoldExpansion
                 }
             );
         }
 
         inline bool isTypeNode(NodeID id) const {
             if (isType(category(id))) return true;
-            if (category(id) != K::FoldExpansion) return false;
+            if (category(id) != K::PackSelection) return false;
             for (const auto child : parsed.nodes[id].children) {
                 if (isTypeNode(child)) return true;
             }
@@ -319,7 +320,8 @@ namespace AOO::detail {
                     K::IfExpression,
                     K::MatchExpression,
                     K::UnwrapExpression,
-                    K::FoldExpansion
+                    K::FoldExpansion,
+                    K::PackSelection
                 }
             );
         }
@@ -467,7 +469,8 @@ namespace AOO::detail {
                     value,
                     useDefault,
                     category(*child) == K::PackExpansion,
-                    recovery(argument, ASTCategory::Expr)
+                    recovery(argument, ASTCategory::Expr),
+                    argument.label()
                 });
             }
             return {origin(id), std::move(items), recovery(parts, ASTCategory::Expr)};
@@ -674,10 +677,16 @@ namespace AOO::detail {
                     const auto op = operation(parts);
                     return store(TraitCombinationType{left, op, read()});
                 }
-                case K::FoldExpansion: {
-                    const auto child = parts.operand();
-                    const auto base = child ? type(*child) : needType(parts);
-                    return store(TraitFoldType{base, operation(parts)});
+                case K::PackSelection: {
+                    const auto base = needType(parts);
+                    auto& node = ast.types[base.index];
+                    node.selection = parts.label();
+                    return base;
+                }
+                case K::TraitFoldExpansion: {
+                    const auto base = needType(parts);
+                    const auto op = parts.find([&](NodeID child) { return tokenKind(child) == TokenKind::Operator && text(child) != "..."; });
+                    return store(TraitFoldType{base, symbol(op ? text(*op) : ""), op.transform([&](NodeID child) { return origin(child); }), parts.label()});
                 }
                 default:
                     return append<TypeID>(ast.types, id, ErrorType{errorSyntax(id)});
@@ -706,7 +715,8 @@ namespace AOO::detail {
                     optionalExpr(argument),
                     useDefault,
                     kind == K::PackExpansion,
-                    recovery(argument, ASTCategory::Expr)
+                    recovery(argument, ASTCategory::Expr),
+                    argument.label()
                 });
             }
             return {origin(id), std::move(items), recovery(parts, ASTCategory::Expr)};
@@ -741,7 +751,8 @@ namespace AOO::detail {
                     useDefault,
                     kind == K::Spread,
                     kind == K::PackExpansion,
-                    recovery(item, ASTCategory::Expr)
+                    recovery(item, ASTCategory::Expr),
+                    item.label()
                 });
             }
             return {named, marker, std::move(items)};
@@ -850,7 +861,7 @@ namespace AOO::detail {
         }
 
         inline ExprID expression(NodeID id) {
-            if (isType(category(id))) {
+            if (isTypeNode(id)) {
                 return append<ExprID>(ast.exprs, id, TypeOperandExpr{type(id)});
             }
             Parts parts(*this, id);
@@ -977,9 +988,16 @@ namespace AOO::detail {
                     const auto handler = parts.take(K::UnwrapHandler);
                     return store(UnwrapExpr{base, handler ? unwrapHandler(*handler) : UnwrapHandler{origin(id), {}, {}, {}, {}, {}, {}}});
                 }
+                case K::PackSelection: {
+                    const auto base = needExpr(parts);
+                    auto& node = ast.exprs[base.index];
+                    node.selection = parts.label();
+                    return base;
+                }
                 case K::FoldExpansion: {
                     const auto base = needOperand(parts);
-                    return store(FoldExpr{base, operation(parts)});
+                    const auto op = parts.find([&](NodeID child) { return tokenKind(child) == TokenKind::Operator && text(child) != "..."; });
+                    return store(FoldExpr{base, symbol(op ? text(*op) : ""), op.transform([&](NodeID child) { return origin(child); }), parts.label()});
                 }
                 default:
                     return append<ExprID>(ast.exprs, id, ErrorExpr{errorSyntax(id)});

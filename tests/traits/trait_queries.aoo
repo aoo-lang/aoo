@@ -1,0 +1,50 @@
+trait Show {
+    u32 show(self);
+}
+
+trait Show in u8 {
+    u32 show(self) => 7;
+}
+
+trait Show in u16! { // Error: An implementation is written for the type without the outermost `!`. Write `trait Show in u16`.
+    u32 show(self) => 8;
+}
+
+trait Unsigned = u8 | u16 | u32 | u64;
+type MutableByte = u8!;
+type Callback = u64(u64);
+
+type Box<type T> {
+    T value;
+}
+
+trait Show in Box<type T> if Show in T {
+    u32 show(self) => self.value.show();
+}
+
+void outermostMutability() {
+    bool named = Show in u8!; // OK: `true`. `u8!` implements the traits that `u8` implements.
+    bool aliased = Show in MutableByte; // OK: `true`.
+    bool missing = Show in u32!; // OK: `false`. `u32` doesn't implement `Show`.
+    bool union = Unsigned in u8!; // OK: `true`.
+    bool written = (u8! | u16) in u8; // OK: `true`. The `!` is ignored on either side.
+    bool callable = u64(u64) in Callback!; // OK: `true`.
+    bool conditional = Show in Box<u8!>; // OK: `true`. The condition `Show in T` ignores the `!` of `T`.
+    bool element = (u8[] | u16[]) in u8![]; // OK: `false`. The `!` of the elements isn't at the outermost level.
+    bool nullable = (u8* | u16*) in u8*?; // OK: `false`. Only `!` is ignored, not `?`.
+    bool same = u8! == u8; // OK: `false`. A type comparison doesn't ignore the `!`.
+}
+
+usize count<Unsigned T>(T[] items) => items.len();
+usize countIf<type T>(T[] items) if Unsigned in T => items.len();
+u32 showFirst<Show T>(T[] items) => items[0].show();
+u32 showThrough<Show T>(T[] items) => (Show in T):show(items[0]);
+
+void mutableElements(u8[] bytes, u8![] buffer, i32![] numbers) {
+    count(bytes); // OK: `T` is `u8`.
+    count(buffer); // OK: `T` is `u8!`, and `u8` is in `Unsigned`.
+    countIf(buffer); // OK: The same.
+    showFirst(buffer); // OK
+    showThrough(buffer); // OK
+    count(numbers); // Error: `T` is `i32!`, and `i32` isn't in `Unsigned`.
+}

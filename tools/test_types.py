@@ -1,12 +1,14 @@
 """Check the program type table, function signatures and contextual expression types."""
 
 import argparse
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NotRequired, TypedDict, cast
 
+from instantiation_cases import COUNT, COUNTER, DEPTH, INFINITE, PAIR, evaluations, limited_cases, stress_cases
 from stage_schema import records
-from test_frontend import check, diagnostics, run
+from test_frontend import check, diagnostic_messages, diagnostics, run
 from test_modules import write
 
 
@@ -67,11 +69,30 @@ class TypeEntry(TypedDict):
     spelling: str
 
 
+class ArgumentPack(TypedDict):
+    slot: int
+    start: int
+    length: int
+
+
+class ExpansionStep(TypedDict):
+    site: int
+    element: int
+
+
+class Expansion(TypedDict):
+    path: list[ExpansionStep]
+    expressions: list[Expression]
+
+
 class Instance(TypedDict):
     id: int
     arguments: list[int]
     signature: int
     expressions: list[Expression]
+    argumentPacks: NotRequired[list[ArgumentPack]]
+    runtimePacks: NotRequired[list[ArgumentPack]]
+    expansions: NotRequired[list[Expansion]]
 
 
 class Dump(TypedDict):
@@ -80,6 +101,154 @@ class Dump(TypedDict):
     types: list[TypeEntry]
     instances: list[Instance]
     statements: list[Statement]
+
+
+def check_builtin_primitives(executable: Path) -> None:
+    primitives = (
+        "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize",
+        "f32", "f64", "bool", "void", "^",
+    )
+    for source in ("module app;", "i32 identity(i32 value) => value;"):
+        result = run(executable, "--no-std", "--emit", "types", "--literal-code", source)
+        check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+        dump, = (cast(Dump, row) for row in records("types", result.stdout))
+        spellings = [entry["spelling"] for entry in dump["types"]]
+        for name in primitives:
+            check(spellings.count(name) == 1, f"{source}: {name} must be interned exactly once: {spellings}")
+
+
+def check_parameter_packs(executable: Path) -> None:
+    source = ("usize sum<type... Ts>(Ts... values) { usize! total = 0; "
+              "for auto value in values { total += value as usize; } return total; } "
+              "usize use() => sum(1u8, 2u16) + sum(); "
+              "usize mono(u32 head, bool... flags) => flags:len; "
+              "usize useMono() => mono(1u32) + mono(2u32, true, false);")
+    result = run(executable, "--no-std", "--emit", "types", "--literal-code", source)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+    dump, = (cast(Dump, row) for row in records("types", result.stdout))
+    spellings = {entry["id"]: entry["spelling"] for entry in dump["types"]}
+    instances = {tuple(spellings[arg] for arg in item["arguments"]): item for item in dump["instances"] if "argumentPacks" in item}
+    check(set(instances) == {(), ("u8", "u16")}, repr(instances))
+    empty, populated = instances[()], instances[("u8", "u16")]
+    check(empty["argumentPacks"] == [{"slot": 0, "start": 0, "length": 0}] and not empty.get("expansions"), repr(empty))
+    check(populated["argumentPacks"] == [{"slot": 0, "start": 0, "length": 2}], repr(populated))
+    expansions = populated.get("expansions", [])
+    check(len(expansions) == 2 and all(len(item["path"]) == 1 for item in expansions), repr(expansions))
+    check([item["path"][0]["element"] for item in expansions] == [0, 1], repr(expansions))
+    at = source.index("value as usize")
+    for expansion, element in zip(expansions, ("u8", "u16"), strict=True):
+        check(any(expr["begin"] == at and expr["end"] == at + len("value") and spellings[expr["type"]] == element
+                  for expr in expansion["expressions"]), repr(expansion))
+    mono_packs = [item.get("runtimePacks", []) for item in dump["instances"] if "argumentPacks" not in item]
+    check(len(mono_packs) == 2 and all(len(pack) == 1 for pack in mono_packs), repr(mono_packs))
+    check({(pack[0]["slot"], pack[0]["start"], pack[0]["length"]) for pack in mono_packs} == {(1, 1, 0), (1, 1, 2)}, repr(mono_packs))
+
+    for source, expected in (
+        ("type Byte = u8; void f(Byte... a, u8... b) {}", ["type.pack-adjacent"]),
+        ("void f(u8*... a, u8*... b) {}", ["type.pack-adjacent"]),
+        ("type Pair<type T> = T[2]; void f(Pair<u8>... a, u8[2]... b) {}", ["type.pack-adjacent"]),
+        ("void f<type T>(T*... a, T*... b) {}", ["type.pack-adjacent"]),
+        ("void f<type T>(T[]... a, T[]... b) {}", ["type.pack-adjacent"]),
+        ("void f<type T, usize N>(T[N]... a, T[N]... b) {}", ["type.pack-adjacent"]),
+        ("void f<type T, type U, U N>(T[N]... a, T[N]... b) {}", ["type.pack-adjacent"]),
+        ("void f(u8*... a, u8!*... b) {}", []),
+        ("void f(u8[2]... a, u8[3]... b) {}", []),
+        ("type Byte = u8; type Word = u16; void f(Byte... a, Word... b) {}", []),
+        ("type Pair<type T> = T[2]; void f(Pair<u8>... a, Pair<u16>... b) {}", []),
+        ("void f<type T>(T*... a, T!*... b) {}", []),
+        ("void f<type T, type U>(T*... a, U*... b) {}", []),
+        ("void f<type T, usize N, usize M>(T[N]... a, T[M]... b) {}", []),
+    ):
+        result = run(executable, "--no-std", "--emit", "types", "--literal-code", source)
+        check(result.returncode == int(bool(expected)) and [row[-1] for row in diagnostics(result)] == expected,
+              f"{source}: {result.stderr.decode()}")
+
+
+def check_pack_calls(executable: Path) -> None:
+    shared = "type Sep {}\nvoid pair<type... Ts>(Ts... xs, Sep sep, Ts... ys) {}\n"
+    runtime = (
+        ("void take(u8... xs) {}", "take(xs := true);", "true", "type.mismatch"),
+        ("void take(u8... xs, bool end) {}", "take(1u8, end := 2u8);", "2u8", "type.mismatch"),
+        ("void take<type... Ts>(Ts... xs) {}", "take<u8>(xs := true);", "true", "type.mismatch"),
+        (shared, "pair(2u8, Sep {}, 1u16);", "1u16", "type.deduction-conflict"),
+        (shared, "pair(2u8, Sep {}, 1u16, 3u8);", "3u8", "type.pack-length"),
+        ("void take(u8... xs) {}", "take(xs := auto);", "xs := auto", "type.argument-default"),
+        ("void take<type... Ts>(Ts... xs) {}", "take(xs := auto);", "xs := auto", "type.argument-default"),
+        ("void take<type... Ts>(Ts... xs) {}", "take<u8>(xs := auto);", "xs := auto", "type.argument-default"),
+        ("void take(u8... xs) {}", "take(auto);", "auto", "type.argument-default"),
+        ("void take(u8... xs := 1; 2) {}", "take(1u8, auto);", "auto", "type.argument-distribution"),
+        ("void take(u8... xs := 1; 2) {}", "take(auto, 1u8);", "1u8", "type.argument-distribution"),
+    )
+    other = (
+        (shared, "pair(1, Sep {}, 2);", "1,", "type.deduction-missing"),
+        ("void take(u8[1]... a, u8[2]... b) {}", "take([1, 2, 3]);", "[1", "type.argument-distribution"),
+        ("type A { public u8 a; } type B { public u16 a; } void take(A... a, B... b) {}",
+         "take({a = 1});", "{a", "type.argument-ambiguity"),
+        ("usize sized<u8... X, u16... Y>() if X:len == 1 => Y:len;",
+         "sized<1>();", "1>", "type.argument-ambiguity"),
+        ("usize text<u8[auto]... X, u16[auto]... Y>() => X:len + Y:len;",
+         'text(f"x");', 'x"', "type.argument-ambiguity"),
+        ("trait T {} usize kinds<type... X, trait... Y>() => X:len + Y:len;",
+         "kinds<T, u8>();", "u8", "type.argument-distribution"),
+    )
+    for cases, stages in ((runtime, ("types", "mir", "ir")), (other, ("types",))):
+        for declarations, call, at, code in cases:
+            source = f"{declarations.rstrip()}\ni32 main() {{\n    {call}\n    return 0;\n}}"
+            line = source.splitlines()[-3]
+            want = [(len(source.splitlines()) - 2, line.index(at) + 1, code)]
+            for stage in stages:
+                process = run(executable, "--emit", stage, "--literal-code", source)
+                actual = [(row[1], row[2], row[-1]) for row in diagnostics(process)]
+                check(actual == want and (stage != "ir" or not process.stdout),
+                      f"{call} ({stage}): expected {want}, got {process.stderr.decode()}")
+
+    for declarations, pattern, code, stage in (
+        ("void take<type... Ts>(u8 tag, Ts!... xs) {}\n"
+         "void forward<type... Ts>(Ts!... ys) { take(1u8, ...ys); }",
+         "...ys", "own.view-marker", "types"),
+        ("void take(u8... xs) {}\nvoid forward(u8!... ys) { take(...ys!); }",
+         "...ys!", "own.view-marker", "types"),
+        ("type Move { dup = void; } void take(u8 tag, ~Move... xs) {}\n"
+         "void forward(Move... ys) { take(1u8, ...ys); }",
+         "...ys", "own.missing-void-marker", "types"),
+        ("type Move { dup = void; } void take<type... Ts>(~Ts... xs) {}\n"
+         "void forward<type... Ts>(Ts... ys) { take(...ys); }\n"
+         "void use() { forward(Move {}); }",
+         "...ys", "own.missing-void-marker", "mir"),
+        ("void take(~u8... xs) {}\n"
+         "void forward(~u8... ys) { take(...(~ys)); take(~ys[0]); }\n"
+         "void use() { forward(1u8); }",
+         "~ys[0]", "own.use-void", "mir"),
+    ):
+        process = run(executable, "--emit", stage, "--literal-code", declarations)
+        row = declarations.splitlines()[1]
+        actual = [(error[1], error[2], error[-1]) for error in diagnostics(process)]
+        check(actual == [(2, row.index(pattern) + 1, code)], process.stderr.decode())
+
+    source = Path(__file__).with_name("run") / "pack_call_distribution.aoo"
+    process = run(executable, "--emit", "types", source)
+    check(process.returncode == 0 and not process.stderr, process.stderr.decode())
+    dump, = (cast(Dump, row) for row in records("types", process.stdout))
+    spelling = {entry["id"]: entry["spelling"] for entry in dump["types"]}
+    instances = dump["instances"]
+    shared_packs = [instance for instance in instances if len(instance.get("runtimePacks", [])) == 2
+                    and "argumentPacks" in instance]
+    check(len(shared_packs) == 1, repr(shared_packs))
+    shared_instance, = shared_packs
+    check(shared_instance.get("runtimePacks") == [{"slot": 0, "start": 0, "length": 1}, {"slot": 2, "start": 2, "length": 1}]
+          and [spelling[index] for index in shared_instance["arguments"]] == ["u8"], repr(shared_instance))
+    default_instances = [instance for instance in instances
+                         if [spelling[index] for index in instance["arguments"]] == ["u8", "bool"]]
+    check(len(default_instances) == 1
+          and default_instances[0].get("argumentPacks") == [{"slot": 0, "start": 0, "length": 2}], repr(default_instances))
+
+    comptime_packs = {tuple(spelling[index] for index in instance["arguments"]): instance["argumentPacks"]
+                      for instance in instances if "argumentPacks" in instance}
+    populated = [{"slot": 0, "start": 0, "length": 1}, {"slot": 1, "start": 1, "length": 1}]
+    check(comptime_packs.get(("u8", "Marker")) == comptime_packs.get(("2u16", "true")) == populated,
+          repr(comptime_packs))
+    check(comptime_packs.get(("u8[1]{120u8}",)) == [{"slot": 0, "start": 0, "length": 1}, {"slot": 1, "start": 1, "length": 0}],
+          repr(comptime_packs))
 
 
 def check_cases(executable: Path) -> None:
@@ -590,8 +759,8 @@ def check_void_types(executable: Path) -> None:
               "void* caller(void* p) => marked<void>(p);")
     result = run(executable, "--emit", "types", "--literal-code", source)
     check(not diagnostics(result), result.stderr.decode())
-    warnings = result.stderr.decode().splitlines()
-    check(len(warnings) == 1 and ": warning[type.redundant-void-mutability]" in warnings[0],
+    warnings = [(header[6], header[7]) for header, _ in diagnostic_messages(result)]
+    check(warnings == [("warning", "type.redundant-void-mutability")],
           f"expected a single warning for the written void!: {warnings}")
     file = cast(Dump, records("types", result.stdout)[0])
     spellings = {entry["id"]: entry["spelling"] for entry in file["types"]}
@@ -764,6 +933,8 @@ def check_trait_rules(executable: Path, root: Path) -> None:
         ("trait Into<type U> {} type T { trait Into<u8> {} } "
          "type Box<type X, Into<X> U> {} void f(Box<u16, T> t) {}", ["type.constraint"]),
         ("trait M {} type T {} type Box<trait R, R U> {} void f(Box<M, T> t) {}", ["type.constraint"]),
+        ("trait Show {} type M = u16!; trait Show in M {} trait Show in u16 {}", ["type.trait-mutable-target"]),
+        ("trait Show {} type Box<type T> {} trait Show in Box<type T>! {}", ["type.trait-mutable-target"]),
         ("trait C { op i32(~self); op u8(~self); } type T { trait C { op i32(~self) => 2; } }", ["type.trait-required"]),
         ("trait C { op i32(~self); } type T { trait C { op i32(~self) => 2; op u8(~self) => 1; } }", ["type.trait-member"]),
         ("trait S { i32 g<type V>(self, V v); } type T { trait S { i32 g<type W>(self, W w) => 0; } } "
@@ -788,19 +959,26 @@ def check_trait_rules(executable: Path, root: Path) -> None:
         ("trait S { i32 f<type U>(self); } type T { trait S { i32 f<type V>(self) => 1; } } "
          "i32 g(T t) => t.f<V := u8>();", ["type.argument-name"]),
         ("trait Linked { type(self)*? next; } type T { u8*? next; trait Linked {} }", ["type.trait-field"]),
-        ("trait Linked { type(self)*? next; } void use(Linked* p) {}", ["type.trait-pointer"]),
+        ("trait Linked { type(self)*? next; } void use(Linked* p) { auto n = p->next; }", ["type.trait-pointer-member"]),
     ]
     for code, expected in cases:
         result = run(executable, "--emit", "types", "--no-std", "--literal-code", code)
         errors = diagnostics(result)
         actual = [kind for *_, kind in errors]
         check(result.returncode == 1 and actual == expected, f"{code}: {actual} {result.stderr.decode()}")
-        if expected == ["type.trait-pointer"]:
-            check(b"next" in result.stderr, "trait pointer diagnostic omitted the field name")
+        if expected == ["type.trait-pointer-member"]:
+            check(b"next" in result.stderr and errors[0][2] == code.index("->next") + 3,
+                  "trait pointer member error should point to the field name")
         if expected == ["type.trait-field"]:
             check(b"T*?" in result.stderr and b"deferred" not in result.stderr, "wrong self type in field diagnostic")
         if expected == ["type.trait-payload"]:
             check(errors[0][2] == code.index("None") + 1, "expected the error on the payloadless variant")
+        if expected == ["type.trait-mutable-target"]:
+            check(errors[0][2] == code.index(" in ") + len(" in ") + 1 and b"outermost `!`" in result.stderr,
+                  "expected the error and mutability hint at the implementation target")
+    valid = "trait Linked { type(self)*? next; } void use(Linked* p) {}"
+    result = run(executable, "--emit", "types", "--no-std", "--literal-code", valid)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
 
 
 def check_trait_instances(executable: Path, root: Path) -> None:
@@ -812,7 +990,8 @@ def check_trait_instances(executable: Path, root: Path) -> None:
 
     path = "type T { public i32 f() => 42; } T make() => T {}; i32 main() => make():f();"
     result = run(executable, "--emit", "types", "--no-std", "--literal-code", path)
-    check(result.returncode == 0 and len(result.stderr.splitlines()) == 1 and b"warning[type.unevaluated-path]" in result.stderr,
+    messages = [(header[6], header[7]) for header, _ in diagnostic_messages(result)]
+    check(result.returncode == 0 and messages == [("warning", "type.unevaluated-path")],
           result.stderr.decode())
 
     client = Path(__file__).resolve().parent / "run" / "trait_order_client.aoo"
@@ -986,7 +1165,7 @@ def check_operator_paths(executable: Path) -> None:
         actual = [kind for *_, kind in diagnostics(result)]
         check(actual == [expected], f"{code}: {actual} {result.stderr.decode()}")
         if expected == "type.conversion-path":
-            check(b"'as'" in result.stderr, f"missing conversion suggestion: {result.stderr.decode()}")
+            check(b"help: Use `as`" in result.stderr, f"missing conversion suggestion: {result.stderr.decode()}")
 
     source = "type B { i32 op-(self) => 42; } B make() => B {}; i32 f(B b) => make():op-(b);"
     result = run(executable, "--emit", "mir", "--literal-code", source)
@@ -1025,7 +1204,91 @@ def check_nominal_types(executable: Path, root: Path) -> None:
         check(names.returncode == 0, "an earlier dump entered the type checker")
 
 
+def check_type_depth(executable: Path) -> None:
+    depth = "type.instantiation-depth"
+    record = "type B<type T> { public B<T*>* up; } "
+    enum = "enum E<type T> { A(E<T*>*), N } "
+    mutual = "type A<type T> { public C<T*>* next; } type C<type T> { public A<T>* back; } "
+    cases: list[tuple[str, list[tuple[str, str]]]] = [
+        (record, []),
+        (record + "void use(B<u8> b) {}", [("up", depth)]),
+        (record + "void use(B<u8>* b) {}", [("up", depth)]),
+        (record.replace("* up", "[] up") + "void use(B<u8> b) {}", [("up", depth)]),
+        (enum + "void use(E<u8> e) {}", [("A(", depth)]),
+        (record.replace("T*>", "T>") + "void use(B<u8>* b) {}", []),
+        (mutual + "void use(A<u8> a) {}", [("back", depth)]),
+        ("import std:container:Array; void use(Array<Array<Array<u8>>> values) {}", []),
+        (record + enum + "void use(B<u8> b, B<u16> other, E<u8> e) {} u8 wrong() => false;",
+         [("up", depth), ("A(", depth), ("false", "type.mismatch")]),
+        ("type Node { Node child; }", [("child", "type.recursive-layout")]),
+        (record.replace("* up", " up") + "void use(B<u8> b) {}", [("<u8>", "type.layout-cycle")]),
+        (enum.replace("*)", ")") + "void use(E<u8> e) {}", [("<u8>", "type.layout-cycle")]),
+    ]
+    for source, markers in cases:
+        result = run(executable, "--instantiation-depth", "64", "--emit", "types", "--literal-code", source,
+                     shipped_std=source.startswith("import"))
+        actual = sorted((line, col, code) for _, line, col, _, _, code in diagnostics(result))
+        expected = sorted((1, source.index(marker) + 1, code) for marker, code in markers)
+        check(result.returncode == int(bool(expected)) and actual == expected, f"{source}: {result.stderr.decode()}")
+        if source.startswith(mutual):
+            # Count each declaration separately, even with twice as many links.
+            dump = cast(Dump, records("types", result.stdout)[0])
+            names = {item["spelling"] for item in dump["types"]}
+            for name, first in (("A", 0), ("C", 1)):
+                instances = {s for s in names if s.startswith(name + "<u8") and s.endswith(">")}
+                check(instances == {f"{name}<u8{'*' * i}>" for i in range(first, first + 64)}, repr(instances))
+            check(b"A<...>" in result.stderr and b"***" not in result.stderr, result.stderr.decode())
+
+
+def check_instantiation_limits(executable: Path) -> None:
+    option = "--instantiation-depth"
+    help_text = run(executable, "--help").stdout.decode()
+    row = " ".join(help_text.split(option, 1)[1].split("--no-wrappable-checks", 1)[0].split())
+    check(row.startswith("N Maximum depth of nested instantiations.") and "(default: 256)" in row, help_text)
+    for invalid in ("-1", "0", "1.5", "invalid", "18446744073709551616"):
+        bad = run(executable, option, invalid, "--emit", "types", "--literal-code", "void f() {}")
+        check(bad.returncode != 0 and option.encode() in bad.stderr, invalid)
+
+    def verify(source: str, expected: str | None, *depths: int, stress: bool = False) -> str:
+        flags = [part for depth in depths for part in (option, str(depth))]
+        result = subprocess.run([executable, "--no-std", "--emit", "types", "--literal-code", source, *flags],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=240 if stress else 20)
+        codes = [d[-1] for d in diagnostics(result)]
+        message = result.stderr.decode()
+        check(codes == ([expected] if expected else []) and result.returncode == int(bool(expected)),
+              f"{source[:100]} {depths}: {message}")
+        if expected == DEPTH and "stack space" not in message:
+            check(option in message and str(depths[-1] if depths else 256) in message, message)
+        return message
+
+    for source in limited_cases().values():
+        verify(source, None, 4)
+        verify(source, DEPTH, 3)
+    for source in evaluations(257).values():
+        verify(source, DEPTH)
+    verify(COUNTER + "u64 x = count<200>;", None)
+    verify(COUNTER + "u64 x = count<300>;", DEPTH)
+    verify(COUNTER + "u64 x = count<300>;", None, 2, 400)
+    verify(COUNTER + "u64 x = count<300>;", DEPTH, 400, 2)
+    for source, limit, code in stress_cases():
+        message = verify(source, code, limit, stress=True)
+        if source == INFINITE:
+            check("stack space" in message and option not in message, message)
+        if source == PAIR:
+            check("Pair<...>" in message and len(message) < 400, message)
+        if code == COUNT:
+            check("65,536" in message, message)
+
+
 def check_generic_instances(executable: Path, root: Path) -> None:
+    operator = "T sum<type T>(T a, T b) => a + b;"
+    use = "Point f(Point a) => sum(a, a);"
+    result = run(executable, "--emit", "types", "--literal-code", f"type Point {{}}\n{operator}\n{use}")
+    check([d[-1] for d in diagnostics(result)] == ["type.binary-operator", "type.instantiation"], result.stderr.decode())
+    lines = result.stderr.decode().splitlines()
+    check("Operator `+` is not defined for `Point`." in lines[0] and lines[1] == "  In `sum<Point>`.", repr(lines))
+    check(lines.count("2 | " + operator) == lines.count("3 | " + use) == 1, repr(lines))
+
     definition = "module lib; export T id<type T>(T x) { type A = T; A local = 7; return x; }"
     lib = write(root, "lib_generic.aoo", definition)
     api = write(root, "api_generic.aoo", "module api; export lib:id;")
@@ -1307,25 +1570,287 @@ void f(Tok End) {
 }""", [4, 5, 6], "type.ambiguous-variant")
 
 
+def check_callable_values(executable: Path) -> None:
+    source = Path(__file__).resolve().parent / "run" / "callable_values.aoo"
+    text = source.read_bytes()
+    result = run(executable, "--emit", "types", source)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+    dumps = [cast(Dump, row) for row in records("types", result.stdout)]
+    dump = next(row for row in dumps if Path(row["file"]) == source)
+    types = {item["id"]: item["spelling"] for item in dump["types"]}
+    instances = {item["id"]: item for item in dump["instances"]}
+    selected: dict[str, int] = {}
+    for spelling, signature in ((b"f<i32>", "[]i32()"), (b"id", "[]i32(i32)"), (b"T:f<i32>", "[]i32()")):
+        ids = {item["instance"] for item in dump["expressions"]
+               if "instance" in item and text[item["begin"]:item["end"]] == spelling}
+        check(len(ids) == 1, f"{spelling!r}: {ids}")
+        instance = instances[next(iter(ids))]
+        check(types[instance["signature"]] == signature, repr(instance))
+        check([types[arg] for arg in instance["arguments"]] == ["i32"], repr(instance))
+        selected[spelling.decode()] = instance["id"]
+    check(len(set(selected.values())) == 3, repr(selected))
+
+    for code, expected in (
+        ("T f<type T>() => 42; void sample() { auto g = f; }", "type.deduction-missing"),
+        ("T same<type T>(T x) => x; void sample() { []i32(u8) g = same; }", "type.deduction-conflict"),
+        ("T f<type T>() if (T == u8) => 42; void sample() { []i32() g = f<i32>; }", "type.declaration-condition"),
+        ("type B { i32 op-(self) => 1; i32 op-(self, i32 a) => a; } void sample() { auto g = B:op-; }",
+         "type.qualified-operator"),
+        ("i32 call<type T>([T]i32() f) => f(); i32 main() => call([i32 x = 42] i32 () => x);", "type.deduction-missing"),
+        ("i32 call<type T>([T]i32() f) => f(); i32 main() => call<u8>([i32 x = 42] i32 () => x);", "type.mismatch"),
+        ("type Q { [Q]void() cb; }", "type.recursive-layout"),
+        ("type A<type T> { public [A<T>]i32() cb; } void probe(A<u8> q) {}", "type.recursive-layout"),
+        ("type A<type T> { public [T]i32() cb; } type B { public A<B> cb; } void probe(B q) {}",
+         "type.recursive-layout"),
+        ("enum Choice { Value([i32]i32()), Empty } bool same(Choice a, Choice b) => a != b;", "type.comparison"),
+        ("void sample() { auto a = [i32 x = 1] i32 () => x; auto b = dup a; bool same = a != b; }", "type.comparison"),
+    ):
+        rejected = run(executable, "--emit", "types", "--literal-code", code)
+        check(rejected.returncode == 1 and [item[-1] for item in diagnostics(rejected)] == [expected],
+              rejected.stderr.decode())
+    for code in (
+        "type Q { Q() cb; }",
+        "type A<type T> { public T val; } void probe(A<[A<u8>]i32()> q) {}",
+        "type A<type T> { public A<T>() cb; } void probe(A<u8> q) {}",
+        "type Q { [Q[0]]void() cb; }",
+    ):
+        valid = run(executable, "--emit", "types", "--literal-code", code)
+        check(valid.returncode == 0 and not valid.stderr, valid.stderr.decode())
+
+
+def check_type_aliases(executable: Path) -> None:
+    header = (
+        "type Tuple<type A, type B> { public A first; public B second; }\n"
+        "type Pair<type T> = Tuple<T, T>;\n"
+        "type Same<type T> = Pair<T>;\n"
+        "type Forward = Same;\n"
+        "type Both = Tuple;\n"
+        "type ID<type T> = T;\n"
+        "type Callback<type T> = []T(T);\n"
+        "type Bytes<usize N := 2> = u8[N];\n"
+        "type More<usize N> = Bytes<N + 1>;\n"
+        "T id<type T>(T x) => x;\n"
+        "T first<type T>(Pair<T> pair) => pair.first;\n"
+    )
+    body = (
+        "i32 main() {\n"
+        "    Forward<ID<u8>> pair {first = 40, second = 2};\n"
+        "    Both<u8, u16> mixed {first = 1, second = 2};\n"
+        "    Callback<u8> callback = id;\n"
+        "    Bytes two = [1, 2];\n"
+        "    More<2> three = [1, 2, 3];\n"
+        "    bool same = Pair<u8> == Tuple<u8, u8>;\n"
+        "    bool generic = Both == Tuple;\n"
+        "    return (callback(first(pair)) + mixed.first + two[0]) as i32;\n"
+        "}"
+    )
+    expanded = (header + body).replace("first<type T>(Pair<T>", "first<type T>(Tuple<T, T>")
+    for alias, target in (
+        ("Forward<ID<u8>>", "Tuple<u8, u8>"), ("Both<u8, u16>", "Tuple<u8, u16>"),
+        ("Callback<u8>", "[]u8(u8)"), ("Bytes two", "u8[2] two"), ("More<2>", "u8[3]"),
+        ("Pair<u8> ==", "Tuple<u8, u8> =="), ("Both ==", "Tuple =="),
+    ):
+        expanded = expanded.replace(alias, target)
+    fingerprints: list[dict[str, tuple[str, str | None]]] = []
+    for source in (header + body, expanded):
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+        dump = cast(Dump, records("types", result.stdout)[0])
+        types = {row["id"]: row["spelling"] for row in dump["types"]}
+        expressions = {source[e["begin"]:e["end"]]: e for e in dump["expressions"]}
+        fingerprints.append({text: (types[expressions[text]["type"]], expressions[text].get("constantBits"))
+                             for text in ("first(pair)", "callback(first(pair))", "mixed.first", "two[0]")})
+        comparisons = [e.get("constantBits") for e in dump["expressions"] if e.get("builtin") == "type-comparison"]
+        check(comparisons == ["0x1", "0x1"], repr(comparisons))
+        inst = {types[item["signature"]] for item in dump["instances"]}
+        check(inst == {"[]u8(u8)", "[]u8(Tuple<u8, u8>)"}, repr(inst))
+        mir = run(executable, "--emit", "mir", "--literal-code", source)
+        functions = records("mir", mir.stdout)
+        check(mir.returncode == 0 and not mir.stderr and functions and all(f["complete"] is True for f in functions),
+              mir.stderr.decode())
+        ir = run(executable, "--emit", "ir", "--literal-code", source)
+        check(ir.returncode == 0 and not ir.stderr, ir.stderr.decode())
+    check(fingerprints[0] == fingerprints[1] == {text: ("u8", bits) for text, bits in (
+        ("first(pair)", None), ("callback(first(pair))", None), ("mixed.first", "0x1"), ("two[0]", "0x1"),
+    )}, repr(fingerprints))
+
+    for target, owner in (("type B = Box;", "Box<u16, u8>"),
+                          ("type B<type T> = Box<T, T>;", "Box<u16, u16>")):
+        parameters = "type T, type U" if target == "type B = Box;" else "type T"
+        source = (
+            f"type Box<type A, type C> {{ public A value; }} {target} "
+            "trait Show { u16 show(self); } "
+            f"trait Show in B<{parameters}> if T == u16 {{ u16 show(self) => self.value; }} "
+            f"u16 read({owner} x) => x.show(); "
+            f"bool known() => Show in {owner}; "
+            "bool missing() => Show in Box<u8, u16>;"
+        )
+        result = run(executable, "--emit", "ir", "--literal-code", source)
+        check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+    layers = ["type Node<type A, type B> {} type L0<type T> = Node<T, T>;"]
+    layers += [f"type L{i}<type T> = Node<L{i - 1}<T>, L{i - 1}<T>>;" for i in range(1, 28)]
+    layers.append("bool run() => L27<u8> == L27<u8>;")
+    graph = run(executable, "--emit", "types", "--literal-code", " ".join(layers))
+    check(graph.returncode == 0 and not graph.stderr, graph.stderr.decode())
+    dump = cast(Dump, records("types", graph.stdout)[0])
+    check([e.get("constantBits") for e in dump["expressions"] if e.get("builtin") == "type-comparison"] == ["0x1"],
+          "repeated aliases lost the same expanded identity")
+
+    recovery = "u8 recovered() => false;"
+    for source, expected in (
+        (header + "void bad(Tuple<u8, u16> pair) { first(pair); }", "type.deduction-conflict"),
+        (header + "void bad(Pair<u8, u16> extra) {}", "type.argument-count"),
+        (header + "type Fixed = Tuple<u8, u8>; void bad(Fixed<u8> extra) {}", "type.argument-count"),
+        ("type ID<type T> = T; void bad(ID<42> x) {}", "type.argument-type"),
+        ("type ID<type T> = T; void bad(ID x) {}", "type.deduction-missing"),
+        (header + "type Underflow<usize N> = Bytes<N - 2>; void bad(Underflow<1> x) {}", "type.integer-operation"),
+        (header + "type Invalid<usize N> = Bytes<N + true>; void bad(Invalid<1> x) {}", "type.binary-operator"),
+        ("type Mut<type T> = T!; void bad(Mut<u8> x) { x = 4; }", "own.immutable"),
+        ("type ID<type T> = T; void bad(ID<u8!> x) { x = 4; }", "own.immutable"),
+        ("trait Two {} type Checked<Two T> = T; void bad(Checked<u8> x) {}", "type.constraint"),
+        ("trait Two {} type Checked<Two T> = T; type Alias<type T> = Checked<T>; void bad(Alias<u8> x) {}", "type.constraint"),
+        ("trait Two {} type Checked<Two T> = T; T id<type T>(Checked<T> x) => x; u8 bad() => id(1u8);",
+         "type.constraint"),
+        ("trait Two {} type Checked<Two T> = T; type Box<type T> { Checked<T> x; } void bad(Box<u8> x) {}",
+         "type.constraint"),
+        ("trait Two {} type Checked<Two T> = T; enum Box<type T> { Value(Checked<T>) } void bad(Box<u8> x) {}",
+         "type.constraint"),
+        ("trait Two {} type Mut<type T> = T!; trait Two in Mut<u8> {}", "type.trait-mutable-target"),
+        ("type Bad<type T> = []void(~T!); void bad(Bad<u8> x) {}", "type.callable-transfer-mutability"),
+        ("type Mut<type T> = T!; type Bad<type T> = []void(~Mut<T>); void bad(Bad<u8> x) {}",
+         "type.callable-transfer-mutability"),
+        ("type Loop<type T> = Loop<T>; void bad(Loop<u8> x) {}", "type.declaration-cycle"),
+        ("type A<type T> = B<T>; type B<type T> = A<T>; void bad(A<u8> x) {}", "type.declaration-cycle"),
+        ("type Loop<type T> = Loop<T*>; void bad(Loop<u8> x) {}", "type.declaration-cycle"),
+        ("type Loop<usize N> = Loop<N + 1>;", "type.declaration-cycle"),
+        ("type A<type T> = B<T>; type B<type T> = C<T>; type C<type T> = T; void bad(A<u8> x) {}", DEPTH),
+    ):
+        flags = ["--instantiation-depth", "2"] if expected == DEPTH else []
+        stage = "mir" if expected == "own.immutable" else "types"
+        result = run(executable, *flags, "--emit", stage, "--literal-code", source + "\n" + recovery)
+        check(result.returncode == 1 and sorted(d[-1] for d in diagnostics(result)) == sorted([expected, "type.mismatch"]),
+              f"{source}: {result.stderr.decode()}")
+
+
+
+def check_redundant_casts(executable: Path) -> None:
+    code = '''
+type Id<type T> = T;
+T identity<type T>(T value) => value;
+type Cell<type T> {
+public:
+    T value;
+    void test(self) {
+        u16 a = self.value as u16;
+        T b = self.value as T; // redundant
+    }
+}
+void convert<type T, type U>(T value, U other, u16 n) {
+    u16 a = value as u16;
+    T b = value as T; // redundant
+    T c = n as T;
+    u16 d = n as u16; // redundant
+    T e = other as T;
+    Id<T> f = value as Id<T>; // redundant
+    u16 g = value as Id<u16>;
+    auto saved = value;
+    T h = saved as T; // redundant
+    u16 i = saved as u16;
+    T j = identity(value) as T; // redundant
+    u16 k = identity(value) as u16;
+    T l = identity(n) as T;
+    u16 m = identity(n) as u16; // redundant
+    T o = value as auto; // redundant
+    u16 p = value as auto;
+    T q = value as type(value); // redundant
+    u16 r = value as type(n);
+    T s = (if (true) value else value) as T; // redundant
+    u16 t = (if (true) value else value) as u16;
+    auto sum = value + value;
+    u16 u = sum as u16;
+    T v = (value + value) as T;
+    u16 w = (n + n) as u16; // redundant
+    u16 literal = 1 as u16;
+}
+void negation<type T>(T x, i32 n) {
+    i32 a = (-x) as i32;
+    i32 b = (-n) as i32; // redundant
+}
+void lengths<usize N, usize M>(u8[N] value) {
+    u8[3] a = value as u8[3];
+    u8[M] b = value as u8[M];
+    u8[N] c = value as u8[N]; // redundant
+}
+void pointers<type T>(T!* p) {
+    T* a = p as T*;
+    T!* b = p as T!*; // redundant
+}
+type Concrete {
+public:
+    u16 value;
+    u16 get(self) => self.value;
+    u16 op+(self, u16 n) => n;
+}
+void inferred_member<type T>(T value, u16 n) {
+    u16 field = value.value as u16;
+    u16 method = value.get() as u16;
+    u16 arithmetic = (value + n) as u16;
+}
+void slice_ptr<type T>(T[] source) {
+    auto p = source.ptr();
+    void* erased = p as void*;
+    T* same = p as T*; // redundant
+}
+void test(u16 n, i32 signed, u8[3] bytes, void* ptr, Cell<u16> c, Concrete d, void[] slice) {
+    convert<u16, u16>(n, n, n);
+    negation(signed, signed);
+    lengths<3, 3>(bytes);
+    pointers<void>(ptr);
+    c.test();
+    inferred_member(d, n);
+    slice_ptr(slice);
+}
+'''
+    result = run(executable, "--no-std", "--literal-code", code, "--emit", "types")
+    check(result.returncode == 0, result.stderr.decode())
+    expected = [row for row, line in enumerate(code.splitlines(), 1) if line.endswith("// redundant")]
+    actual = [int(match[2]) for match, _ in diagnostic_messages(result)
+              if match[6] == "warning" and match[7] == "type.redundant-cast"]
+    check(sorted(actual) == expected, f"Expected redundant casts on {expected!r}, got {actual!r}: {result.stderr.decode()}")
+
+    calls = "import std:mem:free; void check(void* p, u16!* q) { free<void>(p); free<u16>(q); }"
+    result = run(executable, "--literal-code", calls, "--emit", "types", shipped_std=True)
+    check(result.returncode == 0 and "type.redundant-cast" not in result.stderr.decode(), result.stderr.decode())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     executable = parser.parse_args(namespace=Options()).executable.resolve()
+    check_builtin_primitives(executable)
+    check_parameter_packs(executable)
+    check_pack_calls(executable)
     check_cases(executable)
+    check_type_depth(executable)
+    check_instantiation_limits(executable)
     check_containers(executable)
     check_variant_context(executable)
     check_binding_patterns(executable)
     check_lambda_comptime(executable)
+    check_callable_values(executable)
+    check_type_aliases(executable)
     check_defaults(executable)
     check_audited_examples(executable)
     check_lowering_inputs(executable)
     check_void_types(executable)
+    check_redundant_casts(executable)
     check_string_slice_lengths(executable)
     check_exact_values(executable)
     check_operator_paths(executable)
     check_numeric_corpus(executable)
     check_c_arguments(executable)
-    with TemporaryDirectory() as temporary:
+    with TemporaryDirectory(dir=executable.parent) as temporary:
         root = Path(temporary)
         check_c_keyword_types(executable, root)
         check_nominal_types(executable, root)

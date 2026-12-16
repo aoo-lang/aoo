@@ -40,6 +40,7 @@ namespace AOO {
                 from.form != to.form
                 || from.declaration != to.declaration
                 || from.parts.size() != to.parts.size()
+                || from.captures.size() != to.captures.size()
                 || from.transfers != to.transfers
                 || (from.form == TypeForm::Array && from.length && from.length != to.length)
             )

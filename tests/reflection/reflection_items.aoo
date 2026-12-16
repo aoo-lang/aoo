@@ -36,3 +36,26 @@ void packs<type T, type... Ts>(T value, Ts... args) {
     bool many = Ts:type:is_pack; // Error: A pack has no namespaces.
     usize size = Ts:size; // Error: A pack has no item `size`.
 }
+
+void collect<type... Us>(Us... items) {}
+usize names<type... Us>(Us... items) => items:len;
+type Single { public u8 x; }
+
+void describe<type... Ts>() {
+    collect(...'t(names(...'f(Ts't:type:fields'f:name)))); // OK: One inner pack per outer type.
+}
+void describeBoth() {
+    describe<Point, Single>(); // OK: Two names for `Point` and one for `Single`.
+}
+
+void badNesting<type... Ts>() {
+    collect(...'a(Ts'a:type:fields'a:name)); // Error: The selected pack depends on the same boundary.
+    collect(...'a(names(...'b(Ts'b:type:fields'a:name)))); // Error: The outer pack depends on an inner index.
+}
+
+void lengths<u8[auto]... Pieces>() {
+    collect(...'p(Pieces'p:type:len)); // OK: The individual array lengths.
+    collect(...names(Pieces, Pieces:len)); // OK: The same pack length for each piece.
+    collect(...names(Pieces, Pieces:type:len)); // Error: A path on the pack never falls back to its elements.
+    collect(...names(Pieces, (Pieces):type:len)); // Error: Grouping cannot change this rule.
+}

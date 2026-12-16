@@ -15,7 +15,7 @@ void namedArguments() {
 
     fn1(b := b_recv!, a := 19); // `b_recv` is 20: Naming does not copy the mutable argument.
 
-    fn1(a := 19, b_recv!); // Error: Cannot mix positional and named arguments in a function call.
+    fn1(a := 19, b_recv!); // Error: A positional argument cannot follow a named one.
 
     fn1(a := auto, b := b_recv!);
 
@@ -67,4 +67,27 @@ u8 combine(u8 first, u8 second) => first * 10 + second;
 void namedEvaluationOrder() {
     u8! sequence = 0;
     u8 result = combine(second := next(sequence!), first := next(sequence!)); // 21: Arguments are evaluated in call-site order.
+}
+
+void configure<type T, usize N := 8>(T value, bool enabled := true, usize limit := N) {}
+
+void log<type... Ts>(Ts... values, bool newline := true) {}
+
+void mixedArguments(u8! counter) {
+    fn1(19, b := counter!); // OK
+    combine(1, first := 2); // Error: The first argument already supplies `first`.
+    combine(first := 1, second := 2, second := 3); // Error: `second` is named twice.
+    configure<u8, N := 16>(1, limit := 4); // OK: Omit `enabled`.
+    configure<N := 16>(1u8, false); // OK: The two lists are independent.
+    configure<N := 16, u8>(1); // Error: A positional type follows a named argument.
+    configure<u8, T := u8>(1); // Error: `T` is supplied twice.
+    log("ready", 1u8, newline := false); // OK: Only the first two arguments enter the pack.
+}
+
+void total(u32 value) {}
+void forwarded(u32... xs) {
+    log(...xs, newline := false); // OK
+    log(newline := false, ...xs); // Error: A list expansion is positional even when empty.
+    log(values := ...xs); // Error: A named argument supplies one item.
+    total(value := ...+(xs)); // OK: A fold is one expression.
 }

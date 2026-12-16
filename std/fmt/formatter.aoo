@@ -1,0 +1,16 @@
+module std:fmt;
+
+import std:io:ByteSink;
+
+/// A byte destination for formatting through [`std:fmt:Display`]*.
+export type Formatter {
+    ByteSink!* sink;
+
+public:
+    /// Borrows a sink that must stay alive while the formatter is in use.
+    Formatter new(ByteSink!* sink) => {sink = sink};
+
+    trait ByteSink {
+        void append(self!, u8[] bytes) => self.sink->append(bytes);
+    }
+}

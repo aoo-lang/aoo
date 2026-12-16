@@ -1,0 +1,32 @@
+import "C":{getCaptureCallback, startCountingCaptureAllocations, captureAllocations, captureReleases};
+import std:container:Array;
+
+i32 increment(~i32 n) => n + 1;
+i32 callInline<type F>(F f) => f(41);
+
+i32 main() {
+    startCountingCaptureAllocations();
+    i32(~i32) fromC = getCaptureCallback()?? as auto;
+    i32(~i32) fromAOO = increment as auto;
+    if (fromC(41) != 42 || fromAOO(41) != 42) return 1;
+    if (callInline([i32 base = 1] i32 (i32 n) => n + base) != 42) return 2;
+    if (captureAllocations() != 0) return 3;
+    {
+        i32(~i32) captured = ([i32 base = 1] i32 (~i32 n) => n + base) as auto;
+        if (fromC == captured || captured(41) != 42 || captureAllocations() != 1) return 4;
+        auto copy = dup captured;
+        if (captureAllocations() != 1 || captureReleases() != 0) return 5;
+    }
+    if (captureReleases() != 1) return 6;
+    {
+        Array<i32(~i32)>! callbacks = Array<i32(~i32)>:new();
+        for u32 i in 0..12 {
+            i32(~i32) value = ([i32 base = i as i32] i32 (~i32 n) => n + base) as auto;
+            callbacks.push(~value);
+        }
+        auto removed = callbacks.remove(3);
+        if (removed(40) != 43 || callbacks[3](40) != 44) return 7;
+    }
+    if (captureReleases() != captureAllocations()) return 8;
+    return 42;
+}

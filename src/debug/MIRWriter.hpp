@@ -88,6 +88,7 @@ namespace AOO::Debug {
                     operation(ins.operation, ins.at);
                     operands(ins.inputs);
                     target(ins.target);
+                    if (ins.instance) out << ",\"instance\":" << *ins.instance;
                     if (ins.layoutType) { out << ",\"layoutType\":"; writeJSONString(out, types.spelling(*ins.layoutType)); }
                     if (ins.constant) out << ",\"constant\":{\"file\":" << ins.constant->first << ",\"expr\":" << ins.constant->second.index << '}';
                     out << '}';

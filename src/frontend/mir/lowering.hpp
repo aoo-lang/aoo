@@ -4,8 +4,10 @@
 #include <map>
 #include <ranges>
 #include <set>
+#include <span>
 #include <utility>
 
+#include "analysis.hpp"
 #include "mir.hpp"
 #include "resolve/NameIndex.hpp"
 
@@ -15,6 +17,7 @@ namespace AOO::MIR {
         const NameIndex& index;
         const Interner& names;
         const ProgramTypes& types;
+        Program& program;
         const std::map<SemanticTypeID, Record>& records;
         std::vector<Diagnostic>& diagnostics;
         const AST& ast;
@@ -23,9 +26,29 @@ namespace AOO::MIR {
         const std::vector<TypedBinding>& bindings;
         Function fn;
         bool checkedArithmetic;
+        bool recordImplicitCopies;
+        bool definition;
+        InitializationAnalysis::State incoming;
         BlockID current = 0;
         std::size_t nextRegion = 0;
         std::map<std::size_t, LocalID> locals;
+        std::map<std::pair<std::size_t, std::size_t>, LocalID> packLocals;
+        ExpansionPath expansionPath;
+
+        struct InExpansion {
+            ExpansionPath& path;
+            ExpansionPath saved;
+            InExpansion(ExpansionPath& path, ExpansionPath next) : path(path), saved(std::exchange(path, std::move(next))) {}
+            ~InExpansion() { path = std::move(saved); }
+        };
+
+        inline const TypedExpansion* currentExpansion() const {
+            if (instance && !expansionPath.empty()) {
+                const auto found = instance->expansions.find(expansionPath);
+                if (found != instance->expansions.end()) return &found->second;
+            }
+            return nullptr;
+        }
         std::vector<std::vector<LocalID>> scopes{{}};
         struct Control {
             ControlTarget target;
@@ -39,6 +62,10 @@ namespace AOO::MIR {
         std::optional<std::size_t> expressionScope{};
         inline const TypedExpression& info(ExprID id) const {
             if (instance) {
+                if (const auto* expanded = currentExpansion()) {
+                    const auto found = expanded->expressions.find(id.index);
+                    if (found != expanded->expressions.end()) return found->second;
+                }
                 const auto found = instance->expressions.find(id.index);
                 if (found != instance->expressions.end()) return found->second;
                 static const TypedExpression missing{};
@@ -47,13 +74,21 @@ namespace AOO::MIR {
             return types.files.at(ast.file).expressions[id.index];
         }
         inline const TypedBinding* binding(SourceRange at) const {
+            if (const auto* expanded = currentExpansion()) {
+                const auto it = std::ranges::find_if(expanded->declarations, [&](const auto& b) { return b.site.begin == at.begin; });
+                if (it != expanded->declarations.end()) return &*it;
+            }
             const auto it = std::ranges::find_if(bindings, [&](const auto& b) { return b.site.begin == at.begin; });
             return it == bindings.end() ? nullptr : &*it;
         }
-        inline std::optional<Place> bound(ExprID id) const {
+        inline std::optional<Place> bound(ExprID id, std::optional<std::size_t> packElement = {}) const {
             for (auto i : resolved.expressions[id.index]) {
                 const auto& target = resolved.uses[i].target;
                 if (target.binding && target.binding->file == ast.file) {
+                    if (packElement) {
+                        const auto packed = packLocals.find({target.binding->begin, *packElement});
+                        if (packed != packLocals.end()) return root(packed->second);
+                    }
                     auto found = locals.find(target.binding->begin);
                     if (found != locals.end()) return root(found->second);
                 }
@@ -61,8 +96,7 @@ namespace AOO::MIR {
             return {};
         }
         inline SemanticTypeID primitive(std::string name) const {
-            const auto it = types.table.ids.find({TypeForm::Primitive, std::move(name)});
-            return it == types.table.ids.end() ? TypeTable::deferred : it->second;
+            return types.table.ids.at({TypeForm::Primitive, std::move(name)});
         }
         inline bool implicitDup(SemanticTypeID type) const {
             auto it = types.duplication.find(types.table.valueType(type));
@@ -75,8 +109,8 @@ namespace AOO::MIR {
             if (const auto* p = std::get_if<PrefixExpr>(&s)) return op == "~" && names.text(p->operation) == op;
             return false;
         }
-        inline void error(SourceRange at, std::string code, std::string message) {
-            diagnostics.push_back({std::move(code), std::move(message), at});
+        inline void error(SourceRange at, std::string code, std::string message, std::string help = {}) {
+            diagnostics.push_back({std::move(code), std::move(message), at, {}, DiagnosticSeverity::Error, {}, std::move(help)});
         }
         inline BlockID block() { fn.blocks.emplace_back(); return fn.blocks.size() - 1; }
         inline bool open() const { return !fn.blocks[current].exit; }
@@ -147,8 +181,6 @@ namespace AOO::MIR {
                     } else order.push_back(c.path[i].symbol.index);
                     p = project(p, {ProjectionKind::Field, field, step});
                 }
-                if (declaration && implicitDup(p.type))
-                    diagnostics.push_back({"own.redundant-contract", "This field already has implicit dup.", c.at.source, {}, DiagnosticSeverity::Warning});
                 if (
                     declaration
                     && std::ranges::any_of(
@@ -183,8 +215,20 @@ namespace AOO::MIR {
             assign(dst, consume ? "capture-value" : "read", at, {consume ? take(src) : Operand{src}});
             return dst;
         }
+        inline void implicitCopy(ExprID id, const Place& source) {
+            if (!recordImplicitCopies || info(id).category != ValueCategory::Place || !info(id).conversions.empty() || !implicitDup(source.type)) return;
+            const auto& local = fn.locals[source.local];
+            if (local.temporary && !local.global && source.path.empty()) return;
+            program.implicitCopies[{ast.file, id.index}].insert(instance);
+        }
+        inline Place consumed(ExprID id) {
+            auto p = expression(id);
+            implicitCopy(id, p);
+            return p;
+        }
         inline Place captured(ExprID id, bool consume = false) {
-            return snapshot(expression(id), ast.exprs[id.index].source, consume);
+            auto p = consume ? consumed(id) : expression(id);
+            return snapshot(std::move(p), ast.exprs[id.index].source, consume);
         }
         inline void check(std::string op, SourceRange at, std::vector<Operand> args, std::optional<SemanticTypeID> checkedType = {}) {
             const auto ok = block(), failure = block();
@@ -205,7 +249,8 @@ namespace AOO::MIR {
             const auto& typed = info(id);
             if (typed.type.index <= TypeTable::inferred.index) fn.complete = false;
             const auto at = ast.exprs[id.index].source;
-            if (typed.type == TypeTable::error || index.files.at(ast.file)->hasError(at)) {
+            if (typed.type == TypeTable::error || (definition && typed.type.index <= TypeTable::inferred.index)
+                || index.files.at(ast.file)->hasError(at)) {
                 fn.complete = false;
                 return value(TypeTable::error, "invalid", at);
             }
@@ -214,7 +259,10 @@ namespace AOO::MIR {
                 auto& op = fn.blocks[current].instructions.back();
                 if (op.kind == InstructionKind::Assign && op.place.local == p.local && op.operation.starts_with("symbol.")) op.instance = typed.instance;
             }
-            for (auto conversion : typed.conversions)
+            return convert(std::move(p), at, typed.conversions);
+        }
+        inline Place convert(Place p, SourceRange at, const std::vector<ImplicitConversion>& conversions) {
+            for (auto conversion : conversions)
                 p = value(conversion.target, std::string(conversion.kind), at, {take(p)});
             return p;
         }
@@ -282,6 +330,68 @@ namespace AOO::MIR {
             assign(p, "global-place", at, {}, target);
             return p;
         }
+        inline Place fold(ExprID id, const FoldExpr& syntax) {
+            const auto at = ast.exprs[id.index].source;
+            const auto& checked = info(id);
+            const auto* operand = std::get_if<ExprID>(&syntax.operand);
+            const auto& paths = checked.foldPatterns;
+            if (!operand || paths.empty()) {
+                fn.complete = false;
+                return value(checked.type, "deferred", at);
+            }
+            if (paths.size() == 1) {
+                InExpansion frame(expansionPath, paths.front());
+                return expression(*operand);
+            }
+            const std::string op(names.text(syntax.operation));
+            if (op == "&&" || op == "||") {
+                auto result = temp(checked.type, at);
+                const auto skip = block(), done = block();
+                for (std::size_t i = 0; i < paths.size(); ++i) {
+                    InExpansion frame(expansionPath, paths[i]);
+                    auto part = condition(*operand);
+                    if (i + 1 == paths.size()) {
+                        assign(result, "condition", at, {{part}});
+                        jump(done, at);
+                    } else {
+                        const auto& typed = info(*operand);
+                        if (typed.constantBits && !typed.condition) {
+                            if ((*typed.constantBits != 0) != (op == "&&")) {
+                                jump(skip, at);
+                                break;
+                            }
+                        } else {
+                            const auto next = block();
+                            branch(part, op == "&&" ? next : skip, op == "&&" ? skip : next, at);
+                            current = next;
+                        }
+                    }
+                }
+                current = skip;
+                assign(result, op == "&&" ? "false" : "true", at);
+                jump(done, at);
+                current = done;
+                return result;
+            }
+            Place accumulated;
+            for (std::size_t i = 1; i < paths.size(); ++i) {
+                InExpansion frame(expansionPath, paths[i]);
+                const auto& step = info(id);
+                {
+                    InExpansion leftFrame(expansionPath, paths[i - 1]);
+                    if (i == 1) accumulated = step.target ? expression(*operand) : captured(*operand);
+                    else accumulated = convert(std::move(accumulated), at, info(id).conversions);
+                }
+                auto right = step.target ? expression(*operand) : captured(*operand);
+                if (step.target) accumulated = operatorCall(*step.target, step.type, at, {{accumulated}, {right}}, step.instance);
+                else {
+                    arithmetic(op, step.type, at, {{accumulated}, {right}});
+                    accumulated = value(step.type, op, at, {{accumulated}, {right}});
+                }
+            }
+            return accumulated;
+        }
+
         inline Place lower(ExprID id) {
             const auto& node = ast.exprs[id.index];
             const auto at = node.source;
@@ -312,7 +422,7 @@ namespace AOO::MIR {
                 return globalPlace(*t.target, type, at);
             }
             if (const auto* n = std::get_if<NameExpr>(&s)) {
-                if (auto p = bound(id)) return *p;
+                if (auto p = bound(id, t.packElement)) return *p;
                 return value(type, n->name ? "symbol." + std::string(names.text(n->name->symbol)) : "symbol", at, {}, t.target);
             }
             if (const auto* l = std::get_if<LiteralExpr>(&s)) {
@@ -332,6 +442,7 @@ namespace AOO::MIR {
                 return project(base, std::move(projection));
             }
             if (const auto* i = std::get_if<IndexExpr>(&s)) {
+                if (t.packElement) if (auto p = bound(i->operand, t.packElement)) return *p;
                 auto base = expression(i->operand);
                 const auto& shape = types.table[types.table.valueType(base.type)];
                 if (shape.form == TypeForm::Slice || shape.form == TypeForm::Pointer) base = snapshot(base, at);
@@ -392,7 +503,7 @@ namespace AOO::MIR {
                 }
                 if (t.target) return operatorCall(*t.target, type, at, {{arg}}, t.instance);
                 if (op == "dup" && types.duplication.contains(types.table.valueType(arg.type)) && types.duplication.at(types.table.valueType(arg.type)) == DupMode::Disabled)
-                    error(at, "own.disabled-dup", "This type has dup disabled.");
+                    error(at, "own.disabled-dup", "This type has `dup` disabled.");
                 if (op == "-") arithmetic(op, type, at, {{arg}});
                 return value(type, op, at, {{arg}});
             }
@@ -412,6 +523,7 @@ namespace AOO::MIR {
                 }
                 return value(type, op, at, {{arg}});
             }
+            if (const auto* expanded = std::get_if<FoldExpr>(&s)) return fold(id, *expanded);
             if (const auto* b = std::get_if<BinaryExpr>(&s)) {
                 const std::string op(names.text(b->operation));
                 if (op == "&&" || op == "||") {
@@ -438,17 +550,20 @@ namespace AOO::MIR {
                 const auto op = std::string(names.text(a->operation));
                 auto src = expression(a->right);
                 if (op == "=" || op == ":=") {
-                    if (op == ":=" && !indirect(src) && !indirect(dst)) error(at, "own.transfer-place", "A transfer needs an indirect source or destination. Use '=' here.");
+                    if (op == ":=" && !indirect(src) && !indirect(dst)) error(at, "own.transfer-place", "A transfer needs an indirect source or destination.", "Use `=` here.");
                     const auto& target = fn.locals[dst.local];
                     const bool same = dst.path.empty()
                         && src.path.empty()
                         && (dst.local == src.local || (target.global && target.global == fn.locals[src.local].global));
                     if (same && op == "=") {
-                        emit({InstructionKind::Observe, src, at});
-                        diagnostics.push_back({"own.self-assignment", "Assigning a variable to itself has no effect.", at, {}, DiagnosticSeverity::Warning});
+                        emit({InstructionKind::Observe, dst, at, "self-assignment", {{src}}});
                     } else {
                         emit({InstructionKind::Observe, dst, at, op == ":=" ? "transfer-destination" : "write-destination"});
-                        src = op == ":=" && indirect(src) ? value(src.type, "move", at, {{src, Access::Transfer}}) : snapshot(src, at, true);
+                        if (op == ":=" && indirect(src)) src = value(src.type, "move", at, {{src, Access::Transfer}});
+                        else {
+                            implicitCopy(a->right, src);
+                            src = snapshot(src, at, true);
+                        }
                         if (op == "=") emit({InstructionKind::Destroy, dst, at, "overwrite"});
                         assign(dst, "copy", at, {take(src)});
                     }
@@ -477,14 +592,17 @@ namespace AOO::MIR {
                 std::vector<Operand> args;
                 for (auto side : {c->left, c->right}) if (const auto* e = std::get_if<ExprID>(&side)) args.push_back({t.target ? expression(*e) : captured(*e)});
                 if (t.target) {
-                    auto result = operatorCall(*t.target, type, at, args, t.instance);
+                    const auto ordered = [&](bool reversed) {
+                        return reversed ? std::vector<Operand>{args[1], args[0]} : args;
+                    };
+                    auto result = operatorCall(*t.target, type, at, ordered(t.comparisonReversed), t.instance);
                     if (names.text(c->operation) == "!=") return value(type, "!", at, {{result}});
                     if (t.equalityOperator || t.builtin == "inclusive-comparison") {
                         const auto equal = block(), done = block();
                         branch(result, done, equal, at);
                         current = equal;
                         auto second = t.equalityOperator ?
-                            operatorCall(*t.equalityOperator, type, at, std::move(args), t.equalityInstance)
+                            operatorCall(*t.equalityOperator, type, at, ordered(t.equalityReversed), t.equalityInstance)
                             : value(type, "==", at, std::move(args));
                         assign(result, "copy", at, {{second}});
                         jump(done, at);
@@ -520,13 +638,7 @@ namespace AOO::MIR {
                 const auto name = p->segment.name ? std::string(names.text(p->segment.name->symbol)) : "path";
                 return value(type, "symbol." + name, at, {}, t.target);
             }
-            if (const auto* f = std::get_if<FormatExpr>(&s)) {
-                std::vector<Operand> parts;
-                for (const auto& piece : f->pieces) if (const auto* arg = std::get_if<Interpolation>(&piece))
-                    if (info(arg->expression).category != ValueCategory::Unknown) parts.push_back({captured(arg->expression)});
-                fn.complete = false;
-                return value(type, "format", at, std::move(parts));
-            }
+
             if (t.selectedBranch) return expression(*t.selectedBranch);
             if (const auto* c = std::get_if<IfExpr>(&s)) return conditional(id, c->head, c->thenBranch, c->otherwise);
             if (const auto* m = std::get_if<MatchExpr>(&s)) {
@@ -547,12 +659,24 @@ namespace AOO::MIR {
                 for (const auto& c : lambda->captures.items) {
                     if (c.initializer) inputs.push_back(take(captured(*c.initializer, true)));
                     else if (c.name) {
-                        for (const auto& entry : resolved.uses) {
-                            if (entry.node != ASTRef{id} || entry.range.begin != c.name->at.source.begin || !entry.target.binding) continue;
-                            const auto location = *entry.target.binding;
-                            if (const auto found = locals.find(location.begin); location.file == ast.file && found != locals.end())
+                        // Shorthand capture sources are recorded separately from primary names.
+                        const auto entry = std::ranges::find_if(resolved.uses, [&](const auto& use) {
+                            return use.node == ASTRef{id} && use.range.begin == c.name->at.source.begin;
+                        });
+                        if (entry == resolved.uses.end()) continue;
+                        if (entry->target.binding && entry->target.binding->file == ast.file) {
+                            const auto found = locals.find(entry->target.binding->begin);
+                            if (found != locals.end()) {
                                 inputs.push_back(take(snapshot(root(found->second), c.at.source, true)));
-                            break;
+                                continue;
+                            }
+                        }
+                        if (entry->target.identity) {
+                            const auto* ref = std::get_if<DeclarationRef>(&*entry->target.identity);
+                            const auto* capture = binding(c.name->at.source);
+                            if (ref && capture && std::holds_alternative<VariableDecl>(
+                                index.files.at(ref->file)->ast.decls[ref->declaration.index].syntax))
+                                inputs.push_back(take(snapshot(globalPlace(*ref, capture->type, c.at.source), c.at.source, true)));
                         }
                     }
                 }
@@ -595,18 +719,25 @@ namespace AOO::MIR {
             const auto members = shape.declaration ? index.members.find(*shape.declaration) : index.members.end();
             for (const auto& item : init->items)
                 if (item.field) supplied.insert(names.text(item.field->symbol));
-            const auto lastSpread = std::ranges::find_if(init->items | std::views::reverse, [](const auto& item) { return item.spread; });
+            std::vector<std::pair<InitializerItem, ExpansionPath>> ordinary;
+            if (!info(id).initializers)
+                for (const auto& item : init->items) ordinary.emplace_back(item, expansionPath);
+            const auto& items = info(id).initializers ? *info(id).initializers : ordinary;
+            const auto lastSpread = std::ranges::find_if(items | std::views::reverse, [](const auto& item) { return item.first.spread; });
             std::uint64_t explicitCount = 0, position = 0;
-            for (const auto& item : init->items) if (!item.spread)
+            for (const auto& [item, path] : items) if (!item.spread) {
+                InExpansion frame(expansionPath, path);
                 explicitCount += item.repeat ? info(*item.repeat).constantBits.value_or(1) : 1;
+            }
             bool spread = false;
-            for (const auto& item : init->items) {
+            for (const auto& [item, path] : items) {
+                InExpansion frame(expansionPath, path);
                 const auto start = position;
                 if (!item.spread) position += item.repeat ? info(*item.repeat).constantBits.value_or(1) : 1;
                 if (item.spread && item.value && members != index.members.end()) {
                     spread = true;
                     auto src = expression(*item.value);
-                    if (&item != &*lastSpread) continue;
+                    if (&item != &lastSpread->first) continue;
                     // The MIR record already has the field types of this instance.
                     const auto record = records.find(types.table.valueType(type));
                     if (record == records.end()) {
@@ -640,30 +771,25 @@ namespace AOO::MIR {
                     continue;
                 }
                 if (!item.value && item.field && !item.useDefault) {
-                    for (const auto& entry : resolved.uses) {
-                        if (entry.range.begin != item.field->at.source.begin || !entry.target.binding || entry.node != ASTRef{id}) continue;
-                        const auto location = *entry.target.binding;
-                        const auto found = locals.find(location.begin);
-                        if (location.file == ast.file && found != locals.end()) {
-                            auto p = snapshot(root(found->second), item.at.source, true);
-                            op += "." + std::string(names.text(item.field->symbol));
-                            values.push_back(take(p));
-                            break;
-                        }
-                        if (entry.target.identity) {
-                            if (const auto* ref = std::get_if<DeclarationRef>(&*entry.target.identity)) {
-                                const auto& decls = types.files.at(location.file).declarations;
-                                auto b = std::ranges::find_if(decls, [&](const auto& d) { return d.site.begin == location.begin; });
-                                auto p = globalPlace(*ref, b == decls.end() ? TypeTable::deferred : b->type, item.at.source);
-                                op += "." + std::string(names.text(item.field->symbol));
-                                values.push_back(take(snapshot(p, item.at.source, true)));
-                                break;
-                            }
-                        }
-                    }
+                    const auto at = item.field->at.source;
+                    const auto& shorthands = info(id).shorthands;
+                    const auto shorthand = std::ranges::find(shorthands, at.begin, &std::pair<std::size_t, TypedShorthand>::first);
+                    if (shorthand == shorthands.end()) continue;
+                    const auto& entry = resolved.uses[shorthand->second.use];
+                    if (!entry.target.binding) continue;
+                    const auto location = *entry.target.binding;
+                    const auto found = locals.find(location.begin);
+                    Place p;
+                    if (location.file == ast.file && found != locals.end()) p = root(found->second);
+                    else if (const auto* ref = entry.target.identity ? std::get_if<DeclarationRef>(&*entry.target.identity) : nullptr)
+                        p = globalPlace(*ref, shorthand->second.type, at);
+                    else continue;
+                    p = convert(std::move(p), at, shorthand->second.conversions);
+                    op += "." + std::string(names.text(item.field->symbol));
+                    values.push_back(take(snapshot(p, item.at.source, true)));
                 }
                 if (!item.value) continue;
-                auto p = captured(*item.value, true);
+                auto p = item.spread ? snapshot(expression(*item.value), ast.exprs[item.value->index].source, true) : captured(*item.value, true);
                 values.push_back(take(p));
                 op += item.field ? "." + std::string(names.text(item.field->symbol)) : ".item";
                 if (item.spread) { op += "-spread"; spread = true; }
@@ -686,7 +812,7 @@ namespace AOO::MIR {
                     );
                     if (
                         (!requestsDefault && supplied.contains(names.text(field.name->symbol)))
-                        || (!init->named && i < init->items.size() && !init->items[i].useDefault)
+                        || (!init->named && i < items.size() && !items[i].first.useDefault)
                     ) continue;
                     if (!field.initializer) continue;
                     const auto init = *field.initializer;
@@ -705,29 +831,6 @@ namespace AOO::MIR {
         inline Place call(ExprID id, const CallExpr& call) {
             const auto at = ast.exprs[id.index].source;
             const auto& t = info(id);
-            if (!t.printParts.empty()) {
-                std::vector<Place> values;
-                for (const auto& part : t.printParts) {
-                    const auto& sig = types.table[part.signature];
-                    if (!part.value) values.push_back(stringLiteral(sig.parts[1], at, part.text));
-                    else {
-                        auto p = captured(*part.value);
-                        if (p.type != sig.parts[1]) p = value(sig.parts[1], "widen", at, {{p}});
-                        values.push_back(p);
-                    }
-                }
-                auto result = temp(t.type, at);
-                for (std::size_t i = 0; i < values.size(); ++i) {
-                    const auto& part = t.printParts[i];
-                    std::vector<Operand> inputs{{values[i]}};
-                    if (types.table[part.signature].parts.size() == 3)
-                        inputs.push_back({value(primitive("bool"), t.errorStream ? "true" : "false", at)});
-                    const auto next = block();
-                    end({ExitKind::Call, at, {next}, std::move(inputs), "direct", result, part.signature, part.writer});
-                    current = next;
-                }
-                return result;
-            }
             if (t.builtin == "enum-tag") return value(t.type, "enum-tag", at, {{expression(*call.arguments.items.front().value)}});
             if (t.builtin == "wrapping" && !call.arguments.items.empty() && call.arguments.items.front().value) {
                 const auto saved = std::exchange(checkedArithmetic, false);
@@ -755,7 +858,8 @@ namespace AOO::MIR {
                 && t.builtin.empty()
                 && (std::holds_alternative<NameExpr>(ast.exprs[calleeID.index].syntax) || std::holds_alternative<PathExpr>(ast.exprs[calleeID.index].syntax));
             std::vector<Operand> args;
-            std::vector<std::optional<Operand>> slots(callable && !cCall ? sig.parts.size() - 1 : call.arguments.items.size());
+            std::vector<std::optional<Operand>> slots(callable && !cCall ? sig.parts.size() - 1
+                : t.arguments ? t.arguments->size() : call.arguments.items.size());
             const auto region = nextRegion++;
             std::optional<Place> frameSource;
             if (bound) {
@@ -763,7 +867,8 @@ namespace AOO::MIR {
                 auto p = expression(receiver);
                 if (member && member->dereference) p = dereference(p, at);
                 if (types.table[types.table.valueType(t.type)].form == TypeForm::Iterator && callee.receiver != "~self") frameSource = p;
-                if (marker(receiver, "!")) error(at, "own.receiver-marker", "Call the method directly on its receiver.");
+                if (marker(receiver, "!"))
+                    error(at, "own.receiver-marker", "A method receiver cannot be marked with `!`.", "Call the method directly on its receiver.");
                 if (callee.receiver == "self!") emit({InstructionKind::Observe, p, at, "grant"});
                 hold(p, region, callee.receiver == "~self" ? "consume" : callee.receiver == "self!" ? "borrow-mut" : "borrow", at);
                 if (target && !slots.empty()) {
@@ -776,57 +881,79 @@ namespace AOO::MIR {
                 auto p = expression(calleeID);
                 if (!t.target && types.table[types.table.valueType(t.type)].form == TypeForm::Iterator) frameSource = p;
                 if (sig.form == TypeForm::Iterator) emit({InstructionKind::Observe, p, at, "resume"});
-                if (sig.captures.empty()) args.push_back({snapshot(p, at)});
+                if (sig.captures.empty()) {
+                    if (sig.form == TypeForm::Function) hold(p, region, "callee", at);
+                    args.push_back({snapshot(p, at)});
+                }
                 else {
                     const bool writable = std::ranges::any_of(sig.captures, [&](auto capture) { return types.table[capture].form == TypeForm::Mutable; });
                     if (writable) emit({InstructionKind::Observe, p, at, "grant"});
-                    hold(p, region, writable ? "borrow-mut" : "borrow", at);
+                    hold(p, region, writable ? "callee-mut" : "callee", at);
                     args.push_back({p});
                 }
             }
-            for (std::size_t i = 0; i < call.arguments.items.size(); ++i) {
-                const auto& arg = call.arguments.items[i];
-                if (!arg.value) continue;
-                const auto slot = i < t.argumentSlots.size() ? t.argumentSlots[i] : i;
-                auto argument = *arg.value;
-                while (const auto* group = std::get_if<GroupExpr>(&ast.exprs[argument.index].syntax)) argument = group->expression;
+            std::vector<TypedArgument> sourceArguments;
+            if (!t.arguments) {
+                for (std::size_t i = 0; i < call.arguments.items.size(); ++i) {
+                    const auto& arg = call.arguments.items[i];
+                    if (arg.value) sourceArguments.push_back({*arg.value, arg.at.source,
+                        i < t.argumentSlots.size() ? t.argumentSlots[i] : i, expansionPath});
+                }
+            }
+            for (const auto& arg : t.arguments ? *t.arguments : sourceArguments) {
+                InExpansion frame(expansionPath, arg.expansion);
+                const auto slot = arg.slot;
+                const auto argument = arg.value;
+                const auto sourceSlot = slot < t.parameterSlots.size() ? t.parameterSlots[slot] : slot;
                 const bool marked = marker(argument, "~");
-                const bool consumingSlot = cCall || variant || (callable && slot < sig.transfers.size() && sig.transfers[slot]);
+                const bool consume = cCall || variant || (callable && slot < sig.transfers.size() && sig.transfers[slot]);
                 const bool partialSlot = target
                     && target->contracts
-                    && slot < target->parameters.items.size()
-                    && target->parameters.items[slot].name
-                    && std::ranges::any_of(target->contracts->items, [&](const auto& c) { return !c.path.empty() && c.path.front().symbol == target->parameters.items[slot].name->symbol; });
-                const bool consumeMarker = marked && (consumingSlot || partialSlot);
-                auto operand = consumeMarker ? std::get<PrefixExpr>(ast.exprs[argument.index].syntax).operand : argument;
+                    && sourceSlot < target->parameters.items.size()
+                    && target->parameters.items[sourceSlot].name
+                    && std::ranges::any_of(target->contracts->items, [&](const auto& c) { return !c.path.empty() && c.path.front().symbol == target->parameters.items[sourceSlot].name->symbol; });
+                const bool consumeMarker = marked && (consume || partialSlot);
+                auto operand = argument;
+                if (consumeMarker) {
+                    while (const auto* group = std::get_if<GroupExpr>(&ast.exprs[operand.index].syntax)) operand = group->expression;
+                    operand = std::get<PrefixExpr>(ast.exprs[operand.index].syntax).operand;
+                }
                 auto p = expression(operand);
-                const bool consume = cCall || variant || (callable && slot < sig.transfers.size() && sig.transfers[slot]);
-                const bool acceptsMove = consume && (info(*arg.value).category != ValueCategory::Place || implicitDup(p.type));
+                const bool acceptsMove = consume && (info(argument).category != ValueCategory::Place || implicitDup(p.type));
                 const bool mutableView = callable && slot + 1 < sig.parts.size() && types.table[sig.parts[slot + 1]].form == TypeForm::Mutable && !consume;
                 const bool place = info(operand).category == ValueCategory::Place || (!fn.locals[p.local].temporary && !consumeMarker);
-                const bool granted = marker(argument, "!");
-                if ((callable || variant) && !consume && !partialSlot && place && granted != mutableView)
-                    error(arg.at.source, "own.view-marker", mutableView ? "Grant mutable access to this argument with '!'." : "This parameter takes an immutable view. Remove '!'.");
-                if ((consume || partialSlot) && place && !marked && !implicitDup(p.type))
-                    error(arg.at.source, "own.missing-void-marker", "This argument consumes a named place. Mark it with '~'.");
+                const bool granted = marker(operand, "!");
+                if ((callable || variant) && !consume && place && granted != mutableView)
+                    error(
+                        arg.source,
+                        "own.view-marker",
+                        mutableView ? "This parameter takes a mutable view." : "This parameter takes an immutable view.",
+                        mutableView ? "Grant mutable access to this argument with `!`." : "Remove `!`."
+                    );
+                if ((consume || partialSlot) && place && !marked && (mutableView || !implicitDup(p.type)))
+                    error(arg.source, "own.missing-void-marker", "This argument consumes a named place.", "Mark it with `~`.");
                 Operand input{p};
+                if ((consume || partialSlot) && !marked && place) implicitCopy(argument, p);
                 if (partialSlot) {
-                    if (!marked && place && implicitDup(p.type)) p = snapshot(p, arg.at.source, true);
+                    if (!marked && place && implicitDup(p.type)) p = snapshot(p, arg.source, true);
                     input = {p, Access::Address};
-                    emit({InstructionKind::Observe, p, arg.at.source});
-                    for (const auto& part : contract(target, slot, p)) {
-                        hold(part, region, "consume", arg.at.source);
-                        emit({InstructionKind::Observe, part, arg.at.source, "consume-part"});
+                    emit({InstructionKind::Observe, p, arg.source});
+                    for (const auto& part : contract(target, sourceSlot, p)) {
+                        hold(part, region, "consume", arg.source);
+                        emit({InstructionKind::Observe, part, arg.source, "consume-part"});
                     }
+                    // Any writes through the mutable view and moves of the contracted fields
+                    // together cover the argument. Reserve it after consuming the fields.
+                    hold(p, region, mutableView ? "borrow-mut" : "borrow", arg.source);
                 } else if (consumeMarker) {
-                    hold(p, region, "consume", arg.at.source);
-                    p = value(p.type, "move", arg.at.source, {{p, Access::Move}});
+                    hold(p, region, "consume", arg.source);
+                    p = value(p.type, "move", arg.source, {{p, Access::Move}});
                     input = {p, Access::Move};
                 } else if (acceptsMove) {
-                    p = snapshot(p, arg.at.source, true);
+                    p = snapshot(p, arg.source, true);
                     input = take(p);
                 } else {
-                    hold(p, region, mutableView ? "borrow-mut" : "borrow", arg.at.source);
+                    hold(p, region, mutableView ? "borrow-mut" : "borrow", arg.source);
                     // The callee may observe writes through another path, including through a global.
                     input = {p};
                 }
@@ -837,8 +964,14 @@ namespace AOO::MIR {
                 if (slot < slots.size() && !slots[slot])
                     slots[slot] = take(value(sig.parts[slot + 1], "comptime." + std::to_string(argument.index), at));
             for (std::size_t i = 0; i < slots.size(); ++i) {
-                if (!slots[i] && !callee.traitDeclaration && target && i < target->parameters.items.size() && !target->parameters.items[i].defaults.empty()) {
-                    auto p = defaultValue(*t.target, target->parameters.items[i].defaults.front(), sig.parts[i + 1], at, t.instance);
+                const auto sourceSlot = i < t.parameterSlots.size() ? t.parameterSlots[i] : i;
+                const auto explicitDefault = t.runtimeDefaults.find(i);
+                if (!slots[i] && target && explicitDefault != t.runtimeDefaults.end()) {
+                    auto p = defaultValue(callee.traitDeclaration.value_or(*t.target), explicitDefault->second, sig.parts[i + 1], at, t.instance);
+                    slots[i] = take(p);
+                }
+                if (!slots[i] && !callee.traitDeclaration && target && sourceSlot < target->parameters.items.size() && !target->parameters.items[sourceSlot].defaults.empty()) {
+                    auto p = defaultValue(*t.target, target->parameters.items[sourceSlot].defaults.front(), sig.parts[i + 1], at, t.instance);
                     slots[i] = take(p);
                 }
                 if (slots[i]) args.push_back(*slots[i]);
@@ -850,6 +983,7 @@ namespace AOO::MIR {
             const bool never = types.table[t.type].name == "^";
             std::vector<BlockID> edges;
             if (!never) edges.push_back(block());
+            const bool indirect = !cCall && t.builtin.empty() && !qualifiedOperator && !direct && !bound;
             end({
                 ExitKind::Call,
                 at,
@@ -868,8 +1002,8 @@ namespace AOO::MIR {
                                     : "invoke",
                 result,
                 callee.type,
-                t.dispatchSlot ? std::nullopt : t.target,
-                t.instance
+                t.dispatchSlot || indirect ? std::nullopt : t.target,
+                indirect ? std::nullopt : t.instance
             });
             fn.blocks[current].exit->dispatchSlot = t.dispatchSlot;
             if (!never) {
@@ -884,7 +1018,7 @@ namespace AOO::MIR {
                 auto id = std::get<ExprID>(b);
                 const auto at = ast.exprs[id.index].source;
                 auto saved = std::exchange(expressionScope, expressionScope.value_or(tempScope));
-                auto p = expression(id);
+                auto p = dst && types.table[dst->type].name != "void" ? consumed(id) : expression(id);
                 expressionScope = saved;
                 if (dst && types.table[dst->type].name != "void") assign(*dst, "copy", at, {take(p)});
                 else emit({InstructionKind::Observe, p, at});
@@ -910,7 +1044,7 @@ namespace AOO::MIR {
                 return result;
             }
             const auto yes = block(), no = block(), done = block();
-            auto test = head.name ? captured(head.condition, true) : condition(head.condition);
+            auto test = head.name ? snapshot(expression(head.condition), ast.exprs[head.condition.index].source, true) : condition(head.condition);
             if (head.name) end({ExitKind::Switch, at, {yes, no}, {{test}}, "unwrap", {}, {}, {}, {}, {"success", "failure"}});
             else branch(test, yes, no, at);
             controls.push_back({{id}, done, {}, scopes.size(), result});
@@ -985,6 +1119,9 @@ namespace AOO::MIR {
             current = done;
             return result;
         }
+        inline Place returnValue(ExprID id) {
+            return types.table[fn.result].name == "void" ? expression(id) : consumed(id);
+        }
         inline void finishReturn(std::optional<Place> p, SourceRange at) {
             if (p && types.table[fn.result].name != "void") assign(resultSlot, "copy", at, {take(*p)});
             cleanup(0, at);
@@ -1035,7 +1172,7 @@ namespace AOO::MIR {
                     finishReturn(v, at);
                 } else if (op == "break" || op == "continue") leave(t.exit, op == "continue", v, at);
             }
-            else if (u.handler.value) assign(result, "copy", at, {take(expression(*u.handler.value))});
+            else if (u.handler.value) assign(result, "copy", at, {take(consumed(*u.handler.value))});
             jump(done, at);
             current = done;
             pop(at);
@@ -1043,6 +1180,10 @@ namespace AOO::MIR {
             return result;
         }
         inline const TypedStatement* statementInfo(StmtID id) const {
+            if (const auto* expanded = currentExpansion()) {
+                const auto it = expanded->statements.find(id.index);
+                if (it != expanded->statements.end()) return &it->second;
+            }
             const auto& map = instance ? instance->statements : types.files.at(ast.file).statements;
             auto it = map.find(id.index);
             return it == map.end() ? nullptr : &it->second;
@@ -1054,7 +1195,8 @@ namespace AOO::MIR {
                     auto p = declare(*item.name, scope, true);
                     auto v = expression(item.initializer);
                     const bool transfer = item.operation && names.text(*item.operation) == ":=";
-                    if (transfer && !indirect(v)) error(item.at.source, "own.transfer-place", "A transfer initializer needs an indirect source. Use '=' here.");
+                    if (!transfer) implicitCopy(item.initializer, v);
+                    if (transfer && !indirect(v)) error(item.at.source, "own.transfer-place", "A transfer initializer needs an indirect source.", "Use `=` here.");
                     assign(p, "copy", item.at.source, {transfer && indirect(v) ? Operand{v, Access::Transfer} : take(v)});
                 }
         }
@@ -1075,8 +1217,43 @@ namespace AOO::MIR {
                 assign(p, "copy", name->at.source, {take(project(src, part))});
             }
         }
+        inline void packLoop(StmtID id, const ForStmt& loop, const IteratorFor& head, const TypedStatement& checked) {
+            const auto at = ast.stmts[id.index].source;
+            auto iterable = head.iterable;
+            if (const auto* marker = std::get_if<PostfixExpr>(&ast.exprs[iterable.index].syntax)) iterable = marker->operand;
+            const auto done = block();
+            for (std::size_t i = 0; i < *checked.packIterations; ++i) {
+                const auto next = block();
+                auto path = expansionPath;
+                path.emplace_back(at.begin, i);
+                InExpansion frame(expansionPath, std::move(path));
+                controls.push_back({{id}, done, next, scopes.size(), {}});
+                scopes.emplace_back();
+                if (checked.runtimePack && head.name) {
+                    if (const auto element = bound(iterable, i)) {
+                        auto p = declare(*head.name, scopes.size() - 1, false);
+                        fn.locals[p.local].iterationView = true;
+                        fn.locals[p.local].packElementView = element->local;
+                        assign(p, "iteration-binding", head.at.source, {{*element}});
+                    }
+                    else fn.complete = false;
+                }
+                statement(loop.body);
+                pop(at);
+                controls.pop_back();
+                jump(next, at);
+                current = next;
+            }
+            jump(done, at);
+            current = done;
+        }
+
         inline void loop(StmtID id, const ForStmt& f) {
             const auto at = ast.stmts[id.index].source;
+            if (const auto* checked = statementInfo(id); checked && checked->packIterations) {
+                if (f.head) if (const auto* head = std::get_if<IteratorFor>(&*f.head)) packLoop(id, f, *head, *checked);
+                return;
+            }
             scopes.emplace_back();
             const auto* c = f.head ? std::get_if<CStyleFor>(&*f.head) : nullptr;
             const auto* it = f.head ? std::get_if<IteratorFor>(&*f.head) : nullptr;
@@ -1148,13 +1325,55 @@ namespace AOO::MIR {
             lowerStatement(id);
             expressionScope = saved;
         }
+        inline std::span<const StmtID> lowerSequence(std::span<const StmtID> items, SourceRange& exit) {
+            while (!items.empty()) {
+                const auto id = items.front();
+                items = items.subspan(1);
+                statement(id);
+                // A join block can be open even though all branches have exited.
+                const auto* info = statementInfo(id);
+                if (!open() || (info && types.table[info->type].name == "^")) {
+                    exit = ast.stmts[id.index].source;
+                    break;
+                }
+            }
+            return items;
+        }
+
+        inline void checkUnreachable(std::span<const StmtID> items, SourceRange exit) {
+            // Lower each disconnected sequence in isolation. Its locals and edges
+            // must never become part of the executable function, even for a break
+            // or continue targeting an enclosing loop.
+            Lowerer tail(index, names, types, resolved, fn.source, fn.instance, {checkedArithmetic, recordImplicitCopies}, program);
+            tail.fn.locals = fn.locals;
+            tail.fn.result = fn.result;
+            tail.fn.destructorSelf = fn.destructorSelf;
+            tail.resultSlot = resultSlot;
+            tail.locals = locals;
+            tail.scopes = scopes;
+            tail.incoming = InitializationAnalysis(fn, program, types.table).afterExit(current, exit, incoming);
+            while (!items.empty()) {
+                const auto at = ast.stmts[items.front().index].source;
+                items = tail.lowerSequence(items, exit);
+                tail.end({ExitKind::Unreachable, at});
+                AccessAnalysis(tail.fn, program, types.table).run();
+                InitializationAnalysis(tail.fn, program, types.table).run(&tail.incoming);
+                if (items.empty()) break;
+                tail.incoming = InitializationAnalysis(tail.fn, program, types.table).afterExit(tail.current, exit, std::move(tail.incoming));
+                tail.fn.blocks.assign(1, {});
+                tail.current = 0;
+            }
+        }
+
         inline void lowerStatement(StmtID id) {
             if (!open()) return;
             const auto& node = ast.stmts[id.index];
             const auto at = node.source;
             if (const auto* b = std::get_if<BlockStmt>(&node.syntax)) {
                 scopes.emplace_back();
-                for (auto s : b->statements) statement(s);
+                SourceRange exit{};
+                auto remaining = lowerSequence(b->statements, exit);
+                if (!remaining.empty() && !definition) checkUnreachable(remaining, exit);
                 if (b->hole) { fn.complete = false; end({ExitKind::Unreachable, at}); }
                 pop(at);
                 return;
@@ -1162,8 +1381,8 @@ namespace AOO::MIR {
             const auto scope = scopes.size() - 1;
             scopes.emplace_back();
             const auto& s = node.syntax;
-            if (const auto* r = std::get_if<ReturnStmt>(&s)) finishReturn(r->value ? std::optional{expression(*r->value)} : std::nullopt, at);
-            else if (const auto* b = std::get_if<ExpressionBodyStmt>(&s)) finishReturn(expression(b->expression), at);
+            if (const auto* r = std::get_if<ReturnStmt>(&s)) finishReturn(r->value ? std::optional{returnValue(*r->value)} : std::nullopt, at);
+            else if (const auto* b = std::get_if<ExpressionBodyStmt>(&s)) finishReturn(returnValue(b->expression), at);
             else if (const auto* e = std::get_if<ExpressionStmt>(&s)) {
                 auto p = expression(e->expression);
                 emit({InstructionKind::Observe, p, at});
@@ -1175,13 +1394,13 @@ namespace AOO::MIR {
                 conditional(id, i->head, i->thenBranch, i->otherwise ? std::optional<BodySyntax>(*i->otherwise) : std::nullopt);
             else if (std::holds_alternative<BreakStmt>(s) || std::holds_alternative<ContinueStmt>(s)) {
                 std::optional<Place> p;
-                if (const auto* brk = std::get_if<BreakStmt>(&s); brk && brk->value) p = expression(*brk->value);
+                if (const auto* brk = std::get_if<BreakStmt>(&s); brk && brk->value) p = consumed(*brk->value);
                 const auto* stmt = statementInfo(id);
                 leave(stmt ? stmt->target : std::nullopt, std::holds_alternative<ContinueStmt>(s), p, at);
             } else if (const auto* y = std::get_if<YieldStmt>(&s)) {
                 const auto next = block();
                 std::vector<Operand> args;
-                if (y->value) args.push_back(take(expression(*y->value)));
+                if (y->value) args.push_back(take(consumed(*y->value)));
                 end({ExitKind::Yield, at, {next}, std::move(args)});
                 current = next;
             } else fn.complete = false;
@@ -1196,11 +1415,13 @@ namespace AOO::MIR {
             DeclarationRef ref,
             std::optional<std::size_t> specialization,
             Options options,
-            Program& program
+            Program& program,
+            bool definition = false
         ) :
             index(index),
             names(names),
             types(types),
+            program(program),
             records(program.records),
             diagnostics(program.diagnostics),
             ast(index.files.at(ref.file)->ast),
@@ -1208,7 +1429,9 @@ namespace AOO::MIR {
             instance(specialization ? &types.instances[*specialization] : nullptr),
             bindings(instance ? instance->declarations : types.files.at(ref.file).declarations),
             fn{ref, {}, specialization, {}},
-            checkedArithmetic(options.checkWrappable)
+            checkedArithmetic(options.checkWrappable),
+            recordImplicitCopies(options.recordImplicitCopies),
+            definition(definition)
         {}
 
         inline Function initializer(ExprID id) {
@@ -1217,7 +1440,7 @@ namespace AOO::MIR {
             fn.result = info(id).type;
             fn.initializer = id;
             resultSlot = local(fn.result, "$return", at, true, true, scopes.size());
-            finishReturn(expression(id), at);
+            finishReturn(returnValue(id), at);
             return std::move(fn);
         }
         inline Function forward(const std::vector<std::optional<TraitTarget>>& targets, SourceRange at) {
@@ -1333,6 +1556,19 @@ namespace AOO::MIR {
                 assign(p, "capture", c.at.source);
             }
             if (params) for (const auto& p : params->items) if (p.name) {
+                if (p.pack && instance) {
+                    const auto* pack = binding(p.name->at.source);
+                    if (!pack || types.table[pack->type].form != TypeForm::Pack) { fn.complete = false; continue; }
+                    const auto& elements = types.table[pack->type].parts;
+                    for (std::size_t i = 0; i < elements.size(); ++i) {
+                        auto parameter = local(elements[i], std::string(names.text(p.name->symbol)) + "[" + std::to_string(i) + "]",
+                            p.name->at.source, p.transfer, false, 0);
+                        packLocals.emplace(std::pair{p.name->at.source.begin, i}, parameter.local);
+                        fn.locals[parameter.local].parameter = true;
+                        assign(parameter, "parameter", p.at.source);
+                    }
+                    continue;
+                }
                 auto parameter = declare(*p.name, 0, p.transfer);
                 fn.locals[parameter.local].parameter = true;
                 if (!lambda) fn.locals[parameter.local].contract = contract(function, &p - params->items.data(), parameter, true);
@@ -1344,7 +1580,7 @@ namespace AOO::MIR {
                 assign(receiver, "parameter", destructor->receiver->at.source);
             }
             if (const auto* s = std::get_if<StmtID>(&b)) statement(*s);
-            else finishReturn(expression(std::get<ExprID>(b)), ast.exprs[std::get<ExprID>(b).index].source);
+            else finishReturn(returnValue(std::get<ExprID>(b)), ast.exprs[std::get<ExprID>(b).index].source);
             if (open()) {
                 if (types.table[fn.result].name == "void") finishReturn({}, node.source);
                 else end({ExitKind::Unreachable, node.source});
@@ -1358,7 +1594,8 @@ namespace AOO::MIR {
         const std::map<FileID, FileNames>& resolved,
         const Interner& names,
         const ProgramTypes& types,
-        Options options = {}
+        Options options = {},
+        std::span<const std::size_t> definitions = {}
     ) {
         Program program;
         program.cClosures = types.cClosures;
@@ -1416,7 +1653,7 @@ namespace AOO::MIR {
         const auto add = [&](DeclarationRef ref, std::optional<std::size_t> instance) {
             const auto& ast = index.files.at(ref.file)->ast;
             if (index.cImports.external(ref)) return;
-            const auto make = [&] { return Lowerer(index, names, types, resolved.at(ref.file), ref, instance, options, program); };
+            const auto make = [&] { return Lowerer(index, names, types, resolved.at(ref.file), ref, instance, options, program, !definitions.empty()); };
             if (auto fn = make().run()) {
                 program.functions.push_back(std::move(*fn));
                 const auto at = ast.decls[ref.declaration.index].source;
@@ -1430,6 +1667,14 @@ namespace AOO::MIR {
                 }
             }
         };
+        if (!definitions.empty()) {
+            for (const auto i : definitions) {
+                const auto& body = types.instances[i];
+                add({body.source.file, body.declaration}, i);
+            }
+            program.functions.clear();
+            return program;
+        }
         for (auto [file, tree] : index.files)
             for (std::size_t i = 0; i < tree->ast.decls.size(); ++i) add({file, DeclID{i}}, {});
         for (const auto& [file, tree] : index.files) {
@@ -1455,6 +1700,7 @@ namespace AOO::MIR {
         }
         for (std::size_t i = 0; i < types.instances.size(); ++i) {
             const auto& instance = types.instances[i];
+            const auto firstDiagnostic = program.diagnostics.size();
             const DeclarationRef ref{instance.source.file, instance.declaration};
             const auto& ast = index.files.at(ref.file)->ast;
             const auto& declaration = ast.decls[ref.declaration.index].syntax;
@@ -1464,6 +1710,7 @@ namespace AOO::MIR {
                         if (auto lambda = Lowerer(index, names, types, resolved.at(ref.file), ref, i, options, program).run(ExprID{expr}))
                             program.functions.push_back(std::move(*lambda));
             } else add(ref, i);
+            instance.annotate(program.diagnostics, firstDiagnostic, ast, types.table, names);
         }
         // The same checked default can appear at many call sites, including across module boundaries.
         std::set<std::pair<FileID, std::size_t>> constants;

@@ -1,0 +1,8 @@
+import "C":{failCaptureAllocation, observeCaptureAllocation};
+
+i32 main() {
+    failCaptureAllocation();
+    i32() f = ([i32 n = 42] i32 () => n) as auto;
+    observeCaptureAllocation(&f as void*);
+    return f();
+}

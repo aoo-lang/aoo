@@ -8,10 +8,10 @@ void defaults() {
     u8! b_recv = 0;
 
     fn1(19, b_recv!);
-    print("b_recv: {}", b_recv); // "20"
+    print(f"b_recv: {b_recv}"); // "b_recv: 20"
 
     fn1(auto, b_recv!);
-    print("b_recv: {}", b_recv); // "11"
+    print(f"b_recv: {b_recv}"); // "b_recv: 11"
 }
 
 void consumeDefault(~u8 value := 10) {}

@@ -5,6 +5,7 @@ export type String {
     usize length = 0;
 
     public String new(u8[] text) => String {length = text.len()};
+    public String fromFormat<u8[auto]... Pieces, type... Ts>(Ts... args) => String {};
     public String clone(self) => String {length = self.length};
     public usize len(self) => self.length;
     public void toLowerCase(self!) {}

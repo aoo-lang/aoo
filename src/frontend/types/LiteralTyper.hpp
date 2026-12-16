@@ -16,12 +16,14 @@ namespace AOO {
         SourceRange site;
         TypedExpression& record;
 
+        enum struct Use { Value, Probe, ConstantProbe };
+
         inline SemanticTypeID fail(std::string code, std::string message) const {
             diagnostics.push_back({std::move(code), std::move(message), site});
             return TypeTable::error;
         }
 
-        inline SemanticTypeID quoted(std::string_view token, bool character, SemanticTypeID expected) {
+        inline SemanticTypeID quoted(std::string_view token, bool character, SemanticTypeID expected, Use use = Use::Value) {
             record.stringSliceLength.reset();
             const char quote = character ? '\'' : '"';
             const auto opening = token.find(quote);
@@ -41,7 +43,7 @@ namespace AOO {
                 element = table[container].parts.front();
             const auto& encoding = table[table.valueType(element)].name;
             if (encoding != "u8" && encoding != "u16" && encoding != "u32")
-                return fail("type.literal-encoding", "Use u8, u16 or u32 for this literal's code units.");
+                return fail("type.literal-encoding", "This literal's code units must use `u8`, `u16`, or `u32`.");
             std::vector<std::uint32_t> codeUnits;
             for (auto i = opening + 1; i < closing;) {
                 auto scalar = decodeUTF8(token, i);
@@ -76,8 +78,20 @@ namespace AOO {
                 }
             }
             const auto units = codeUnits.size();
+            if (use != Use::Value) {
+                // Probe the receiving shape without interning a value or an
+                // array type for a rejected encoding or distribution.
+                if (character) return units == 1 && element == expected ? expected : TypeTable::error;
+                if (slice) return use == Use::Probe ? expected : TypeTable::error;
+                const auto& shape = table[container];
+                if (cString)
+                    return shape.form == TypeForm::Pointer && element == table.valueType(element)
+                        ? expected : TypeTable::error;
+                return shape.form == TypeForm::Array && (!shape.length || *shape.length == units)
+                    ? expected : TypeTable::error;
+            }
             if (character) {
-                if (units != 1) return fail("type.literal-encoding", "The character must fit in one " + encoding + " code unit.");
+                if (units != 1) return fail("type.literal-encoding", "The character must fit in one " + diagnosticCode(encoding) + " code unit.");
                 record.constantBits = codeUnits.front();
                 return element;
             }

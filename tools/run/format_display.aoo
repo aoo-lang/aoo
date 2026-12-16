@@ -1,0 +1,52 @@
+import std:{container:String, fmt:{Display, Formatter}, io:{ByteSink, println}};
+
+type Point {
+    public i32 x, y;
+
+    trait Display {
+        void format<ByteSink S>(self, S! out) { out.appendFormat(f"({self.x}, {self.y})"); }
+    }
+}
+
+type Label {
+    public void format<ByteSink S>(self, S! out) { (ByteSink in out).append("wrong"); }
+
+    trait Display {
+        void format<ByteSink S>(self, S! out) { (ByteSink in out).append("label"); }
+    }
+}
+
+type Buffer {
+    String text;
+
+public:
+    Buffer new() => {text = String:new("")};
+    String copy(self) => self.text.clone();
+    void append(self!, u8[] bytes) { self.text.append("wrong"); }
+
+    trait ByteSink {
+        void append(self!, u8[] bytes) { self.text.append(bytes); }
+    }
+}
+
+String staticPoint(Point point) => String:fromFormat(f"{point}");
+
+i32 main() {
+    Point point = {x = 3, y = 4};
+    String! text = staticPoint(point);
+    Display* item = &point as Display*;
+    text.appendFormat(f" = {item}");
+    if text != "(3, 4) = (3, 4)" { return 1; }
+    println(text);
+
+    Label label = {};
+    Label! dynamicLabel = {};
+    Display!* editable = &dynamicLabel! as Display!*;
+    Display*[2] items = [item, editable as Display*];
+    Buffer! buffer = Buffer:new();
+    buffer.appendFormat(f"{label}|{editable}|");
+    Formatter! formatter = Formatter:new(&buffer! as ByteSink!*);
+    for Display* value in items[..] { formatter.appendFormat(value); }
+    if buffer.copy() != "label|label|(3, 4)label" { return 2; }
+    return 0;
+}

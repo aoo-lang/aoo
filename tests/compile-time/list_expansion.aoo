@@ -1,0 +1,117 @@
+void sink<type... Ts>(Ts... values) {}
+i32 combine(i32 x, i32 y) => x + y;
+i32 row(i32... values) => values:len as i32;
+i32 next() {...}
+
+void patterns(i32... xs) {
+    sink(...xs, ...xs); // OK: Independent lists.
+    sink(...(-xs), ...(+xs), ...(!xs)); // OK: Three unary patterns.
+    sink(...(xs + 1), ...combine(xs, next())); // OK: One call to `next` per element.
+    sink(...combine(xs, xs)); // OK: The same index on both sides.
+    sink(...'p(combine(xs, xs'p))); // OK: The nearest boundary is `'p`.
+    sink(...(xs as i64)); // OK
+    sink(...xs + 1); // Error: A list expansion is a complete item.
+    sink(...(xs) + 1); // Error: The closing parenthesis ends the pattern.
+    sink(...(xs)[0]); // Error: A list expansion cannot be indexed.
+    sink(...(xs).value); // Error: A list expansion has no members.
+    sink(...(&xs)); // Error: An ordinary view parameter cannot have its address taken.
+    sink(...-xs); // Error: Write `...(-xs)`.
+    sink(...!xs); // Error: A unary pattern needs parentheses.
+    sink(...(xs:len)); // Error: A whole-pack operation selects no element.
+    sink(...next()); // Error: No pack participates.
+}
+
+void noCalls(i32... xs) { sink(...combine(xs, next())); }
+
+void pieces<u8[auto] Piece, type T>(T value) {}
+void forwardPieces<u8[auto]... Pieces, type... Ts>(Ts... values) {
+    sink(...pieces<Pieces>(values)); // OK: One comptime and one runtime selection per instance.
+}
+
+void pairedArguments() {
+    forwardPieces<"a", "bb">(1u8, 2u16); // OK
+    forwardPieces<"a">(1u8, 2u16); // Error: The comptime and runtime packs differ in length.
+}
+
+void pointers(i32*... ps) {
+    sink(...(*ps)); // OK: Dereference each pointer.
+    sink(...*ps); // Error: The multiplication fold requires parentheses.
+}
+
+type Sep {}
+
+void together(i32... xs, Sep sep, i32... ys) {
+    sink(...combine(xs, ys)); // OK: One pair per index when the lengths agree.
+}
+
+void independent(i32... xs, Sep sep, i32... ys) {
+    sink(...xs, ...ys); // OK: No equal-length requirement.
+    sink(...'a(row(...(combine(xs'a, ys))))); // OK: Only the inner call mentions `xs`.
+    sink(...'a(row(...'b(combine(xs'a, ys'b))))); // OK: Same as above.
+    sink(...'a(row(...(combine(xs'a, xs))))); // OK: Two independent indices into `xs`.
+    sink(...row(xs, ...(ys))); // OK: The nested direct expansion needs parentheses.
+}
+
+void nestedErrors(i32... xs) {
+    sink(...(row(...(xs)))); // Error: Only the inner boundary selects elements.
+    sink(...'a(row(...'b(combine(xs, xs))))); // Error: Both selections bind to `'b`.
+    sink(...'a(row(...(xs'a)))); // Error: The inner boundary has no selection.
+    sink(...'a(row(xs'a, ...xs))); // Error: A nested list expansion requires parentheses.
+    sink(...row(xs, ...combine(xs, xs))); // Error: Nesting also requires parentheses in a short outer pattern.
+    sink(...'a(row(xs'a, ...'a(xs)))); // Error: The outer label is visible.
+    sink(...'a(row(xs, xs'b, ...'b(xs)))); // Error: A sibling expression cannot see `'b`.
+}
+
+void lengths() {
+    together(1, 2, Sep {}, 3, 4); // OK
+    together(1, Sep {}, 2, 3); // Error: Two packs in one boundary must be equally long.
+    together(Sep {}); // OK: Two empty packs.
+    independent(1, 2, Sep {}, 3, 4, 5); // OK: The first nested call builds two rows of three.
+    independent(1, 2, Sep {}); // OK: The first nested call builds two empty rows.
+    independent(Sep {}, 3); // OK: No outer instances.
+    noCalls(); // OK: The pattern supplies no arguments and never calls `next`.
+}
+
+void indices(i32... xs, Sep sep, i32[2]... ys) {
+    sink(...combine(xs, ys[0][0])); // OK: One fixed value for every element of `xs`.
+    sink(...combine(xs, (ys)[0][0])); // OK: Grouping doesn't change the selection.
+    sink(...'a(combine(xs, ys'a[0]))); // OK: Both packs advance.
+    sink(...'a(ys'a[..])); // OK: Slice each array.
+    sink(...combine(xs, ys[..][0])); // Error: A pack can't be sliced.
+    sink(...ys[0]); // Error: Indexing the pack introduces no element selection.
+}
+
+void emptyOnly<type... Ts>(Ts... xs) {
+    sink(...xs.missing()); // Element-dependent lookup takes place only for actual instances.
+}
+void noInstances() {
+    emptyOnly(); // OK
+    emptyOnly(1u8); // Error: `u8` has no method `missing`.
+}
+
+void structuralChecks(i32... xs) {
+    sink(...(missingName + xs)); // Error: Names are resolved even for an empty pack.
+}
+void indexed(i32... xs) {
+    sink(...combine(xs, xs[0])); // OK: The second operand is fixed.
+    sink(...combine(xs, ((xs))[0])); // OK: Grouping has no effect.
+}
+void indexedCalls() {
+    indexed(); // OK: No instance evaluates the fixed index.
+    indexed(1, 2); // OK: Both calls use 1 as the second operand.
+}
+
+void takePointers(i32*... items) {}
+void elementAddresses(usize... positions) {
+    i32[3] values = [1, 2, 3];
+    takePointers(...(&values[positions])); // OK: The array is local. Only the index comes from the pack.
+}
+void addressCalls() {
+    elementAddresses(2, 0); // OK: Pass the addresses of values[2] and values[0], in that order.
+    elementAddresses(); // OK: No addresses are taken.
+}
+
+void addressPatternSyntax(usize... positions) {
+    i32[3] values = [1, 2, 3];
+    takePointers(...&values[positions]); // Error: The unary address pattern requires parentheses.
+}

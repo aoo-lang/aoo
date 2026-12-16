@@ -73,6 +73,8 @@ Value operators use the following precedence and associativity, from highest pre
 | Value `if` | `if (condition) then-expression else else-expression` ([`if`](statements.md#if)) | Right |
 | Assignment | `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, `>>=`, `&=`, `^=`, `\|=`, transfer `:=` ([Transfers](ownership.md#transfers)) | None |
 
+A [value fold](compile-time.md#folds) such as `...+(args)` is a primary expression. Its closing parenthesis ends the pattern, so `...+(args) * 2` multiplies the result. A list expansion occupies a whole list item and has no precedence as an expression. A postfix label selects a pack element before any subsequent postfix operation, as in `xs'a[0]` ([Binding pack elements](compile-time.md#binding-pack-elements)).
+
 Prefix `in` has lower precedence than every binary operator except assignment, so its operand is a whole range expression: `in 0..n` is `in (0..n)`, and `in a + b` is `in (a + b)`. An `in` expression used as an operand of a higher-precedence operator is written in parentheses, as in `(in bag)()`.
 
 A trait query has a left operand, which tells it apart from a prefix `in`. It has the precedence of the relational operators, so `Clone in T && !(Copy in T)` needs no other parentheses, while a union or an intersection written as its trait is written in parentheses, as in `(Clone | Copy) in T` ([Unions and intersections](traits.md#unions-and-intersections)).
@@ -89,7 +91,7 @@ A `*` token is a pointer type constructor, the prefix dereference operator or bi
 
 After lexing, let the left token be the token immediately preceding `*` in the token stream, and let the right token be the token immediately following `*`. The left boundary contains trivia if the left token's trailing trivia or `*`'s leading trivia is nonempty, and the right boundary likewise ([Trivia](lexical.md#trivia)). A boundary is adjacent if it contains no trivia. The rules are applied in order, and the first matching rule determines how `*` is parsed:
 
-1. If the left token is the keyword `op`, `*` is the name of the operator function `op*` ([Operator overloading](#operator-overloading)).
+1. Directly after `...`, `*` is the multiplication fold operator, as in `...*(xs)`. Use `...(*xs)` for a list of dereferenced elements. If the left token is the keyword `op`, `*` is the name of the operator function `op*` ([Operator overloading](#operator-overloading)).
 2. If an operand begins at `*`, which is the case after a prefix or binary operator, including an assignment operator and `:=`, after an opening bracket, `,`, `;` or `=>`, after one of the keywords `return`, `yield`, `break`, `if`, `else`, `match` and `in`, and at the start of a statement, `*` is the prefix dereference operator, as in `f(*p)`, `(*p).x`, `!*flag`, `*p = 5;` and `yield *p;`.
 3. Otherwise, if the left boundary is adjacent, `*` is a pointer type constructor. Its operand is the type expression candidate that begins at the start of the current syntactic position in which a type expression is permitted and ends at the left token. Parsing continues with the resulting type expression and its enclosing type-bearing construct. If the right token occurs at a declaration name position, it's the identifier naming the value initialized with that pointer type; this covers both `T*name` and `T* name`. If there's no valid type expression candidate, or the remaining tokens don't form a valid type-bearing construct, it's a compile error.
 4. Otherwise, if the right boundary is adjacent, `*` is the prefix dereference operator. Its operand is the prefix expression beginning at the right token. The token sequence ending at the left token must complete an independent construct accepted by the preceding grammar. If the enclosing grammar doesn't permit that construct followed by the dereference expression in their respective positions, it's a compile error, and `*` isn't reinterpreted as multiplication.
@@ -99,11 +101,11 @@ After lexing, let the left token be the token immediately preceding `*` in the t
 
 A comptime argument list begins with a `<` directly after a name, with no trivia between them. In a type expression, `<` after a name always begins a comptime argument list, and trivia before it is a compile error, as in `Vec <u8>`. A type expression that is part of a value expression, such as the target type of `as` or an operand of `==`, follows the rule for value expressions instead, so `count as u64 < limit` is a comparison. A `<` after the keyword `op` is the name of the operator function `op<` ([Operator overloading](#operator-overloading)). In a value expression, a `<` after trivia is always the relational operator, and a `<` directly after a name either begins a comptime argument list, as in `max<u16>(a, b)` or `obj.method<u64>(x)`, or is the relational operator. The parser decides this from the tokens alone, without knowing what the names refer to:
 
-1. From the `<`, it reads ahead to the matching `>`, counting the nested `<` and `>` and skipping everything inside `()`, `[]` and `{}`. At depth 1, a `>` directly followed by another `>` with no trivia between them is the shift operator `>>`, not the matching `>`, so `a < b >> c` is `a < (b >> c)`, while `f<Vec<u8>>()` closes both lists.
+1. When scanning for the closing angle bracket, skip the operator token touching a fold prefix `...`. In particular, `...<<` and `...>>` never change the nesting depth, and `...&&` and `...||` never stop the scan in step 2. From the `<`, it reads ahead to the matching `>`, counting the nested `<` and `>` and skipping everything inside `()`, `[]` and `{}`. At depth 1, a `>` directly followed by another `>` with no trivia between them is the shift operator `>>`, not the matching `>`, so `a < b >> c` is `a < (b >> c)`, while `f<Vec<u8>>()` closes both lists.
 2. If it reaches `;`, `=`, `:=` or a compound assignment operator, `=>`, `&&`, `||`, a closing bracket without its opening bracket, or the end of the file before the matching `>`, the `<` is the relational operator.
 3. Otherwise, the `<` begins a comptime argument list if the matching `>` is directly followed by one of `(`, `)`, `[`, `]`, `{`, `}`, `.`, `:`, `->`, `;`, `,`, `!`, `?`, `??`, a binary operator, or one of the keywords `as`, `else` and `in`, and it's the relational operator if it's followed by anything else. The binary operators are the operators of the multiplicative to range categories in [Operator precedence](#operator-precedence): `*`, `/`, `%`, `+`, `-`, `<<`, `>>`, `<`, `<=`, `>`, `>=`, `==`, `!=`, `&`, `^`, `|`, `&&`, `||`, `..` and `..=`. So `factorial<3> + 1`, `factorial<3> == 6` and `factorial<3> as u8` all use the parametric constant `factorial<3>`, and `Into<u8> in T` is a trait query ([Trait queries](traits.md#trait-queries)).
 
-Relational operators don't associate, so `a < b > c` is never two comparisons, and neither is `a < b > - c` or `a < b > * c`. The only remaining case that looks like both is two comparisons separated by a comma and written without trivia before `<`, as in `f(a<b, c>(d))` or `f(a<b, c>-d)`, which are read as a call with the comptime arguments `b, c`, and that call minus `d`. Written with trivia, as in `f(a < b, c > (d))` or `f(a < b, c > -d)`, they're two comparisons. A comparison, `&&` or `||` inside a comptime argument list must be parenthesized, as in `f<(N < 3)>()`.
+Relational operators don't associate, so `a < b > c` is never two comparisons, and neither is `a < b > - c` or `a < b > * c`. The only remaining case that looks like both is two comparisons separated by a comma and written without trivia before `<`, as in `f(a<b, c>(d))` or `f(a<b, c>-d)`, which are read as a call with the comptime arguments `b, c`, and that call minus `d`. Written with trivia, as in `f(a < b, c > (d))` or `f(a < b, c > -d)`, they're two comparisons. An ordinary comparison, `&&` or `||` inside a comptime argument list must be parenthesized, as in `f<(N < 3)>()`.
 
 The name of an operator function can be followed directly by a comptime parameter or argument list like any other name, as in `op+<type V>(self, V v)` and `Vec2:op+<u8>(a, 1)`. If the operator is `<`, the lexer reads the two characters as one `<<` token, so a `<<` after `op` is the name of the operator function `op<<` only if the next token is `(` or `<`. Otherwise, it's the name of `op<` followed by the `<` that begins the list. So `op<<(self, u8 n)` and `op<<<type V>(self, V v)` declare `op<<`, while `op<<type V>(self, V v)` declares `op<`.
 
@@ -215,7 +217,7 @@ A type can overload some operators by declaring operator functions in its type b
 
 The operator after the keyword `op` is the name of the operator function, not an operator, so it's never read as one of the operators of an expression, as in `op*` and `op<` ([The `*` token](#the--token), [The `<` token](#the--token-1)).
 
-Each binary operator has two forms. In the left form, such as `T op+(self, U)`, the declaring type is the left operand, and in the right form, such as `T op+(U, self)`, it's the right operand. A type can declare either form or both.
+The comparison operators `==`, `<` and `>` take `self` first, even when the receiver is the right operand of a comparison. The other binary operators in the table have two forms. In the left form, such as `T op+(self, U)`, the declaring type is the left operand, and in the right form, such as `T op+(U, self)`, it's the right operand. A type can declare either form or both.
 
 | Operator | Forms of the operator function | Example |
 | --- | --- | --- |
@@ -233,16 +235,16 @@ Each binary operator has two forms. In the left form, such as `T op+(self, U)`, 
 | `&` | `T op&(self, U)`, `T op&(U, self)` | `Vec2 op&(self, Vec2 other) => Vec2 {x = self.x & other.x, y = self.y & other.y};` |
 | `^` | `T op^(self, U)`, `T op^(U, self)` | `Vec2 op^(self, Vec2 other) => Vec2 {x = self.x ^ other.x, y = self.y ^ other.y};` |
 | `!` (prefix) | `T op!(self)` | `Vec2 op!(self) => Vec2 {x = !self.x, y = !self.y};` |
-| `==` | `bool op==(self, U)`, `bool op==(U, self)` | `bool op==(self, Vec2 other) => self.x == other.x && self.y == other.y;` |
-| `<` | `bool op<(self, U)`, `bool op<(U, self)` | `bool op<(self, Vec2 other) => self.x < other.x && self.y < other.y;` |
-| `>` | `bool op>(self, U)`, `bool op>(U, self)` | `bool op>(self, Vec2 other) => self.x > other.x && self.y > other.y;` |
+| `==` | `bool op==(self, U)` | `bool op==(self, Vec2 other) => self.x == other.x && self.y == other.y;` |
+| `<` | `bool op<(self, U)` | `bool op<(self, Vec2 other) => self.x < other.x && self.y < other.y;` |
+| `>` | `bool op>(self, U)` | `bool op>(self, i32 n) => self.value > n;` |
 | (condition) | `bool op if(self)` | `bool op if(self) => self.x != 0 \|\| self.y != 0;` |
 | (explicit conversion) | `op T(~self)` | `op TypeB(~self) => ...;` |
 
 The index and slice operators are defined in [Indexing and slicing](#indexing-and-slicing), the iteration operators `op in` and `op in!` in [Iteration](statements.md#iteration), and the condition operator `op if`, which makes a value usable as a condition, in [Condition operator](#condition-operator).
 
 1. `op++` and `op--` must return `void` and take a mutable `self!` receiver, so that their result can't be used for chaining or other purposes.
-2. The "or equal" comparisons and `!=` aren't overloadable. They're generated from the corresponding operators: for example, `a >= b` is `a > b || a == b`, and `a != b` is `!(a == b)`.
+2. The comparisons `!=`, `<=` and `>=` can't be overloaded directly. They use the [comparison operators](#comparison-operators) below.
 3. Assignment operators aren't overloadable. A compound assignment is generated from the corresponding operator and assignment: `a += b` calls `op+` with the value of `a` and `b`, and then assigns the result to `a`, evaluating the place `a` only once ([Assignment](#assignment)).
 4. An explicit conversion operator `op T(~self)` is called only by `as` ([Conversions](#conversions)), so a path such as `Number:op i32` is a compile error.
 5. Apart from the `self!` receiver of `op++` and `op--` and the `~self` receiver of an explicit conversion operator, the receiver and the other parameter of an operator function are immutable view parameters ([View parameters](functions.md#view-parameters)), so writing them with `!` or `~`, as in `T op+(~self, U other)` or `T op+(self, ~U other)`, is a compile error. An operand of an operator is never a position that consumes a place ([Moving and voiding](ownership.md#moving-and-voiding)), so `a + b` can't void `a` without a visible marker, and `~a + b` stays a void expression. An operation that consumes or modifies an operand is declared as a member function, as in `String concat(~self, String* tail)`. The type of the parameter can still be a pointer with a mutable pointee, as in `T op+(self, u8!* out)`, because that's a type rather than a parameter marker.
@@ -250,12 +252,38 @@ The index and slice operators are defined in [Indexing and slicing](#indexing-an
 
 An operator written in an expression uses the operator of the type of its operand that the type has itself, declared or built-in ([Built-in operators](#built-in-operators)). Only if the type has no such operator is one taken from the traits implemented for the type that are in scope where the expression is written, like a method ([Method resolution](traits.md#method-resolution)), and finding it in more than one of them is an ambiguity error. The condition operator `op if` is never taken from a trait ([Condition operator](#condition-operator)).
 
-A binary expression `a op b` has at most two candidate operator functions: the left form for the type of `a` whose `U` can receive `b`, and the right form for the type of `b` whose `U` can receive `a`, where `U` receives the other operand like a parameter receives an argument. Each form is found separately as above: the left form for the type of `a` is the one the type has itself, and only if the type has no left form of the operator is one taken from its traits in scope. The operands are never swapped: the left form of the type of `b` and the right form of the type of `a` are never candidates. So an operator that is commutative for a type is declared in both forms to accept both orders, as in `Vec2 op*(self, f32 scalar)` for `v * 2.0` and `Vec2 op*(f32 scalar, self)` for `2.0 * v`, and an operator that isn't commutative, like `+` for concatenation, is never applied in the wrong order. The candidate is chosen as follows:
+For a binary operator with two forms, `a op b` considers only the left form on the type of `a` and the right form on the type of `b`. Each form is looked up separately. A form applies if its parameter `U` can receive the other operand like an argument in a call. If both apply, the left form wins. The operands are never swapped for these operators. For example, `Vec2` needs both `Vec2 op*(self, f32 scalar)` for `v * 2.0` and `Vec2 op*(f32 scalar, self)` for `2.0 * v`. Declaring only one form of `+` for concatenation never allows the other order.
 
-1. If there's only one candidate, it's used.
-2. If there are two candidates, the left operand's left form is used.
+If a type declares a right form whose `U` is the type itself and has a left form that accepts that type, the right form is never used in an expression. The compiler emits a warning for that right form, as in `Vec2 op+(Vec2 other, self)` next to `Vec2 op+(self, Vec2 other)`.
 
-When both operands have the same type, rule 2 always chooses the left form if the type has one that accepts its own type. So if a type also declares a right form whose `U` is the type itself, as in `Vec2 op+(Vec2 other, self)` next to `Vec2 op+(self, Vec2 other)`, that right form is never used, and the compiler emits a warning.
+### Comparison operators
+
+A comparison that has a [built-in meaning](#built-in-operators) keeps that meaning. Otherwise, the compiler looks for an operator function on each operand's type. Each lookup follows the usual rule for operators of the type itself and of traits in scope.
+
+| Expression | On the type of `a`, with `a` as `self` | On the type of `b`, with `b` as `self` |
+|---|---|---|
+| `a == b` | `op==(self, U)` receiving `b` | `op==(self, U)` receiving `a` |
+| `a < b` | `op<(self, U)` receiving `b` | `op>(self, U)` receiving `a` |
+| `a > b` | `op>(self, U)` receiving `b` | `op<(self, U)` receiving `a` |
+
+A function applies if its comptime arguments can be deduced, their constraints hold, its [declaration condition](compile-time.md#conditional-declarations) holds and its parameter `U` can receive the other operand. The other operand gets its [expected type](#expected-type) from that parameter in either position. For example, with `bool op>(self, i32 n)` on `Count`, the literal in `3 < count` has type `i32`. A failed match on one side leaves the other side available. A lookup ambiguity or an error in the selected function's body is still an error.
+
+If exactly one function applies, the comparison calls it. If both lookups find the same function with the same receiver type and comptime arguments, it's counted once and `a` is the receiver. If two distinct functions or instantiations apply, the comparison is ambiguous. A function on one operand's type has no priority over a trait function on the other. An ambiguous comparison or one with no applicable function is a compile error. A call through a path uses the named function and the argument order of its declaration. For example, declaring `op<` alone on `Number` gives no `Number:op>` path.
+
+For example, these two declarations give `Number` all six comparisons with itself:
+
+```aoo
+type Number {
+    i32 value;
+
+    bool op==(self, Number other) => self.value == other.value;
+    bool op<(self, Number other) => self.value < other.value;
+}
+```
+
+For two `Number` values, `a > b` uses `b` as the receiver of `op<`. Adding `bool op>(self, Number other)` would make both `a < b` and `a > b` ambiguous. For distinct types `A` and `B`, an `op<(self, B)` on `A` gives both `a < b` and `b > a`. The other pair, `a > b` and `b < a`, can use a separate `op>(self, B)` on `A`.
+
+The compiler resolves `a != b` as `!(a == b)`, `a <= b` as `a < b || a == b` and `a >= b` as `a > b || a == b`. Both parts of an inclusive comparison must resolve for the same pair of operand types. Each selects its own function and receiver. The operands are [evaluated](#evaluation-order) once each, left to right, whichever operand becomes the receiver. The strict comparison runs first and equality runs on those same operands only if the strict comparison returns `false`.
 
 ## Member access
 
@@ -361,7 +389,7 @@ A type alias is the same type as its original type, so using one in place of the
 
 `A as B` performs the first applicable conversion from the following list:
 
-1. If `type(A)` and `B` are the same type, which includes a type alias and its original type, nothing is done, and the compiler emits a warning about a redundant conversion. A numeric literal without a type suffix takes `B` as its type instead ([Types of numeric literals](lexical.md#types-of-numeric-literals)), and no warning is emitted.
+1. If `type(A)` and `B` are the same type, which includes a type alias and its original type, nothing is done. The compiler emits a warning about a redundant conversion when it can establish this equality independently of the actual compile-time arguments. For example, with `type T`, `T value` and `u16 n`, `value as T` and `n as u16` are redundant. `value as u16` and `n as T` do not receive this warning when `T` happens to be `u16`. A numeric literal without a type suffix takes `B` as its type instead ([Types of numeric literals](lexical.md#types-of-numeric-literals)), and no warning is emitted.
 2. If `type(A)` and `B` are the same type apart from the type attributes `!` and `?` inside their pointer, slice and array type constructors, at any level, and the `?` of a closure type without captures ([Nullable closure types](types.md#nullable-closure-types)), the value is given the type `B` without changing its bits ([Changing type attributes](#changing-type-attributes)). This doesn't apply inside callable types and iterator types, or between instantiations of a parametric type, such as `Vec<u8!*>` and `Vec<u8*>`, which are different types.
 3. If the conversion operator `type(A):op B()` exists, `A as B` calls it with `A` ([Operator overloading](#operator-overloading)).
 4. If both `type(A)` and `B` are primitive numeric types, a primitive numeric conversion is performed.
@@ -445,7 +473,7 @@ A value of a compound type ([Compound types](types.md#compound-types)) is constr
 
 Each field initializer moves its value into the field like an assignment, so it voids a named place, or duplicates it if its type has implicit `dup` ([Assignment](#assignment), [`dup`](ownership.md#dup)).
 
-In the named syntax, a field initializer consisting of a single identifier `name` is a shorthand for `name = name`: the field `name` is initialized from the variable `name` resolved in the enclosing scope, not from the type's fields. For example, `Config {port, host = h}` is the same as `Config {port = port, host = h}`, and it voids `port` or duplicates it in the same way. Only a bare identifier can be shortened; an initializer like `{self.port}` or `{other.port}` is a compile error, and an explicit copy is written in full as `{port = dup port}`. The shorthand can be mixed with full field initializers and with expansions ([Expanding a value](#expanding-a-value)), and it's also allowed in the reassigning form `instance = {port};`. Function calls have no such shorthand: `func(port)` is always a positional argument, and a named argument is always written in full as `func(port := port)` ([Named arguments](functions.md#named-arguments)).
+In the named syntax, a field initializer consisting of a single identifier `name` is a shorthand for `name = name`: the field `name` is initialized from the variable `name` resolved in the enclosing scope, not from the type's fields. For example, `Config {port, host = h}` is the same as `Config {port = port, host = h}`, and it voids `port` or duplicates it in the same way. Only a bare identifier can be shortened; an initializer like `{self.port}` or `{other.port}` is a compile error, and an explicit copy is written in full as `{port = dup port}`. The shorthand can be mixed with full field initializers and with spreads ([Expanding a value](#expanding-a-value)), and it's also allowed in the reassigning form `instance = {port};`. Function calls have no such shorthand: `func(port)` is always a positional argument, and a named argument is always written in full as `func(port := port)` ([Named arguments](functions.md#named-arguments)).
 
 A positional type can also be initialized with the positional syntax `Type [value1, value2]`, which is a shorthand for `Type {field1 = value1, field2 = value2}` with the fields in declaration order. Trivia separates the type from the `[`, because a `[` directly after a type is an array or slice type construct ([Postfix type constructs](types.md#postfix-type-constructs)) or indexing ([Postfix operators](#postfix-operators)). Its values are moved into the fields in the same way.
 
@@ -472,31 +500,33 @@ Point origin() => {x = 0, y = 0}; // OK
 Point pick(bool left) => if (left) Point {x = -1, y = 0} else {}; // Error: `{}` is an empty block, which produces no value.
 Point line(i32 n) {
     Point! p = {x = n, y = n}; // OK
-    p = {x = 0, ...p}; // OK
+    p = {x = 0, ... = p}; // OK
     return {}; // Error: The fields `x` and `y` have no default values.
 }
 ```
 
 ### Expanding a value
 
-`...existingValue` in an initializer list or in a reassignment expands an existing value of the same type into the fields that aren't initialized otherwise.
+`... = existingValue` in an initializer list or in a reassignment expands an existing value of the same type into the fields that aren't initialized otherwise.
 
-An expansion uses each field that it gives as the field access `existingValue.field` does, so moving and voiding apply field by field ([Moving and voiding](ownership.md#moving-and-voiding)): a field that is moved out is voided in `existingValue`, a field whose type has implicit `dup` is duplicated ([`dup`](ownership.md#dup)), and the fields that the expansion doesn't give stay in `existingValue`. So a partially voided value can be expanded if none of the fields that it gives is voided.
+A spread uses each field that it gives as the field access `existingValue.field` does, so moving and voiding apply field by field ([Moving and voiding](ownership.md#moving-and-voiding)): a field that is moved out is voided in `existingValue`, a field whose type has implicit `dup` is duplicated ([`dup`](ownership.md#dup)), and the fields that the spread doesn't give stay in `existingValue`. So a partially voided value can be expanded if none of the fields that it gives is voided.
 
-In the named syntax, as in `Type {field1 = value1, ...existingValue, field2 = value2}`, `...existingValue` can appear more than once and in any position among the field initializers. Each field is assigned by the first of these rules that applies:
+A spread requires trivia between `...` and `=`. The source can start immediately after `=`. A spread introduces no expansion boundary. In `sink(...Point [0, ... = points])` each element of `points` supplies the remaining fields of one new point. In contrast, `Point [...coords]` uses a [list expansion](compile-time.md#list-expansion) to supply positional fields. Expand all such items before determining which fields the spread supplies. There is no fallback from a failed list expansion to a spread.
 
-1. If the field is initialized explicitly, without `...`, it's assigned the value provided.
-2. Otherwise, if there's exactly one expansion, the field is assigned the value of that field in the expanded value.
-3. Otherwise, if there are several expansions, the field is assigned the value of that field in the last expansion.
+In the named syntax, as in `Type {field1 = value1, ... = existingValue, field2 = value2}`, `... = existingValue` can appear more than once and in any position among the field initializers. Each field is assigned by the first of these rules that applies:
+
+1. If the field is initialized explicitly, without a spread, it's assigned the value provided.
+2. Otherwise, if there's exactly one spread, the field is assigned the value of that field in the expanded value.
+3. Otherwise, if there are several spreads, the field is assigned the value of that field in the last spread.
 4. Otherwise, if the field has a default value, it's assigned the default value.
 5. Otherwise, it's a compile error.
 
-In the positional syntax, as in `Type [value1, ...existingValue, value2]`, `...existingValue` can appear at most once, in any position among the field initializers. Each field is assigned by this procedure:
+In the positional syntax, as in `Type [value1, ... = existingValue, value2]`, `... = existingValue` can appear at most once, in any position among the field initializers. Each field is assigned by this procedure:
 
 1. Every explicit initializer, including `auto` and repeats, is assigned to a positional field in declaration order by these rules:
    1. An initializer at the start or the end of the initializer list is assigned to the first or the last field.
    2. Otherwise, if an adjacent initializer is already assigned, the initializer is assigned to the next unassigned field after the field of the closest assigned adjacent initializer.
-2. If there's an expansion, each remaining field is assigned the value of that field in the expanded value, in declaration order.
+2. If there's a spread, each remaining field is assigned the value of that field in the expanded value, in declaration order.
 
 ## Enum variant construction
 
@@ -570,7 +600,7 @@ The `=` in other syntax isn't an assignment, such as in a field declaration with
 
 An expression evaluates its parts from left to right in the order they're written, and each part exactly once. This holds for every construct, including these:
 
-1. The operands of a built-in operator ([Built-in operators](#built-in-operators)) and of an overloaded operator, whose left operand is evaluated before its right operand like the receiver before an argument ([Operator overloading](#operator-overloading)). `&&` and `||` keep their own rules for whether the right operand is evaluated at all.
+1. The operands of a built-in operator ([Built-in operators](#built-in-operators)) and of an overloaded operator, whose left operand is evaluated before its right operand even when the right operand is the receiver ([Operator overloading](#operator-overloading)). `&&` and `||` keep their own rules for whether the right operand is evaluated at all.
 2. A call evaluates the called closure value or function value if there is one, then the receiver of a member function, then the arguments in the order they're written in the call, which differs from the order of the parameters when named arguments are used ([Named arguments](functions.md#named-arguments)), and then calls the function.
 3. Indexing and slicing evaluate the indexed value before the index, and a range evaluates its start before its end ([Indexing and slicing](#indexing-and-slicing), [Ranges](#ranges)).
 4. A value construction and an initializer list evaluate their values in the order they're written, not in the order of the fields, and the default values of the fields left out afterwards, in the order of the field declarations ([Value construction](#value-construction)).

@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cstddef>
 #include <iterator>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "SyntaxChecks.hpp"
 #include "builtinNames.hpp"
@@ -16,9 +19,14 @@ namespace AOO::detail {
         inline ParseResult parseFile() {
             if (at("module")) moduleDecl();
             while (!eof()) {
-                const auto before = position();
-                topLevelItem();
-                advanceOnFailure(before);
+                const auto item = checkpoint();
+                try {
+                    topLevelItem();
+                    advanceOnFailure(item.cursor);
+                } catch (const NestingDepth& failure) {
+                    restore(item);
+                    recoverDeepItem(failure.at, RecoveryEnd::Declaration);
+                }
             }
             auto result = complete(CSTKind::File);
             SyntaxChecks{source, result}.run();
@@ -27,20 +35,7 @@ namespace AOO::detail {
 
         inline void block() {
             const auto start = mark();
-            if (expect("{")) {
-                if (at("...") && text(1) == "}") {
-                    takeHole();
-                }
-                else {
-                    while (!eof() && !at("}")) {
-                        if (at("import") || at("export") || at("module") || at("enum") || beginsFunction()) break;
-                        const auto before = position();
-                        statement();
-                        advanceOnFailure(before);
-                    }
-                }
-                expect("}");
-            }
+            blockContents();
             finish(start, CSTKind::Block);
         }
 
@@ -69,7 +64,7 @@ namespace AOO::detail {
                 while (!eof() && !at("}")) {
                     const auto before = position();
                     const auto arm = mark();
-                    if (sawElse) error("parse.match-else-order", "An else arm must be the final arm of a match.");
+                    if (sawElse) error("parse.match-else-order", "An `else` arm must be the final arm of a `match`.");
                     if (eat("else")) {
                         sawElse = true;
                     }
@@ -132,6 +127,125 @@ namespace AOO::detail {
             EitherOperand
         };
 
+        enum struct RecoveryEnd { Declaration, TypeDeclaration, Declarator, ComptimeParameters, Semicolon, Body };
+        enum struct ConditionalBlock { If, Match };
+        bool reportedDepth = false;
+
+        template<typename ParseTail>
+        inline bool recoverDeepTail(RecoveryEnd end, ParseTail parseTail) {
+            const auto prefix = checkpoint();
+            try {
+                parseTail();
+                return true;
+            } catch (const NestingDepth& failure) {
+                restore(prefix);
+                recoverDeepItem(failure.at, end);
+                return false;
+            }
+        }
+
+        inline void recoverDeepItem(SourceRange failure, RecoveryEnd end) {
+            if (!reportedDepth) {
+                error("parse.nesting-depth", "The code is nested more than " + std::to_string(maxNestingDepth) + " levels deep.", failure);
+                reportedDepth = true;
+            }
+            skipDeepItem(failure.begin, end);
+        }
+
+        inline void skipDeepItem(std::size_t failureOffset, RecoveryEnd end) {
+            auto start = mark();
+            const bool typeDeclaration = end == RecoveryEnd::TypeDeclaration;
+            std::optional<Mark> typeBody;
+            bool conditionalBody = false;
+            bool endsWithSemicolon = end == RecoveryEnd::Semicolon || end == RecoveryEnd::Declarator;
+            bool body = false;
+            std::vector<char> closers;
+            std::vector<ConditionalBlock> conditionBlocks;
+            std::size_t formats = 0;
+            while (!eof()) {
+                if (kind() == TokenKind::FormatStart) ++formats;
+                if (formats != 0) {
+                    if (kind() == TokenKind::FormatEnd) --formats;
+                    bump();
+                    continue;
+                }
+                if (kind() != TokenKind::Punctuation && kind() != TokenKind::Operator && !at("if") && !at("else") && !at("match")) {
+                    bump();
+                    continue;
+                }
+                const auto token = text();
+                if (closers.empty()) {
+                    if (currentRange().begin >= failureOffset
+                        && (token == ";" || (end == RecoveryEnd::Declarator && token == ","))) {
+                        if (end != RecoveryEnd::Declarator) bump();
+                        break;
+                    }
+                    bool branchBlock = false;
+                    if ((end == RecoveryEnd::Declaration || typeDeclaration) && !endsWithSemicolon) {
+                        if (token == "if") {
+                            if (conditionalBody) conditionBlocks.push_back(ConditionalBlock::If);
+                            conditionalBody = true;
+                        } else if (conditionalBody && token == "match") {
+                            conditionBlocks.push_back(ConditionalBlock::Match);
+                        } else if (conditionalBody && token == "else" && !conditionBlocks.empty()
+                            && conditionBlocks.back() == ConditionalBlock::If) {
+                            conditionBlocks.pop_back();
+                        } else if (conditionalBody && token == "{") {
+                            // Branch blocks belong to the condition, including a match
+                            // used in an if arm or an if used as the subject of a match.
+                            branchBlock = previousText() == "else" || !conditionBlocks.empty();
+                            if (previousText() != "else" && !conditionBlocks.empty() && conditionBlocks.back() == ConditionalBlock::Match)
+                                conditionBlocks.pop_back();
+                        }
+                    }
+                    if ((!conditionalBody && (token == "=" || token == ":=")) || token == "=>") endsWithSemicolon = true;
+                    body = !endsWithSemicolon && !branchBlock
+                        && (token == "{" || (typeDeclaration && token == "[" && (!conditionalBody || !adjacent())));
+                    if (typeDeclaration && body && (!conditionalBody || currentRange().begin >= failureOffset)) {
+                        // Keep the layout visible to other declaration blocks of the same type.
+                        if (mark() != start) finish(start, CSTKind::Error);
+                        typeBody = mark();
+                        closers.push_back(token == "[" ? ']' : '}');
+                        bump();
+                        start = mark();
+                        continue;
+                    }
+                }
+                if (token == "(") closers.push_back(')');
+                else if (token == "[") closers.push_back(']');
+                else if (token == "{") closers.push_back('}');
+                else if (token == "<" && adjacent()
+                    && ((!closers.empty() && closers.back() == '>')
+                        || (closers.empty() && ((!endsWithSemicolon && !conditionalBody)
+                            || ((end == RecoveryEnd::Declarator || conditionalBody) && beginsValueComptimeArguments())))))
+                    closers.push_back('>');
+                else if (!closers.empty() && closers.back() == '>' && takeGreater()) {
+                    closers.pop_back();
+                    if (closers.empty() && end == RecoveryEnd::ComptimeParameters) break;
+                    continue;
+                }
+                else if (!closers.empty() && token.size() == 1 && token.front() == closers.back()) {
+                    closers.pop_back();
+                    if (closers.empty() && body && currentRange().end > failureOffset) {
+                        if (typeBody) break;
+                        bump();
+                        if (!at(",")) {
+                            eat(";");
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                bump();
+            }
+            // Keep the skipped tokens in a flat CST node for dumps and editing.
+            if (!typeBody || mark() != start) finish(start, CSTKind::Error);
+            if (typeBody) {
+                if (!eof()) bump();
+                finish(*typeBody, CSTKind::MemberBody);
+            }
+        }
+
         inline void advanceOnFailure(const Cursor& before) {
             if (eof() || position() != before) return;
             const auto start = mark();
@@ -154,32 +268,35 @@ namespace AOO::detail {
             return false;
         }
 
-        inline bool beginsDeclaration() {
-            const auto probe = checkpoint();
-            const auto before = position();
-            const auto count = diagnosticCount();
-            typeExpression();
-            const bool hasName = kind() == TokenKind::Identifier || (kind() == TokenKind::Keyword && (text(1) == "=" || text(1) == ":=" || (text(1) == "{" && !at("else"))));
-            const bool declaration = hasName && position() != before && diagnosticCount() == count;
-            restore(probe);
-            return declaration;
+        inline bool beginsDeclaration(bool couldReexport = false) {
+            return lookAhead([&] {
+                const auto start = checkpoint();
+                try {
+                    typeExpression();
+                } catch (const NestingDepth&) {
+                    if (!couldReexport) throw;
+                    // A long import path is flat even when the same tokens would form a deep type.
+                    restore(start);
+                    importDecl(true);
+                    return diagnosticCount() != start.diagnosticCount;
+                }
+                const bool hasName = kind() == TokenKind::Identifier || (kind() == TokenKind::Keyword && (text(1) == "=" || text(1) == ":=" || (text(1) == "{" && !at("else"))));
+                return hasName && position() != start.cursor && diagnosticCount() == start.diagnosticCount;
+            });
         }
 
         inline bool beginsFunction() {
             if (kind() != TokenKind::Identifier && !at("auto") && !at("void") && !at("^") && !at("(") && !at("[") && !(at("type") && text(1) == "(") && !cRoot()) {
                 return false;
             }
-            const auto probe = checkpoint();
-            const auto count = diagnosticCount();
-            typeExpression();
-            bool function = false;
-            if (kind() == TokenKind::Identifier && diagnosticCount() == count) {
+            return lookAhead([&] {
+                const auto count = diagnosticCount();
+                typeExpression();
+                if (kind() != TokenKind::Identifier || diagnosticCount() != count) return false;
                 bump();
                 if (at("<") && adjacent()) comptimeParameters();
-                function = at("(");
-            }
-            restore(probe);
-            return function;
+                return at("(");
+            });
         }
 
         inline void moduleDecl() {
@@ -212,7 +329,7 @@ namespace AOO::detail {
                 return;
             }
             if (at("module")) {
-                error("parse.module-position", "A module declaration must be the first item in the file.");
+                error("parse.module-position", "A `module` declaration must be the first item in the file.");
                 moduleDecl();
                 return;
             }
@@ -224,7 +341,7 @@ namespace AOO::detail {
             const auto start = mark();
             bump();
             if (at("module") || at("import")) {
-                error("parse.invalid-export", "Only declarations or import paths can follow export.");
+                error("parse.invalid-export", "Only declarations or import paths can follow `export`.");
                 if (at("module")) moduleDecl();
                 else importDecl(false);
             }
@@ -232,7 +349,7 @@ namespace AOO::detail {
                 bump();
                 declaration(DeclContext::Top, true);
             }
-            else if ((kind() == TokenKind::Identifier || cRoot()) && directPathSeparator(1) && !beginsDeclaration()) {
+            else if ((kind() == TokenKind::Identifier || cRoot()) && directPathSeparator(1) && !beginsDeclaration(true)) {
                 importDecl(true);
             }
             else {
@@ -259,7 +376,7 @@ namespace AOO::detail {
             const bool module = !reexport && eat("module");
             const bool fromC = cRoot();
             if (fromC) {
-                if (module) error("parse.c-module-import", "C declarations cannot be imported as a module.");
+                if (module) error("parse.c-module-import", "C declarations cannot be imported with `import module`.");
                 bump();
             }
             else {
@@ -298,7 +415,7 @@ namespace AOO::detail {
 
         inline void importSeparator() {
             if (at(":") && !directPathSeparator()) {
-                error("parse.path-adjacency", "A path separator must touch both parts of the path.");
+                error("parse.path-adjacency", "The path separator `:` must touch both parts of the path.");
             }
             expect(":");
         }
@@ -306,15 +423,15 @@ namespace AOO::detail {
         inline void importTail(bool reexport, bool fromC) {
             const auto start = mark();
             if (at("*")) {
-                if (fromC) error("parse.c-wildcard", "C declarations cannot be imported with a wildcard.");
+                if (fromC) error("parse.c-wildcard", "C declarations cannot be imported with `*` or `**`.");
                 bump();
                 if (at("*") && adjacent()) {
-                    if (reexport) error("parse.recursive-reexport", "A re-export cannot be recursive.");
+                    if (reexport) error("parse.recursive-reexport", "A re-export cannot use `**`.");
                     bump();
                 }
                 if (at("as")) {
                     const auto alias = mark();
-                    error("parse.wildcard-alias", "A wildcard import cannot have an alias.");
+                    error("parse.wildcard-alias", "A wildcard import cannot have an `as` alias.");
                     bump();
                     declarationName();
                     finish(alias, CSTKind::Error);
@@ -323,6 +440,7 @@ namespace AOO::detail {
                 return;
             }
             if (at("{")) {
+                auto nesting = nest(start);
                 bump();
                 std::size_t count = 0;
                 while (!eof() && !at("}") && !at(";")) {
@@ -340,7 +458,7 @@ namespace AOO::detail {
                 }
                 if (count < 2) error("parse.import-list-size", "An import list must contain at least two items.");
                 expect("}");
-                finish(start, CSTKind::ImportList);
+                nesting.finish(CSTKind::ImportList);
                 return;
             }
             importNamedBranch(reexport, fromC);
@@ -378,7 +496,7 @@ namespace AOO::detail {
                     error("parse.c-export-context", "Only a top-level function can be exported to C.");
                 }
                 if (typeBody) {
-                    typeDecl(false);
+                    typeDecl(false, true);
                     return;
                 }
                 if (at("enum")) {
@@ -386,7 +504,7 @@ namespace AOO::detail {
                     return;
                 }
                 if (at("trait")) {
-                    traitDecl(false, exported);
+                    traitDecl(false, exported, true);
                     return;
                 }
             }
@@ -416,20 +534,29 @@ namespace AOO::detail {
             }
             const auto name = mark();
             if (!declarationName()) return;
-            if (at("<") && adjacent()) comptimeParameters();
+            const bool topLevel = context == DeclContext::Top;
+            const bool completeComptimeParameters = declarationComptimeParameters(topLevel);
             if (at("(")) {
-                parameterList(context == DeclContext::Top ? ReceiverPosition::None : ReceiverPosition::First);
-                voidContracts();
-                declCondition();
-                functionBody(context == DeclContext::Trait);
+                const auto header = [&] {
+                    parameterList(topLevel ? ReceiverPosition::None : ReceiverPosition::First);
+                    voidContracts();
+                    declCondition();
+                };
+                if (topLevel) {
+                    if (!completeComptimeParameters) skipDeepItem(currentRange().begin, RecoveryEnd::Declaration);
+                    else if (recoverDeepTail(RecoveryEnd::Declaration, header))
+                        recoverDeepTail(at("{") ? RecoveryEnd::Body : RecoveryEnd::Semicolon, [&] { functionBody(false); });
+                } else {
+                    header();
+                    functionBody(context == DeclContext::Trait);
+                }
                 finish(start, CSTKind::FunctionDecl);
                 return;
             }
             if (cExport) error("parse.c-export-context", "Only a top-level function can be exported to C.");
             switch (context) {
                 case DeclContext::Top:
-                    declaratorList_afterName(name, true);
-                    expect(";");
+                    if (declaratorList_afterName(name, true, true, completeComptimeParameters)) expect(";");
                     finish(start, CSTKind::VariableDecl);
                     break;
                 case DeclContext::Type:
@@ -456,20 +583,33 @@ namespace AOO::detail {
             }
         }
 
-        inline void typeDecl(bool local) {
+        inline void typeDecl(bool local, bool topLevel = false) {
             const auto start = mark();
             expect("type");
             declarationName();
-            if (at("<") && adjacent()) comptimeParameters();
+            const bool completeComptimeParameters = declarationComptimeParameters(topLevel);
             if (eat("=")) {
-                typeExpression();
-                expect(";");
+                const auto target = [&] {
+                    typeExpression();
+                    expect(";");
+                };
+                if (!completeComptimeParameters) skipDeepItem(currentRange().begin, RecoveryEnd::Semicolon);
+                else if (topLevel) recoverDeepTail(RecoveryEnd::Semicolon, target);
+                else target();
                 finish(start, CSTKind::TypeAlias);
                 return;
             }
             if (local) error("parse.local-type-body", "Only a type alias can be declared in a block.");
-            declCondition(true);
-            memberBody(DeclContext::Type, at("[") ? "[" : "{", at("[") ? "]" : "}");
+            const auto header = [&] { declCondition(true); };
+            const auto body = [&] { memberBody(DeclContext::Type, at("[") ? "[" : "{", at("[") ? "]" : "}"); };
+            if (topLevel) {
+                if (!completeComptimeParameters) skipDeepItem(currentRange().begin, RecoveryEnd::TypeDeclaration);
+                else if (recoverDeepTail(RecoveryEnd::TypeDeclaration, header))
+                    recoverDeepTail(RecoveryEnd::TypeDeclaration, body);
+            } else {
+                header();
+                body();
+            }
             finish(start, CSTKind::TypeDecl);
         }
 
@@ -477,12 +617,17 @@ namespace AOO::detail {
             const auto start = mark();
             expect("enum");
             declarationName();
+            recoverDeepTail(RecoveryEnd::Declaration, [&] { enumTail(); });
+            finish(start, CSTKind::EnumDecl);
+        }
+
+        inline void enumTail() {
             if (at("<") && adjacent()) comptimeParameters();
             if (eat("as")) typeExpression();
             if (eat("for")) {
                 traitExpression();
                 if (at("as")) {
-                    error("parse.enum-clause-order", "Write 'as' before 'for' in an enum declaration.");
+                    error("parse.enum-clause-order", "Write `as` before `for` in an enum declaration.");
                     bump();
                     typeExpression();
                 }
@@ -494,6 +639,11 @@ namespace AOO::detail {
                 if (eat("for")) traitExpression();
             }
             const auto body = mark();
+            if (!recoverDeepTail(RecoveryEnd::Body, [&] { enumBody(); })) finish(body, CSTKind::EnumBody);
+        }
+
+        inline void enumBody() {
+            auto body = nest();
             if (expect("{")) {
                 if (at("...") && text(1) == "}") {
                     takeHole();
@@ -504,8 +654,7 @@ namespace AOO::detail {
                 }
                 expect("}");
             }
-            finish(body, CSTKind::EnumBody);
-            finish(start, CSTKind::EnumDecl);
+            body.finish(CSTKind::EnumBody);
         }
 
         inline void enumVariants() {
@@ -536,24 +685,18 @@ namespace AOO::detail {
         }
 
         inline bool beginsEnumMember() {
-            const auto probe = checkpoint();
-            const auto previousDiagnosticCount = diagnosticCount();
-            typeExpression();
-            bool member = false;
-            if (diagnosticCount() == previousDiagnosticCount) {
-                if (at("op")) {
-                    member = true;
-                }
-                else if (kind() == TokenKind::Identifier) {
-                    // A variant and the return type of the next method can be
-                    // adjacent. A type and a name alone do not make a member.
-                    bump();
-                    if (at("<") && adjacent()) comptimeParameters();
-                    member = at("(") ? enumFunctionTail() : at("=") || at(",") || at(";");
-                }
-            }
-            restore(probe);
-            return member;
+            return lookAhead([&] {
+                const auto count = diagnosticCount();
+                typeExpression();
+                if (diagnosticCount() != count) return false;
+                if (at("op")) return true;
+                if (kind() != TokenKind::Identifier) return false;
+                // A variant and the return type of the next method can be
+                // adjacent. A type and a name alone do not make a member.
+                bump();
+                if (at("<") && adjacent()) comptimeParameters();
+                return at("(") ? enumFunctionTail() : at("=") || at(",") || at(";");
+            });
         }
 
         inline bool enumFunctionTail() {
@@ -568,7 +711,7 @@ namespace AOO::detail {
             return depth == 0 && (at("{") || at("=>") || at(";") || at("~") || at("if"));
         }
 
-        inline void traitDecl(bool local, bool exported = false) {
+        inline void traitDecl(bool local, bool exported = false, bool topLevel = false) {
             const auto start = mark();
             expect("trait");
             const auto header = checkpoint();
@@ -582,14 +725,20 @@ namespace AOO::detail {
             declarationName();
             if (at("<") && adjacent()) comptimeParameters();
             if (eat("=")) {
-                traitExpression();
-                expect(";");
+                const auto target = [&] {
+                    traitExpression();
+                    expect(";");
+                };
+                if (topLevel) recoverDeepTail(RecoveryEnd::Semicolon, target);
+                else target();
                 finish(start, CSTKind::TraitAlias);
                 return;
             }
             if (at("{")) {
                 if (local) error("parse.local-trait-body", "Only a trait alias can be declared in a block.");
-                memberBody(DeclContext::Trait, "{", "}");
+                const auto body = [&] { memberBody(DeclContext::Trait, "{", "}"); };
+                if (topLevel) recoverDeepTail(RecoveryEnd::Body, body);
+                else body();
                 finish(start, CSTKind::TraitDecl);
                 return;
             }
@@ -626,13 +775,13 @@ namespace AOO::detail {
         }
 
         inline void memberBody(DeclContext context, std::string_view open, std::string_view close) {
-            const auto start = mark();
+            auto nesting = nest();
             if (expect(open)) {
                 if (at("...") && text(1) == close) takeHole();
                 else members(context, close);
                 expect(close);
             }
-            finish(start, CSTKind::MemberBody);
+            nesting.finish(CSTKind::MemberBody);
         }
 
         inline void members(DeclContext context, std::string_view close) {
@@ -646,7 +795,7 @@ namespace AOO::detail {
         inline void member(DeclContext context) {
             const auto start = mark();
             if (at("export")) {
-                error("parse.export-member", "A member cannot be exported. Use public visibility.");
+                error("parse.export-member", "A member cannot be exported.", "Use `public` visibility.");
                 bump();
                 if (cRoot() && !directPathSeparator(1)) bump();
             }
@@ -678,7 +827,7 @@ namespace AOO::detail {
                 }
                 if (at("~")) {
                     bump();
-                    if (at("self") && !adjacent()) error("parse.receiver-adjacency", "The destructor marker must touch self.");
+                    if (at("self") && !adjacent()) error("parse.receiver-adjacency", "The destructor marker `~` must touch `self`.");
                     expect("self");
                     if (at("!") && adjacent()) bump();
                     block();
@@ -743,7 +892,7 @@ namespace AOO::detail {
             if (text(bracketEnd + 1) == "!") ++bracketEnd;
             const bool bracketOperator = closedBrackets && (hasReturnType || text(1) == ".." || text(bracketEnd + 1) == "(" || text(bracketEnd + 1) == "<");
             if (at("if") && context != DeclContext::Type && context != DeclContext::Enum)
-                error("parse.condition-context", "Only a type or enum can declare op if.");
+                error("parse.condition-context", "Only a type or enum can declare `op if`.");
             const bool symbolic = bracketOperator || at("if") || at("in") || binary || at("++") || at("--") || at("!");
             if (symbolic && !hasReturnType) {
                 error("parse.operator-return-type", "This operator declaration needs a return type.");
@@ -832,7 +981,7 @@ namespace AOO::detail {
 
         inline bool takeDefaultMarker() {
             if (at("=")) {
-                error("parse.default-marker", "A default parameter value must follow ':='.");
+                error("parse.default-marker", "A default parameter value must follow `:=`.");
                 bump();
                 return true;
             }
@@ -855,7 +1004,7 @@ namespace AOO::detail {
         }
 
         inline void comptimeParameters() {
-            const auto start = mark();
+            auto nesting = nest();
             expect("<");
             while (!eof() && !hasGreater() && !at("{") && !at(";")) {
                 const auto before = position();
@@ -864,7 +1013,14 @@ namespace AOO::detail {
                 advanceOnFailure(before);
             }
             if (!takeGreater()) expect(">");
-            finish(start, CSTKind::ComptimeParameters);
+            nesting.finish(CSTKind::ComptimeParameters);
+        }
+
+        inline bool declarationComptimeParameters(bool topLevel) {
+            if (!at("<") || !adjacent()) return true;
+            if (topLevel) return recoverDeepTail(RecoveryEnd::ComptimeParameters, [&] { comptimeParameters(); });
+            comptimeParameters();
+            return true;
         }
 
         inline void voidContracts() {
@@ -873,7 +1029,7 @@ namespace AOO::detail {
             for (;;) {
                 const auto contract = mark();
                 if (eat("~") && !adjacent()) {
-                    error("parse.void-contract-adjacency", "The void marker must touch the name in a void contract.");
+                    error("parse.void-contract-adjacency", "The void marker `~` must touch the name in a void contract.");
                 }
                 if (!eat("self")) identifier();
                 expect(".");
@@ -911,20 +1067,26 @@ namespace AOO::detail {
                 initializer();
             }
             else {
-                error("parse.declarator-initializer", "A variable declaration needs =, := or a braced initializer.");
+                error("parse.declarator-initializer", "A variable declaration needs `=`, `:=` or a braced initializer.");
                 missing("initializer");
             }
         }
 
-        inline void declaratorList_afterName(std::size_t first, bool allowUnwrap) {
-            declarator_afterName(allowUnwrap);
-            finish(first, CSTKind::Declarator);
-            while (eat(",")) {
-                const auto start = mark();
-                declarationName();
-                if (at("<") && adjacent()) comptimeParameters();
-                declarator_afterName(allowUnwrap);
+        inline bool declaratorList_afterName(Mark start, bool allowUnwrap, bool topLevel = false, bool completeComptimeParameters = true) {
+            for (;;) {
+                bool complete = completeComptimeParameters;
+                if (!completeComptimeParameters) {
+                    skipDeepItem(currentRange().begin, RecoveryEnd::Declarator);
+                } else if (topLevel) {
+                    complete = recoverDeepTail(RecoveryEnd::Declarator, [&] { declarator_afterName(allowUnwrap); });
+                } else {
+                    declarator_afterName(allowUnwrap);
+                }
                 finish(start, CSTKind::Declarator);
+                if (!eat(",")) return complete || at(";");
+                start = mark();
+                declarationName();
+                completeComptimeParameters = declarationComptimeParameters(topLevel);
             }
         }
 
@@ -951,7 +1113,7 @@ namespace AOO::detail {
             expect("=");
             if (kind() == TokenKind::Identifier && (text(1) == "," || text(1) == "}")) bump();
             else {
-                error("parse.destructuring-field", "Expected a single field name after '='.");
+                error("parse.destructuring-field", "Expected a single field name after `=`.");
                 if (at(",") || at("}") || at(";") || eof()) missing("field name");
                 else {
                     const auto invalid = mark();
@@ -972,7 +1134,7 @@ namespace AOO::detail {
             bool hasSkip = false;
             while (!eof() && !at(close)) {
                 if (at("void")) {
-                    if (close == "}") error("parse.named-destructuring-void", "Leave the field out of a named destructuring.");
+                    if (close == "}") error("parse.named-destructuring-void", "`void` cannot appear in named destructuring.", "Leave the field out.");
                     bump();
                     hasSkip = true;
                 }
@@ -994,6 +1156,7 @@ namespace AOO::detail {
         }
 
         inline void unwrap(std::size_t start) {
+            auto nesting = nest(start);
             expect("else");
             const auto handler = mark();
             if (at("match") && text(1) == "{") {
@@ -1012,11 +1175,12 @@ namespace AOO::detail {
             }
             else if (at("{")) {
                 if (kind(1) == TokenKind::Identifier && (text(2) == "=" || text(2) == "," || text(2) == "}")) {
-                    const auto probe = checkpoint();
-                    initializer();
-                    const bool fields = diagnosticCount() == probe.diagnosticCount;
-                    restore(probe);
-                    if (fields) error("parse.unwrap-initializer", "After 'else', '{' starts a block. To use a field initializer as the fallback, write its type name before '{'.");
+                    const auto fields = lookAhead([&] {
+                        const auto count = diagnosticCount();
+                        initializer();
+                        return diagnosticCount() == count;
+                    });
+                    if (fields) error("parse.unwrap-initializer", "After `else`, `{` starts a block.", "To use a field initializer as the fallback, write its type name before `{`.");
                 }
                 block();
             }
@@ -1024,26 +1188,44 @@ namespace AOO::detail {
                 ifLevel();
             }
             finish(handler, CSTKind::UnwrapHandler);
-            finish(start, CSTKind::UnwrapExpression);
+            nesting.finish(CSTKind::UnwrapExpression);
+        }
+
+        inline void blockContents() {
+            if (!expect("{")) return;
+            if (at("...") && text(1) == "}") {
+                takeHole();
+            }
+            else {
+                while (!eof() && !at("}")) {
+                    if (at("import") || at("export") || at("module") || at("enum") || beginsFunction()) break;
+                    const auto before = position();
+                    statement();
+                    advanceOnFailure(before);
+                }
+            }
+            expect("}");
         }
 
         inline void statement(bool allowUnwrap = true) {
             const auto start = mark();
             if (kind() == TokenKind::Label && text(1) == ":" && text(2) != "match") {
                 bump();
-                if (!adjacent()) error("parse.label-adjacency", "A label must touch its colon.");
+                if (!adjacent()) error("parse.label-adjacency", "A label must touch its `:` separator.");
                 bump();
                 if (!at("if") && !at("for")) {
-                    error("parse.label-target", "A label must name an if, for, or match.");
+                    error("parse.label-target", "A label must name an `if`, `for`, or `match`.");
                 }
             }
             if (at("{")) {
-                block();
+                auto nesting = nest();
+                blockContents();
+                nesting.finish(CSTKind::Block);
             }
-            else if (eat("if")) {
+            else if (at("if")) {
                 ifStatement(start);
             }
-            else if (eat("for")) {
+            else if (at("for")) {
                 forStatement(start);
             }
             else if (at("return") || at("yield") || at("break") || at("continue")) {
@@ -1076,11 +1258,12 @@ namespace AOO::detail {
             const auto start = mark();
             ifLevel();
             if (assignmentOperator(text())) {
+                auto nesting = nest(start);
                 bump();
                 const auto right = mark();
                 ifLevel();
                 if (at("else")) unwrap(right);
-                finish(start, CSTKind::AssignmentExpression);
+                nesting.finish(CSTKind::AssignmentExpression);
             }
             else if (at("else")) {
                 unwrap(start);
@@ -1099,18 +1282,25 @@ namespace AOO::detail {
             else finish(start, CSTKind::ContinueStmt);
         }
 
+        inline void controlledStatement() {
+            if (at("{")) block();
+            else statement(false);
+        }
+
         inline void ifStatement(std::size_t start) {
+            auto nesting = nest(start);
+            bump();
             const bool parenthesized = eat("(");
             ifHead(parenthesized);
             if (parenthesized) {
                 expect(")");
-                statement(false);
+                controlledStatement();
             }
             else {
                 block();
             }
-            if (eat("else")) statement(false);
-            finish(start, CSTKind::IfStmt);
+            if (eat("else")) controlledStatement();
+            nesting.finish(CSTKind::IfStmt);
         }
 
         inline bool cStyleHeader() const {
@@ -1132,17 +1322,13 @@ namespace AOO::detail {
         }
 
         inline bool beginsCStyleFor_unparenthesized() {
-            const auto probe = checkpoint();
-            const auto count = diagnosticCount();
-            typeExpression();
-            if (kind() != TokenKind::Identifier || diagnosticCount() != count) {
-                restore(probe);
-                return false;
-            }
-            bump();
-            const bool declaration = at("=") || at(":=");
-            restore(probe);
-            return declaration;
+            return lookAhead([&] {
+                const auto count = diagnosticCount();
+                typeExpression();
+                if (kind() != TokenKind::Identifier || diagnosticCount() != count) return false;
+                bump();
+                return at("=") || at(":=");
+            });
         }
 
         inline void iteratorForHead(bool beforeBlock) {
@@ -1167,9 +1353,11 @@ namespace AOO::detail {
         }
 
         inline void forStatement(std::size_t start) {
+            auto nesting = nest(start);
+            bump();
             if (at("{")) {
                 block();
-                finish(start, CSTKind::ForStmt);
+                nesting.finish(CSTKind::ForStmt);
                 return;
             }
             const auto head = mark();
@@ -1200,7 +1388,7 @@ namespace AOO::detail {
             }
             if (parenthesized) {
                 expect(")");
-                statement(false);
+                controlledStatement();
             }
             else if (cStyle && !at("{")) {
                 statement(false);
@@ -1208,7 +1396,7 @@ namespace AOO::detail {
             else {
                 block();
             }
-            finish(start, CSTKind::ForStmt);
+            nesting.finish(CSTKind::ForStmt);
         }
     };
 } // namespace AOO::detail

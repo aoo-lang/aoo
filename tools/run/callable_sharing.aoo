@@ -1,0 +1,59 @@
+type Resource {
+    public i32 id;
+    ~self { trace = trace * 10 + self.id; }
+}
+type OtherResource {
+    public i32 id;
+    ~self { trace = trace * 10 + self.id + 1; }
+}
+type EmptyResource {
+    ~self { trace = trace * 10 + 7; }
+}
+i32! trace = 0;
+
+i32() callback(i32 id) {
+    return ([Resource resource = {id = id}] i32 () => resource.id) as auto;
+}
+
+type Bundle { public: i32() one; (i32())[2] more; }
+enum Stored { Callback(i32()), Empty }
+
+i32 main() {
+    auto! next = [i32! n = 40] i32 () { n++; return n; };
+    auto! independent = dup next;
+    if (next() != 41 || independent() != 41) return 1;
+    i32()! shared = next as auto;
+    i32() separate = independent as auto;
+    auto other = dup shared;
+    shared = dup shared;
+    if (shared != other || shared == separate) return 2;
+    if (shared() != 42 || other() != 43 || separate() != 42) return 3;
+
+    {
+        Bundle first = {one = callback(1), more = [callback(2), callback(3)]};
+        Bundle second = dup first;
+        Stored tagged = Stored:Callback(dup second.more[0]);
+        Stored copy = dup tagged;
+        if (first.one() != 1 || second.more[1]() != 3) return 4;
+        auto moved = first.more[1];
+        ~moved;
+        ~tagged;
+        ~copy;
+        ~second;
+        if (trace != 3) return 5;
+    }
+    if (trace != 321) return 6;
+    {
+        auto closure = [i32() cb = callback(4)] i32 () => cb();
+        auto copy = dup closure;
+        if (closure() != 4 || copy() != 4) return 7;
+    }
+    if (trace != 3214) return 8;
+    {
+        i32() alternate = ([OtherResource resource = {id = 5}] i32 () => resource.id) as auto;
+        i32() empty = ([EmptyResource owned = {}] i32 () => 1) as auto;
+        if (alternate() != 5 || empty() != 1) return 9;
+    }
+    if (trace != 321476) return 10;
+    return 42;
+}

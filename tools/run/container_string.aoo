@@ -4,7 +4,7 @@ u8[] bytes(String value) => value[..];
 
 i32 main() {
     String! s = String:new("");
-    if s.len() != 0 || s != "" || s[..].len() != 0 { return 1; }
+    if s.len() != 0 || s != "" || "" != s || s[..].len() != 0 { return 1; }
     u8[5]! data = [65, 0, 255, 66, 67];
     s.append(data[..]);
     if s != data || s.len() != 5 || s[2] != 255 { return 2; }
@@ -22,7 +22,7 @@ i32 main() {
     if data != s || !(data == s) || expected != s || !(expected == s) { return 12; }
     if "Z\0xBC" != s || !("Z\0xBC" == s) || "Z" == s { return 13; }
     String copy = s.clone();
-    if s != copy { return 5; }
+    if s != copy || copy != s { return 5; }
     s.append(bytes(s)[1..]);
     if s != "Z\0xBC\0xBC" || copy != expected || s == copy { return 6; }
     s.clear();

@@ -16,11 +16,12 @@ from test_frontend import RunnerOptions, check
 
 CASES = Path(__file__).resolve().parent / "run"
 EXITS = {
+    "type_aliases": 42,
     "minimal": 7, "calls": 42, "floating": 42, "layout": 42, "pointer": 42,
     "array": 15, "range": 13, "slice": 12, "tagged": 42, "untagged": 86, "literal": 100,
     "generic": 42, "evaluation": 21, "nullable": 42, "equality": 42, "empty_slice": 0, "mutable_view": 42,
     "propagation": 42, "destruction": 42, "transfers": 42, "ownership_views": 42, "partial_contract": 42, "dup_modes": 42,
-    "c_keyword_types": 42, "operator_resolution": 42, "reachability": 42,
+    "c_keyword_types": 42, "operator_resolution": 42, "comparison_operators": 42, "reachability": 42,
     "comptime_values": 42, "parametric_members": 42, "unwrap_blocks": 42,
     "static_initializers": 42, "aggregate_parameters": 42, "parametric_constants": 42, "dependent_array_lengths": 42,
     "comptime_conditions": 42, "callable_defaults": 42, "lambda_comptime": 42, "call_results": 42,
@@ -32,7 +33,7 @@ EXITS = {
     "operator_candidates": 42, "operator_paths": 42,
     "container_array": 42, "container_string": 42, "container_clone": 42, "container_ownership": 42,
     "container_trait": 42, "untagged_generic": 42, "enum_variant_context": 42,
-    "variant_prvalues": 42, "parametric_destructuring": 42,
+    "variant_prvalues": 42, "parametric_destructuring": 42, "trait_mutability": 42, "comptime_mutability": 42,
 }
 # Each marker begins at the source location of the operation that must panic.
 PANICS = {
@@ -100,8 +101,38 @@ def outputs(compiler: Path, cwd: Path) -> None:
     result = invoke(compiler, copied, "-o", copied, cwd=cwd)
     check(result.returncode and copied.read_bytes() == sample.read_bytes(), "output overwrote its source")
     help_text = compile_ok(compiler, cwd, "--help").decode()
-    for option in ("-O ", "--target ", "--optimize-for ", "--no-wrappable-checks", "--emit ", "--literal-code "):
-        check(any(line.startswith("  " + option) for line in help_text.splitlines()), f"help alignment of {option}")
+    lines = help_text.splitlines()
+    normalized_help = "\n".join(lines)
+    check(lines[0] == "" and lines[1] != "" and all(a or b for a, b in zip(lines, lines[1:])), "help blank lines")
+    check(lines[-1].startswith("Copyright \N{COPYRIGHT SIGN}"), "help does not end with the copyright notice")
+    check(lines[3:5] == ["Usage: aoo [OPTIONS] [FILES...]", "       aoo lsp [OPTIONS]"], help_text)
+    sections = {
+        "GENERAL": ["-h, --help", "-v, --version"],
+        "INPUTS": ["FILES...", "--literal-code CODE", "--no-std", "--no-std-module MODULE"],
+        "C HEADERS": ["-I DIR", "-D NAME[=VALUE]"],
+        "COMPILATION": ["--target TARGET:{x86_64-windows-msvc}", "-O LEVEL", "--optimize-for GOAL:{speed, size}",
+                        "--instantiation-depth N", "--no-wrappable-checks"],
+        "LINKING": ["-L DIR", "-l NAME"],
+        "OUTPUT": ["--emit KIND:{token, cst, ast, names, types, mir, ir, asm, obj, exe}[=PATH]", "-c", "-o, --output FILE"],
+        "SUBCOMMANDS": ["lsp"],
+    }
+    labels = [line[:-1] for line in lines if line.endswith(":") and line[:-1].isupper()]
+    check(labels == list(sections), repr(labels))
+    for label, options in sections.items():
+        section = normalized_help.split(label + ":\n", 1)[1].split("\n\n", 1)[0]
+        check([row.strip().split("  ", 1)[0] for row in section.splitlines() if re.match(r"^  \S", row)]
+              == options, f"{label}: {section}")
+    column = lines[lines.index("GENERAL:") + 1].index("Display this help")
+    for option in (sections["COMPILATION"][0], sections["COMPILATION"][2], sections["OUTPUT"][0]):
+        row = lines.index("  " + option)
+        check(re.match(rf"^ {{{column}}}\S", lines[row + 1]) is not None, f"Misaligned help for {option}")
+    optimization = next(line for line in lines if line.startswith("  -O LEVEL"))
+    check(optimization[column:] == "Optimization level from 0 through 3 (default: 0).", optimization)
+    check("Start the language server over standard input and output." in " ".join(help_text.split()), help_text)
+    bare = invoke(compiler, cwd=cwd)
+    check(not bare.returncode and not bare.stderr and bare.stdout.decode() == help_text, "no arguments did not print the help")
+    result = invoke(compiler, "-O", "2", cwd=cwd)
+    check(result.returncode == 1 and b"no input file" in result.stderr, "options without input succeeded")
 
 
 def stage_outputs(compiler: Path, cwd: Path) -> None:
@@ -170,10 +201,13 @@ def stage_outputs(compiler: Path, cwd: Path) -> None:
     bad = invoke(compiler, *broken, "--emit", "ast", "--emit", "ir=bad.ll", cwd=cwd)
     check(bad.returncode and b"type.unknown-name" in bad.stderr and records("ast", bad.stdout)
           and not (cwd / "bad.ll").exists(), "diagnostic lost the AST or published native output")
+    check(b"`missing`" in bad.stderr and b"1 | " + broken[1].encode() in bad.stderr and b"^~~~~~~" in bad.stderr,
+          f"missing source range in the CLI error: {bad.stderr!r}")
     warned = invoke(compiler, "--literal-code", "i32 main() { u16 a = 1; u16 b = a as u16; return 3; }",
                     "--emit", "types", "--emit", "ir=warn.ll", "--emit", "exe=warn.exe", cwd=cwd)
     check(warned.returncode == 0 and b"warning[type.redundant-cast]" in warned.stderr and records("types", warned.stdout)
           and (cwd / "warn.ll").stat().st_size > 0 and (cwd / "warn.exe").is_file(), f"warning suppressed output: {warned.stderr!r}")
+    check(b"1 | i32 main()" in warned.stderr and b"^" in warned.stderr, f"missing warning snippet: {warned.stderr!r}")
     check(invoke(cwd / "warn.exe", cwd=cwd).returncode == 3, "wrong exit code after an AOO warning")
     header = cwd / "warning.h"
     header.write_text("#warning diagnostic from C header", encoding="utf-8")
@@ -266,6 +300,81 @@ def c_exports_and_std(compiler: Path, cwd: Path) -> None:
     check(duplicate.returncode == 1 and b"type.c-export-duplicate" in duplicate.stderr, "duplicate C export accepted")
 
 
+def shorthand_conversions(compiler: Path, cwd: Path) -> int:
+    code = """
+type Cfg { public i64 tail; }
+type Fraction { public f64 part; }
+i32 fixed = -9;
+type Fixed { public i64 fixed; }
+i32! changing = -11;
+type Global { public i64 changing; }
+Fixed constant = {fixed};
+Cfg short(i32 tail) => {tail};
+Cfg full(i32 tail) => {tail = tail};
+Cfg reassign(i32 tail) {
+    Cfg! result = {tail = 0};
+    result = {tail};
+    return result;
+}
+Fraction fraction(f32 part) => {part};
+Global globalValue() => {changing};
+i32 main() {
+    if short(-9).tail != full(-9).tail { return 1; }
+    if short(-9).tail != -9 || reassign(-9).tail != -9 { return 2; }
+    if fraction(-1.25).part != -1.25 { return 3; }
+    if constant.fixed != -9 || globalValue().changing != -11 { return 4; }
+    return 42;
+}
+"""
+    image = cwd / "shorthand.exe"
+    for flags in ((), ("-O2",)):
+        compile_ok(compiler, cwd, "--literal-code", code, "-o", image, *flags)
+        program = invoke(image, cwd=cwd)
+        check(program.returncode == 42 and not program.stdout and not program.stderr, repr(program))
+    return 2
+
+
+def branch_conversions(compiler: Path, cwd: Path) -> int:
+    code = """
+u64 numeric(bool c, u32 x, u32 y) => if (c) x else y;
+u8*? nullable(bool c, u8!* x, u8!* y) => if (c) x else y;
+u8[] sliceChoice(bool c, u8![] x, u8![] y) => if (c) x else y;
+i64 signedMatch(u8 k, i32 x, i32 y) => match k { 0 => x; else => y; };
+i64 initialized(bool c, i32 x, i32 y) {
+    i64 n = if (c) x else y;
+    return n;
+}
+i64 assigned(u8 k, i32 x, i32 y) {
+    i64! n = 0;
+    n = match k { 0 => x; else => y; };
+    return n;
+}
+i64 returned(bool c, i32 x, i32 y) {
+    return if (c) { break x; } else y;
+}
+i64 selected(i32 n) { return if (true) n else 0i32; }
+i32 main() {
+    if numeric(true, 12, 31) != 12 || numeric(false, 12, 31) != 31 { return 1; }
+    if signedMatch(0, -9, -11) != -9 || signedMatch(1, -9, -11) != -11 { return 2; }
+    if initialized(true, -9, -11) != -9 || initialized(false, -9, -11) != -11 { return 3; }
+    if assigned(0, -9, -11) != -9 || assigned(1, -9, -11) != -11 { return 4; }
+    if returned(true, -9, -11) != -9 || returned(false, -9, -11) != -11 || selected(-9) != -9 { return 5; }
+    u8[1]! a = [12], b = [31];
+    if *nullable(true, &a[0]!, &b[0]!)?? != 12 { return 6; }
+    if *nullable(false, &a[0]!, &b[0]!)?? != 31 { return 7; }
+    if sliceChoice(true, a[..], b[..])[0] != 12 { return 8; }
+    if sliceChoice(false, a[..], b[..])[0] != 31 { return 9; }
+    return 42;
+}
+"""
+    image = cwd / "branch-conversions.exe"
+    for flags in ((), ("-O2",)):
+        compile_ok(compiler, cwd, "--literal-code", code, "-o", image, *flags)
+        program = invoke(image, cwd=cwd)
+        check(program.returncode == 42 and not program.stdout and not program.stderr, repr(program))
+    return 2
+
+
 def container_panics(compiler: Path, cwd: Path) -> int:
     cases = {
         "emptyPop": "pop from empty array",
@@ -295,38 +404,179 @@ def container_panics(compiler: Path, cwd: Path) -> int:
             message = program.stderr.replace(b"\r\n", b"\n")
             expected = f"panic: {reason}\n".encode()
             if name in {"spareIndex", "spareSlice", "stringIndex", "reversedSlice"}:
-                library = CASES.parents[1] / "std" / "container.aoo"
-                expected += f"at {library}:".encode()
-                check(re.fullmatch(rb"\d+:\d+\n", message[len(expected):]), f"{name}: {message!r}")
+                library = CASES.parents[1] / "std/container/array.aoo"
+                location = re.fullmatch(rb"at ([^\r\n]+):\d+:\d+\n", message[len(expected):])
+                check(location is not None and Path(location[1].decode("utf-8")) == library, f"{name}: {message!r}")
                 message = message[:len(expected)]
             check(program.returncode != 0 and not program.stdout and message == expected, f"{name} {flags}: {program}")
     return 2 * len(cases)
+
+
+def callable_runs(compiler: Path, cwd: Path) -> int:
+    header = CASES / "callable_allocator.h"
+    obj = cwd / "callable_allocator.obj"
+    build = subprocess.run(["cl", "/nologo", "/c", "/TC", "/Zl", "/Oi-", str(CASES / "callable_allocator.c"), f"/Fo{obj}"],
+                           cwd=cwd, capture_output=True, check=False)
+    check(build.returncode == 0, (build.stdout + build.stderr).decode(errors="replace"))
+    cases: list[tuple[str, list[Path]]] = [
+        ("callable_values", []),
+        ("callable_sharing", []),
+        ("callable_evaluation", []),
+        ("callable_shared_ptr", [CASES.parents[1] / "tests/examples/shared_ptr.aoo"]),
+        ("callable_runtime_c", [header, obj]),
+    ]
+    mir = cwd / "callable.jsonl"
+    image = cwd / "callable.exe"
+    for name, args in cases:
+        source = CASES / f"{name}.aoo"
+        for flags in ((), ("-O2",)):
+            compile_ok(compiler, cwd, source, *args, *flags, "--emit", f"mir={mir}", "--emit", f"exe={image}")
+            bodies = [row for row in records("mir", mir.read_bytes()) if row.get("file") == str(source)]
+            check(bodies and all(row["complete"] for row in bodies), f"{name}: incomplete MIR")
+            result = invoke(image, cwd=cwd)
+            check(result.returncode == 42 and result.stdout == result.stderr == b"", f"{name} {flags}: {result}")
+
+    source = CASES / "callable_allocation_failure.aoo"
+    code = source.read_text(encoding="utf-8")
+    start = code.index("([i32 n")
+    line = code.count("\n", 0, start) + 1
+    column = start - code.rfind("\n", 0, start)
+    expected = f"panic: function capture allocation failed\nat {source}:{line}:{column}\n".encode()
+    for flags in ((), ("-O2", "--no-wrappable-checks")):
+        compile_ok(compiler, cwd, source, header, obj, *flags, "-o", image)
+        result = invoke(image, cwd=cwd)
+        check(result.returncode != 0 and result.stdout == b"" and result.stderr.replace(b"\r\n", b"\n") == expected,
+              f"allocation failure {flags}: {result}, expected {expected!r}")
+    return 2 * len(cases) + 2
+
+
+def no_std_if_runs(compiler: Path, cwd: Path) -> int:
+    image = cwd / "no-std-if.exe"
+    runs = 0
+    for condition, expected in (("true", 1), ("false", 0)):
+        source = f"i32 main() {{ if {condition} {{ return 1; }} else {{ return 0; }} }}"
+        for flags in ((), ("-O2",)):
+            compile_ok(compiler, cwd, "--no-std", *flags, "--literal-code", source, "-o", image)
+            result = invoke(image, cwd=cwd)
+            check(result.returncode == expected and not result.stdout and not result.stderr,
+                  f"if {condition} {flags}: exit {result.returncode}, expected {expected}, "
+                  f"stdout {result.stdout!r}, stderr {result.stderr!r}")
+            runs += 1
+    return runs
+
+
+def pack_and_format_runs(compiler: Path, cwd: Path) -> int:
+    examples = CASES.parents[1] / "tests/examples"
+    greeting = b"Hello world!\n" + b"".join(f"{n} * {n} = {n * n}\n".encode() for n in range(10))
+    stream = ("x={}42\n中文|a\0b|a\0b|a\0b|true|false\n"
+              "255|65535|4294967295|18446744073709551615|18446744073709551615\n"
+              "-128|-32768|-2147483648|-9223372036854775808|-1|0\n").encode() + b"1" * 40 + b"\n"
+    cases = (
+        (examples / "helloworld.aoo", (), greeting, b""),
+        (examples / "trait_pointer.aoo", (), b"Car drives 160 km.\nBoat sails 60 km.\nPlane flies 1800 km.\n", b""),
+        (CASES / "format_display.aoo", (), b"(3, 4) = (3, 4)\n", b""),
+        (CASES / "format_streams.aoo", (), stream, "\n[{中文}]donefalse\n".encode()),
+        (CASES / "format_without_std.aoo", ("--no-std",), b"", b""),
+        (CASES / "parameter_packs.aoo", ("--no-std",), b"", b""),
+        (CASES / "pack_call_distribution.aoo", ("--no-std",), b"", b""),
+        (CASES / "pack_ownership.aoo", ("--no-std",), b"", b""),
+        (CASES / "pack_expansion.aoo", ("--no-std",), b"", b""),
+        (CASES / "pack_folds.aoo", ("--no-std",), b"", b""),
+        (CASES / "pack_reflection.aoo", ("--no-std",), b"", b""),
+        (CASES / "dispatch_slots.aoo", ("--no-std",), b"", b""),
+    )
+    mir = cwd / "pack-format.jsonl"
+    image = cwd / "pack-format.exe"
+    for source, options, stdout, stderr in cases:
+        for flags in ((), ("-O2",)):
+            compile_ok(compiler, cwd, source, *options, *flags, "--emit", f"mir={mir}", "--emit", f"exe={image}")
+            bodies = records("mir", mir.read_bytes())
+            incomplete = [row["function"] for row in bodies if not row["complete"]]
+            check(bodies and not incomplete, f"{source.name} {flags}: incomplete MIR {incomplete}")
+            if source.name == "format_without_std.aoo":
+                for name in ("bytes", "wide", "scalar", "emptyScalar", "fixedWide"):
+                    instances = [row for row in bodies if row["function"] == name and "instance" in row]
+                    check(len(instances) == 1, f"{name}: explicit and formatted arguments used different instances")
+            program = invoke(image, cwd=cwd)
+            check(program.returncode == 0 and program.stdout.replace(b"\r\n", b"\n") == stdout
+                  and program.stderr.replace(b"\r\n", b"\n") == stderr,
+                  f"{source.name} {flags}: exit {program.returncode}, stdout {program.stdout!r}, stderr {program.stderr!r}")
+
+    display_source = CASES / "format_display.aoo"
+    ir = compile_ok(compiler, cwd, display_source, "--emit", "ir")
+    display_tables = [line for line in ir.splitlines() if line.startswith(b"@trait.table") and b".format_dyn" in line]
+    check(len(display_tables) == 2 and all(b"constant { ptr }" in line for line in display_tables),
+          f"unexpected Display slots: {display_tables!r}")
+    static = display_source.read_text(encoding="utf-8").split("\ni32 main()", 1)[0]
+    static += '\ni32 main() { Point p = {x = 3, y = 4}; println(staticPoint(p)); return 0; }'
+    ir = compile_ok(compiler, cwd, "--literal-code", static, "--emit", "ir")
+    check(b"@trait.table" not in ir and not re.search(rb"\bcall\b[^\n]* %[^ ]+\(", ir),
+          "concrete formatting introduced indirect dispatch")
+    return 2 * len(cases)
+
+
+def pack_and_format_errors(compiler: Path, cwd: Path) -> None:
+    partition = "void take(u64... wide, u32... narrow) {} void exercise() { "
+    cases = (
+        ("type.argument-distribution", partition + "take(false); }"),
+        ("type.argument-ambiguity", partition + "take(1, 2); }"),
+        ("type.pack-length", "void take<type... Ts>(Ts... values) {} "
+         "void mix<type... Ts, type... Us>(Ts... left, bool marker, Us... right) "
+         "{ take(...(left == right)); } void exercise() { mix(1u8, true, 1u8, 2u8); }"),
+        ("type.integer-operation", "bool result<bool B>() => B; "
+         "bool fold<i32... Ns>() => result<...&&(10 / Ns > 5)>(); void exercise() { fold<1, 0>(); }"),
+        ("type.condition", "bool fold<type... Ts>(Ts... values) => ...&&(values); "
+         "void exercise() { fold(false, 0u8); }"),
+        ("type.pack-length", "type Sep {} bool fold(bool... flags, Sep sep, u8... values) => ...&&(flags && values == 0); "
+         "void exercise() { fold(false, Sep {}, 0u8, 1u8); }"),
+        ("own.parameter-address", "void take(i32*... xs) {} "
+         "void address(i32... xs) { take(...(&xs)); } void exercise() { address(1); }"),
+        ("type.pack-index", "u8 index(u8... values) => values[1]; void exercise() { index(1u8); }"),
+        ("own.access-overlap", "void edit<type... Ts>(Ts!... values) {} "
+         "void exercise() { u8! n = 0; edit(n!, n!); }"),
+        ("own.missing-void-marker", "type Item { ~self {} } void take<type... Ts>(~Ts... values) {} "
+         "void exercise() { Item item = {}; take(item); }"),
+    )
+    for diagnostic, source in cases:
+        result = invoke(compiler, "--no-std", "--emit", "mir", "--literal-code", source, cwd=cwd)
+        check(result.returncode == 1 and diagnostic.encode() in result.stderr, f"{source}: {result.stderr!r}")
+
+    printing = "import std:io:print; void exercise() { "
+    for source, expected in ((printing + "print(1f32); }", (b"type.constraint", b"Display")),
+                             (printing + 'print<"prefix">(1u8); }', (b"type.declaration-condition",))):
+        result = invoke(compiler, "--emit", "mir", "--literal-code", source, cwd=cwd)
+        check(result.returncode == 1 and all(part in result.stderr for part in expected), f"{source}: {result.stderr!r}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     compiler = parser.parse_args(namespace=RunnerOptions()).executable.resolve()
-    with TemporaryDirectory() as temp:
+    with TemporaryDirectory(dir=compiler.parent) as temp:
         cwd = Path(temp)
         schema_errors()
         outputs(compiler, cwd)
         stage_outputs(compiler, cwd)
+        no_std_runs = no_std_if_runs(compiler, cwd)
         c_runs = c_interop(compiler, cwd)
         c_exports_and_std(compiler, cwd)
+        callables = callable_runs(compiler, cwd)
         container_runs = container_panics(compiler, cwd)
+        pack_and_format_errors(compiler, cwd)
+        formatting_runs = pack_and_format_runs(compiler, cwd)
+        conversion_runs = shorthand_conversions(compiler, cwd) + branch_conversions(compiler, cwd)
         for name, expected in EXITS.items():
             run_case(compiler, cwd, name, expected)
-        optimized = ("destruction", "transfers", "operator_resolution", "comptime_values", "parametric_members", "unwrap_blocks",
+        optimized = ("destruction", "transfers", "operator_resolution", "comparison_operators", "comptime_values", "parametric_members", "unwrap_blocks",
                      "static_initializers", "aggregate_parameters", "parametric_constants", "dependent_array_lengths", "comptime_conditions",
-                     "lambda_comptime", "call_results", "trait_methods", "trait_forwarding", "trait_generic",
+                     "lambda_comptime", "call_results", "callable_defaults", "trait_methods", "trait_forwarding", "trait_generic",
                      "trait_dispatch", "trait_slices", "trait_self", "trait_query_order", "trait_private",
                      "trait_dependent", "trait_conversions", "trait_parameters", "trait_linked",
                      "trait_default_arguments", "trait_declaration_order", "trait_member_paths", "trait_default_queries",
                      "trait_value_arguments", "trait_generic_operators", "trait_function_constants", "trait_self_constraints",
                      "operator_candidates", "operator_paths", "container_array", "container_string",
                      "container_clone", "container_ownership", "container_trait", "untagged_generic", "enum_variant_context",
-                     "variant_prvalues", "parametric_destructuring")
+                     "variant_prvalues", "parametric_destructuring", "trait_mutability", "comptime_mutability", "type_aliases")
         for name in optimized:
             run_case(compiler, cwd, name, EXITS[name], "-O2")
         client = CASES / "trait_order_client.aoo"
@@ -338,20 +588,15 @@ def main() -> int:
                 program = invoke(image, cwd=cwd)
                 check(program.returncode == 6 and not program.stdout and not program.stderr,
                       f"trait constraints {inputs} {flags}: {program}")
-        example = CASES.parents[1] / "examples" / "trait_pointer.aoo"
-        for flags in ((), ("-O2",)):
-            image = cwd / "vehicles.exe"
-            compile_ok(compiler, cwd, example, *flags, "-o", image)
-            program = invoke(image, cwd=cwd)
-            check(program.returncode == 0 and not program.stderr and program.stdout.replace(b"\r\n", b"\n") ==
-                  b"Car drives 160 km.\nBoat sails 60 km.\nPlane flies 1800 km.\n", f"trait dispatch {flags}: {program}")
         for name, panic in PANICS.items():
             run_case(compiler, cwd, name, panic)
         run_case(compiler, cwd, "wrapping", 1, "--no-wrappable-checks", "-O2")
         run_case(compiler, cwd, "shift", 4, "--no-wrappable-checks")
         for name in ("division", "bounds", "slice_bounds", "div_overflow"):
             run_case(compiler, cwd, name, PANICS[name], "--no-wrappable-checks", "-O2")
-    print(f"Passed {len(EXITS) + len(optimized) + len(PANICS) + 24 + c_runs + container_runs} native runs and CLI output checks.")
+    native_runs = (len(EXITS) + len(optimized) + len(PANICS) + 22 + c_runs + container_runs
+                   + conversion_runs + callables + no_std_runs + formatting_runs)
+    print(f"Passed {native_runs} native runs and CLI output checks.")
     return 0
 
 

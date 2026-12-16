@@ -50,6 +50,8 @@ namespace AOO::Boot {
         Documentation documentation;
         ProgramTypes types;
         MIR::Program mir;
+        std::optional<GenericDefinitions> genericDefinitions;
+        MIR::Program definitionMIR;
         bool failed = false;
 
         inline AnalysisSession(
@@ -99,7 +101,7 @@ namespace AOO::Boot {
             failed = !paths.errors.empty() || inputs.empty();
         }
 
-        inline void analyze(Stage last, bool localAST = false) {
+        inline void analyze(Stage last, bool localAST = false, bool editorHints = false) {
             for (const auto* source : inputs) {
                 auto& file = syntax.emplace_back(Syntax{*source, lex(*source), {}, {}});
                 if (last == Stage::Token) continue;
@@ -129,10 +131,16 @@ namespace AOO::Boot {
                     docs->collect(file.source, file.lexed);
                 }
                 if (last >= Stage::Types) {
-                    types = checkTypes(*index, resolved, names);
+                    auto* definitions = editorHints ? &genericDefinitions.emplace() : nullptr;
+                    types = checkTypes(*index, resolved, names, options.instantiationDepth, definitions);
                     for (auto& [file, result] : resolved)
                         std::erase_if(result.diagnostics, [&](const Diagnostic& d) { return types.discarded(d.range); });
-                    if (last >= Stage::MIR) mir = lowerMIR(*index, resolved, names, types, {.checkWrappable = !options.unchecked});
+                    if (last >= Stage::MIR && !types.stopped) {
+                        const MIR::Options options{.checkWrappable = !this->options.unchecked, .recordImplicitCopies = editorHints};
+                        mir = lowerMIR(*index, resolved, names, types, options);
+                        if (definitions && !definitions->bodies.empty())
+                            definitionMIR = MIR::lower(*index, resolved, names, definitions->types, options, definitions->bodies);
+                    }
                 }
             }
             auto check = [&](const Diagnostic& item) { failed |= item.severity == DiagnosticSeverity::Error; };
@@ -164,22 +172,11 @@ namespace AOO::Boot {
             for (const auto& d : mir.diagnostics) report(d);
         }
 
-        inline std::string message(const Diagnostic& diagnostic) const {
-            std::string result = diagnostic.message;
-            if (diagnostic.previous) {
-                const auto at = *diagnostic.previous;
-                const auto& file = sources.file(at.file);
-                if (diagnostic.code == "type.declaration-condition")
-                    result += " Condition '" + std::string(file.bytes().substr(at.begin, at.end - at.begin)) + "' at ";
-                else result += " Previous binding at ";
-                if (const auto* header = imports.origin(at)) result += header->spelling();
-                else {
-                    const auto previous = file.location(at.begin);
-                    result += std::string(file.path()) + ":" + std::to_string(previous.line) + ":" + std::to_string(previous.column);
-                }
-                result += '.';
-            }
-            return result;
+        inline std::string relatedMessage(const DiagnosticRelated& note) const {
+            const auto* at = std::get_if<SourceRange>(&note.location);
+            if (!at || !note.includeSource) return note.message;
+            const auto text = sources.file(at->file).bytes().substr(at->begin, at->end - at->begin);
+            return note.message + " " + diagnosticCode(text);
         }
 
     private:

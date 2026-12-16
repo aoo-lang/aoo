@@ -13,6 +13,11 @@
 namespace AOO::detail {
     struct ParserCore {
         using Mark = std::size_t;
+        static constexpr std::size_t maxNestingDepth = 1024;
+
+        struct NestingDepth {
+            SourceRange at;
+        };
 
         struct Cursor {
             std::size_t token;
@@ -93,11 +98,11 @@ namespace AOO::detail {
             if (eat(spelling)) return true;
             if (spelling == ";") {
                 const auto insertion = previous.end;
-                diagnostics.push_back({"parse.expected-token", "Expected ';'.", {source.id(), insertion, insertion}});
+                diagnostics.push_back({"parse.expected-token", "Expected `;`.", {source.id(), insertion, insertion}});
                 append({CSTKind::Missing, {}, std::nullopt, insertion});
             }
             else {
-                error("parse.expected-token", "Expected '" + std::string(spelling) + "'.");
+                error("parse.expected-token", "Expected " + diagnosticCode(spelling) + ".");
                 missing(spelling);
             }
             return false;
@@ -118,15 +123,36 @@ namespace AOO::detail {
 
         [[nodiscard]] inline Mark mark() const { return forestSize; }
 
-        inline NodeID finish(Mark from, CSTKind kind) {
-            std::vector<NodeID> children(forestSize - from);
-            for (auto index = children.size(); index != 0; --index) {
-                children[index - 1] = forestEnd;
-                forestEnd = precedingSiblings[forestEnd];
+        struct Nesting {
+            Nesting(const Nesting&) = delete;
+            inline ~Nesting() { --parser.openNesting; }
+
+            inline NodeID finish(CSTKind kind) { return parser.finishBranch(start, kind, 1); }
+
+        private:
+            friend struct ParserCore;
+            ParserCore& parser;
+            Mark start;
+
+            inline Nesting(ParserCore& parser, Mark start) : parser(parser), start(start) {
+                ++parser.openNesting;
             }
-            forestSize = from;
-            return append({kind, std::move(children), std::nullopt, std::nullopt});
+        };
+
+        [[nodiscard]] inline Nesting nest(Mark from) {
+            if (openNesting == maxNestingDepth) throw NestingDepth{currentRange()};
+            // A postfix or binary operator encloses a subtree already built on its left.
+            auto id = forestEnd;
+            for (auto size = forestSize; size > from; --size) {
+                if (openNesting + subtrees[id].depth >= maxNestingDepth) throw NestingDepth{currentRange()};
+                id = subtrees[id].precedingSibling;
+            }
+            return Nesting(*this, from);
         }
+
+        [[nodiscard]] inline Nesting nest() { return nest(mark()); }
+
+        inline NodeID finish(Mark from, CSTKind kind) { return finishBranch(from, kind, 0); }
 
         inline void missing(std::string_view /*expected*/) {
             append({CSTKind::Missing, {}, std::nullopt, currentRange().begin});
@@ -141,13 +167,30 @@ namespace AOO::detail {
             previous = point.previous;
             nodes.resize(point.nodeCount);
             diagnostics.resize(point.diagnosticCount);
-            precedingSiblings.resize(point.nodeCount);
+            subtrees.resize(point.nodeCount);
             forestSize = point.forestSize;
             forestEnd = point.forestEnd;
         }
 
-        inline void error(std::string code, std::string message) {
-            diagnostics.push_back({std::move(code), std::move(message), currentRange()});
+        template<typename Probe>
+        inline bool lookAhead(Probe probe) {
+            const auto saved = checkpoint();
+            bool matched = false;
+            try {
+                matched = probe();
+            } catch (const NestingDepth&) {
+                // Only committed grammar can report the limit.
+            }
+            restore(saved);
+            return matched;
+        }
+
+        inline void error(std::string code, std::string message, std::string help = {}) {
+            error(std::move(code), std::move(message), currentRange(), std::move(help));
+        }
+
+        inline void error(std::string code, std::string message, SourceRange at, std::string help = {}) {
+            diagnostics.push_back({std::move(code), std::move(message), at, {}, DiagnosticSeverity::Error, {}, std::move(help)});
         }
 
         inline ParseResult complete(CSTKind kind) {
@@ -160,9 +203,13 @@ namespace AOO::detail {
         Cursor cursor{0, 0};
         SourceRange previous;
         std::vector<CSTNode> nodes;
-        // Each append records its preceding sibling. Wrapping a subtree can
-        // pop it from the current forest without destroying a checkpoint.
-        std::vector<NodeID> precedingSiblings;
+        struct Subtree {
+            NodeID precedingSibling;
+            std::size_t depth;
+        };
+        // Wrapping a subtree can pop it from the forest without destroying a checkpoint.
+        std::vector<Subtree> subtrees;
+        std::size_t openNesting = 0;
         Mark forestSize = 0;
         NodeID forestEnd = 0;
         std::vector<Diagnostic> diagnostics;
@@ -172,10 +219,23 @@ namespace AOO::detail {
             return lookahead < remaining ? lexed.tokens[cursor.token + lookahead] : lexed.tokens.back();
         }
 
-        inline NodeID append(CSTNode node) {
+        inline NodeID finishBranch(Mark from, CSTKind kind, std::size_t levels) {
+            std::vector<NodeID> children(forestSize - from);
+            std::size_t depth = 0;
+            for (auto index = children.size(); index != 0; --index) {
+                children[index - 1] = forestEnd;
+                const auto subtree = subtrees[forestEnd];
+                if (subtree.depth > depth) depth = subtree.depth;
+                forestEnd = subtree.precedingSibling;
+            }
+            forestSize = from;
+            return append({kind, std::move(children), std::nullopt, std::nullopt}, depth + levels);
+        }
+
+        inline NodeID append(CSTNode node, std::size_t depth = 0) {
             const auto id = nodes.size();
             nodes.push_back(std::move(node));
-            precedingSiblings.push_back(forestEnd);
+            subtrees.push_back({forestEnd, depth});
             forestEnd = id;
             ++forestSize;
             return id;

@@ -18,6 +18,8 @@ A value expression followed by a namespace stands for its static type, as it doe
 
 A pack ([Parameter packs](compile-time.md#parameter-packs)) has no namespaces, because nothing declared in code can follow it. Its items are written directly after it, as in `Ts:len`, `args:len` or `T:type:fields:len`.
 
+A path step on a pack always applies to the pack itself. If `Pieces` holds arrays, `Pieces:len` counts the arrays and `Pieces:type:len` is an error, including in a pattern. Use `...'p(Pieces'p:type:len)` for the lengths of the individual arrays. Likewise `T:type:fields:len` counts fields and `...'f(T:type:fields'f:name)` supplies their names ([Binding pack elements](compile-time.md#binding-pack-elements)).
+
 An item produces a value, a type, a trait, a pack or a function. Items that produce a type or a trait are written in PascalCase, like `ElementType`, and can be used anywhere a type expression or a trait can. Items that produce a value, a pack or a function are written in snake_case, like `size`, `fields` and `tag_of`. An item that produces a value or a function is compile-time known ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)). Calling a function item runs at runtime like any other call, unless the rules for that item say otherwise.
 
 Some items exist only for some subjects. Each of them is guarded by a `bool` item whose name starts with `is_` and which exists for every subject of its namespace, so code can check the guard before using the item, usually in a compile-time resolved `if` ([Compile-time `if`](compile-time.md#compile-time-if)) or a declaration condition ([Conditional declarations](compile-time.md#conditional-declarations)). Using an item that doesn't exist for its subject is a compile error.
@@ -64,6 +66,8 @@ The `type` items are:
 
 A type built by type constructors is taken apart one level at a time. For example, `u8![]*` is a pointer, so `is_pointer` is `true`, and its `ElementType` is `u8![]`. That is a slice, whose `ElementType` is `u8!`, which is named `"u8"` and has `is_mutable` set to `true`.
 
+A `!` at the outermost level of the subject only affects `is_mutable`. Every other `type` item, including the `is_` guards, and every `enum` item exists and gives the same result as for the type without this `!`, because it only says whether a value can be modified ([Postfix type constructs](types.md#postfix-type-constructs)). For example, for `type Buffer = u8[4]!;`, `Buffer:type:is_array` is `true`, `Buffer:type:len` is `4`, and `Buffer:type:ElementType` is `u8`.
+
 Callable types and trait pointers are taken apart the same way. `[u64!]u8*(~Text, u8!)` is a closure type, whose `ReturnType` is `u8*`, whose `captures` hold one handle whose `Type` is `u64!`, and whose `params` hold a void contract parameter of type `Text` and a mutable view parameter of type `u8!`. A function declaration isn't a subject of reflection, but its signature is reflected through the closure type it has when used as a value, as in `type(twice):type:ReturnType` for a function declaration `twice` ([Closure and function values](types.md#closure-and-function-values)). Parameter names and default values aren't part of a callable type ([Parameter lists of callable types](types.md#parameter-lists-of-callable-types)), so reflection can't reach them.
 
 ## `enum` items
@@ -95,7 +99,7 @@ A reflection handle, or a handle for short, is a compile-time value that stands 
 
 A handle has no members of its own ([Compound types](types.md#compound-types)), so its items are written directly after it without a namespace, as in `T:x:offset` or `E:V:tag`. Writing a namespace after a handle is a compile error.
 
-A handle only exists at compile time. It can be written as the path of a member, taken from a pack of handles with a compile-time known index, as in `T:type:fields[0]`, or bound by a loop over a pack of handles ([Iterating a pack](compile-time.md#iterating-a-pack)). It can't be passed as an argument, returned, stored in a binding or a field, or used in `type(...)`. To let a function choose a member, pass its index as a comptime argument, as in `sortBy<Person, Person:age:index>(people!)`.
+A handle only exists at compile time. It can be written as the path of a member, taken from a pack of handles with a compile-time known index, as in `T:type:fields[0]`, selected in a pattern as in `T:type:fields'f`, or bound by a loop over a pack of handles ([Iterating a pack](compile-time.md#iterating-a-pack)). It can't be passed as an argument, returned, stored in a binding or a field, or used in `type(...)`. To let a function choose a member, pass its index as a comptime argument, as in `sortBy<Person, Person:age:index>(people!)`.
 
 ### Handle items
 

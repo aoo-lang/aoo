@@ -1,0 +1,25 @@
+i32! order = 0;
+
+i32 step(i32 digit) {
+    order = order * 10 + digit;
+    return digit;
+}
+
+i32(i32, i32) build() {
+    return ([i32 a = step(1), i32 b = step(2)] i32 (i32 x, i32 y) => a + b + x + y) as auto;
+}
+
+i32 early(bool stop) {
+    auto invoke = build();
+    return invoke(if (stop) { return 42; } else 0, step(5));
+}
+
+i32 main() {
+    if (build()(step(3), step(4)) != 10 || order != 1234) return 1;
+    i32(i32, i32) callback = build();
+    if (order != 123412) return 2;
+    if (early(true) != 42 || order != 12341212) return 3;
+    auto! next = [i32! count = 0] i32 (i32 value) { count += value; return count; };
+    if (next(next(21)) != 42) return 4;
+    return 42;
+}

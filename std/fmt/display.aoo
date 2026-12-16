@@ -1,0 +1,11 @@
+module std:fmt;
+
+import std:io:ByteSink;
+
+/// A value that can write its display text to a byte sink.
+export trait Display {
+    void format<ByteSink S>(self, S! out);
+
+    /// Formats the value through a trait pointer.
+    void format_dyn(self, Formatter! out) => (Display in self).format(out!);
+}

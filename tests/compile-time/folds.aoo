@@ -1,0 +1,87 @@
+i32 difference(i32... xs) => ...-(xs);
+i32 twiceSum(i32... xs) => ...+(xs) * 2;
+i32 product(i32... xs) => ...*(xs);
+i32 quotient(i32... xs) => .../(xs);
+i32 remainder(i32... xs) => ...%(xs);
+u32 mask(u32... xs) => ...&(xs) | ...^(xs) | ...|(xs);
+bool all(bool... xs) => ...&&(xs);
+bool any(bool... xs) => ...||(xs);
+
+void foldResults() {
+    i32 d = difference(10, 3, 2); // 5: `(10 - 3) - 2`.
+    i32 one = difference(7); // 7
+    i32 zero = difference(); // Error: A fold has no identity for an empty pack.
+    i32 doubled = twiceSum(1, 2, 3); // 12
+    i32 multiplied = product(2, 3, 4); // 24
+    i32 divided = quotient(24, 4, 2); // 3
+    i32 rest = remainder(17, 5, 2); // 0
+    u32 bits = mask(1, 3); // 3
+    bool a = all(true, false); // false
+    bool b = any(false, true); // true
+}
+
+bool singleton(bool... xs) => ...+(xs);
+void oneElement() {
+    bool only = singleton(true); // OK: No binary operation on one element.
+    bool two = singleton(false, true); // Error: No addition of two bools.
+}
+
+void takeNumber<u32 N>() {}
+void takeFlag<bool B>() {}
+void shifts<u32... Ns>() {
+    takeNumber<...<<(Ns)>(); // OK: The fold operator doesn't open a nested argument list.
+    takeNumber<...>>(Ns)>(); // OK: The fold operator doesn't close the argument list.
+}
+void flags<bool... Bs>() {
+    takeFlag<...&&(Bs)>(); // OK
+    takeFlag<...||(Bs)>(); // OK
+}
+void constantFolds() {
+    shifts<4, 1>(); // OK
+    flags<true, false>(); // OK
+}
+
+type Sep {}
+i32 products(i32... xs, Sep sep, i32... ys) => ...+'a(...*(xs'a + ys));
+void nested() {
+    i32 value = products(1, 2, Sep {}, 3, 4); // 50: (4 * 5) + (5 * 6).
+    i32 empty = products(1, Sep {}); // Error: The inner fold is empty.
+}
+
+void reject(i32... xs) {
+    auto a = ...==(xs); // Error: Equality cannot be folded.
+    auto b = ...<(xs); // Error: Comparisons cannot be folded.
+    auto c = ...=(xs); // Error: Assignment cannot be folded.
+    auto d = ...:=(xs); // Error: Transfer cannot be folded.
+    auto range = .....(xs); // Error: The range operator `..` cannot be folded.
+    auto e = ...+(1i32); // Error: A boundary needs a pack selection.
+    auto f = ...+ (xs); // Error: No trivia before the opening parenthesis.
+    auto g = ...+ 'a(xs'a); // Error: A fold label touches the operator.
+    auto h = ...+(...xs); // Error: A list expansion isn't an operand.
+    auto i = ...+(xs + 1) + 1; // OK: Only the first addition is repeated per element.
+    auto j = ...!=(xs); // Error: Inequality cannot be folded.
+    auto k = ...+=(xs); // Error: Compound assignment cannot be folded.
+    auto l = ...+(xs) + ...*(xs); // OK: Independent folds.
+}
+
+type Start {
+    i32 op+(self, u8 other) => other as i32;
+}
+
+i32 heterogeneous<type... Ts>(Ts... xs) => ...+(xs);
+void intermediate() {
+    i32 value = heterogeneous(Start {}, 2u8, 3i32); // OK: The first step returns i32, then built-in addition gives 5.
+}
+
+bool checked(bool x, u32! calls) {
+    calls++;
+    return x;
+}
+bool untilFalse(u32! calls, bool... xs) => ...&&(checked(xs, calls!));
+bool untilTrue(u32! calls, bool... xs) => ...||(checked(xs, calls!));
+void shortCircuit() {
+    u32! calls = 0;
+    bool a = untilFalse(calls!, false, true); // false: One call.
+    bool b = untilTrue(calls!, true, false); // true: One more call.
+    u32 count = calls; // 2
+}

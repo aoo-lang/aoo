@@ -60,6 +60,10 @@
         },
         "exit": {"$ref": "#/$defs/node"},
         "target": {"$ref": "#/$defs/target"},
+        "comparisonReversed": {"type": "boolean"},
+        "equalityTarget": {"$ref": "#/$defs/target"},
+        "equalityInstance": {"type": "integer"},
+        "equalityReversed": {"type": "boolean"},
         "receiver": {"type": "string"},
         "builtin": {"type": "string"},
         "condition": {"$ref": "#/$defs/target"},
@@ -85,7 +89,9 @@
         "compileTimeBranch": {"type": "boolean"},
         "stringSliceLength": {"type": "integer"},
         "expected": {"type": "integer"},
-        "instance": {"type": "integer"}
+        "instance": {"type": "integer"},
+        "packElement": {"type": "integer"},
+        "foldPatterns": {"type": "array", "items": {"$ref": "#/$defs/expansionPath"}}
       },
       "required": ["index", "begin", "end", "type"]
     },
@@ -111,6 +117,29 @@
       },
       "required": ["id", "spelling"]
     },
+    "packBoundary": {
+      "type": "object",
+      "properties": {"slot": {"type": "integer"}, "start": {"type": "integer"}, "length": {"type": "integer"}},
+      "required": ["slot", "start", "length"]
+    },
+    "expansionPath": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {"site": {"type": "integer"}, "element": {"type": "integer"}},
+        "required": ["site", "element"]
+      }
+    },
+    "expansion": {
+      "type": "object",
+      "properties": {
+        "path": {"$ref": "#/$defs/expansionPath"},
+        "declarations": {"type": "array", "items": {"$ref": "#/$defs/binding"}},
+        "statements": {"type": "array", "items": {"$ref": "#/$defs/statement"}},
+        "expressions": {"type": "array", "items": {"$ref": "#/$defs/expression"}}
+      },
+      "required": ["path", "declarations", "statements", "expressions"]
+    },
     "instance": {
       "type": "object",
       "properties": {
@@ -120,7 +149,10 @@
         "arguments": {"type": "array", "items": {"type": "integer"}},
         "declarations": {"type": "array", "items": {"$ref": "#/$defs/binding"}},
         "statements": {"type": "array", "items": {"$ref": "#/$defs/statement"}},
-        "expressions": {"type": "array", "items": {"$ref": "#/$defs/expression"}}
+        "expressions": {"type": "array", "items": {"$ref": "#/$defs/expression"}},
+        "argumentPacks": {"type": "array", "items": {"$ref": "#/$defs/packBoundary"}},
+        "runtimePacks": {"type": "array", "items": {"$ref": "#/$defs/packBoundary"}},
+        "expansions": {"type": "array", "items": {"$ref": "#/$defs/expansion"}}
       },
       "required": ["id", "declaration", "signature", "arguments", "declarations", "statements", "expressions"]
     }

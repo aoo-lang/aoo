@@ -44,6 +44,13 @@ namespace AOO {
         std::size_t lambdaBoundary = 0;
         bool traitBody = false;
         std::vector<SymbolTable<NameTarget>> labels;
+        struct Boundary {
+            SourceRange range;
+            std::optional<SpelledName> label;
+        };
+        std::vector<Boundary> expansions;
+        std::map<std::size_t, std::vector<SourceRange>> reflectionDependencies;
+        bool wholePack = false;
         ASTRef owner = DeclID{0};
         std::optional<std::size_t> declarator;
 
@@ -68,15 +75,19 @@ namespace AOO {
             return missing;
         }
 
-        inline void error(SourceRange at, std::string code, std::string message, std::optional<SourceRange> prior = {}) {
-            if (!file.hasError(at)) result.diagnostics.push_back({std::move(code), std::move(message), at, prior});
+        inline void error(SourceRange at, std::string code, std::string message, std::optional<SourceRange> prior = {}, std::string help = {}) {
+            if (file.hasError(at)) return;
+            Diagnostic diagnostic{std::move(code), std::move(message), at};
+            if (prior) diagnostic.related.push_back({*prior, "Previous binding"});
+            diagnostic.help = std::move(help);
+            result.diagnostics.push_back(std::move(diagnostic));
         }
 
         inline void bind(const std::optional<SpelledName>& name, std::string_view kind, std::optional<ModuleBinding> identity = {}) {
             if (!name || file.hasError(name->at.source)) return;
             const auto previous = lookup(name->symbol);
             if (previous.status != NameStatus::None && previous.status != NameStatus::Error) {
-                error(name->at.source, "resolve.shadowing", "'" + spelling(name->symbol) + "' is already visible here.", previous.binding);
+                error(name->at.source, "resolve.shadowing", diagnosticCode(spelling(name->symbol)) + " is already visible here.", previous.binding);
                 return;
             }
             locals.back().emplace(name->symbol, NameTarget{NameStatus::Local, kind, identity, name->at.source});
@@ -143,9 +154,18 @@ namespace AOO {
         }
 
         template<typename ID, typename Arena>
-        inline void walkNode(ID id, const Arena& arena) {
+        inline void walkNode(ID id, const Arena& arena, bool whole = false) {
             const auto outer = std::exchange(owner, id);
-            walk(arena[id.index].syntax);
+            const auto saved = std::exchange(wholePack, whole);
+            const auto& node = arena[id.index];
+            walk(node.syntax);
+            if constexpr (std::is_same_v<ID, ExprID> || std::is_same_v<ID, TypeID>) {
+                if (const auto name = entry(id); name && result.uses[*name].node == ASTRef{id})
+                    bindSelection(*name, node.selection, whole);
+                else if (node.selection)
+                    error(node.selection->at.source, "resolve.pack-selection", "An expansion label must follow a pack.");
+            }
+            wholePack = saved;
             owner = outer;
         }
         inline void walk(DeclID id) { walkNode(id, file.ast.decls); }
@@ -153,6 +173,55 @@ namespace AOO {
         inline void walk(ExprID id) { walkNode(id, file.ast.exprs); }
         inline void walk(TypeID id) { walkNode(id, file.ast.types); }
         inline void walk(PatternID id) { walkNode(id, file.ast.patterns); }
+
+        inline void walkPackOperand(TypeOrExpr operand, bool whole) {
+            if (const auto* id = std::get_if<ExprID>(&operand)) walkNode(*id, file.ast.exprs, whole);
+            else walkNode(std::get<TypeID>(operand), file.ast.types, whole);
+        }
+
+        inline void bindSelection(std::size_t index, const std::optional<SpelledName>& label, bool whole) {
+            const auto kind = result.uses[index].target.kind;
+            const bool pack = kind == "pack" || kind == "reflection-pack";
+            if (!label && (!pack || whole || expansions.empty())) return;
+            auto boundary = expansions.rbegin();
+            if (label) {
+                const NameTarget* target = nullptr;
+                for (auto frame = labels.rbegin(); frame != labels.rend(); ++frame) {
+                    if (const auto found = frame->find(label->symbol); found != frame->end()) {
+                        target = &found->second;
+                        break;
+                    }
+                }
+                if (!target) {
+                    record(*label, {NameStatus::Error});
+                    error(label->at.source, "resolve.unknown-label", "No active expansion has this label.");
+                    return;
+                }
+                record(*label, *target);
+                if (target->kind != "expansion-label") {
+                    error(label->at.source, "resolve.pack-label-target", "This label does not name an expansion.", target->binding);
+                    return;
+                }
+                boundary = std::ranges::find_if(expansions | std::views::reverse, [&](const Boundary& frame) {
+                    return frame.label && frame.label->at.source == target->binding;
+                });
+                if (!pack) {
+                    error(label->at.source, "resolve.pack-selection", "An expansion label must follow a pack.");
+                    return;
+                }
+            }
+            if (boundary == expansions.rend()) return;
+            auto& use = result.uses[index];
+            use.expansion = boundary->range;
+            result.expansionUses[boundary->range.begin].push_back(index);
+            if (const auto found = reflectionDependencies.find(index); found != reflectionDependencies.end()) {
+                for (const auto dependency : found->second) {
+                    if (dependency.begin < boundary->range.begin && boundary->range.end <= dependency.end) continue;
+                    error(label ? label->at.source : use.range, "resolve.pack-dependency", "A selected reflection pack may depend only on an enclosing expansion.");
+                    break;
+                }
+            }
+        }
 
         inline void walk(const NameExpr& expr) {
             if (expr.name) {
@@ -175,7 +244,7 @@ namespace AOO {
             const bool receiver = word == "self";
             auto target = receiver ? lookup(literal.spelling) : NameTarget{NameStatus::Builtin, "literal"};
             if (receiver && target.status == NameStatus::None) {
-                error(node.source, "resolve.receiver", "No receiver is visible here.");
+                error(node.source, "resolve.receiver", "No `self` receiver is visible here.");
                 target.status = NameStatus::Error;
             }
             primary({{node.source, node.origin}, literal.spelling}, target);
@@ -192,15 +261,15 @@ namespace AOO {
             primary({{node.source, node.origin}, type.spelling}, {NameStatus::Builtin, "type"});
         }
         inline void walk(const GroupType& type) {
-            walk(type.type);
+            walkPackOperand(type.type, wholePack);
             if (const auto use = entry(type.type)) setPrimary(*use);
         }
         inline void walk(const GroupExpr& expr) {
-            walk(expr.expression);
+            walkPackOperand(expr.expression, wholePack);
             if (const auto use = entry(expr.expression)) setPrimary(*use);
         }
         inline void walk(const TypeOperandExpr& expr) {
-            walk(expr.type);
+            walkPackOperand(expr.type, wholePack);
             if (const auto use = entry(expr.type)) setPrimary(*use);
         }
 
@@ -220,11 +289,13 @@ namespace AOO {
                     error(
                         name.at.source,
                         "resolve.ambiguous-path",
-                        "'" + spelling(name.symbol) + "' names both a submodule and a visible declaration. Use 'import module' or 'import' with an alias to select one."
+                        diagnosticCode(spelling(name.symbol)) + " names both a submodule and a visible declaration.",
+                        {},
+                        "Use `import module` or `import` with an alias to select one."
                     );
                 }
                 else if (reason == ModulePathError::Missing) {
-                    error(name.at.source, "resolve.path-item", "The module has no visible declaration or submodule named '" + spelling(name.symbol) + "'.");
+                    error(name.at.source, "resolve.path-item", "The module has no visible declaration or submodule named " + diagnosticCode(spelling(name.symbol)) + ".");
                 }
                 return {NameStatus::Error};
             }
@@ -236,7 +307,7 @@ namespace AOO {
                     )
                     || (base.kind == "variant" && (word == "PayloadType" || word == "tag" || word == "name"));
                 if (reflection) return {NameStatus::Deferred, "reflection"};
-                error(name.at.source, "resolve.member-path", "A " + std::string(base.kind) + " has no declaration named '" + spelling(name.symbol) + "'.");
+                error(name.at.source, "resolve.member-path", "A " + std::string(base.kind) + " has no declaration named " + diagnosticCode(spelling(name.symbol)) + ".");
                 return {NameStatus::Error};
             }
             if (word == "type" || word == "trait" || word == "enum" || base.kind == "reflection")
@@ -248,7 +319,7 @@ namespace AOO {
                     const auto member = table->second.names.find(name.symbol);
                     if (member != table->second.names.end()) return member->second;
                     if (table->second.complete) {
-                        error(name.at.source, "resolve.type-member", "The type has no member named '" + spelling(name.symbol) + "'.");
+                        error(name.at.source, "resolve.type-member", "The type has no member named " + diagnosticCode(spelling(name.symbol)) + ".");
                         return {NameStatus::Error};
                     }
                 }
@@ -296,13 +367,14 @@ namespace AOO {
 
         template<typename Path>
         inline void path(const Path& value) {
-            walk(value.base);
+            const auto firstUse = result.uses.size();
+            walkPackOperand(value.base, true);
             if (value.segment.name) {
                 NameTarget target{NameStatus::Deferred, "type-dependent"};
                 if (const auto prior = entry(value.base)) {
                     const auto& base = result.uses[*prior];
                     if (base.target.status == NameStatus::None) {
-                        error(base.range, "resolve.path-start", "No name '" + spelling(*base.name) + "' is visible at the start of this path.");
+                        error(base.range, "resolve.path-start", "No name " + diagnosticCode(spelling(*base.name)) + " is visible at the start of this path.");
                         target = {NameStatus::Error};
                     }
                     else if (
@@ -311,10 +383,20 @@ namespace AOO {
                         && interner.text(*base.name) == "type"
                         && !typeReflectionItem(interner.text(value.segment.name->symbol))
                     ) {
-                        error(value.segment.name->at.source, "resolve.reflection-item", "The type reflection namespace has no item named '" + spelling(value.segment.name->symbol) + "'.");
+                        error(value.segment.name->at.source, "resolve.reflection-item", "The type reflection namespace has no item named " + diagnosticCode(spelling(value.segment.name->symbol)) + ".");
                         target = {NameStatus::Error};
                     }
                     else target = follow(base.target, *value.segment.name);
+                    if (base.target.kind == "reflection" && base.name && interner.text(*base.name) == "type"
+                        && interner.text(value.segment.name->symbol) == "fields")
+                        target = {NameStatus::Deferred, "reflection-pack"};
+                    if (target.kind == "reflection-pack") {
+                        for (std::size_t i = firstUse; i < result.uses.size(); ++i) {
+                            const auto dependency = result.uses[i].expansion;
+                            if (dependency && std::ranges::any_of(expansions, [&](const Boundary& frame) { return frame.range == *dependency; }))
+                                reflectionDependencies[result.uses.size()].push_back(*dependency);
+                        }
+                    }
                 }
                 primary(*value.segment.name, target);
             }
@@ -336,29 +418,57 @@ namespace AOO {
         }
 
         inline void walk(const IndexExpr& expr) {
-            walk(expr.operand);
+            walkPackOperand(expr.operand, true);
             walk(expr.index);
-            if (const auto base = entry(expr.operand); base && result.uses[*base].target.kind == "pack") {
+            if (const auto base = entry(expr.operand); base && result.uses[*base].target.kind == "pack" && !result.uses[*base].expansion) {
                 deferredOperation(file.ast.exprs[std::get<ExprID>(owner).index].source, "pack-element");
             }
+        }
+
+        inline void walk(const ArrayType& type) {
+            walkPackOperand(type.element, true);
+            walk(type.length);
+        }
+
+        inline void walk(const SliceType& type) { walkPackOperand(type.element, true); }
+
+        template<typename Action>
+        inline void expanding(SourceRange range, const std::optional<SpelledName>& label, Action action) {
+            expansions.push_back({range, label});
+            labeled(label, "expansion-label", action);
+            expansions.pop_back();
+            if (!result.expansionUses.contains(range.begin))
+                error(range, "resolve.pack-expansion", "This expansion must select at least one pack element.");
+        }
+
+        inline void walk(const FoldExpr& fold) {
+            expanding(file.ast.exprs[std::get<ExprID>(owner).index].source, fold.label, [&] { walk(fold.operand); });
+        }
+
+        inline void walk(const TraitFoldType& fold) {
+            expanding(file.ast.types[std::get<TypeID>(owner).index].source, fold.label, [&] { walk(fold.operand); });
         }
 
         inline void walk(const InitializerItem& item) {
             if (item.field) {
                 record(*item.field, {NameStatus::Deferred, "field"});
-                if (!item.value && !item.useDefault && item.errors.empty()) record(*item.field, lookup(item.field->symbol));
+                if (!item.value && !item.useDefault && item.errors.empty())
+                    result.shorthandFields.emplace(item.field->at.source.begin, record(*item.field, lookup(item.field->symbol)));
             }
-            walk(item.value);
+            if (item.expansion) expanding(item.at.source, item.expansionLabel, [&] { walk(item.value); });
+            else walk(item.value);
             walk(item.repeat);
         }
 
         inline void walk(const Argument& arg) {
             if (arg.name) record(*arg.name, {NameStatus::Deferred, "named-argument"});
-            walk(arg.value);
+            if (arg.expansion) expanding(arg.at.source, arg.expansionLabel, [&] { walk(arg.value); });
+            else walk(arg.value);
         }
         inline void walk(const ComptimeArgument& arg) {
             if (arg.name) record(*arg.name, {NameStatus::Deferred, "named-argument"});
-            walk(arg.value);
+            if (arg.expansion) expanding(arg.at.source, arg.expansionLabel, [&] { walk(arg.value); });
+            else walk(arg.value);
         }
 
         inline void walk(const ComptimeParameter& param) {
@@ -389,7 +499,7 @@ namespace AOO {
         }
         inline void walk(const FunctionDecl& fn) {
             if (locals.size() == 1 && scope.module.index == 0 && fn.name && interner.text(fn.name->symbol) == "main") {
-                if (!fn.parameters.items.empty()) error(fn.parameters.at.source, "resolve.entry-parameters", "The entry point takes no parameters.");
+                if (!fn.parameters.items.empty()) error(fn.parameters.at.source, "resolve.entry-parameters", "The entry point `main` takes no parameters.");
                 const auto& type = file.ast.types[fn.result.index];
                 const auto* named = std::get_if<NamedType>(&type.syntax);
                 const auto* builtin = std::get_if<BuiltinType>(&type.syntax);
@@ -397,7 +507,7 @@ namespace AOO {
                     && named->name
                     && detail::isPrimitiveTypeName(interner.text(named->name->symbol))
                     && interner.text(named->name->symbol) != "i32";
-                if ((builtin && interner.text(builtin->spelling) != "i32") || wrongPrimitive) error(type.source, "resolve.entry-result", "The entry point must return i32.");
+                if ((builtin && interner.text(builtin->spelling) != "i32") || wrongPrimitive) error(type.source, "resolve.entry-result", "The entry point must return `i32`.");
             }
             callable(fn);
         }
@@ -497,10 +607,8 @@ namespace AOO {
             }
             else {
                 walk(id);
-                if (const auto* alias = std::get_if<AliasDecl>(&syntax)) {
-                    if (alias->trait) bind(alias->name, "alias", DeclarationRef{file.ast.file, id});
-                    else bind(alias->name, "alias");
-                }
+                if (const auto* alias = std::get_if<AliasDecl>(&syntax))
+                    bind(alias->name, "alias", DeclarationRef{file.ast.file, id});
             }
         }
         inline void walk(const DeclarationStmt& stmt) { localDeclaration(stmt.declaration); }
@@ -530,7 +638,9 @@ namespace AOO {
                         break;
                     }
                 }
-                labels.back().emplace(label->symbol, NameTarget{NameStatus::Local, kind, {}, label->at.source});
+                const NameTarget target{NameStatus::Local, kind, {}, label->at.source};
+                labels.back().emplace(label->symbol, target);
+                if (kind == "expansion-label") record(*label, target);
             }
             action();
             labels.pop_back();
@@ -540,8 +650,10 @@ namespace AOO {
             for (auto it = labels.rbegin(); it != labels.rend(); ++it) {
                 if (const auto dest = it->find(label->symbol); dest != it->end()) {
                     record(*label, dest->second);
-                    if (loopOnly && dest->second.kind != "loop-label")
-                        error(label->at.source, "resolve.continue-label", "A continue label must name a loop.", dest->second.binding);
+                    if (dest->second.kind == "expansion-label")
+                        error(label->at.source, "resolve.expansion-jump", "An expansion label cannot be a jump target.", dest->second.binding);
+                    else if (loopOnly && dest->second.kind != "loop-label")
+                        error(label->at.source, "resolve.continue-label", "A `continue` label must name a loop.", dest->second.binding);
                     return;
                 }
             }
@@ -574,8 +686,13 @@ namespace AOO {
         inline void walk(const IfExpr& expr) { branches(expr); }
         inline void walk(const IteratorFor& head) {
             walk(head.type);
-            walk(head.iterable);
-            bind(head.name, "loop-variable");
+            if (const auto* postfix = std::get_if<PostfixExpr>(&file.ast.exprs[head.iterable.index].syntax);
+                postfix && interner.text(postfix->operation) == "!") {
+                const auto outer = std::exchange(owner, head.iterable);
+                walkPackOperand(postfix->operand, true);
+                owner = outer;
+            } else walkPackOperand(head.iterable, true);
+            bind(head.name, head.category ? "comptime-parameter" : "loop-variable");
         }
         inline void walk(const CStyleFor& head) {
             if (head.initializer) {
@@ -627,7 +744,7 @@ namespace AOO {
                     const auto target = lookup(capture.name->symbol);
                     record(*capture.name, target);
                     if (target.status == NameStatus::None)
-                        error(capture.name->at.source, "resolve.capture", "No variable named '" + spelling(capture.name->symbol) + "' is visible to capture.");
+                        error(capture.name->at.source, "resolve.capture", "No variable named " + diagnosticCode(spelling(capture.name->symbol)) + " is visible to capture.");
                 }
             }
             walk(expr.result);
@@ -637,6 +754,7 @@ namespace AOO {
             }
             const auto outer = std::exchange(lambdaBoundary, locals.size());
             auto outerLabels = std::exchange(labels, {});
+            auto outerExpansions = std::exchange(expansions, {});
             nested([&] {
                 for (const auto& capture : expr.captures.items) bind(capture.name, "capture");
                 for (const auto& param : expr.parameters.items) bind(param.name, param.pack ? "pack" : "parameter");
@@ -644,6 +762,7 @@ namespace AOO {
             });
             lambdaBoundary = outer;
             labels = std::move(outerLabels);
+            expansions = std::move(outerExpansions);
         }
     };
 } // namespace AOO

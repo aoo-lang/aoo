@@ -18,6 +18,7 @@ namespace AOO::MIR {
         struct Loan {
             Location place;
             bool exclusive;
+            bool callee = false;
             inline auto operator<=>(const Loan&) const = default;
         };
         struct State {
@@ -35,8 +36,9 @@ namespace AOO::MIR {
         std::set<std::pair<std::size_t, std::string>> reported;
         std::vector<LocalID> roots;
 
-        inline void error(SourceRange at, const char* code, const char* message) {
-            if (reported.emplace(at.begin, code).second) diagnostics.push_back({code, message, at});
+        inline void error(SourceRange at, const char* code, const char* message, const char* help = "") {
+            if (reported.emplace(at.begin, code).second)
+                diagnostics.push_back({code, message, at, {}, DiagnosticSeverity::Error, {}, help});
         }
         static inline bool overlaps(const Location& a, const Location& b) {
             if (a.root != b.root) return false;
@@ -90,6 +92,11 @@ namespace AOO::MIR {
                 || form == TypeForm::Nominal
                 || form == TypeForm::Array;
         }
+        inline void writeHeldCallee(const State& state, const Location& place, SourceRange at) {
+            for (const auto& [id, loans] : state.calls) for (const auto& loan : loans)
+                if (loan.callee && overlaps(place, loan.place))
+                    error(at, "own.access-overlap", "Changing this place overlaps the callable held by the call.");
+        }
         inline void access(State& state, const Location& p, SourceRange at, bool write, bool move = false) {
             if (state.ended.contains(p.root)) error(at, "own.ended-binding", "This payload view ended when its matched place was accessed.");
             if (move && std::ranges::any_of(state.exposed, [&](const auto& x) { return overlaps(x, p); }))
@@ -99,18 +106,26 @@ namespace AOO::MIR {
                     error(at, "own.loop-overlap", "This access overlaps the iterable held by the loop.");
             for (const auto& [id, loan] : state.payloads)
                 if ((write || loan.exclusive) && overlaps(p, loan.place)) state.ended.insert(id);
-            if (move) for (const auto& [id, loans] : state.calls) for (const auto& loan : loans)
-                if (overlaps(p, loan.place)) error(at, "own.access-overlap", "Voiding this place overlaps another argument's live access.");
+            if (move) {
+                for (const auto& [id, loans] : state.calls) for (const auto& loan : loans)
+                    if (overlaps(p, loan.place))
+                        error(at, "own.access-overlap", "Voiding this place overlaps another argument's live access.");
+            }
         }
         inline void borrow(State& state, const Instruction& op) {
             const auto group = *op.region;
             if (op.operation == "release") { state.calls.erase(group); return; }
-            const bool exclusive = op.operation == "borrow-mut" || op.operation == "loop-mut" || op.operation == "consume";
+            const bool callee = op.operation == "callee" || op.operation == "callee-mut";
+            const bool exclusive = op.operation == "borrow-mut" || op.operation == "loop-mut"
+                || op.operation == "consume" || op.operation == "callee-mut";
             const auto p = location(op.place);
             access(state, p, op.at, exclusive);
             auto& loans = op.operation.starts_with("loop") ? state.loops[group] : state.calls[group];
             std::set<Loan> added;
-            for (const auto& target : referenced(state, op.place)) added.insert({target, exclusive});
+            for (const auto& target : referenced(state, op.place)) {
+                if (exclusive && !callee) writeHeldCallee(state, target, op.at);
+                added.insert({target, exclusive, callee});
+            }
             auto id = types.valueType(op.place.type);
             if (types[id].form == TypeForm::Nullable) id = types[id].parts.front();
             const auto& t = types[id];
@@ -121,7 +136,11 @@ namespace AOO::MIR {
                 pointee.path.emplace_back("*");
                 targets.insert(pointee);
             }
-            for (const auto& target : targets) added.insert({target, pointer && types[t.parts.front()].form == TypeForm::Mutable});
+            const bool mutablePointee = pointer && types[t.parts.front()].form == TypeForm::Mutable;
+            for (const auto& target : targets) {
+                if (mutablePointee && !callee) writeHeldCallee(state, target, op.at);
+                added.insert({target, mutablePointee});
+            }
             for (const auto& a : added) for (const auto& b : loans)
                 if ((a.exclusive || b.exclusive) && overlaps(a.place, b.place))
                     error(op.at, "own.access-overlap", "These arguments keep overlapping accesses alive.");
@@ -149,6 +168,8 @@ namespace AOO::MIR {
                     return;
                 }
                 const bool move = op.kind == InstructionKind::Void || op.operation == "consume-part";
+                if (op.operation == "write-destination" || op.operation == "transfer-destination" || op.operation == "mutate" || op.operation == "self-assignment")
+                    for (const auto& target : referenced(state, p)) writeHeldCallee(state, target, op.at);
                 access(state, dst, op.at, move || !op.operation.empty(), move);
                 if (indirect(p)) for (const auto& place : referenced(state, p)) access(state, place, op.at, move || !op.operation.empty());
                 return;
@@ -175,7 +196,8 @@ namespace AOO::MIR {
                     } else {
                         const auto& local = fn.locals[arg.place.local];
                         if (op.operation == "&") {
-                            if (local.parameter && local.name != "self") error(op.at, "own.parameter-address", "Take a pointer parameter to access its address.");
+                            if (local.parameter && local.name != "self")
+                                error(op.at, "own.parameter-address", "Cannot use `&` to take this parameter's address.", "Use a pointer parameter.");
                             state.exposed.insert(src);
                         }
                         if (
@@ -199,7 +221,7 @@ namespace AOO::MIR {
                 subject.path.pop_back();
                 state.payloads[p.local] = {subject, fn.locals[p.local].writable};
             }
-            if (op.operation == "global-place" || op.operation == "parameter") return;
+            if (op.operation == "global-place" || op.operation == "parameter" || fn.locals[p.local].packElementView && op.operation == "iteration-binding") return;
             // Retain each field's origin independently so overwriting it kills precisely that origin.
             std::map<Location, Locations> projected;
             const bool copy = op.operation == "copy"
@@ -281,8 +303,10 @@ namespace AOO::MIR {
         {
             std::map<std::tuple<FileID, std::size_t, std::size_t>, LocalID> globals;
             for (LocalID i = 0; i < fn.locals.size(); ++i) {
-                const auto& global = fn.locals[i].global;
-                roots.push_back(global ? globals.emplace(std::tuple{global->file, global->declaration.index, global->declarator}, i).first->second : i);
+                const auto& local = fn.locals[i];
+                const auto& global = local.global;
+                if (local.packElementView) roots.push_back(roots[*local.packElementView]);
+                else roots.push_back(global ? globals.emplace(std::tuple{global->file, global->declaration.index, global->declarator}, i).first->second : i);
             }
         }
         inline void run() {

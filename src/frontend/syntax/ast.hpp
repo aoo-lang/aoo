@@ -148,6 +148,7 @@ namespace AOO {
         bool useDefault;
         bool expansion;
         std::vector<ASTRef> errors;
+        std::optional<SpelledName> expansionLabel{};
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
@@ -156,6 +157,7 @@ namespace AOO {
             visit("value", value);
             visit("useDefault", useDefault);
             visit("expansion", expansion);
+            visit("expansionLabel", expansionLabel);
             visit("errors", errors);
         }
     };
@@ -559,6 +561,7 @@ namespace AOO {
         bool useDefault;
         bool expansion;
         std::vector<ASTRef> errors;
+        std::optional<SpelledName> expansionLabel{};
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
@@ -567,6 +570,7 @@ namespace AOO {
             visit("value", value);
             visit("useDefault", useDefault);
             visit("expansion", expansion);
+            visit("expansionLabel", expansionLabel);
             visit("errors", errors);
         }
     };
@@ -580,6 +584,7 @@ namespace AOO {
         bool spread;
         bool expansion;
         std::vector<ASTRef> errors;
+        std::optional<SpelledName> expansionLabel{};
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
@@ -590,6 +595,7 @@ namespace AOO {
             visit("useDefault", useDefault);
             visit("spread", spread);
             visit("expansion", expansion);
+            visit("expansionLabel", expansionLabel);
             visit("errors", errors);
         }
     };
@@ -1463,11 +1469,15 @@ namespace AOO {
         static inline constexpr std::string_view kind = "FoldExpr";
         TypeOrExpr operand;
         Symbol operation;
+        std::optional<ASTOrigin> operationAt;
+        std::optional<SpelledName> label;
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
             visit("operand", operand);
             visit("operation", operation);
+            visit("operationAt", operationAt);
+            visit("label", label);
         }
     };
 
@@ -1635,11 +1645,15 @@ namespace AOO {
         static inline constexpr std::string_view kind = "TraitFoldType";
         TypeID operand;
         Symbol operation;
+        std::optional<ASTOrigin> operationAt;
+        std::optional<SpelledName> label;
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
             visit("operand", operand);
             visit("operation", operation);
+            visit("operationAt", operationAt);
+            visit("label", label);
         }
     };
 
@@ -1746,6 +1760,7 @@ namespace AOO {
         NodeID origin;
         Syntax syntax;
         std::vector<ASTRef> errors;
+        std::optional<SpelledName> selection{};
     };
 
     struct AST {

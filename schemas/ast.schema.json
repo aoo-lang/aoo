@@ -105,6 +105,7 @@
         "value": {"oneOf": [{"$ref": "#/$defs/TypeOrExpr"}, {"type": "null"}]},
         "useDefault": {"type": "boolean"},
         "expansion": {"type": "boolean"},
+        "expansionLabel": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
         "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
       },
       "required": ["at", "name", "value", "useDefault", "expansion", "errors"]
@@ -384,6 +385,7 @@
         "value": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
         "useDefault": {"type": "boolean"},
         "expansion": {"type": "boolean"},
+        "expansionLabel": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
         "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
       },
       "required": ["at", "name", "value", "useDefault", "expansion", "errors"]
@@ -398,6 +400,7 @@
         "useDefault": {"type": "boolean"},
         "spread": {"type": "boolean"},
         "expansion": {"type": "boolean"},
+        "expansionLabel": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
         "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
       },
       "required": ["at", "field", "value", "repeat", "useDefault", "spread", "expansion", "errors"]
@@ -904,8 +907,13 @@
     "TypeOperandExpr": {"type": "object", "properties": {"type": {"$ref": "#/$defs/TypeID"}}, "required": ["type"]},
     "FoldExpr": {
       "type": "object",
-      "properties": {"operand": {"$ref": "#/$defs/TypeOrExpr"}, "operation": {"$ref": "#/$defs/Symbol"}},
-      "required": ["operand", "operation"]
+      "properties": {
+        "operand": {"$ref": "#/$defs/TypeOrExpr"},
+        "operation": {"$ref": "#/$defs/Symbol"},
+        "operationAt": {"oneOf": [{"$ref": "#/$defs/ASTOrigin"}, {"type": "null"}]},
+        "label": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]}
+      },
+      "required": ["operand", "operation", "operationAt", "label"]
     },
     "NamedType": {
       "type": "object",
@@ -990,8 +998,13 @@
     },
     "TraitFoldType": {
       "type": "object",
-      "properties": {"operand": {"$ref": "#/$defs/TypeID"}, "operation": {"$ref": "#/$defs/Symbol"}},
-      "required": ["operand", "operation"]
+      "properties": {
+        "operand": {"$ref": "#/$defs/TypeID"},
+        "operation": {"$ref": "#/$defs/Symbol"},
+        "operationAt": {"oneOf": [{"$ref": "#/$defs/ASTOrigin"}, {"type": "null"}]},
+        "label": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]}
+      },
+      "required": ["operand", "operation", "operationAt", "label"]
     },
     "OperandPattern": {
       "type": "object",
@@ -1176,6 +1189,7 @@
         "origin": {"type": "integer"},
         "begin": {"type": "integer"},
         "end": {"type": "integer"},
+        "selection": {"$ref": "#/$defs/SpelledName"},
         "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
       },
       "required": ["origin", "begin", "end", "errors"],
@@ -1318,6 +1332,7 @@
         "origin": {"type": "integer"},
         "begin": {"type": "integer"},
         "end": {"type": "integer"},
+        "selection": {"$ref": "#/$defs/SpelledName"},
         "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
       },
       "required": ["origin", "begin", "end", "errors"],

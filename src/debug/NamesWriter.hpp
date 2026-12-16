@@ -51,6 +51,7 @@ namespace AOO::Debug {
                     writeJSONString(output, use->target.kind);
                 }
                 if (use->target.binding) writeLocation("binding", *use->target.binding);
+                if (use->expansion) writeLocation("expansion", *use->expansion);
                 if (use->target.outsideLambda) writeLocation("outsideLambda", *use->target.outsideLambda);
                 if (use->target.identity) std::visit([&](auto target) { writeIdentity(target, interner); }, *use->target.identity);
                 output << '}';

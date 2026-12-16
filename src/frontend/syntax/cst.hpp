@@ -96,6 +96,7 @@ namespace AOO {
         OperatorDecl,
         OperatorName,
         PackExpansion,
+        PackSelection,
         Parameter,
         Parameters,
         PartialVoid,
@@ -123,6 +124,7 @@ namespace AOO {
         TraitIntersection,
         TraitQueryExpression,
         TraitUnion,
+        TraitFoldExpansion,
         TypeAlias,
         TypeDecl,
         TypeOf,
@@ -223,6 +225,7 @@ namespace AOO {
             case CSTKind::OperatorDecl: return "OperatorDecl";
             case CSTKind::OperatorName: return "OperatorName";
             case CSTKind::PackExpansion: return "PackExpansion";
+            case CSTKind::PackSelection: return "PackSelection";
             case CSTKind::Parameter: return "Parameter";
             case CSTKind::Parameters: return "Parameters";
             case CSTKind::PartialVoid: return "PartialVoid";
@@ -250,6 +253,7 @@ namespace AOO {
             case CSTKind::TraitIntersection: return "TraitIntersection";
             case CSTKind::TraitQueryExpression: return "TraitQueryExpression";
             case CSTKind::TraitUnion: return "TraitUnion";
+            case CSTKind::TraitFoldExpansion: return "TraitFoldExpansion";
             case CSTKind::TypeAlias: return "TypeAlias";
             case CSTKind::TypeDecl: return "TypeDecl";
             case CSTKind::TypeOf: return "TypeOf";

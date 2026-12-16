@@ -16,7 +16,7 @@ type AliceData {
 
     trait Greets {
         void greet(self) {
-            print("Alice is {} years old and enjoys {}", self.age, self.hobby);
+            print(f"Alice is {self.age} years old and enjoys {self.hobby}");
         }
     }
 
@@ -32,7 +32,7 @@ type BobData {
 
 trait Greets in BobData {
     void greet(self) {
-        print("Bob is {} years old and lives in {}", self.age, self.city);
+        print(f"Bob is {self.age} years old and lives in {self.city}");
     }
 }
 
@@ -46,7 +46,7 @@ type CharlieData {
 
     trait Greets {
         void greet(self) {
-            print("Charlie is {} years old and works as a {}", self.age, self.profession);
+            print(f"Charlie is {self.age} years old and works as a {self.profession}");
         }
     }
 
@@ -92,11 +92,11 @@ void main() {
     a.greet(); // Output: Alice is 31 years old and enjoys painting
 
     match a {
-        Alice(data) => print("Alice is {} years old and enjoys {}", data.age, data.hobby);
+        Alice(data) => print(f"Alice is {data.age} years old and enjoys {data.hobby}");
         Bob(data) {
-            print("Bob is {} years old and lives in {}", data.age, data.city);
+            print(f"Bob is {data.age} years old and lives in {data.city}");
         }
-        Charlie(data) => print("Charlie is {} years old and works as a {}", data.age, data.profession);
+        Charlie(data) => print(f"Charlie is {data.age} years old and works as a {data.profession}");
         else {}
     };
 }

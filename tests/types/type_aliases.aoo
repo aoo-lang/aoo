@@ -1,0 +1,60 @@
+type Tuple<type A, type B> {
+    public A first;
+    public B second;
+}
+
+type Pair<type T> = Tuple<T, T>;
+type Same<type T> = Pair<T>;
+type Both = Tuple;
+type Bytes<usize N := 2> = u8[N];
+type Callback<type T> = []T(T);
+
+u8 increment(u8 x) => x + 1;
+void accept<type T>(Pair<T> pair) {}
+
+void aliases(Tuple<u8, u8> equal, Tuple<u8, u16> mixed) {
+    bool sameType = Pair<u8> == Tuple<u8, u8>; // OK: An alias keeps the identity of the original type.
+    bool sameDeclaration = Both == Tuple; // OK: Both names refer to the same parametric declaration.
+    Both<u8, u16> item {first = 1, second = 2}; // OK
+    Same<u8> pair {first = 3, second = 4}; // OK
+    accept(equal); // OK: Both occurrences of `T` match `u8`.
+    accept(mixed); // Error: The two occurrences of `T` match different types.
+    accept(pair); // OK
+    Bytes<auto> two = [1, 2]; // OK: The default length is 2.
+    Bytes<N := 3> three = [1, 2, 3]; // OK
+    Callback<u8> next = increment; // OK
+    u8 result = next(9); // OK
+    Pair<u8, u16> extra {first = 1, second = 2}; // Error: `Pair` takes one argument.
+}
+
+void local<type T>(T value) {
+    type With<type U> = Tuple<T, U>; // OK: The local alias can use the enclosing parameter.
+    With<u8> item {first = dup value, second = 2}; // OK
+}
+
+void useLocal() {
+    local(1u16); // OK
+    local(2u32); // OK: The two instantiations have different first fields.
+}
+
+trait Two {
+    u32 two(self);
+}
+
+type Identity<type T> = T;
+type Mut<type T> = T!;
+type Checked<Two T> = Pair<T>;
+
+trait Two in Identity<u16> { // OK: Implements `Two` for `u16`.
+    u32 two(self) => 2;
+}
+
+trait Two in Mut<u8> { // Error: The target has an outermost `!`.
+    u32 two(self) => 2;
+}
+
+void implementations(u16 value) {
+    u32 result = value.two(); // OK
+    Checked<u16> valid {first = 1, second = 2}; // OK
+    Checked<u32> invalid {first = 1, second = 2}; // Error: `u32` doesn't implement `Two`.
+}
