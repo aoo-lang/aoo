@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -22,6 +23,29 @@ namespace AOO {
 
     inline bool mutablePostfix(std::string_view operation) {
         return operation == "!" || operation == "++" || operation == "--";
+    }
+
+    inline Diagnostic neverReturnsWarning(SourceRange at) {
+        return {"flow.never-returns", "This function never returns normally. Consider declaring its return type as `^`.",
+                at, {}, DiagnosticSeverity::Warning};
+    }
+
+    inline std::optional<Diagnostic> unreachableBranch(const AST& tree, BodySyntax body, bool condition) {
+        auto at = std::visit([&](auto id) {
+            if constexpr (std::is_same_v<decltype(id), StmtID>) return tree.stmts[id.index].source;
+            else return tree.exprs[id.index].source;
+        }, body);
+        if (const auto* id = std::get_if<StmtID>(&body)) {
+            if (const auto* block = std::get_if<BlockStmt>(&tree.stmts[id->index].syntax)) {
+                if (block->hole || block->statements.empty()) return {};
+                at.begin = tree.stmts[block->statements.front().index].source.begin;
+                at.end = tree.stmts[block->statements.back().index].source.end;
+            }
+        }
+        if (at.end <= at.begin) return {};
+        return Diagnostic{"flow.unreachable", condition ? "Unreachable code. The condition is always true."
+                                                       : "Unreachable code. The condition is always false.",
+                          at, {}, DiagnosticSeverity::Warning};
     }
 
     // Inspect only facts that survive substitution. This walk never constructs
@@ -67,6 +91,16 @@ namespace AOO {
         using Locals = std::map<std::size_t, Binding>;
         Locals locals;
         bool reachable = true;
+        bool mayReturn = false;
+        enum class Break { None, Local, Outer };
+        Break loopExit = Break::None;
+
+        inline void noteBreak(bool labeled) {
+            // A labeled exit may bypass this loop. Conservatively propagate
+            // it through all enclosing loops, unlike a plain inner break.
+            if (labeled) loopExit = Break::Outer;
+            else if (loopExit == Break::None) loopExit = Break::Local;
+        }
 
         struct Pack {
             std::string_view kind;
@@ -507,6 +541,10 @@ namespace AOO {
                 check("type.pack-iteration", "A mutable loop variable needs `!` on the pack.");
         }
         inline void walk(const UnwrapHandler& handler) {
+            if (reachable && handler.action) {
+                mayReturn |= interner.text(*handler.action) == "return";
+                if (interner.text(*handler.action) == "break") noteBreak(handler.label.has_value());
+            }
             if (handler.value) walk(*handler.value, PendingExpectedType{});
             if (handler.match) matchArms(*handler.match, PendingExpectedType{});
             walk(handler.block);
@@ -586,11 +624,15 @@ namespace AOO {
                 walk(lambda->captures);
                 auto saved = locals;
                 const auto outer = std::exchange(reachable, true);
+                const auto outerReturn = std::exchange(mayReturn, false);
+                const auto outerBreak = std::exchange(loopExit, Break::None);
                 parameters(lambda->parameters);
                 const auto outerResult = std::exchange(returnType, lambda->result);
                 arm(lambda->body, expectedType(returnType));
                 returnType = outerResult;
                 reachable = outer;
+                mayReturn = outerReturn;
+                loopExit = outerBreak;
                 locals = std::move(saved);
             } else walk(s);
         }
@@ -618,14 +660,37 @@ namespace AOO {
                 return !branch->label && branch->otherwise && returns(branch->thenBranch) && returns(*branch->otherwise);
             return false;
         }
+        // No checking or instantiation is allowed in a dependent arm.
+        inline bool emptyInfiniteLoop(BodySyntax body) const {
+            const auto* id = std::get_if<StmtID>(&body);
+            if (!id) return false;
+            const auto& syntax = tree.stmts[id->index].syntax;
+            if (const auto* block = std::get_if<BlockStmt>(&syntax))
+                return !block->hole && block->statements.size() == 1 && emptyInfiniteLoop(block->statements.front());
+            const auto* loop = std::get_if<ForStmt>(&syntax);
+            if (!loop || loop->head) return false;
+            const auto* block = std::get_if<BlockStmt>(&tree.stmts[loop->body.index].syntax);
+            return block && !block->hole && block->statements.empty();
+        }
+
         inline Flow branches(const ConditionHead& head, BodySyntax yes, std::optional<BodySyntax> no,
                              bool runtimeElseIf, Expected expected = NoExpectedType{}) {
             const auto selected = choice(head, runtimeElseIf);
             walk(head.type);
             walk(head.condition);
+            if (reachable && (selected == Choice::No || (selected == Choice::Yes && no))) {
+                if (auto warning = unreachableBranch(tree, selected == Choice::No ? yes : *no, selected == Choice::Yes))
+                    diagnostics.push_back(std::move(*warning));
+            }
             if (selected == Choice::Yes) return arm(yes, expected);
             if (selected == Choice::No) return no ? arm(*no, expected) : Flow::Next;
             if (selected == Choice::Pending) {
+                // An unexamined arm may leave either the function or a loop.
+                if (no && emptyInfiniteLoop(yes) && emptyInfiniteLoop(*no)) return Flow::Stops;
+                if (reachable) {
+                    mayReturn = true;
+                    loopExit = Break::Outer;
+                }
                 // The skipped code could consume an outer binding. Do not use
                 // it to prove that a later write is a second initialization.
                 auto forget = [&](BodySyntax body) {
@@ -660,6 +725,21 @@ namespace AOO {
             if (left == Flow::Next || right == Flow::Next) return Flow::Next;
             return left == right ? left : Flow::Pending;
         }
+        inline bool noReturnCall(ExprID id) const {
+            const auto* call = std::get_if<CallExpr>(&tree.exprs[ungroup(id).index].syntax);
+            if (!call) return false;
+            const auto* called = use(ungroup(call->callee));
+            if (!called || !called->target.identity) return false;
+            const auto* ref = std::get_if<DeclarationRef>(&*called->target.identity);
+            if (!ref) return false;
+            const auto& ast = index.files.at(ref->file)->ast;
+            const auto* fn = std::get_if<FunctionDecl>(&ast.decls[ref->declaration.index].syntax);
+            return fn && noReturnType(ast, fn->result);
+        }
+        inline bool noReturnType(const AST& ast, TypeID type) const {
+            const auto* builtin = std::get_if<BuiltinType>(&ast.types[type.index].syntax);
+            return builtin && interner.text(builtin->spelling) == "^";
+        }
         inline Flow statement(StmtID id, bool runtimeElseIf = false) {
             const auto& s = tree.stmts[id.index].syntax;
             if (const auto* block = std::get_if<BlockStmt>(&s)) {
@@ -684,23 +764,38 @@ namespace AOO {
             if (const auto* loop = std::get_if<ForStmt>(&s)) {
                 auto before = locals;
                 walk(loop->head);
+                const auto* head = loop->head ? std::get_if<CStyleFor>(&*loop->head) : nullptr;
+                const auto condition = !loop->head ? std::optional{true} : head ? knownBool(head->condition) : std::nullopt;
+                const bool entry = reachable;
+                if (entry && condition == false) {
+                    if (auto warning = unreachableBranch(tree, loop->body, false)) diagnostics.push_back(std::move(*warning));
+                    reachable = false;
+                }
+                const auto outerBreak = std::exchange(loopExit, Break::None);
                 statement(loop->body);
+                reachable = entry;
+                const bool forever = condition == true && loopExit == Break::None;
+                if (loopExit != Break::Outer) loopExit = outerBreak;
                 merge(locals, before);
+                if (forever) return Flow::Stops;
                 return Flow::Pending;
             }
             if (const auto* ret = std::get_if<ReturnStmt>(&s)) {
+                if (reachable && (!ret->value || !noReturnCall(*ret->value))) mayReturn = true;
                 if (ret->value) walk(*ret->value, expectedType(returnType));
                 return Flow::Stops;
             }
             if (const auto* body = std::get_if<ExpressionBodyStmt>(&s)) {
+                if (reachable && !noReturnCall(body->expression)) mayReturn = true;
                 walk(body->expression, expectedType(returnType));
                 return Flow::Stops;
             }
             if (const auto* expr = std::get_if<ExpressionStmt>(&s)) {
                 walk(expr->expression);
-                return Flow::Pending;
+                return noReturnCall(expr->expression) ? Flow::Stops : Flow::Pending;
             }
             if (const auto* exit = std::get_if<BreakStmt>(&s)) {
+                if (reachable) noteBreak(exit->label.has_value());
                 if (exit->value) walk(*exit->value, PendingExpectedType{});
                 return Flow::Stops;
             }
@@ -732,8 +827,19 @@ namespace AOO {
             locals.clear();
             returnType = fn.result;
             parameters(fn.parameters);
+            mayReturn = false;
+            loopExit = Break::None;
+            const auto before = diagnostics.size();
             const auto flow = statement(*fn.body);
             const std::optional<TypeID> result = fn.result;
+            if constexpr (std::is_same_v<Fn, FunctionDecl>) {
+                if (flow == Flow::Stops && !mayReturn && loopExit == Break::None && fn.name && !noReturnType(tree, fn.result)
+                    && !std::holds_alternative<IteratorType>(tree.types[fn.result.index].syntax)
+                    && !index.files.at(tree.file)->hasError(tree.stmts[fn.body->index].source)
+                    && std::none_of(diagnostics.begin() + before, diagnostics.end(),
+                        [](const Diagnostic& d) { return d.severity == DiagnosticSeverity::Error; }))
+                    diagnostics.push_back(neverReturnsWarning(tree.types[fn.result.index].source));
+            }
             if (flow != Flow::Next || !result) return;
             // A pending branch or call may still prevent fallthrough. Only
             // diagnose a proven path with a concrete, non-void result.

@@ -1123,6 +1123,12 @@ namespace AOO::MIR {
             return types.table[fn.result].name == "void" ? expression(id) : consumed(id);
         }
         inline void finishReturn(std::optional<Place> p, SourceRange at) {
+            // An illegal ordinary return in a ^ body has already been diagnosed.
+            // Never manufacture an assignment to a result slot with no values.
+            if (types.table[fn.result].name == "^") {
+                if (open()) end({ExitKind::Unreachable, at});
+                return;
+            }
             if (p && types.table[fn.result].name != "void") assign(resultSlot, "copy", at, {take(*p)});
             cleanup(0, at);
             Exit exit{ExitKind::Return, at};

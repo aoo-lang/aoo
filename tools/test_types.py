@@ -1832,10 +1832,49 @@ void test(u16 n, i32 signed, u8[3] bytes, void* ptr, Cell<u16> c, Concrete d, vo
     check(result.returncode == 0 and "type.redundant-cast" not in result.stderr.decode(), result.stderr.decode())
 
 
+def check_control_flow(executable: Path) -> None:
+    never, dead = "flow.never-returns", "flow.unreachable"
+
+    def verify(source: str, *warnings: str) -> None:
+        output = run(executable, "--emit", "types", "--literal-code", source)
+        actual = [(m[6], m[7]) for m, _ in diagnostic_messages(output)]
+        check(output.returncode == 0 and actual == [("warning", w) for w in warnings], output.stderr.decode() or source)
+
+    stop = "^ stop() { for {} } "
+    verify("i32 a() { for {} }", never)
+    verify("void a() { for (; true; ) {} }", never)
+    verify("type C { public u8 a(self) { for {} } }", never)
+    verify("i32 main() { for {} }")
+    verify("i32 a(bool b) { if b { return 1; } else for {} }")
+    verify("void a(bool b) { if b { for {} } }")
+    verify("void a(bool b) { for { if b { break; } } }")
+    verify("void a(u8*? p) { u8* q = p else return; for {} }")
+    verify("void a() { auto fn = []u8() { return 1; }; for {} }", never)
+    verify("i32 a() { if 1 == 3 { return 1; } else for {} }", never, dead)
+    verify("i32 a() { if false { missing(); } else if true { return 1; } else { missing(); } }", dead, dead)
+    verify("u8 a() => if (true) 1 else missing();", dead)
+    verify("i32 a() { for { if false { break; } } }", never, dead)
+    verify(stop + "void a() { stop(); }", never)
+    verify(stop + "i32 a() => stop();", never)
+    verify(stop + "i32 a() { return stop(); }", never)
+    verify(stop + "i32 a(bool b) => if (b) stop() else 1;")
+    for calls in ("", "g(1u8);", "g(1u16);", "g(1u8); g(1u16);"):
+        caller = f" void use() {{ {calls} }}"
+        verify("u8 g<type T>(T x) { for (; T == u8; ) {} return 2; }" + caller)
+        verify("void g<type T>(T x) { for { if T == u8 { break; } } return; }" + caller)
+        verify("u8 g<type T>(T x) { for { for { break; } } }" + caller, never)
+        verify("u8 g<type T>(T x) { 'outer: for { for { break 'outer; } } return 1; }" + caller)
+        verify("u8 g<type T>(T x) { if T == u8 { for {} } else for {} }" + caller, never)
+        verify("u8 g<type T>(T x) { if 1 == 3 { return 1; } else for {} }" + caller, dead, never)
+        verify("u8 g<type T>(T x) { if T == u8 { return 1; } else for {} }" + caller)
+        verify(stop + "void g<type T>(T x) { stop(); }" + caller, never)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     executable = parser.parse_args(namespace=Options()).executable.resolve()
+    check_control_flow(executable)
     check_builtin_primitives(executable)
     check_parameter_packs(executable)
     check_pack_calls(executable)

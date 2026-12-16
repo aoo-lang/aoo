@@ -11,7 +11,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from stage_schema import Validator, records
-from test_frontend import RunnerOptions, check
+from test_frontend import RunnerOptions, check, diagnostic_messages
 
 
 CASES = Path(__file__).resolve().parent / "run"
@@ -51,16 +51,43 @@ def invoke(exe: Path, *args: str | Path, cwd: Path, env: dict[str, str] | None =
     return subprocess.run([exe, *args], capture_output=True, cwd=cwd, env=env, timeout=60, check=False)
 
 
-def compile_ok(compiler: Path, cwd: Path, *args: str | Path) -> bytes:
+# Some run cases intentionally test compile-time assertions and discarded code.
+# List the exact source lines, keeping every other warning a test failure.
+UNREACHABLE = {
+    "aggregate_parameters": (22, 23, 24, 25),
+    "c_keyword_types": (6,),
+    "comptime_conditions": (31, 32, 34),
+    "comptime_mutability": (79,),
+    "comptime_values": (14, 15),
+    "container_clone": (27, 28),
+    "container_ownership": (17,),
+    "dup_modes": (14, 17, 18, 19, 20),
+    "operator_resolution": (74, 85),
+    "parametric_constants": (18, 19, 20),
+    "parametric_destructuring": (41,),
+    "static_initializers": (24, 25),
+    "trait_generic": (13,),
+    "trait_methods": (35,),
+    "trait_mutability": (*range(48, 60), *range(90, 97)),
+    "trait_query_order": (16, 17, 18),
+    "type_aliases": (42, 43, 46, 51),
+    "unwrap_blocks": (25,),
+}
+
+
+def compile_ok(compiler: Path, cwd: Path, *args: str | Path, unreachable: tuple[int, ...] = ()) -> bytes:
     result = invoke(compiler, *args, cwd=cwd)
-    check(result.returncode == 0 and not result.stderr, f"{args}: {result.stderr.decode(errors='replace')}")
+    source = str(args[0]) if isinstance(args[0], Path) else "<literal-code>"
+    expected = [(source, line, "warning", "flow.unreachable") for line in unreachable]
+    actual = [(m[1], int(m[2]), m[6], m[7]) for m, _ in diagnostic_messages(result)]
+    check(result.returncode == 0 and actual == expected, f"{args}: {result.stderr.decode(errors='replace')}")
     return result.stdout
 
 
 def run_case(compiler: Path, cwd: Path, name: str, expected: int | tuple[str, str], *flags: str) -> None:
     source = CASES / f"{name}.aoo"
     image = cwd / "program.exe"
-    compile_ok(compiler, cwd, source, *flags, "-o", image)
+    compile_ok(compiler, cwd, source, *flags, "-o", image, unreachable=UNREACHABLE.get(name, ()))
     result = invoke(image, cwd=cwd)
     check(not result.stdout, f"{name}: unexpected stdout {result.stdout!r}")
     if isinstance(expected, int):
@@ -373,8 +400,9 @@ i32 main() {
 }
 """
     image = cwd / "branch-conversions.exe"
+    line = code[:code.index("else 0i32")].count("\n") + 1
     for flags in ((), ("-O2",)):
-        compile_ok(compiler, cwd, "--literal-code", code, "-o", image, *flags)
+        compile_ok(compiler, cwd, "--literal-code", code, "-o", image, *flags, unreachable=(line,))
         program = invoke(image, cwd=cwd)
         check(program.returncode == 42 and not program.stdout and not program.stderr, repr(program))
     return 2
@@ -461,7 +489,7 @@ def no_std_if_runs(compiler: Path, cwd: Path) -> int:
     for condition, expected in (("true", 1), ("false", 0)):
         source = f"i32 main() {{ if {condition} {{ return 1; }} else {{ return 0; }} }}"
         for flags in ((), ("-O2",)):
-            compile_ok(compiler, cwd, "--no-std", *flags, "--literal-code", source, "-o", image)
+            compile_ok(compiler, cwd, "--no-std", *flags, "--literal-code", source, "-o", image, unreachable=(1,))
             result = invoke(image, cwd=cwd)
             check(result.returncode == expected and not result.stdout and not result.stderr,
                   f"if {condition} {flags}: exit {result.returncode}, expected {expected}, "

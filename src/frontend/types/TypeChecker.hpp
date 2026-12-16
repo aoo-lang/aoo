@@ -302,6 +302,8 @@ namespace AOO {
                 ) result.diagnostics.push_back(d);
             }
             std::erase_if(result.diagnostics, [&](const Diagnostic& diagnostic) { return result.discarded(diagnostic.range); });
+            // These diagnostics describe the discarded range itself.
+            for (auto& warning : discardedWarnings) result.diagnostics.push_back(std::move(warning));
             for (auto& [site, diagnostic] : defaultDiagnostics)
                 result.diagnostics.push_back(std::move(diagnostic));
             TypeChecker definitionEvaluation(index, names, interner, maxInstantiationDepth);
@@ -437,6 +439,8 @@ namespace AOO {
         };
         std::vector<ControlFrame> controls;
         bool reachable = true;
+        bool mayReturn = false;
+        std::vector<Diagnostic> discardedWarnings;
         std::map<std::pair<FunctionInstance*, Site>, ID> constantsByBinding;
         std::map<Site, std::vector<SourceRange>> exposures;
 
@@ -6362,8 +6366,12 @@ namespace AOO {
                 auto savedControls = std::exchange(controls, {});
                 const auto savedPattern = std::exchange(returnPattern, patterns.front());
                 auto* savedDefault = std::exchange(evaluatingDefault, nullptr);
+                const auto outerReturn = std::exchange(mayReturn, false);
+                const auto outerReachable = std::exchange(reachable, true);
                 if (const auto* block = std::get_if<StmtID>(&lambda->body)) statement(file, *block, parts.front());
                 else expression(file, std::get<ExprID>(lambda->body), {returnType, returnPattern});
+                mayReturn = outerReturn;
+                reachable = outerReachable;
                 returnPattern = savedPattern;
                 evaluatingDefault = savedDefault;
                 wrapping = saved;
@@ -6960,7 +6968,11 @@ namespace AOO {
             }
             else if (handler.action) {
                 const auto op = interner.text(*handler.action);
-                if (op == "return" && handler.value) expression(file, *handler.value, {returnType, returnPattern});
+                if (reachable && op == "return" && !handler.value) mayReturn = true;
+                if (op == "return" && handler.value) {
+                    const auto type = expression(file, *handler.value, {returnType, returnPattern});
+                    if (reachable && result.table[type].name != "^") mayReturn = true;
+                }
                 else if (op == "return" && returnType != deferred && result.table[returnType].name != "void") {
                     if (failures.empty()) {
                         if (result.table[returnType].form != TypeForm::Nullable) return fail(handler.at.source, "type.unwrap-return", "The function cannot forward a `null` value.");
@@ -9077,6 +9089,14 @@ namespace AOO {
             return true;
         }
 
+        inline void warnDiscarded(FileID file, BodySyntax body, bool condition) {
+            // GenericBodyChecks owns definition-level warnings for generic code.
+            if (!reachable || validatingDefault() || (current && current->contains(bodyRange(file, body)))) return;
+            if (auto warning = unreachableBranch(ast(file), body, condition);
+                warning && unreachableWarnings.emplace(file, warning->range.begin).second)
+                discardedWarnings.push_back(std::move(*warning));
+        }
+
         struct BranchChoice {
             std::optional<bool> known;
             bool pending = false;
@@ -9092,6 +9112,8 @@ namespace AOO {
             record(file, head.condition).compileTimeBranch = known;
             markBranch(bodyRange(file, yes), !known || *known);
             if (no) markBranch(bodyRange(file, *no), !known || !*known);
+            if (known == false) warnDiscarded(file, yes, false);
+            if (known == true && no) warnDiscarded(file, *no, true);
             return {known};
         }
 
@@ -9187,6 +9209,7 @@ namespace AOO {
             const auto& syntax = node.syntax;
             if (const auto* block = std::get_if<BlockStmt>(&syntax)) {
                 const bool entry = reachable;
+                if (reachable && block->hole) mayReturn = true;
                 bool normal = !block->hole;
                 bool warn = entry && normal && !validatingDefault();
                 for (auto item : block->statements) {
@@ -9229,13 +9252,18 @@ namespace AOO {
                     if (!ret->value || result.table[expression(file, *ret->value)].name != "^")
                         fail(node.source, "type.noreturn", "A function returning `^` cannot return.");
                 }
-                else if (ret->value) expression(file, *ret->value, {returns, returnPattern});
+                else if (ret->value) {
+                    const auto type = expression(file, *ret->value, {returns, returnPattern});
+                    if (reachable && result.table[type].name != "^") mayReturn = true;
+                }
                 else if (returns != deferred && returns != error && result.table[returns].name != "void")
                     fail(node.source, "type.return-value", "A return value of type " + diagnosticCode(result.table.spelling(returns)) + " is required.");
+                else if (reachable) mayReturn = true;
                 return false;
             }
             else if (const auto* body = std::get_if<ExpressionBodyStmt>(&syntax)) {
-                expression(file, body->expression, {returns, returnPattern});
+                const auto type = expression(file, body->expression, {returns, returnPattern});
+                if (reachable && result.table[type].name != "^") mayReturn = true;
                 return false;
             }
             else if (const auto* stmt = std::get_if<ExpressionStmt>(&syntax))
@@ -9262,6 +9290,9 @@ namespace AOO {
                 return result.table[record(file, branch->head.condition).type].name != "^" && (yes || no || exits);
             }
             else if (const auto* loop = std::get_if<ForStmt>(&syntax)) {
+                // The condition or a reachable break can depend on the instance.
+                // Only GenericBodyChecks may diagnose its unreachable tail.
+                specialized = current && current->contains(node.source);
                 if (loop->head) if (const auto* iterator = std::get_if<IteratorFor>(&*loop->head))
                     if (const auto unrolled = packLoop(file, id, *loop, *iterator, returns)) return *unrolled;
                 controls.push_back({ControlKind::Loop, loop->label, {id}});
@@ -9286,6 +9317,7 @@ namespace AOO {
                         condition(file, c->condition, value);
                         enters &= result.table[value].name != "^";
                         const auto bits = result.table[value].name == "bool" ? record(file, c->condition).constantBits : std::nullopt;
+                        if (enters && bits && !*bits) warnDiscarded(file, loop->body, false);
                         canFinish = enters && (!bits || !*bits);
                         enters &= !bits || *bits;
                         reachable = entry && enters;
@@ -9493,13 +9525,13 @@ namespace AOO {
             );
         }
 
-        inline void functionBody(FileID file, const FunctionDecl& fn, ID callable) {
+        inline void functionBody(FileID file, const FunctionDecl& fn, ID callable, bool entryPoint = false) {
             auto parts = result.table[callable].parts;
             if (parts.empty()) {
                 parts.push_back(type(file, fn.result));
                 for (const auto& p : fn.parameters.items) parts.push_back(p.type ? type(file, *p.type) : deferred);
             }
-            callableBody(file, fn, parts);
+            callableBody(file, fn, parts, entryPoint);
         }
 
         inline bool usesTypeAlias(SourceRange at) const {
@@ -9515,7 +9547,7 @@ namespace AOO {
         }
 
         template<typename Callable>
-        inline void callableBody(FileID file, const Callable& fn, const std::vector<ID>& parts) {
+        inline void callableBody(FileID file, const Callable& fn, const std::vector<ID>& parts, bool entryPoint = false) {
             // Deduction matches the expanded type. Once the arguments are
             // known, also check requirements attached to the written aliases.
             const std::optional<TypeID> output = fn.result;
@@ -9559,8 +9591,22 @@ namespace AOO {
                 auto savedControls = std::exchange(controls, {});
                 const auto entry = std::exchange(reachable, true);
                 const auto at = ast(file).stmts[fn.body->index].source;
-                if (statement(file, *fn.body, parts.front()) && result.table[parts.front()].name != "void" && !index.files.at(file)->hasError(at))
+                const auto outerReturn = std::exchange(mayReturn, false);
+                const auto before = result.diagnostics.size();
+                const bool fallsThrough = statement(file, *fn.body, parts.front());
+                const auto& resultType = result.table[returnType];
+                if (fallsThrough && resultType.name != "void" && !index.files.at(file)->hasError(at))
                     fail(closing(at), "type.return-path", "The end of this function is reachable without a return value.");
+                if constexpr (std::is_same_v<Callable, FunctionDecl>) {
+                    if (!fallsThrough && !mayReturn && fn.name && !current && !validatingDefault()
+                        && returnType.index > inferred.index && resultType.name != "^"
+                        && !entryPoint
+                        && !index.files.at(file)->hasError(at)
+                        && std::none_of(result.diagnostics.begin() + before, result.diagnostics.end(),
+                            [](const Diagnostic& d) { return d.severity == DiagnosticSeverity::Error; }))
+                        result.diagnostics.push_back(neverReturnsWarning(ast(file).types[fn.result.index].source));
+                }
+                mayReturn = outerReturn;
                 reachable = entry;
                 controls = std::move(savedControls);
                 returnType = savedReturn;
@@ -9676,7 +9722,8 @@ namespace AOO {
             else if (const auto* fn = std::get_if<FunctionDecl>(&syntax)) {
                 const auto callable = declarationType(ref);
                 bind(fn->name, fixedType(callable));
-                if (body && fn->name && interner.text(fn->name->symbol) == "main" && !ast(file).module && !owners.contains({file, id.index})) {
+                const bool entryPoint = fn->name && interner.text(fn->name->symbol) == "main" && !ast(file).module && !owners.contains({file, id.index});
+                if (body && entryPoint) {
                     if (fn->comptimeParameters) fail(fn->comptimeParameters->at.source, "type.entry-parameters", "The entry point cannot have compile-time parameters.");
                     const auto returns = type(file, fn->result);
                     const auto at = ast(file).types[fn->result.index].source;
@@ -9695,7 +9742,7 @@ namespace AOO {
                     if (fn->body) markBranch(ast(file).stmts[fn->body->index].source, false);
                     return;
                 }
-                functionBody(file, *fn, callable);
+                functionBody(file, *fn, callable, entryPoint);
             }
             else if (const auto* vars = std::get_if<VariableDecl>(&syntax)) {
                 for (std::size_t i = 0; i < vars->declarators.size(); ++i) {

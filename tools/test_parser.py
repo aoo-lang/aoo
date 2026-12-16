@@ -549,7 +549,7 @@ def check_nesting_recovery(executable: Path) -> None:
             "u8 pick<u8 A, u8 B> = B;\nu8 a = pick<", "1", ", 2>, b = 1;\nu8 caller() => b;", 1,
         ),
         "adjacent comparison": NestingCase(
-            "bool a = if (", "true", ") 1<2 else true, b = true;\nbool caller() => b;", 1,
+            "bool caller(bool condition) { bool a = if (", "condition", ") 1<2 else true, b = true; return b; }", 1,
         ),
         "if condition": CONDITION_DEPTH,
         "match condition": NestingCase(

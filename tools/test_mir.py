@@ -169,13 +169,18 @@ def statement_if(exe: Path) -> None:
             for shipped_std in (False, True):
                 dump = run(exe, "--emit", "mir", "--literal-code", source, shipped_std=shipped_std)
                 context = f"{source} (standard library: {shipped_std})"
-                check(dump.returncode == 0 and not dump.stderr, f"{context}: {dump.stderr.decode()}")
+                warning = [(m[6], m[7], int(m[3]), message) for m, message in diagnostic_messages(dump)]
+                discarded = "return 0" if condition == "true" else "return 1"
+                check(dump.returncode == 0 and warning == [
+                    ("warning", "flow.unreachable", source.index(discarded) + 1,
+                     f"Unreachable code. The condition is always {condition}.")
+                ], f"{context}: {dump.stderr.decode()}")
                 main, = (fn for fn in functions(dump.stdout) if fn["file"] == "<literal-code>" and fn["function"] == "main")
                 locals_types = {local["type"] for local in main["locals"]}
                 check(main["complete"] and "void" in locals_types and "deferred" not in locals_types,
                       f"{context}: {main['locals']}")
                 ir = run(exe, "--emit", "ir", "--literal-code", source, shipped_std=shipped_std)
-                check(ir.returncode == 0 and not ir.stderr and b"@main(" in ir.stdout, f"{context}: {ir.stderr.decode()}")
+                check(ir.returncode == 0 and ir.stderr == dump.stderr and b"@main(" in ir.stdout, f"{context}: {ir.stderr.decode()}")
 
     value = probe(exe, "i32 main() { bool flag = false; return if (flag) { break 1; } else 0; }")
     main, = (fn for fn in value if fn["function"] == "main")
@@ -247,10 +252,11 @@ def self_assignments(exe: Path) -> None:
 
 
 def unreachable(exe: Path) -> None:
-    def verify(source: str, errors: tuple[str, ...] = (), warnings: int = 1) -> list[Function]:
+    def verify(source: str, errors: tuple[str, ...] = (), warnings: int = 1, *, never: bool = False) -> list[Function]:
         result = run(exe, "--emit", "mir", "--literal-code", source)
         actual = [(m[6], m[7]) for m, _ in diagnostic_messages(result)]
-        check([code for level, code in actual if level == "warning"] == ["flow.unreachable"] * warnings,
+        expected = ["flow.unreachable"] * warnings + ["flow.never-returns"] * never
+        check([code for level, code in actual if level == "warning"] == expected,
               f"{source}\n{result.stderr.decode()}")
         check(tuple(d[-1] for d in diagnostics(result)) == errors, f"{source}\n{result.stderr.decode()}")
         return functions(result.stdout)
@@ -260,7 +266,7 @@ def unreachable(exe: Path) -> None:
     verify(f"bool f() {{ return true; {dead} missing = 1; }}", ("type.unknown-name", "own.immutable"))
     verify(f"void f() {{ for {{ break; {dead} }} }}", immutable)
     verify(f"void f(bool b) {{ for {{ if b {{ break; }} continue; {dead} }} }}", immutable)
-    verify(f"^ stop() {{ for {{}} }} void f() {{ stop(); {dead} }}", immutable)
+    verify(f"^ stop() {{ for {{}} }} void f() {{ stop(); {dead} }}", immutable, never=True)
     verify(f"void f(bool b) {{ if b {{ return; }} else {{ return; }} {dead} }}", immutable)
     verify(f"enum E {{ A, B }} void f(E e) {{ match e {{ A {{ return; }} B {{ return; }} }}; {dead} }}", immutable)
     verify("void f(u8 x) { return; x = 2; }", immutable)
@@ -276,7 +282,7 @@ def unreachable(exe: Path) -> None:
     verify("void f() { return; return; { return; u8 x = 1; } }")
     verify("void f(bool b) { if b { return; } u8 x = 1; }", warnings=0)
     verify("void f() { for { break; } u8 x = 1; }", warnings=0)
-    verify(f"void f() {{ if false {{ return; {dead} missing = 1; }} }}", warnings=0)
+    verify(f"void f() {{ if false {{ return; {dead} missing = 1; }} }}")
     verify(f"void f<type T>(T x) {{ return; {dead} }}", immutable)
     verify(f"void f<type T>(T x) {{ return; {dead} }} void g() {{ f(1u8); }}", immutable)
     verify("u8 f<type T>(T x) { if T == u8 { return 1; } return 2; } void g() { f(1u8); f(1u16); }", warnings=0)
@@ -301,6 +307,9 @@ def generic_bodies(exe: Path) -> None:
         return functions(result.stdout)
 
     unknown, immutable, unreachable = "type.unknown-name", "own.immutable", "flow.unreachable"
+    verify("^ stop(bool b) { if b { return 1; } else for {} }", "type.noreturn")
+    verify("^ stop() { return; }", "type.noreturn")
+    verify("^ stop() { for {} } ^ other() { return stop(); }")
     body = "void f<type T>(T x) { return; u8 n = 1; n = 2; missing = 3; }"
     for suffix in ("", " void g() { f(1u8); }", " void g() { f(1u8); f(true); f(3u32); }"):
         verify(body + suffix, unreachable, unknown, immutable)
@@ -343,7 +352,7 @@ def generic_bodies(exe: Path) -> None:
             verify(definition + calls, unknown, sites=(definition.rindex("Red"),))
     assignment = uses + "void f<type T>() { u8 n = 0; n = Red; }"
     verify(assignment, unknown, immutable, sites=(assignment.rindex("Red"), assignment.index("n = Red")))
-    verify(uses + "void f<type T>() { if (false) { use(Red); } } void g() { f<u8>(); }")
+    verify(uses + "void f<type T>() { if (false) { use(Red); } } void g() { f<u8>(); }", unreachable)
     verify(uses + "void f<type T>() { if T == u8 { use(Red); } } void g() { f<u16>(); }")
     verify("enum E { Red } void pick<type T>(T first, T second) {} "
            "void f<type T>() { pick(E:Red, Red); } void g() { f<u8>(); }")
@@ -369,7 +378,7 @@ def generic_bodies(exe: Path) -> None:
         runtime = f"void f<type T>(T x, bool b) {{ {tail} }}"
         for calls in ("", " void g() { f(1u8, true); }", " void g() { f(1u8, true); f(1u16, false); }"):
             verify(runtime + calls, unknown, sites=(runtime.index("missing"),))
-    verify("void f<type T>(T x, bool b) { if b {} else { if true {} else { missing(); } } }")
+    verify("void f<type T>(T x, bool b) { if b {} else { if true {} else { missing(); } } }", unreachable)
     for guard in ("(1 == 2)", "off"):
         body = ("bool off = false; " if guard == "off" else "") + f"void f<type T>(T x) if {guard} {{ missing(); }}"
         verify(body)
@@ -382,8 +391,8 @@ def generic_bodies(exe: Path) -> None:
         verify(active + " void g() { f(1u8); f(true); }", unknown, sites=(active.index("missing"),))
     verify("void f<type T>(T x) { u8 n = 1; ~n; n = 2; n = 3; }", immutable)
     verify("void f<type T>(T x) { u8! n = 1; n = 2; x.foo(); }")
-    verify("void f<type T>(T x) { if false { missing(); } else { u8 n = 1; n = 2; } }", immutable)
-    verify("void f<type T>(T x) { bool flag = false; if flag { missing(); } else { missing2(); } }", unknown)
+    verify("void f<type T>(T x) { if false { missing(); } else { u8 n = 1; n = 2; } }", unreachable, immutable)
+    verify("void f<type T>(T x) { bool flag = false; if flag { missing(); } else { missing2(); } }", unreachable, unknown)
     verify("void f<type T>(bool b) { if b { missing(); } }", unknown)
     verify("void f<type T>(T x) { u8 a = 1; if T == u8 { ~a; } a = 2; } void g() { f(1u8); }")
     verify("void f<type T>(T x) { u8 a = 1; if T == u8 { ~a; } a = 2; } void g() { f(1u16); }", immutable)
