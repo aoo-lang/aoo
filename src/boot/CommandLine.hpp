@@ -11,6 +11,7 @@
 #include <CLI/CLI.hpp>
 
 #include "StageOutputs.hpp"
+#include "splashes.hpp"
 
 namespace AOO::Boot {
     struct HelpFormatter : CLI::Formatter {
@@ -79,6 +80,8 @@ namespace AOO::Boot {
             app.allow_windows_style_options(false);
             app.description("The AOO toolchain executable");
             app.footer("https://aoo-lang.org\nhttps://github.com/aoo-lang/aoo\n\nCopyright © 2026 LJM12914. Released under the MIT License.");
+            // CLI11 calls this for each help text and puts the result before the footer above.
+            app.footer([] { return std::string(randomSplash()) + '\n'; });
             const auto formatter = std::make_shared<HelpFormatter>();
             app.formatter(formatter);
             app.set_help_flag("-h,--help", "Display this help and exit.")->group("GENERAL");

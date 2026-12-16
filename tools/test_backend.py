@@ -105,6 +105,8 @@ def outputs(compiler: Path, cwd: Path) -> None:
     normalized_help = "\n".join(lines)
     check(lines[0] == "" and lines[1] != "" and all(a or b for a, b in zip(lines, lines[1:])), "help blank lines")
     check(lines[-1].startswith("Copyright \N{COPYRIGHT SIGN}"), "help does not end with the copyright notice")
+    splashes = re.findall(r'^ +"(.+)",?$', (CASES.parents[1] / "src/boot/splashes.hpp").read_text(encoding="utf-8"), re.MULTILINE)
+    check(len(splashes) > 1 and lines[-6] in splashes and lines[-5] == "", help_text)
     check(lines[3:5] == ["Usage: aoo [OPTIONS] [FILES...]", "       aoo lsp [OPTIONS]"], help_text)
     sections = {
         "GENERAL": ["-h, --help", "-v, --version"],
@@ -130,7 +132,10 @@ def outputs(compiler: Path, cwd: Path) -> None:
     check(optimization[column:] == "Optimization level from 0 through 3 (default: 0).", optimization)
     check("Start the language server over standard input and output." in " ".join(help_text.split()), help_text)
     bare = invoke(compiler, cwd=cwd)
-    check(not bare.returncode and not bare.stderr and bare.stdout.decode() == help_text, "no arguments did not print the help")
+    bare_lines = bare.stdout.decode().splitlines()
+    check(bare_lines[-6] in splashes, bare.stdout.decode())
+    bare_lines[-6] = lines[-6]
+    check(not bare.returncode and not bare.stderr and bare_lines == lines, "no arguments did not print the help")
     result = invoke(compiler, "-O", "2", cwd=cwd)
     check(result.returncode == 1 and b"no input file" in result.stderr, "options without input succeeded")
 
