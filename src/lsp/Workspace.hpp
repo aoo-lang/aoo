@@ -22,6 +22,7 @@ namespace AOO::LSP {
         std::int64_t version;
         std::string text;
         std::string selection;
+        bool isAOO;
 
         inline bool change(std::int64_t next, const json::Array& changes) {
             if (next <= version) return false;
@@ -110,7 +111,7 @@ namespace AOO::LSP {
                 if (!text) return false;
                 auto path = filePath(uri);
                 if (!path && !uri.starts_with("untitled:")) return false;
-                documents.insert_or_assign(uri, Document{path.value_or(std::filesystem::path{}), *version, text->str(), {}});
+                documents.insert_or_assign(uri, Document{path.value_or(std::filesystem::path{}), *version, text->str(), {}, item->getString("languageId") == "aoo"});
                 return true;
             }
             if (method == "textDocument/didChange") {
@@ -195,7 +196,7 @@ namespace AOO::LSP {
                     if (!text) throw std::invalid_argument("All program arguments must be strings.");
                     arguments.push_back(text->str());
                 }
-                CLI::App app{"The AOO compiler"};
+                CLI::App app;
                 program.options.configure(app);
                 std::ranges::reverse(arguments);
                 app.parse(arguments);

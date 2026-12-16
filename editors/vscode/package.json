@@ -34,9 +34,48 @@
             {
                 "language": "aoo",
                 "scopeName": "source.aoo",
-                "path": "./syntaxes/aoo.tmLanguage.json"
+                "path": "./syntaxes/aoo.tmLanguage.json",
+                "unbalancedBracketScopes": ["entity.name.type.bracket.aoo", "entity.name.operator.bracket.aoo"]
             }
         ],
+        "semanticTokenTypes": [
+            { "id": "aooConstant", "description": "An immutable binding." },
+            { "id": "aooMutable", "description": "A mutable binding." },
+            { "id": "aooSelf", "description": "A method or destructor receiver." },
+            { "id": "aooOperator", "description": "An operator function name." }
+        ],
+        "semanticTokenModifiers": [
+            { "id": "aooView", "description": "A view of another object." },
+            { "id": "aooModification", "description": "A write or grant of mutable access." }
+        ],
+        "semanticTokenScopes": [
+            {
+                "language": "aoo",
+                "scopes": {
+                    "aooConstant": ["variable.other.constant"],
+                    "aooMutable": ["variable.other.readwrite"],
+                    "aooSelf": ["variable.language"],
+                    "aooOperator": ["entity.name.operator", "entity.name.function"],
+                    "namespace": ["entity.name.namespace"],
+                    "type": ["entity.name.type"],
+                    "property": ["variable.other.property"],
+                    "enumMember": ["variable.other.enummember"],
+                    "function": ["entity.name.function"],
+                    "method": ["entity.name.function"]
+                }
+            }
+        ],
+        "configurationDefaults": {
+            "[aoo]": {
+                "editor.semanticHighlighting.enabled": true
+            },
+            "editor.semanticTokenColorCustomizations": {
+                "rules": {
+                    "*.aooView:aoo": { "italic": true },
+                    "*.aooModification:aoo": { "underline": true }
+                }
+            }
+        },
         "configuration": {
             "title": "AOO",
             "properties": {

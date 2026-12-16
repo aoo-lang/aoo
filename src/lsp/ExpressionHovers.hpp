@@ -1,0 +1,844 @@
+#pragma once
+
+#include <bit>
+#include <charconv>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "HoverBuilder.hpp"
+#include "types/LiteralEvaluator.hpp"
+#include "types/LiteralTyper.hpp"
+
+namespace AOO::LSP {
+    // Preserve the spelling of a declared type, but render inferred values once
+    // per distinct result. An uninstantiated body only has syntax to go on.
+    struct ExpressionHovers {
+        using ID = SemanticTypeID;
+        using Instance = const FunctionInstance*;
+        using Results = HoverBuilder::Results;
+        using Entry = Declarations::Entry;
+
+        HoverBuilder& hover;
+        const AST& ast;
+        const Declarations& declarations = hover.declarations;
+        const Boot::AnalysisSession& session = hover.session;
+        Navigation& result = hover.result;
+        const TypeTable& table = session.types.table;
+        std::map<std::size_t, ExprID> initializers;
+        std::set<std::size_t> conditionalBindings;
+        std::set<std::size_t> instanceMembers;
+        std::map<std::size_t, const CallExpr*> calls;
+        std::map<std::size_t, TypeID> expected;
+        std::map<std::size_t, ExprID> slices;
+        std::map<std::size_t, std::string> literalContexts;
+        std::map<FileID, std::map<std::size_t, const NameUse*>> parameterUses;
+        std::vector<std::vector<std::pair<Instance, const TypedExpression*>>> instances;
+        std::vector<const Entry*> resolved;
+        ProgramTypes scratch;
+        std::vector<std::optional<bool>> literalSubtrees;
+
+        inline ExpressionHovers(HoverBuilder& hover, const AST& ast) :
+            hover(hover), ast(ast), instances(ast.exprs.size()), resolved(ast.exprs.size()), literalSubtrees(ast.exprs.size()) {}
+
+        inline const TypedExpression& checked(ExprID id, Instance instance) const {
+            if (instance) {
+                auto it = instance->expressions.find(id.index);
+                if (it != instance->expressions.end()) return it->second;
+            }
+            return session.types.files.at(ast.file).expressions[id.index];
+        }
+
+        inline std::string text(TypeID id) const { return declarations.text(ast.types[id.index].source); }
+
+        inline ExprID ungroup(ExprID id) const {
+            while (const auto* group = std::get_if<GroupExpr>(&ast.exprs[id.index].syntax)) id = group->expression;
+            return id;
+        }
+
+        inline SourceRange source(const AST& tree, TypeOrExpr id) const {
+            if (const auto* type = std::get_if<TypeID>(&id)) return tree.types[type->index].source;
+            return tree.exprs[std::get<ExprID>(id).index].source;
+        }
+
+        // Select a slot by declaration identity. A name alone would conflate
+        // the T in Buf<T*, M> with the T declared by Buf itself.
+        inline std::optional<SourceRange> actual(const Entry* owner, const ComptimeArgumentList* args, SourceRange binding) const {
+            if (!owner || !owner->comptime || !args) return {};
+            const auto& params = owner->comptime->items;
+            for (std::size_t i = 0; i < params.size(); ++i) {
+                const auto& param = params[i];
+                if (param.pack) break;
+                if (!param.name || param.name->at.source.file != binding.file || param.name->at.source.begin != binding.begin) continue;
+                for (std::size_t j = 0; j < args->items.size(); ++j) {
+                    const auto* arg = std::get_if<ComptimeArgument>(&args->items[j]);
+                    if (!arg || arg->expansion) return {};
+                    if (arg->name ? arg->name->symbol != param.name->symbol : i != j) continue;
+                    if (!arg->value) return {};
+                    return source(session.index->files.at(arg->at.source.file)->ast, *arg->value);
+                }
+            }
+            return {};
+        }
+
+        inline ExprID origin(ExprID id) const {
+            id = ungroup(id);
+            while (true) {
+                const auto& syntax = ast.exprs[id.index].syntax;
+                if (const auto* prefix = std::get_if<PrefixExpr>(&syntax)) {
+                    const auto op = session.names.text(prefix->operation);
+                    if (op == "dup" || op == "~") {
+                        id = ungroup(prefix->operand);
+                        continue;
+                    }
+                }
+                const auto* entry = resolved[id.index];
+                if (!entry || entry->name.file != ast.file || !entry->type) break;
+                const auto init = initializers.find(entry->name.begin);
+                if (init == initializers.end() || init->second.index >= id.index || conditionalBindings.contains(entry->name.begin)) break;
+                const auto type = text(*entry->type);
+                if (type != "auto" && type != "auto!") break;
+                id = ungroup(init->second);
+            }
+            return id;
+        }
+
+        inline std::string typeArgument(FileID file, TypeOrExpr id, SourceRange binding, std::optional<ExprID> receiver = {}) {
+            const auto& tree = session.index->files.at(file)->ast;
+            const ComptimeArgumentList* arguments = nullptr;
+            while (const auto* type = std::get_if<TypeID>(&id)) {
+                const auto& syntax = tree.types[type->index].syntax;
+                if (const auto* group = std::get_if<GroupType>(&syntax)) id = group->type;
+                else if (const auto* qualifier = std::get_if<QualifierType>(&syntax)) id = qualifier->type;
+                else {
+                    if (const auto* named = std::get_if<NamedType>(&syntax); named && named->arguments) arguments = &*named->arguments;
+                    if (const auto* path = std::get_if<PathType>(&syntax); path && path->segment.arguments) arguments = &*path->segment.arguments;
+                    break;
+                }
+            }
+            if (const auto* expr = std::get_if<ExprID>(&id); expr && file == ast.file) arguments = callArguments(*expr);
+            const auto* use = declarations.primary(file, id);
+            const auto* owner = use ? declarations.find(use->target) : nullptr;
+            const auto at = actual(owner, arguments, binding);
+            // The receiver can itself be a field of another generic type.
+            if (!at) return {};
+            return receiver ? declaredType(*receiver, *at) : declarations.text(*at);
+        }
+
+        inline std::string argument(ExprID receiver, SourceRange binding) {
+            receiver = origin(receiver);
+            if (instanceMembers.contains(receiver.index)) return {};
+            const auto* base = resolved[receiver.index];
+            if (!base) return {};
+            if (base->kind == SymbolKind::Self) return declarations.text(binding);
+            if (!base->type) return {};
+            return typeArgument(base->name.file, *base->type, binding, receiver);
+        }
+
+        inline const ComptimeArgumentList* callArguments(ExprID id) const {
+            const auto& syntax = ast.exprs[id.index].syntax;
+            if (const auto* member = std::get_if<MemberExpr>(&syntax); member && member->member.arguments) return &*member->member.arguments;
+            if (const auto* name = std::get_if<NameExpr>(&syntax); name && name->arguments) return &*name->arguments;
+            if (const auto* path = std::get_if<PathExpr>(&syntax); path && path->segment.arguments) return &*path->segment.arguments;
+            return nullptr;
+        }
+
+        // Match a directly deducible parameter, e.g. free(T!* p) with
+        // storage.ptr(). The declaration site identifies T, not its spelling.
+        inline std::string deduced(ExprID reference, const Entry& entry, SourceRange binding) {
+            const auto call = calls.find(reference.index);
+            if (call == calls.end() || !entry.runtime) return {};
+            const auto& tree = session.index->files.at(entry.name.file)->ast;
+            const auto& params = entry.runtime->items;
+            auto next = params.begin();
+            for (const auto& arg : call->second->arguments.items) {
+                if (next != params.end() && next->receiver) ++next;
+                auto param = next;
+                if (arg.name) param = std::ranges::find_if(params, [&](const Parameter& p) { return p.name && p.name->symbol == arg.name->symbol; });
+                else if (next != params.end()) ++next;
+                if (param == params.end() || !param->type || !arg.value || arg.expansion) continue;
+                const auto at = tree.types[param->type->index].source;
+                const auto& uses = parameters(entry.name.file);
+                const auto it = uses.find(at.begin);
+                if (it == uses.end()) continue;
+                const auto& use = *it->second;
+                if (use.target.binding->file != binding.file || use.target.binding->begin != binding.begin) continue;
+                auto suffix = declarations.text({at.file, use.range.end, at.end});
+                if (suffix.ends_with('!')) suffix.pop_back();
+                auto type = operandType(*arg.value);
+                if (type.size() > suffix.size() && type.ends_with(suffix)) return type.substr(0, type.size() - suffix.size());
+            }
+            return {};
+        }
+
+        inline const std::map<std::size_t, const NameUse*>& parameters(FileID id) {
+            auto [file, added] = parameterUses.try_emplace(id);
+            if (added) {
+                for (const auto& use : session.resolved.at(id).uses)
+                    if (use.target.kind == "comptime-parameter" && use.target.binding) file->second.emplace(use.range.begin, &use);
+            }
+            return file->second;
+        }
+
+        inline std::string substitution(ExprID reference, const Entry& entry, SourceRange binding) {
+            const auto* params = entry.comptime ? &entry.comptime->at.source : nullptr;
+            if (params && binding.file == params->file && binding.begin >= params->begin && binding.end <= params->end) {
+                if (const auto arg = actual(&entry, callArguments(reference), binding)) return declarations.text(*arg);
+                return deduced(reference, entry, binding);
+            }
+            const auto& syntax = ast.exprs[reference.index].syntax;
+            if (const auto* access = std::get_if<MemberExpr>(&syntax)) return argument(access->operand, binding);
+            if (const auto* path = std::get_if<PathExpr>(&syntax)) return typeArgument(ast.file, path->base, binding);
+            return {};
+        }
+
+        inline HoverBuilder::Context receiverContext(const Entry& entry, ExprID receiver) {
+            HoverBuilder::Context context;
+            if (entry.owner) {
+                for (const auto& param : entry.owner->items) {
+                    if (!param.name) continue;
+                    const auto binding = param.name->at.source;
+                    auto value = argument(receiver, binding);
+                    if (!value.empty()) context.supplied.emplace_back(declarations.text(binding), std::move(value));
+                }
+            }
+            return context;
+        }
+
+        inline std::string success(ExprID id) {
+            auto type = written(id);
+            if (!type.ends_with('?')) return {};
+            type.pop_back();
+            return type;
+        }
+
+        inline HoverBuilder::Context describe(const Entry& entry, std::optional<ExprID> reference) {
+            HoverBuilder::Context context;
+            if (reference) {
+                for (const auto* list : {entry.owner, entry.comptime}) {
+                    if (!list) continue;
+                    for (const auto& param : list->items) {
+                        if (!param.name) continue;
+                        const auto binding = param.name->at.source;
+                        auto value = substitution(*reference, entry, binding);
+                        if (!value.empty()) context.supplied.emplace_back(declarations.text(binding), std::move(value));
+                    }
+                }
+            }
+            if (entry.type && entry.name.file == ast.file) {
+                const auto init = initializers.find(entry.name.begin);
+                if (init != initializers.end()) {
+                    const auto type = text(*entry.type);
+                    if (type == "auto" || type == "auto!")
+                        context.inferred = conditionalBindings.contains(entry.name.begin) ? success(init->second) : operandType(init->second);
+                }
+            }
+            return context;
+        }
+
+        inline std::string declaredType(ExprID reference, SourceRange at) {
+            // A member found only on a concrete instance cannot explain the source type.
+            if (instanceMembers.contains(reference.index)) return {};
+            const auto* entry = resolved[reference.index];
+            if (!entry || (!entry->owner && !entry->comptime)) return declarations.text(at);
+            const auto& uses = parameters(at.file);
+            std::string result;
+            for (auto it = uses.lower_bound(at.begin); it != uses.end() && it->first < at.end; ++it) {
+                const auto& use = *it->second;
+                auto value = substitution(reference, *entry, *use.target.binding);
+                if (value.empty() || value == "auto") return {};
+                result += declarations.text({at.file, at.begin, use.range.begin}) + value;
+                at.begin = use.range.end;
+            }
+            return result + declarations.text(at);
+        }
+
+        inline bool slicing(const IndexExpr& index) {
+            return index.slice || written(index.index).contains("..");
+        }
+
+        inline std::string written(ExprID id, bool specialize = true) {
+            id = specialize ? origin(id) : ungroup(id);
+            const auto& syntax = ast.exprs[id.index].syntax;
+            if (specialize && std::holds_alternative<CallExpr>(syntax)) return operandType(id);
+            if (const auto* unwrap = std::get_if<UnwrapExpr>(&syntax); specialize && unwrap) return success(unwrap->operand);
+            if (const auto* index = std::get_if<IndexExpr>(&syntax); specialize && index) {
+                auto element = written(index->operand);
+                if (element.ends_with(']') && element.contains('[')) element.resize(element.rfind('['));
+                else if (element.ends_with('*')) element.pop_back();
+                else return {};
+                if (slicing(*index)) return element + "[]";
+                if (element.ends_with('!')) element.pop_back();
+                return element;
+            }
+            if (const auto* cast = std::get_if<ConversionExpr>(&syntax)) {
+                auto type = text(cast->target);
+                return type == "auto" ? "" : type;
+            }
+            if (const auto* unwrap = std::get_if<PostfixExpr>(&syntax); unwrap && session.names.text(unwrap->operation) == "??") {
+                auto base = written(unwrap->operand, specialize);
+                if (base.ends_with('?')) return base.substr(0, base.size() - 1);
+            }
+            const auto* entry = resolved[id.index];
+            if (!entry || !entry->type || (!specialize && entry->name.file != ast.file)) return {};
+            if (specialize && entry->name.file == ast.file && conditionalBindings.contains(entry->name.begin)) {
+                const auto init = initializers.at(entry->name.begin);
+                if (init.index < id.index && text(*entry->type) == "auto") return success(init);
+            }
+            const auto& tree = session.index->files.at(entry->name.file)->ast;
+            auto type = specialize ? declaredType(id, tree.types[entry->type->index].source) : text(*entry->type);
+            if (type.ends_with('!')) type.pop_back();
+            return type == "auto" ? "" : type;
+        }
+
+        inline std::string context(ExprID id) const {
+            const auto found = expected.find(id.index);
+            if (found == expected.end()) return {};
+            auto type = text(found->second);
+            if (type.ends_with('!')) type.pop_back();
+            return type == "auto" ? "" : type;
+        }
+
+        inline std::string operandType(ExprID id) {
+            id = origin(id);
+            const auto& syntax = ast.exprs[id.index].syntax;
+            if (std::holds_alternative<ComparisonExpr>(syntax)) return "bool";
+            if (const auto* range = std::get_if<RangeExpr>(&syntax); range && range->first && range->last) {
+                const auto a = operandType(*range->first), b = operandType(*range->last);
+                if (!a.empty() && a == b) return a + (range->inclusive ? "..=" : "..") + b;
+            }
+            if (const auto* call = std::get_if<CallExpr>(&syntax)) {
+                const auto callee = ungroup(call->callee);
+                const auto* entry = resolved[callee.index];
+                if (entry && entry->result)
+                    return declaredType(callee, session.index->files.at(entry->name.file)->ast.types[entry->result->index].source);
+                const auto* member = std::get_if<MemberExpr>(&ast.exprs[callee.index].syntax);
+                if (!entry && member && member->member.name) {
+                    const auto name = session.names.text(member->member.name->symbol);
+                    const auto base = written(member->operand);
+                    if (base.ends_with("[]") && name == "len") return "usize";
+                    if (base.ends_with("[]") && name == "ptr") return base.substr(0, base.size() - 2) + "*";
+                }
+                return {};
+            }
+            if (const auto* leaf = std::get_if<LiteralExpr>(&syntax); leaf && (leaf->tokenKind == TokenKind::Integer || leaf->tokenKind == TokenKind::Float))
+                return std::string(NumericLiteral(session.names.text(leaf->spelling), leaf->tokenKind == TokenKind::Float).suffix);
+            return written(id);
+        }
+
+        // Preserve symbolic context even when concrete instances exist.
+        // Pointer offsets and overloaded operators can have a different type.
+        inline void literalHints(ExprID id, LiteralEvaluator& evaluator) {
+            const auto& syntax = ast.exprs[id.index].syntax;
+            auto hint = [&](ExprID value, std::string type) {
+                if (type.ends_with('!')) type.pop_back();
+                if (type.empty() || type == "auto") return;
+                if (evaluator.matches(value) || std::holds_alternative<InitializerExpr>(ast.exprs[value.index].syntax) || std::holds_alternative<LiteralExpr>(ast.exprs[value.index].syntax))
+                    literalContexts.try_emplace(value.index, std::move(type));
+            };
+            auto other = [&](ExprID value, ExprID source, bool shift = false) {
+                if (!evaluator.matches(value)) return;
+                auto type = operandType(source);
+                if (!TypeTable::width(type)) return;
+                if (shift && type.front() == 'i') type.front() = 'u';
+                hint(value, std::move(type));
+            };
+            if (const auto* call = std::get_if<CallExpr>(&syntax)) {
+                const auto callee = ungroup(call->callee);
+                const auto* entry = resolved[callee.index];
+                if (!entry || !entry->runtime) return;
+                const auto& params = entry->runtime->items;
+                const auto& tree = session.index->files.at(entry->name.file)->ast;
+                auto next = params.begin();
+                if (next != params.end() && next->receiver && std::holds_alternative<MemberExpr>(ast.exprs[callee.index].syntax)) ++next;
+                for (const auto& arg : call->arguments.items) {
+                    auto param = next;
+                    if (arg.name)
+                        param = std::ranges::find_if(params, [&](const Parameter& p) { return p.name && p.name->symbol == arg.name->symbol; });
+                    else if (next != params.end()) ++next;
+                    if (arg.expansion || param == params.end() || param->pack) break;
+                    if (arg.value && param->type)
+                        hint(*arg.value, declaredType(callee, tree.types[param->type->index].source));
+                }
+            }
+            else if (const auto* match = std::get_if<MatchExpr>(&syntax)) {
+                const auto type = operandType(match->scrutinee);
+                for (const auto& arm : match->body.arms) {
+                    for (auto pattern : arm.patterns) {
+                        const auto* operand = std::get_if<OperandPattern>(&ast.patterns[pattern.index].syntax);
+                        if (!operand) continue;
+                        const auto* range = std::get_if<RangeExpr>(&ast.exprs[ungroup(operand->expression).index].syntax);
+                        if (!range) continue;
+                        if (range->first) hint(*range->first, type);
+                        if (range->last) hint(*range->last, type);
+                    }
+                }
+            }
+            else if (const auto* cmp = std::get_if<ComparisonExpr>(&syntax)) {
+                const auto* left = std::get_if<ExprID>(&cmp->left);
+                const auto* right = std::get_if<ExprID>(&cmp->right);
+                if (left && right) {
+                    other(*left, *right);
+                    other(*right, *left);
+                }
+            }
+            else if (const auto* op = std::get_if<BinaryExpr>(&syntax)) {
+                const auto name = session.names.text(op->operation);
+                const bool shift = name == "<<" || name == ">>";
+                if (!shift) other(op->left, op->right);
+                other(op->right, op->left, shift);
+            }
+            else if (const auto* op = std::get_if<AssignmentExpr>(&syntax)) other(op->right, op->left);
+            else if (const auto* index = std::get_if<IndexExpr>(&syntax)) {
+                const auto type = written(index->operand);
+                if (!type.ends_with(']')) return;
+                const auto key = ungroup(index->index);
+                if (const auto* range = std::get_if<RangeExpr>(&ast.exprs[key.index].syntax)) {
+                    if (range->first) hint(*range->first, "usize");
+                    if (range->last) hint(*range->last, "usize");
+                }
+                else hint(index->index, "usize");
+            }
+            else if (const auto* range = std::get_if<RangeExpr>(&syntax)) {
+                if (auto it = expected.find(id.index); it != expected.end()) {
+                    if (const auto* type = std::get_if<RangeType>(&ast.types[it->second.index].syntax)) {
+                        if (range->first) hint(*range->first, text(type->first));
+                        if (range->last) hint(*range->last, text(type->last));
+                    }
+                }
+                if (range->first && range->last) {
+                    other(*range->first, *range->last);
+                    other(*range->last, *range->first);
+                }
+            }
+            else if (const auto* init = std::get_if<InitializerExpr>(&syntax)) {
+                auto type = context(id);
+                if (const auto it = literalContexts.find(id.index); type.empty() && it != literalContexts.end()) type = it->second;
+                if (!type.ends_with(']') || !type.contains('[')) return;
+                const auto element = type.substr(0, type.rfind('['));
+                for (const auto& item : init->items) {
+                    if (item.value && !item.spread) hint(*item.value, element);
+                    if (item.repeat) hint(*item.repeat, "usize");
+                }
+            }
+        }
+
+        inline std::optional<SourceRange> token(std::size_t begin, std::size_t end, std::string_view word = {}) const {
+            auto it = std::ranges::lower_bound(result.tokens, begin, {}, &SourceRange::begin);
+            for (; it != result.tokens.end() && it->end <= end; ++it)
+                if (word.empty() || declarations.text(*it) == word) return *it;
+            return {};
+        }
+
+        inline void show(SourceRange at, const Results& lines, std::string docs) {
+            auto code = hover.format(lines);
+            if (code.empty()) return;
+            result.hovers.insert_or_assign(at.begin, Navigation::Hover{at, std::move(code), std::move(docs)});
+        }
+
+        inline void each(ExprID id, auto visit) const {
+            if (instances[id.index].empty()) visit(nullptr, checked(id, nullptr));
+            else
+                for (const auto& [instance, value] : instances[id.index]) visit(instance, *value);
+        }
+
+        inline void traitQuery(ExprID id, const TraitQueryExpr& query) {
+            const auto at = token(source(ast, query.trait).end, source(ast, query.subject).begin, "in");
+            if (!at) return;
+            Results lines;
+            each(id, [&](Instance instance, const TypedExpression& value) {
+                const auto& type = table[value.type];
+                if (!value.constantBits || *value.constantBits == 0 || type.form != TypeForm::TraitImplementation) return;
+                auto subject = type.parts[0];
+                if (table[subject].form == TypeForm::TraitSelf && instance && instance->owner) subject = *instance->owner;
+                auto owner = hover.spelling(subject);
+                auto trait = hover.spelling(type.parts[1]);
+                if (!owner.empty() && !trait.empty()) lines.add({}, "trait " + trait + " in " + owner, instance);
+            });
+            show(*at, lines, {});
+        }
+
+        inline void packAccess(ExprID id) {
+            const auto& node = ast.exprs[id.index];
+            Results lines;
+            std::optional<SourceRange> at;
+            each(id, [&](Instance instance, const TypedExpression& value) {
+                if (const auto* index = std::get_if<IndexExpr>(&node.syntax); index && value.packElement) {
+                    at = token(ast.exprs[index->operand.index].source.end, node.source.end, "[");
+                    lines.add(declarations.text(node.source), hover.argumentSpelling(value.constantValue.value_or(value.type)), instance);
+                } else if (const auto* path = std::get_if<PathExpr>(&node.syntax); path && path->segment.name
+                    && value.builtin == "pack-length" && value.constantBits) {
+                    at = path->segment.name->at.source;
+                    lines.add(declarations.text(node.source), std::to_string(*value.constantBits), instance);
+                }
+            });
+            if (at) show(*at, lines, {});
+        }
+
+        inline void packExpansion(const Argument& arg) {
+            if (!arg.expansion || !arg.value) return;
+            const auto pattern = ast.exprs[arg.value->index].source;
+            const auto at = token(arg.at.source.begin, pattern.begin, "...");
+            if (!at) return;
+            std::vector<std::pair<Instance, std::vector<ID>>> types;
+            for (const auto& [caller, value] : instances[arg.value->index]) {
+                if (!hover.complete(value->type)) continue;
+                if (types.empty() || types.back().first != caller) types.emplace_back(caller, std::vector<ID>{});
+                types.back().second.push_back(value->type);
+            }
+            Results lines;
+            constexpr std::size_t limit = 8;
+            for (const auto& [caller, elements] : types) {
+                auto text = std::string("(pack");
+                for (std::size_t i = 0; i < std::min(limit, elements.size()); ++i) {
+                    text += i == 0 ? " " : ", ";
+                    text += hover.spelling(elements[i]);
+                }
+                if (elements.size() > limit) text += ", ... " + std::to_string(elements.size() - limit) + " more";
+                lines.add(declarations.text(pattern), text + ')', caller);
+            }
+            show(*at, lines, {});
+        }
+
+        static inline std::string bounds(bool inclusive) {
+            return inclusive ? "Includes start and end." : "Includes start, excludes end.";
+        }
+
+        inline void rangeType(const RangeType& range, SourceRange at) {
+            const auto op = token(ast.types[range.first.index].source.end, ast.types[range.last.index].source.begin, range.inclusive ? "..=" : "..");
+            if (!op) return;
+            Results lines;
+            const auto type = declarations.text(at);
+            lines.add({}, type, nullptr);
+            show(*op, lines, bounds(range.inclusive));
+        }
+
+        inline void rangeValue(ExprID id, const RangeExpr& range, LiteralEvaluator& evaluator) {
+            const auto at = ast.exprs[id.index].source;
+            const auto sign = range.inclusive ? "..=" : "..";
+            auto op = token(range.first ? ast.exprs[range.first->index].source.end : at.begin, at.end, sign);
+            if (!op) return;
+            const auto slice = slices.find(id.index);
+            auto docs = bounds(range.inclusive);
+            auto declared = context(id);
+            if (declared.empty() && range.first && range.last) {
+                auto a = operandType(*range.first), b = operandType(*range.last);
+                if (auto it = literalContexts.find(range.first->index); a.empty() && it != literalContexts.end()) a = it->second;
+                if (auto it = literalContexts.find(range.last->index); b.empty() && it != literalContexts.end()) b = it->second;
+                if (a.empty() && evaluator.matches(*range.first)) a = b;
+                if (b.empty() && evaluator.matches(*range.last)) b = a;
+                if (!a.empty() && a == b) declared = a + sign + b;
+            }
+            if (slice != slices.end()) {
+                const auto base = slice->second;
+                if (!range.first) docs += "\n\nstart = 0";
+                if (!range.last) {
+                    auto end = declarations.text(ast.exprs[base.index].source) + ".len()";
+                    const auto type = written(base);
+                    if (type.ends_with(']') && !type.ends_with("[]") && type.contains('[') && !type.ends_with("[auto]"))
+                        end = type.substr(type.rfind('[') + 1, type.size() - type.rfind('[') - 2);
+                    else {
+                        Results lengths;
+                        each(base, [&](Instance instance, const TypedExpression& expr) {
+                            const auto& shape = table[expr.type];
+                            if (shape.form == TypeForm::Array && shape.length) lengths.add("end", std::to_string(*shape.length), instance);
+                        });
+                        if (!lengths.groups.empty()) {
+                            docs += "\n\n" + hover.format(lengths);
+                            end.clear();
+                        }
+                    }
+                    if (!end.empty()) docs += "\n\nend = " + end;
+                }
+            }
+            Results lines;
+            // A match pattern records checked expressions for its bounds, but
+            // not for the range itself. Follow their instances in that case.
+            const bool literals = range.first && range.last && evaluator.matches(*range.first) && evaluator.matches(*range.last);
+            const auto facts = literals && instances[id.index].empty() ? *range.first : id;
+            each(facts, [&](Instance instance, const TypedExpression&) {
+                auto type = declared.empty() ? hover.spelling(checked(id, instance).type) : declared;
+                if (type.empty() && literals) {
+                    const auto first = hover.spelling(checked(*range.first, instance).type);
+                    const auto last = hover.spelling(checked(*range.last, instance).type);
+                    type = !first.empty() && first == last ? first + sign + last : declarations.text(at);
+                }
+                if (type.empty() && slice != slices.end()) type = std::string("usize") + sign + "usize";
+                if (type.empty()) return;
+                lines.add({}, type, instance);
+            });
+            show(*op, lines, docs);
+        }
+
+        inline void member(ExprID id, const MemberExpr& access) {
+            if (!access.member.name || resolved[id.index]) return;
+            const auto at = access.member.name->at.source;
+            const auto name = declarations.text(at);
+            const bool method = name == "len" || name == "ptr";
+            if (!method && name != "start" && name != "end") return;
+            auto receiver = [&](bool specialize) {
+                auto type = written(access.operand, specialize);
+                if (access.dereference && type.ends_with('*')) {
+                    type.pop_back();
+                    if (type.ends_with('!')) type.pop_back();
+                }
+                return type;
+            };
+            // Classify tokens from the declaration and checked facts only.
+            // Hover substitution may reveal or hide the receiver's shape.
+            const auto original = receiver(false);
+            const auto declared = receiver(true);
+            auto matches = [&](const std::string& type) { return method ? type.ends_with("[]") : type.contains(".."); };
+            bool highlight = false;
+            Results lines;
+            lines.uncertain = declared.empty();
+            each(id, [&](Instance instance, const TypedExpression& expr) {
+                auto owner = checked(access.operand, instance).type;
+                if (access.dereference && table[owner].form == TypeForm::Pointer) owner = table.valueType(table[owner].parts.front());
+                const auto checkedType = original.empty() || declared.empty() ? hover.spelling(owner) : "";
+                const auto& shape = original.empty() ? checkedType : original;
+                if (!shape.empty() && (matches(shape) || expr.builtin == name)) highlight = true;
+                const auto& type = declared.empty() ? checkedType : declared;
+                if (type.empty()) return;
+                std::string code;
+                if (method && type.ends_with("[]")) {
+                    auto returns = name == "len" ? "usize" : type.substr(0, type.size() - 2) + "*";
+                    code = returns + " " + type + ":" + name + "(self)";
+                }
+                else if (!method && type.contains("..")) code = "(field) " + type.substr(0, type.find("..")) + " " + type + ":" + name;
+                else if (expr.builtin == name) {
+                    auto value = expr.type;
+                    if (method && !table[value].parts.empty()) value = table[value].parts.front();
+                    code = (method ? "" : "(field) ") + hover.spelling(value) + " " + type + ":" + name + (method ? "(self)" : "");
+                }
+                else return;
+                lines.add({}, code, instance);
+            });
+            if (highlight) result.highlights.try_emplace(at.begin, Navigation::Highlight{at, method ? SymbolKind::Method : SymbolKind::Property, false, false, false, true});
+            show(at, lines, method ? "Built-in method." : "Built-in field.");
+        }
+
+        static inline std::string number(std::string_view type, std::uint64_t bits) {
+            if (type == "bool") return bits ? "true" : "false";
+            if (type.starts_with('f')) {
+                char buffer[64];
+                auto end = type == "f32" ?
+                    std::to_chars(buffer, buffer + sizeof(buffer), std::bit_cast<float>(static_cast<std::uint32_t>(bits))).ptr :
+                    std::to_chars(buffer, buffer + sizeof(buffer), std::bit_cast<double>(bits)).ptr;
+                return {buffer, end};
+            }
+            if (type.starts_with('i') && TypeTable::width(type)) {
+                const auto extended = IntegerValue{TypeTable::width(type), true}.extend(bits);
+                return std::to_string(std::bit_cast<std::int64_t>(extended));
+            }
+            return std::to_string(bits);
+        }
+
+        // For bodies that have never been checked, reuse the front end's exact
+        // evaluator in an isolated table. Do not specialize a generic function.
+        inline std::string evaluate(ExprID id, std::string declared, const LiteralExpr* leaf, LiteralEvaluator& evaluator, TypedExpression& value) {
+            const auto at = ast.exprs[id.index].source;
+            const auto word = leaf ? session.names.text(leaf->spelling) : std::string_view{};
+            auto& types = scratch.table;
+            if (word == "true" || word == "false") {
+                value.constantBits = word == "true";
+                return "bool";
+            }
+            if (word == "void" && declared.ends_with('?')) {
+                value.constantBits = 0;
+                return declared;
+            }
+            if (leaf && (leaf->tokenKind == TokenKind::Character || leaf->tokenKind == TokenKind::String)) {
+                auto target = TypeTable::deferred;
+                for (auto encoding : {"u8", "u16", "u32"}) {
+                    if (!declared.starts_with(encoding)) continue;
+                    target = types.primitive(encoding);
+                    if (declared.ends_with("[]")) target = types.wrap(TypeForm::Slice, target);
+                    else if (declared.contains('[')) target = types.wrap(TypeForm::Array, target);
+                    else if (declared.contains('*')) {
+                        target = types.wrap(TypeForm::Pointer, target);
+                        if (declared.ends_with('?')) target = types.wrap(TypeForm::Nullable, target);
+                    }
+                }
+                auto type = LiteralTyper{types, scratch.diagnostics, at, value}.quoted(word, leaf->tokenKind == TokenKind::Character, target);
+                return type == TypeTable::error ? "" : types.spelling(type);
+            }
+            if (leaf && leaf->tokenKind != TokenKind::Integer && leaf->tokenKind != TokenKind::Float) return {};
+            const auto* comparison = std::get_if<ComparisonExpr>(&ast.exprs[id.index].syntax);
+            if (!leaf && !comparison && !evaluator.matches(id)) return {};
+            auto& exprs = scratch.files[ast.file].expressions;
+            if (exprs.empty()) exprs.resize(ast.exprs.size());
+            if (comparison) {
+                const auto* left = std::get_if<ExprID>(&comparison->left);
+                const auto* right = std::get_if<ExprID>(&comparison->right);
+                if (!left || !right || !evaluator.matches(*left) || !evaluator.matches(*right)) return {};
+                if (evaluator.compare(id, *left, *right, session.names.text(comparison->operation)) == TypeTable::error) return {};
+                value = exprs[id.index];
+                return "bool";
+            }
+            const auto suffix = leaf ? NumericLiteral(word, leaf->tokenKind == TokenKind::Float).suffix : std::string_view{};
+            const auto target = TypeTable::width(declared) ? types.primitive(declared) : TypeTable::deferred;
+            const auto type = evaluator.number(id, target, suffix);
+            if (type == TypeTable::error) return {};
+            value = exprs[id.index];
+            value.expected = target;
+            return types.spelling(type);
+        }
+
+        inline void literal(ExprID id, LiteralEvaluator& evaluator) {
+            const auto& node = ast.exprs[id.index];
+            if (const auto* name = std::get_if<NameExpr>(&node.syntax); name && name->name) {
+                const auto word = session.names.text(name->name->symbol);
+                if ((word == "true" || word == "false") && !resolved[id.index])
+                    result.hovers.insert_or_assign(node.source.begin, Navigation::Hover{node.source, "(literal) bool = " + std::string(word)});
+                return;
+            }
+            const auto* leaf = std::get_if<LiteralExpr>(&node.syntax);
+            const auto word = leaf ? session.names.text(leaf->spelling) : std::string_view{};
+            const bool numeric = evaluator.matches(id);
+            if (!leaf && !numeric && !std::holds_alternative<ComparisonExpr>(node.syntax)) return;
+            if (word == "self") return;
+            auto declared = context(id);
+            if (declared.empty()) {
+                const auto it = literalContexts.find(id.index);
+                if (it != literalContexts.end()) declared = it->second;
+            }
+            Results lines;
+            std::string docs;
+            each(id, [&](Instance instance, const TypedExpression& expr) {
+                auto type = hover.spelling(expr.type);
+                const auto* value = &expr;
+                TypedExpression fallback;
+                if (table[expr.type].form == TypeForm::Literal) return;
+                if (type.empty() && !instance && expr.type != TypeTable::error) {
+                    type = evaluate(id, declared, leaf, evaluator, fallback);
+                    if (numeric && declared.empty()) {
+                        if (fallback.constantBits) lines.add({}, "(literal) " + number(type, *fallback.constantBits), nullptr);
+                        else if (leaf) lines.add({}, "(literal) " + std::string(word), nullptr);
+                        return;
+                    }
+                    value = &fallback;
+                }
+                if (type.empty() || (!leaf && !value->numericLiteral)) return;
+                auto display = type;
+                if (!declared.empty() && !declared.contains("auto") && (numeric || word == "void" || value->stringUnits || (leaf && leaf->tokenKind == TokenKind::Character))) {
+                    display = declared;
+                }
+                auto code = "(literal) " + display;
+                if (value->stringUnits) {
+                    docs = "Length: " + std::to_string(value->stringUnits->size());
+                    if (word.substr(0, word.find('"')).contains('c')) docs += " (excluding the terminating zero).";
+                    else {
+                        TypedExpression plain;
+                        const auto defaultType = LiteralTyper{scratch.table, scratch.diagnostics, node.source, plain}.quoted(word, false, TypeTable::deferred);
+                        const auto ordinary = scratch.table.spelling(defaultType);
+                        if (defaultType != TypeTable::error && ordinary != type) {
+                            const std::string tick = result.markdown ? "`" : "";
+                            docs = "Type inferred from context, otherwise " + tick + ordinary + tick + ".\n" + docs;
+                        }
+                    }
+                }
+                else if (value->constantBits) {
+                    code += " = " + (word == "void" ? "void" : number(type, *value->constantBits));
+                    if (numeric) docs = value->expected == TypeTable::deferred && declared.empty() && !type.starts_with('f') ?
+                        "Smallest integer type that holds the value." :
+                        "Type inferred from context.";
+                }
+                else return;
+                lines.add({}, code, instance);
+            });
+            if (lines.groups.empty()) return;
+            // The exact result belongs to the entire literal subtree, including
+            // grouping parentheses and operators. Discard any inner signatures.
+            result.hovers.erase(result.hovers.lower_bound(node.source.begin), result.hovers.lower_bound(node.source.end));
+            show(node.source, lines, docs);
+        }
+
+        inline void conversion(ExprID id, ExprID operand, std::optional<TypeID> target, LiteralEvaluator& evaluator) {
+            const auto at = ast.exprs[id.index].source;
+            const auto lhs = ast.exprs[operand.index].source;
+            auto op = token(lhs.end, at.end, target ? "as" : "??");
+            if (!op) return;
+            if (target && evaluator.matches(operand)) {
+                auto it = result.hovers.find(lhs.begin);
+                if (it != result.hovers.end()) {
+                    auto value = it->second;
+                    value.range = *op;
+                    result.hovers.insert_or_assign(op->begin, std::move(value));
+                }
+                return;
+            }
+            auto from = written(operand);
+            auto to = target ? text(*target) : written(id);
+            if (to == "auto") to.clear();
+            Results lines;
+            lines.uncertain = (from.empty() && resolved[ungroup(operand).index] && resolved[ungroup(operand).index]->type.has_value()) || to.empty();
+            std::string docs;
+            each(id, [&](Instance instance, const TypedExpression& expr) {
+                auto a = from.empty() ? hover.spelling(checked(operand, instance).type) : from;
+                auto b = to.empty() ? hover.spelling(expr.type) : to;
+                if (a.empty() && b.empty()) return;
+                auto code = a.empty() ? "as " + b : b.empty() ? a :
+                                                                a + " as " + b;
+                if (const auto* entry = expr.target ? declarations.find(*expr.target) : nullptr) {
+                    auto original = result.hovers.find(op->begin);
+                    if (original != result.hovers.end()) {
+                        code += "\n" + original->second.code;
+                        docs = original->second.documentation;
+                    }
+                    else code += "\n" + entry->signature;
+                }
+                else if (!a.empty() && !b.empty() && (hover.complete(expr.type) || !target || (a.contains('*') && b.contains('*')))) {
+                    code += "\n" + a + ":op " + b + "(~self)";
+                    docs = "Built-in operator.";
+                }
+                lines.add({}, code, instance);
+            });
+            show(*op, lines, docs);
+        }
+
+        inline void build() {
+            LiteralEvaluator evaluator{ast, session.names, scratch, nullptr, literalSubtrees};
+            for (const auto& node : ast.types)
+                if (const auto* range = std::get_if<RangeType>(&node.syntax)) rangeType(*range, node.source);
+            for (const auto& node : ast.exprs) {
+                if (const auto* index = std::get_if<IndexExpr>(&node.syntax)) slices.emplace(ungroup(index->index).index, index->operand);
+                if (const auto* cast = std::get_if<ConversionExpr>(&node.syntax)) expected.emplace(cast->operand.index, cast->target);
+            }
+            for (const auto& node : ast.stmts) {
+                const auto* loop = std::get_if<ForStmt>(&node.syntax);
+                if (!loop || !loop->head) continue;
+                const auto* iter = std::get_if<IteratorFor>(&*loop->head);
+                if (!iter || !iter->type) continue;
+                if (const auto* range = std::get_if<RangeExpr>(&ast.exprs[ungroup(iter->iterable).index].syntax)) {
+                    auto type = text(*iter->type);
+                    if (type.ends_with('!')) type.pop_back();
+                    if (type == "auto") continue;
+                    for (auto bound : {range->first, range->last})
+                        if (bound) literalContexts.emplace(bound->index, type);
+                }
+            }
+            // Parents supply expected types before their operands are visited.
+            for (std::size_t i = ast.exprs.size(); i-- > 0;)
+                if (!instances[i].empty() || checked(ExprID{i}, nullptr).type == TypeTable::deferred) literalHints(ExprID{i}, evaluator);
+            for (std::size_t i = 0; i < ast.exprs.size(); ++i) {
+                const auto& syntax = ast.exprs[i].syntax;
+                ExprID id{i};
+                if (const auto* range = std::get_if<RangeExpr>(&syntax)) rangeValue(id, *range, evaluator);
+                else if (const auto* access = std::get_if<MemberExpr>(&syntax)) member(id, *access);
+                else if (const auto* query = std::get_if<TraitQueryExpr>(&syntax)) traitQuery(id, *query);
+                else if (const auto* call = std::get_if<CallExpr>(&syntax)) {
+                    for (const auto& arg : call->arguments.items) packExpansion(arg);
+                }
+                else if (const auto* cast = std::get_if<ConversionExpr>(&syntax)) conversion(id, cast->operand, cast->target, evaluator);
+                else if (const auto* postfix = std::get_if<PostfixExpr>(&syntax); postfix && session.names.text(postfix->operation) == "??")
+                    conversion(id, postfix->operand, {}, evaluator);
+                else literal(id, evaluator);
+                if (std::holds_alternative<IndexExpr>(syntax) || std::holds_alternative<PathExpr>(syntax)) packAccess(id);
+            }
+        }
+    };
+} // namespace AOO::LSP

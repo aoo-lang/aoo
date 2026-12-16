@@ -21,7 +21,7 @@ before(async () => {
     grammar = await registry.loadGrammar("source.aoo");
 });
 
-function scan(text) {
+function tokenize(text) {
     let state = textmate.INITIAL;
     const result = [];
     for (const line of text.split("\n")) {
@@ -31,6 +31,11 @@ function scan(text) {
             result.push([line.slice(token.startIndex, token.endIndex), token.scopes.at(-1)]);
         }
     }
+    return result;
+}
+
+function scan(text) {
+    const result = tokenize(text);
     return (word, scope) => assert.ok(result.some(([value, name]) => value === word && name === scope + ".aoo"),
         JSON.stringify(result));
 }
@@ -40,7 +45,7 @@ test("comments, identifiers, literals and labels", () => {
     has("end ", "comment.block");
     has("'outer", "entity.name.label");
     has("for", "keyword.control");
-    has("u32", "storage.type.primitive");
+    has("u32", "entity.name.type");
     has("名前", "variable.other");
     has("1'000", "constant.numeric");
     has("..", "keyword.operator");
@@ -48,6 +53,19 @@ test("comments, identifiers, literals and labels", () => {
     has("中", "string.quoted.single");
     has("\\n", "constant.character.escape");
     has("// line", "comment.line.double-slash");
+});
+
+test("expansion labels, selections and spread", () => {
+    const has = scan("send(...'row(f(xs'row)), ...>>'step(Ns'step), 'r'); Point {... /* copy */ = source}; 'loop: for x in xs {}");
+    has("...", "keyword.operator");
+    has(">>", "keyword.operator");
+    has("'row", "entity.name.label.expansion");
+    has("'row", "entity.name.label.selection");
+    has("'step", "entity.name.label.expansion");
+    has("'step", "entity.name.label.selection");
+    has("'loop", "entity.name.label");
+    has("r", "string.quoted.single");
+    has("=", "keyword.operator");
 });
 
 test("raw fences, nested interpolations and double braces", () => {
@@ -81,6 +99,29 @@ test("generic functions and documentation comments in hover code", () => {
     has("left", "variable.other");
 });
 
+test("pack signatures and their hover results use AOO highlighting", () => {
+    const has = scan('void write<u8[auto]... Pieces, type... Ts>(Ts... values)\nPieces = (pack "x=", "")\nTs = (pack u32, bool)');
+    has("write", "entity.name.function");
+    has("...", "keyword.operator");
+    has("x=", "string.quoted.double");
+    has("u32", "entity.name.type");
+    has("bool", "entity.name.type");
+});
+
+test("Ctrl+click can identify operator names and their uses as words", () => {
+    const { wordPattern } = require("../language-configuration.json");
+    const words = text => text.match(new RegExp(wordPattern, "g"));
+    for (const name of ["op+", "op<<", "op==", "op[]!", "op[..]", "op if", "op in!"]) {
+        assert.deepEqual(words("A:" + name + "(x)"), ["A", name, "x"]);
+    }
+    assert.deepEqual(words("A:op<<u8>"), ["A", "op<", "<", "u8", ">"]);
+    assert.deepEqual(words("A:op<<<u8>"), ["A", "op<<", "<", "u8", ">"]);
+    for (const op of ["+", "++", "!=", ">=", "<<", ">>=", "*=", "&&", "||"]) {
+        assert.deepEqual(words("x" + op + "y"), ["x", op, "y"]);
+    }
+    assert.deepEqual(words("stop[数] + #size 'loop"), ["stop", "[", "数", "]", "+", "#size", "'loop"]);
+});
+
 test("continue documentation comments only at the end of the line", () => {
     const { onEnterRules } = require("../language-configuration.json");
     const rule = (before, after = "") => onEnterRules.find(item =>
@@ -89,4 +130,129 @@ test("continue documentation comments only at the end of the line", () => {
     assert.ok(rule("///"));
     for (const line of ["//", "////", "x; ///", "/* ///"]) assert.equal(rule(line), undefined);
     assert.equal(rule("///", " More"), undefined);
+});
+
+const { contributes } = require("../package.json");
+const { scopes } = contributes.semanticTokenScopes.find(entry => entry.language === "aoo");
+
+test("type brackets and operator names opt out of bracket pair colors", () => {
+    const { unbalancedBracketScopes } = contributes.grammars[0];
+    const brackets = text => tokenize(text).filter(([value]) => value.includes("[") || value.includes("]"));
+    for (const type of ["u32[]", "T![N]", "Box<T>[]", "u8[2][3]", "[]u32(~u32)", "[u8]u32()"]) {
+        const tokens = brackets(type + " data");
+        assert.equal(tokens.length, type.match(/[\[\]]/g).length, type);
+        for (const [, key] of tokens) {
+            assert.equal(key, scopes.type[0] + ".bracket.aoo");
+            assert.ok(unbalancedBracketScopes.includes(key));
+        }
+    }
+    for (const name of ["op[]", "op[]!", "op[..]", "op[..]!"]) {
+        const [[value, key]] = brackets("A:" + name + "(self)");
+        assert.equal(value, name);
+        assert.equal(key, scopes.aooOperator[0] + ".bracket.aoo");
+        assert.ok(unbalancedBracketScopes.includes(key));
+    }
+    for (const [, key] of brackets("items[i]; A[i]; a[0..n]; [1, 2];")) assert.ok(!unbalancedBracketScopes.includes(key));
+});
+
+test("module paths in hovers use the namespace scope of source declarations", () => {
+    const has = scan("module std:json");
+    has("module", "keyword.other");
+    for (const name of ["std", "json"]) has(name, "entity.name.namespace");
+    const nested = scan("module a:b:名前;");
+    for (const name of ["a", "b", "名前"]) nested(name, "entity.name.namespace");
+    assert.deepEqual(scopes.namespace, ["entity.name.namespace"]);
+});
+
+test("hover names and signatures use the semantic fallback scopes", () => {
+    const cases = [
+        ["(view) T![] items", "items", "aooConstant"],
+        ["(view) i32! counter", "counter", "aooMutable"],
+        ["(local) ~u32!* ptr", "ptr", "aooConstant"],
+        ["(capture) u64! count", "count", "aooMutable"],
+        ["(capture) auto base", "base", "aooConstant"],
+        ["(local) ~Box! self", "self", "aooSelf"],
+        ["(global) u8! flags", "flags", "aooMutable"],
+        ["(field) usize usize..usize:start", "start", "property"],
+        ["(variant) Shape:Round(Circle)", "Round", "enumMember"],
+        ["(comptime) u64 N", "N", "aooConstant"],
+        ["(comptime) u64 total<u64 N>", "total", "aooConstant"],
+        ["(literal) u8 = 127", "u8", "type"],
+        ["usize T![]:len(self)", "len", "method"],
+        ["bool Box:op==(self, Box other)", "op==", "aooOperator"],
+        ["bool Box:op if(self)", "op if", "aooOperator"],
+        ["Box:op i32(~self)", "op", "aooOperator"]
+    ];
+    for (const [line, name, kind] of cases) {
+        const has = scan(line);
+        if (line.startsWith("(")) has(line.split(" ")[0], "storage.modifier");
+        has(name, scopes[kind][0]);
+    }
+    const has = scan("void take(T a, ~u32! copy, u32!* p, u8[]! data, ~Text label)");
+    has("take", scopes.function[0]);
+    for (const name of ["a", "p", "label"]) has(name, scopes.aooConstant[0]);
+    for (const name of ["copy", "data"]) has(name, scopes.aooMutable[0]);
+    const generic = scan("void f(Box<T> value, Array<u8>! target)");
+    generic("value", scopes.aooConstant[0]);
+    generic("target", scopes.aooMutable[0]);
+    for (const name of ["op++", "op--", "op+", "op in!"]) scan("void " + name + "(self!)")(name, scopes.aooOperator[0]);
+    for (const word of ["*", "!", "~", ".."]) scan("a * b; x!; ~x; 0..n")(word, "keyword.operator");
+    assert.deepEqual(scopes.aooOperator, ["entity.name.operator", "entity.name.function"]);
+});
+
+test("AOO style defaults only contribute the two font properties", () => {
+    const defaults = contributes.configurationDefaults;
+    assert.equal(defaults["[aoo]"]["editor.semanticHighlighting.enabled"], true);
+    assert.deepEqual(defaults["editor.semanticTokenColorCustomizations"].rules, {
+        "*.aooView:aoo": { italic: true },
+        "*.aooModification:aoo": { underline: true }
+    });
+});
+
+test("the word pattern covers every lexer symbol except structural separators", () => {
+    const lexer = readFileSync(join(__dirname, "../../../src/frontend/syntax/lexer.hpp"), "utf8");
+    const table = lexer.split("Symbol symbols[] = {")[1].split("};")[0];
+    const symbols = [...table.matchAll(/\{"([^"]+)"/g)].map(([, spelling]) => spelling);
+    const separators = new Set("(){},;:");
+    const { wordPattern } = require("../language-configuration.json");
+    const words = text => text.match(new RegExp(wordPattern, "g"));
+    for (const symbol of symbols) {
+        for (const [left, right] of [["one", "two"], ["左", "右"], ["alpha ", " beta"]]) {
+            const expected = separators.has(symbol) ? [left.trim(), right.trim()] : [left.trim(), symbol, right.trim()];
+            assert.deepEqual(words(left + symbol + right), expected);
+        }
+    }
+});
+
+test("qualified type and binding hover lines retain their scopes", () => {
+    let has = scan("trait std:Clone");
+    has("trait", "storage.type");
+    has("std", "entity.name.namespace");
+    has("Clone", "entity.name.type");
+    has = scan("(alias = io) module io2");
+    has("(alias = io)", "storage.modifier");
+    has("module", "keyword.other");
+    has("io2", "entity.name.namespace");
+    has = scan("export (global) u64 limit");
+    has("export", "keyword.other");
+    has("limit", "variable.other.constant");
+    has = scan("import module io");
+    has("import", "keyword.other");
+    has("io", "entity.name.namespace");
+    has = scan("(global) u64 std:mem:limit");
+    has("(global)", "storage.modifier");
+    has("mem", "entity.name.namespace");
+    has("limit", "variable.other.constant");
+    has = scan("void*? std:mem:allocRaw(usize size)");
+    has("mem", "entity.name.namespace");
+    has("allocRaw", "entity.name.function");
+    has("size", "variable.other.constant");
+    scan("(alias = free) void release(~void*? _Block)")("release", "entity.name.function");
+});
+
+test("hover grammar skips ordinary import statements and qualified calls", () => {
+    scan("import module geo:flat as plane;")("as", "keyword.other");
+    const has = scan("    Counter:add(c!, 3);");
+    has("Counter", "entity.name.type");
+    has("add", "entity.name.function");
 });

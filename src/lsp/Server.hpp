@@ -74,7 +74,9 @@ namespace AOO::LSP {
         Workspace workspace;
         std::set<std::string> published;
         std::optional<Analysis> snapshot;
-        bool refreshSupported = false;
+        bool semanticRefresh = false;
+        bool inlayRefresh = false;
+        bool definitionLinks = false;
         bool markdown = false;
         std::size_t refreshID = 0;
         bool initialized = false, shutdown = false, dirty = false;
@@ -123,11 +125,15 @@ namespace AOO::LSP {
             const auto uri = document->getString("uri").value_or("").str();
             const auto it = workspace.documents.find(uri);
             if (it == workspace.documents.end() || it->second.path.extension() == ".h") return nullptr;
+            if ((method == "textDocument/foldingRange" || method == "textDocument/documentHighlight") && !it->second.isAOO) return nullptr;
             // A request may arrive before the diagnostic timer fires.
             const auto& files = analysis().navigation;
             const auto file = files.find(uri);
-            if (file == files.end()) return nullptr;
-            return file->second.query(method, params);
+            if (file == files.end()) {
+                if (method == "textDocument/documentHighlight") return json::Array{};
+                return nullptr;
+            }
+            return file->second.query(method, params, definitionLinks);
         }
 
         inline void check() {
@@ -143,8 +149,10 @@ namespace AOO::LSP {
                     }
                 }
                 publish(workspace, std::move(results), published);
-                if (refreshSupported && !snapshot->navigation.empty())
-                    send(json::Object{{"id", ++refreshID}, {"method", "workspace/semanticTokens/refresh"}});
+                if (!snapshot->navigation.empty()) {
+                    if (semanticRefresh) send(json::Object{{"id", ++refreshID}, {"method", "workspace/semanticTokens/refresh"}});
+                    if (inlayRefresh) send(json::Object{{"id", ++refreshID}, {"method", "workspace/inlayHint/refresh"}});
+                }
             } catch (const std::exception& error) {
                 showError(std::string("AOO analysis failed. ") + error.what());
             }
@@ -167,16 +175,27 @@ namespace AOO::LSP {
                 json::Object capabilities{{"positionEncoding", "utf-16"}, {"textDocumentSync", std::move(sync)}};
                 capabilities["definitionProvider"] = true;
                 capabilities["hoverProvider"] = true;
+                capabilities["foldingRangeProvider"] = json::Object{
+                    {"documentSelector", json::Array{json::Object{{"language", "aoo"}}}}
+                };
+                capabilities["documentHighlightProvider"] = true;
                 capabilities["semanticTokensProvider"] = semanticTokensProvider();
+                capabilities["inlayHintProvider"] = true;
                 if (const auto* client = params->getObject("capabilities")) {
-                    if (const auto* document = client->getObject("textDocument"))
+                    if (const auto* document = client->getObject("textDocument")) {
+                        if (const auto* definition = document->getObject("definition"))
+                            definitionLinks = definition->getBoolean("linkSupport").value_or(false);
                         if (const auto* hover = document->getObject("hover"))
                             if (const auto* formats = hover->getArray("contentFormat"))
                                 for (const auto& format : *formats)
                                     if (format.getAsString() == "markdown") markdown = true;
-                    if (const auto* features = client->getObject("workspace"))
+                    }
+                    if (const auto* features = client->getObject("workspace")) {
                         if (const auto* tokens = features->getObject("semanticTokens"))
-                            refreshSupported = tokens->getBoolean("refreshSupport").value_or(false);
+                            semanticRefresh = tokens->getBoolean("refreshSupport").value_or(false);
+                        if (const auto* hints = features->getObject("inlayHint"))
+                            inlayRefresh = hints->getBoolean("refreshSupport").value_or(false);
+                    }
                 }
                 reply(*id, json::Object{{"capabilities", std::move(capabilities)}, {"serverInfo", json::Object{{"name", "aoo"}}}});
                 initialized = true;
@@ -196,7 +215,9 @@ namespace AOO::LSP {
                 reply(*id, workspace.programInfo(*params, select, executable));
                 if (select) schedule();
             }
-            else if (id && (*method == "textDocument/definition" || *method == "textDocument/hover" || *method == "textDocument/semanticTokens/full"))
+            else if (id && (*method == "textDocument/definition" || *method == "textDocument/hover"
+                || *method == "textDocument/foldingRange" || *method == "textDocument/documentHighlight"
+                || *method == "textDocument/semanticTokens/full" || *method == "textDocument/inlayHint"))
                 reply(*id, navigate(*method, *params));
             else if (id) reject(*id, -32601, "Method not found");
             else if (workspace.update(*method, *params)) schedule();

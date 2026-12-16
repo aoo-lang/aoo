@@ -6,7 +6,13 @@
             "include": "#comments"
         },
         {
+            "include": "#expansion-labels"
+        },
+        {
             "include": "#strings"
+        },
+        {
+            "include": "#hover"
         },
         {
             "include": "#names"
@@ -33,6 +39,22 @@
                     "name": "comment.block.aoo",
                     "begin": "/\\*",
                     "end": "\\*/"
+                }
+            ]
+        },
+        "expansion-labels": {
+            "patterns": [
+                {
+                    "match": "(\\.\\.\\.)(<<|>>|&&|\\|\\||[-+*/%&|^])?('[_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\()",
+                    "captures": {
+                        "1": {"name": "keyword.operator.aoo"},
+                        "2": {"name": "keyword.operator.aoo"},
+                        "3": {"name": "entity.name.label.expansion.aoo"}
+                    }
+                },
+                {
+                    "name": "entity.name.label.selection.aoo",
+                    "match": "(?<=[_\\p{XID_Continue}])'[_\\p{XID_Start}][_\\p{XID_Continue}]*(?![_\\p{XID_Continue}'])"
                 }
             ]
         },
@@ -166,6 +188,21 @@
                     }
                 },
                 {
+                    "name": "entity.name.function.aoo",
+                    "match": "\\b(?:(op\\[(?:\\.\\.)?\\]!?)|(op(?:\\s+(?:if\\b|in\\b!?)|\\+\\+|--|<<(?!=)|>>|==|!=|[+*/%<>&|^!-])?))(?![_\\p{XID_Continue}])",
+                    "captures": {
+                        "1": {
+                            "name": "entity.name.operator.bracket.aoo"
+                        },
+                        "2": {
+                            "name": "entity.name.operator.aoo"
+                        }
+                    }
+                },
+                {
+                    "include": "#types"
+                },
+                {
                     "name": "keyword.control.aoo",
                     "match": "\\b(?:break|continue|else|for|if|in|match|return|yield)\\b"
                 },
@@ -178,16 +215,8 @@
                     "match": "\\b(?:private|public)\\b"
                 },
                 {
-                    "name": "storage.type.primitive.aoo",
-                    "match": "\\b(?:auto|void|bool|[ui](?:8|16|32|64|size)|f(?:32|64))\\b"
-                },
-                {
                     "name": "constant.language.boolean.aoo",
                     "match": "\\b(?:true|false)\\b"
-                },
-                {
-                    "name": "variable.language.aoo",
-                    "match": "\\bself\\b"
                 },
                 {
                     "name": "entity.name.function.aoo",
@@ -220,6 +249,390 @@
                 {
                     "name": "punctuation.separator.aoo",
                     "match": "[.,;:]"
+                }
+            ]
+        },
+        "hover": {
+            "patterns": [
+                {
+                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\))\\s+)?(type|trait|enum)\\s+((?:[_\\p{XID_Start}][_\\p{XID_Continue}]*:)+)([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*(?:<[^;{}]*>|=[^;{}]*)?\\s*$)",
+                    "captures": {
+                        "1": {
+                            "patterns": [
+                                {
+                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\)",
+                                    "name": "storage.modifier.aoo"
+                                },
+                                {
+                                    "match": "\\b(?:import|export)\\b",
+                                    "name": "keyword.other.aoo"
+                                },
+                                {
+                                    "match": "\"C\"",
+                                    "name": "string.quoted.double.aoo"
+                                }
+                            ]
+                        },
+                        "2": {
+                            "name": "storage.type.aoo"
+                        },
+                        "3": {
+                            "patterns": [
+                                {
+                                    "name": "entity.name.namespace.aoo",
+                                    "match": "[_\\p{XID_Start}][_\\p{XID_Continue}]*"
+                                },
+                                {
+                                    "name": "punctuation.separator.aoo",
+                                    "match": ":"
+                                }
+                            ]
+                        },
+                        "4": {
+                            "name": "entity.name.type.aoo"
+                        }
+                    }
+                },
+                {
+                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\))\\s+)?(module)\\b\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*)\\s*$",
+                    "captures": {
+                        "1": {
+                            "patterns": [
+                                {
+                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\)",
+                                    "name": "storage.modifier.aoo"
+                                },
+                                {
+                                    "match": "\\b(?:import|export)\\b",
+                                    "name": "keyword.other.aoo"
+                                },
+                                {
+                                    "match": "\"C\"",
+                                    "name": "string.quoted.double.aoo"
+                                }
+                            ]
+                        },
+                        "2": {
+                            "name": "keyword.other.aoo"
+                        },
+                        "3": {
+                            "patterns": [
+                                {
+                                    "name": "entity.name.namespace.aoo",
+                                    "match": "[_\\p{XID_Start}][_\\p{XID_Continue}]*"
+                                },
+                                {
+                                    "name": "punctuation.separator.aoo",
+                                    "match": ":"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "match": "^\\s*(module)\\b\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*)(?=\\s*;)",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.other.aoo"
+                        },
+                        "2": {
+                            "patterns": [
+                                {
+                                    "name": "entity.name.namespace.aoo",
+                                    "match": "[_\\p{XID_Start}][_\\p{XID_Continue}]*"
+                                },
+                                {
+                                    "name": "punctuation.separator.aoo",
+                                    "match": ":"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "match": "^\\s*(\\(field\\))\\s+(.+):([_\\p{XID_Start}][_\\p{XID_Continue}]*)\\s*$",
+                    "captures": {
+                        "1": {
+                            "name": "storage.modifier.aoo"
+                        },
+                        "2": {
+                            "patterns": [
+                                {
+                                    "include": "$self"
+                                }
+                            ]
+                        },
+                        "3": {
+                            "name": "variable.other.property.aoo"
+                        }
+                    }
+                },
+                {
+                    "match": "^\\s*(\\(variant\\))\\s+(.+?):([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\(|\\s|$)",
+                    "captures": {
+                        "1": {
+                            "name": "storage.modifier.aoo"
+                        },
+                        "2": {
+                            "patterns": [
+                                {
+                                    "include": "$self"
+                                }
+                            ]
+                        },
+                        "3": {
+                            "name": "variable.other.enummember.aoo"
+                        }
+                    }
+                },
+                {
+                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\))\\s+)?(\\((?:view|local|global|comptime|capture)\\))\\s+(.+?!)\\s+((?:[_\\p{XID_Start}][_\\p{XID_Continue}]*:)+)([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*$|<|\\s*:=)",
+                    "captures": {
+                        "1": {
+                            "patterns": [
+                                {
+                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\)",
+                                    "name": "storage.modifier.aoo"
+                                },
+                                {
+                                    "match": "\\b(?:import|export)\\b",
+                                    "name": "keyword.other.aoo"
+                                },
+                                {
+                                    "match": "\"C\"",
+                                    "name": "string.quoted.double.aoo"
+                                }
+                            ]
+                        },
+                        "2": {
+                            "name": "storage.modifier.aoo"
+                        },
+                        "3": {
+                            "patterns": [
+                                {
+                                    "include": "$self"
+                                }
+                            ]
+                        },
+                        "4": {
+                            "patterns": [
+                                {
+                                    "name": "entity.name.namespace.aoo",
+                                    "match": "[_\\p{XID_Start}][_\\p{XID_Continue}]*"
+                                },
+                                {
+                                    "name": "punctuation.separator.aoo",
+                                    "match": ":"
+                                }
+                            ]
+                        },
+                        "5": {
+                            "name": "variable.other.readwrite.aoo"
+                        }
+                    }
+                },
+                {
+                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\))\\s+)?(\\((?:view|local|global|comptime|capture)\\))\\s+(.+?)\\s+((?:[_\\p{XID_Start}][_\\p{XID_Continue}]*:)+)?(?:(self)|(?<=!\\s)([_\\p{XID_Start}][_\\p{XID_Continue}]*)|([_\\p{XID_Start}][_\\p{XID_Continue}]*))(?=\\s*$|<|\\s*:=)",
+                    "captures": {
+                        "1": {
+                            "patterns": [
+                                {
+                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\)",
+                                    "name": "storage.modifier.aoo"
+                                },
+                                {
+                                    "match": "\\b(?:import|export)\\b",
+                                    "name": "keyword.other.aoo"
+                                },
+                                {
+                                    "match": "\"C\"",
+                                    "name": "string.quoted.double.aoo"
+                                }
+                            ]
+                        },
+                        "2": {
+                            "name": "storage.modifier.aoo"
+                        },
+                        "3": {
+                            "patterns": [
+                                {
+                                    "include": "$self"
+                                }
+                            ]
+                        },
+                        "4": {
+                            "patterns": [
+                                {
+                                    "name": "entity.name.namespace.aoo",
+                                    "match": "[_\\p{XID_Start}][_\\p{XID_Continue}]*"
+                                },
+                                {
+                                    "name": "punctuation.separator.aoo",
+                                    "match": ":"
+                                }
+                            ]
+                        },
+                        "5": {
+                            "name": "variable.language.aoo"
+                        },
+                        "6": {
+                            "name": "variable.other.readwrite.aoo"
+                        },
+                        "7": {
+                            "name": "variable.other.constant.aoo"
+                        }
+                    }
+                },
+                {
+                    "name": "storage.modifier.aoo",
+                    "match": "^\\(literal\\)"
+                },
+                {
+                    "name": "storage.modifier.aoo",
+                    "match": "^\\s*\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\)"
+                },
+                {
+                    "match": "^\\s*(?:(import|export(?:\\s+\"C\")?|\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\))\\s+)?((?!(?:return|yield|if|for|else|match)\\b)[^\\s(=;][^=;\\n]*?)\\s+((?:[_\\p{XID_Start}][_\\p{XID_Continue}]*:)+)([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=(?:<[^<>\\n]*(?:<[^<>\\n]*>[^<>\\n]*)*>)?\\s*\\([^\\n]*\\)\\s*$)",
+                    "captures": {
+                        "1": {
+                            "patterns": [
+                                {
+                                    "match": "\\(alias = [_\\p{XID_Start}][_\\p{XID_Continue}]*\\)",
+                                    "name": "storage.modifier.aoo"
+                                },
+                                {
+                                    "match": "\\b(?:import|export)\\b",
+                                    "name": "keyword.other.aoo"
+                                },
+                                {
+                                    "match": "\"C\"",
+                                    "name": "string.quoted.double.aoo"
+                                }
+                            ]
+                        },
+                        "2": {
+                            "patterns": [
+                                {
+                                    "include": "$self"
+                                }
+                            ]
+                        },
+                        "3": {
+                            "patterns": [
+                                {
+                                    "name": "entity.name.namespace.aoo",
+                                    "match": "[_\\p{XID_Start}][_\\p{XID_Continue}]*"
+                                },
+                                {
+                                    "name": "punctuation.separator.aoo",
+                                    "match": ":"
+                                }
+                            ]
+                        },
+                        "4": {
+                            "name": "entity.name.function.aoo"
+                        }
+                    }
+                }
+            ]
+        },
+        "typeBrackets": {
+            "begin": "\\[",
+            "beginCaptures": {
+                "0": {
+                    "name": "entity.name.type.bracket.aoo"
+                }
+            },
+            "end": "\\]|$",
+            "endCaptures": {
+                "0": {
+                    "name": "entity.name.type.bracket.aoo"
+                }
+            },
+            "patterns": [
+                {
+                    "include": "$self"
+                }
+            ]
+        },
+        "types": {
+            "patterns": [
+                {
+                    "match": "(~)?\\b(self)\\b(!?)",
+                    "captures": {
+                        "1": {
+                            "name": "entity.name.type.aoo"
+                        },
+                        "2": {
+                            "name": "variable.language.aoo"
+                        },
+                        "3": {
+                            "name": "entity.name.type.aoo"
+                        }
+                    }
+                },
+                {
+                    "name": "entity.name.type.aoo",
+                    "match": "~(?=(?:(?:auto|void|bool|[ui](?:8|16|32|64|size)|f(?:32|64))|\\p{Lu}[_\\p{XID_Continue}]*)\\b|\\[)"
+                },
+                {
+                    "name": "entity.name.type.aoo",
+                    "match": "\\^(?=\\s+[_\\p{XID_Start}][_\\p{XID_Continue}]*\\()"
+                },
+                {
+                    "begin": "\\[(?=[^\\]\\n]*\\]\\s*[_\\p{XID_Start}][_\\p{XID_Continue}]*[!*?]*\\()",
+                    "beginCaptures": {
+                        "0": {
+                            "name": "entity.name.type.bracket.aoo"
+                        }
+                    },
+                    "end": "\\]|$",
+                    "endCaptures": {
+                        "0": {
+                            "name": "entity.name.type.bracket.aoo"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "include": "$self"
+                        }
+                    ]
+                },
+                {
+                    "begin": "\\b((?:auto|void|bool|[ui](?:8|16|32|64|size)|f(?:32|64)))\\b|\\b(\\p{Lu}[_\\p{XID_Continue}]*)(<[^<>\\n]*(?:<[^<>\\n]*>[^<>\\n]*)*>)?(?=[!*?]|\\[\\s*(?:\\]|\\d|\\p{Lu}|auto\\b)|\\[[^\\]\\n]+\\]\\s+[_\\p{XID_Start}]|\\.\\.|~>|\\s+[_\\p{XID_Start}][_\\p{XID_Continue}]*\\s*(?:,|\\)|:=|=|;))",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "entity.name.type.aoo"
+                        },
+                        "2": {
+                            "name": "entity.name.type.aoo"
+                        },
+                        "3": {
+                            "patterns": [
+                                {
+                                    "include": "$self"
+                                }
+                            ]
+                        }
+                    },
+                    "end": "(?<=!)\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*(?:,|\\)|:=|=|;))|\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*(?:,|\\)|:=|=|;))|(?!(?:[!*?\\[]|\\.\\.=?|~>))",
+                    "endCaptures": {
+                        "1": {
+                            "name": "variable.other.readwrite.aoo"
+                        },
+                        "2": {
+                            "name": "variable.other.constant.aoo"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "include": "#typeBrackets"
+                        },
+                        {
+                            "name": "entity.name.type.aoo",
+                            "match": "~>|\\.\\.=?|[!*?]+"
+                        }
+                    ]
                 }
             ]
         }

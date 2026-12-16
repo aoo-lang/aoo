@@ -6,6 +6,7 @@ import argparse
 from collections.abc import Generator
 from contextlib import contextmanager
 import json
+import re
 from pathlib import Path
 from queue import Queue
 import subprocess
@@ -13,7 +14,18 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from typing import Any, BinaryIO
 
-from test_frontend import DIAGNOSTIC, ROOT, RunnerOptions, check
+from instantiation_cases import COUNT, COUNTER, DEPTH, limited_cases, stress_cases
+from test_frontend import ROOT, RunnerOptions, check, diagnostic_messages
+from test_parser import (
+    ALIAS_DEFAULT_DEPTH,
+    CONDITION_DEPTH,
+    DEFAULT_DEPTH,
+    NESTING_DIAGNOSTIC,
+    NESTING_LIMIT,
+    TYPE_CONDITION_DEPTH,
+    TYPE_DEFAULT_DEPTH,
+    WRONG_TYPE,
+)
 
 
 Message = dict[str, Any]
@@ -38,6 +50,7 @@ class Client:
         assert process.stdin and process.stdout
         self.channel = process.stdin
         self.inbox: Queue[Message | Exception] = Queue()
+        self.timeout = 20
         self.next_id = 0
         self.pending: list[Message] = []
         self.capabilities: Message = {}
@@ -47,17 +60,23 @@ class Client:
         payload: Message = {"jsonrpc": "2.0", "method": method, "params": params}
         if request_id:
             payload["id"] = request_id
+        self.write(payload)
+
+    def reply(self, request: Message) -> None:
+        self.write({"jsonrpc": "2.0", "id": request["id"], "result": None})
+
+    def write(self, payload: Message) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode()
         header = f"Content-Length: {len(data)}\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n"
         self.channel.write(header.encode() + data)
         self.channel.flush()
 
     def receive(self) -> Message:
-        message = self.inbox.get(timeout=20)
+        message = self.inbox.get(timeout=self.timeout)
         if isinstance(message, Exception):
             raise message
         check(message.get("jsonrpc") == "2.0" and "error" not in message, repr(message))
-        check(message.get("method") in (None, "textDocument/publishDiagnostics"), repr(message))
+        check(message.get("method") in (None, "textDocument/publishDiagnostics", "workspace/inlayHint/refresh"), repr(message))
         return message
 
     def request(self, method: str, **params: Any) -> Any:
@@ -101,8 +120,9 @@ class Client:
 
 @contextmanager
 def server(compiler: Path, root: Path, programs: list[Message] | None = None, *,
-           capabilities: Message | None = None) -> Generator[Client, None, None]:
-    with subprocess.Popen([compiler, "lsp"], cwd=root, stdin=subprocess.PIPE,
+           capabilities: Message | None = None, stdio: bool = False) -> Generator[Client, None, None]:
+    command = [compiler, "lsp", "--stdio"] if stdio else [compiler, "lsp"]
+    with subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         try:
             client = Client(process)
@@ -127,16 +147,18 @@ def units(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def compare(compiler: Path, path: Path, actual: list[Message], *args: str) -> None:
+def compare(compiler: Path, path: Path, actual: list[Message], *args: str, allow_other_files: bool = False) -> None:
     result = subprocess.run([compiler, "--emit", "mir", path, *args], capture_output=True, timeout=20, check=False)
     lines = path.read_text("utf-8-sig").split("\n")
     expected: list[tuple[object, ...]] = []
-    for line in result.stderr.decode().splitlines():
-        match = DIAGNOSTIC.fullmatch(line)
-        assert match and Path(match[1]) == path, line
+    issues = diagnostic_messages(result)
+    for match, message in issues:
+        if Path(match[1]) != path:
+            check(allow_other_files, match[0])
+            continue
         row, column = int(match[2]) - 1, int(match[3]) - 1
-        expected.append((match[7], match[8], 1 if match[6] == "error" else 2, row, units(lines[row][:column])))
-    check(result.returncode == int(any(entry[2] == 1 for entry in expected)), str(result.returncode))
+        expected.append((match[7], message, 1 if match[6] == "error" else 2, row, units(lines[row][:column])))
+    check(result.returncode == int(any(match[6] == "error" for match, _ in issues)), str(result.returncode))
     values = [(d["code"], d["message"], d["severity"], d["range"]["start"]["line"], d["range"]["start"]["character"])
               for d in actual]
     check(expected == values, f"{path}: {expected!r} != {values!r}")
@@ -149,8 +171,19 @@ def subcommand(compiler: Path, root: Path) -> None:
     for args in (["./lsp", "--emit", "types"], ["--emit", "types", "lsp"]):
         output = subprocess.run([compiler, *args, "--no-std"], cwd=root, capture_output=True, timeout=10, check=True)
         check(b"main.aoo" in output.stdout and not output.stderr, repr(output))
-    invalid = subprocess.run([compiler, "lsp", "--emit", "types"], cwd=root, capture_output=True, timeout=10, check=False)
-    check(invalid.returncode == 1 and not invalid.stdout and b"aoo lsp" in invalid.stderr, repr(invalid))
+    for option in ("-h", "--help"):
+        result = subprocess.run([compiler, "lsp", option], cwd=root, capture_output=True, timeout=10, check=True)
+        help_text = result.stdout.decode()
+        check(not result.stderr and help_text.splitlines()[0] == "Usage: aoo lsp [--stdio]", repr(result))
+        check("OPTIONS:" in help_text and "-h, --help" in help_text and "for editors" in help_text, help_text)
+        check("Accepted for compatibility. The language server always uses standard input and output, with or without this option."
+              in " ".join(help_text.split()), help_text)
+    with server(compiler, root, stdio=True) as client:
+        check(client.capabilities["documentHighlightProvider"], repr(client.capabilities))
+    for args in (["--emit", "types"], ["--stdio", "--stdio"], ["--help", "--stdio"]):
+        invalid = subprocess.run([compiler, "lsp", *args], cwd=root, capture_output=True, timeout=10, check=False)
+        check(invalid.returncode == 1 and not invalid.stdout
+              and invalid.stderr.splitlines() == [b"Usage: aoo lsp [--stdio]"], repr(invalid))
 
 
 def single_file(compiler: Path, root: Path) -> None:
@@ -166,7 +199,10 @@ def single_file(compiler: Path, root: Path) -> None:
         client.open(path, code)
         items = client.diagnostics(path)
         compare(compiler, path, items)
-        previous = next(d for d in items if d["code"] == "resolve.shadowing")["relatedInformation"][0]["location"]
+        shadowing = next(d for d in items if d["code"] == "resolve.shadowing")
+        check("Previous binding" not in shadowing["message"] and str(path) not in shadowing["message"], repr(shadowing))
+        check(shadowing["relatedInformation"][0]["message"] == "Previous binding", repr(shadowing))
+        previous = shadowing["relatedInformation"][0]["location"]
         check(previous["uri"] == path.as_uri(), repr(previous))
         check(previous["range"]["start"]["character"] == units("    /* 😺中文 */ u8 "), repr(previous))
         check(any(d["severity"] == 2 for d in items), "warning missing")
@@ -186,15 +222,93 @@ def single_file(compiler: Path, root: Path) -> None:
         client.close(path)
         check(not client.diagnostics(path, None), "diagnostics survived close")
         for example in ("trait_pointer", "parameters_and_pointers"):
-            path = ROOT / "examples" / f"{example}.aoo"
+            path = ROOT / "tests" / "examples" / f"{example}.aoo"
             client.open(path, path.read_bytes().decode())
             compare(compiler, path, client.diagnostics(path))
             client.close(path)
             check(not client.diagnostics(path, None), "diagnostics survived close")
 
 
+def type_depth(compiler: Path, root: Path) -> None:
+    path = root / "depth.aoo"
+    field = "type B<type T> { public B<T*>* up; }"
+    use = "void use(B<u8>* b) {}"
+    code = f"module demo;\n{field}\n{use}"
+    with server(compiler, root) as client:
+        client.open(path, code)
+        items = client.diagnostics(path)
+        check(len(items) == 1 and items[0]["code"] == "type.instantiation-depth" and items[0]["severity"] == 1,
+              repr(items))
+        check(items[0]["range"]["start"] == {"line": 1, "character": field.index("up")}, repr(items))
+        answer = client.request("textDocument/definition", textDocument={"uri": path.as_uri()},
+                                position={"line": 2, "character": use.index("B")})
+        check(answer and answer["uri"] == path.as_uri() and
+              answer["range"]["start"] == {"line": 1, "character": field.index("B")}, repr(answer))
+        client.edit(path, 2, code.replace("B<T*>", "B<T>"))
+        check(not client.diagnostics(path, 2), "depth diagnostic survived a corrected field")
+
+
+def instantiation_limits(compiler: Path, root: Path) -> None:
+    path = root / "instantiations.aoo"
+    prefix = "void alive() {}\nvoid probe() { alive(); }\n"
+    cases = [(source, 3, DEPTH) for source in limited_cases().values()]
+    cases += [(COUNTER + "u64 x = count<300>;", 256, DEPTH), *stress_cases()]
+    for source, depth, code in cases:
+        args = [path.name, "--no-std", "--instantiation-depth", "1", "--instantiation-depth", str(depth)]
+        programs: list[Message] = [{"name": "limits", "arguments": args}]
+        with server(compiler, root, programs) as client:
+            if code == COUNT:
+                client.timeout = 240
+            client.open(path, prefix + source)
+            items = client.diagnostics(path)
+            check([d["code"] for d in items] == [code], f"{source[:100]}: {items}")
+            info = client.request("aoo/programs", uri=path.as_uri(), forRun=True)
+            options = info["arguments"]
+            flag = "--instantiation-depth"
+            check(options.count(flag) == 1 and options[options.index(flag) + 1] == str(depth), repr(info))
+            answer = client.request("textDocument/definition", textDocument={"uri": path.as_uri()},
+                                    position={"line": 1, "character": 15})
+            check(answer and answer["range"]["start"] == {"line": 0, "character": 5}, repr(answer))
+            client.edit(path, 2, prefix)
+            check(not client.diagnostics(path, 2), f"diagnostic survived correction: {source[:100]}")
+    with server(compiler, root) as client:
+        client.open(path, COUNTER + "u64 x = count<300>;")
+        items = client.diagnostics(path)
+        check(len(items) == 1 and items[0]["code"] == DEPTH and "256" in items[0]["message"], repr(items))
+        client.edit(path, 2, COUNTER + "u64 x = count<200>;")
+        check(not client.diagnostics(path, 2), "default depth was not applied")
+
+
+def nesting_recovery(compiler: Path, root: Path) -> None:
+    path = root / "nesting.aoo"
+    program: Message = {"name": "nesting", "arguments": [path.name, "--no-std"]}
+    for case in (DEFAULT_DEPTH, CONDITION_DEPTH, TYPE_CONDITION_DEPTH, TYPE_DEFAULT_DEPTH, ALIAS_DEFAULT_DEPTH):
+        invalid = case.source(NESTING_LIMIT + 1) + WRONG_TYPE
+        valid = case.source(NESTING_LIMIT) + WRONG_TYPE
+        row, column = case.failure_site()
+        path.write_bytes(invalid.encode())
+        with server(compiler, root, [program]) as client:
+            client.open(path, invalid)
+            actual = client.diagnostics(path)
+            expected = [
+                ("parse.nesting-depth", row - 1, column - 1),
+                ("type.mismatch", invalid.count("\n"), 11),
+            ]
+            for version, text in ((1, invalid), (2, valid)):
+                if version == 2:
+                    client.edit(path, version, text)
+                    actual = client.diagnostics(path, version)
+                    expected = expected[1:]
+                observed = [(d["code"], d["range"]["start"]["line"], d["range"]["start"]["character"]) for d in actual]
+                check(observed == expected and all(d["severity"] == 1 for d in actual), repr(actual))
+                if version == 1:
+                    check(actual[0]["message"] == NESTING_DIAGNOSTIC and actual[0]["range"]["end"] == {
+                        "line": row - 1, "character": column,
+                    }, repr(actual))
+
+
 def standard_library(compiler: Path) -> None:
-    for name, module in (("io.aoo", "std:io"), ("mem.aoo", "std:mem"), ("std.aoo", "std")):
+    for name, module in (("io/print.aoo", "std:io"), ("mem.aoo", "std:mem"), ("std.aoo", "std")):
         relative = Path("std") / name
         path = ROOT / relative
         result = subprocess.run([compiler, "--emit", "types", relative], cwd=ROOT, capture_output=True, timeout=20)
@@ -208,7 +322,7 @@ def standard_library(compiler: Path) -> None:
                 client.send("workspace/didChangeConfiguration", {"settings": {"programs": [program]}})
                 items = client.diagnostics(path)
                 check(any(d["code"] == "resolve.c-declaration" for d in items), f"{path} {flags}: {items}")
-                compare(compiler, path, items, *flags)
+                compare(compiler, path, items, *flags, allow_other_files=True)
 
 
 def multiple_files(compiler: Path, root: Path) -> None:
@@ -267,6 +381,163 @@ def c_headers(compiler: Path, root: Path) -> None:
         check(set(info["files"]) == {app.as_uri(), header.as_uri()}, f"missing transitive header: {info}")
 
 
+def unreachable(compiler: Path, root: Path) -> None:
+    path = root / "flow.aoo"
+    code = "bool f() {\n    return true;\n    u8 testConstant = 123;\n    testConstant = 1;\n    nonExistent = 123;\n}"
+    path.write_bytes(code.encode())
+    program: Message = {"name": "flow", "arguments": [path.name, "--no-std"]}
+    with server(compiler, root, [program]) as client:
+        client.open(path, code)
+        items = client.diagnostics(path)
+        compare(compiler, path, items, "--no-std")
+        check([d["code"] for d in items] == ["flow.unreachable", "type.unknown-name", "own.immutable"], repr(items))
+        warning, unknown, immutable = items
+        check(warning["severity"] == 2 and warning["tags"] == [1] and warning["range"] == {
+            "start": {"line": 2, "character": 4}, "end": {"line": 4, "character": len("    nonExistent = 123;")},
+        }, repr(warning))
+        check(unknown["range"]["start"]["line"] == 4 and immutable["range"]["start"]["line"] == 3
+              and all(d["severity"] == 1 and "tags" not in d for d in (unknown, immutable)), repr(items))
+        client.edit(path, 2, "bool f() { return true; u8 x = 1; }")
+        items = client.diagnostics(path, 2)
+        check([d["code"] for d in items] == ["flow.unreachable"], repr(items))
+        client.edit(path, 3, "bool f() { u8 x = 1; return true; }")
+        check(not client.diagnostics(path, 3), "unreachable warning survived a corrected return")
+
+
+def generic_bodies(compiler: Path, root: Path) -> None:
+    path = root / "generic.aoo"
+    body = "void f<type T>(T x) {\n    return;\n    u8 n = 123;\n    n = 1;\n    nonExistent = 123;\n}"
+    path.write_bytes(body.encode())
+    with server(compiler, root, [{"name": "generic", "arguments": [path.name, "--no-std"]}]) as client:
+        client.open(path, body)
+        items = client.diagnostics(path)
+        compare(compiler, path, items, "--no-std")
+        check([d["code"] for d in items] == ["flow.unreachable", "type.unknown-name", "own.immutable"], repr(items))
+        check(items[0]["tags"] == [1] and items[0]["severity"] == 2, repr(items))
+        client.edit(path, 2, body + "\nvoid g() { f(1u8); f(1u16); }")
+        check(client.diagnostics(path, 2) == items, "instances duplicated or changed definition diagnostics")
+        guarded = "void f<type T>(T x) { if T == u8 { missing(); } }"
+        client.edit(path, 3, guarded + "\nvoid g() { f(1u16); }")
+        check(not client.diagnostics(path, 3), "diagnosed a discarded branch")
+        client.edit(path, 4, guarded + "\nvoid g() { f(1u8); f(1u16); }")
+        errors = client.diagnostics(path, 4)
+        check(len(errors) == 1 and errors[0]["code"] == "type.unknown-name"
+              and "f<u8>" in errors[0]["message"] and errors[0]["relatedInformation"], repr(errors))
+        client.edit(path, 5, guarded)
+        check(not client.diagnostics(path, 5), "instance error survived removal of its call")
+        write = "void set<type T>(T* p) { *p = 1; }"
+        client.edit(path, 6, write + "\nvoid g(u8!* p) { set(p); }")
+        check(not client.diagnostics(path, 6), "mutable pointee rejected")
+        client.edit(path, 7, write + "\nvoid g(u8* p, u16* q) { set(p); set(q); }")
+        errors = client.diagnostics(path, 7)
+        check([e["code"] for e in errors] == ["own.immutable", "own.immutable"], repr(errors))
+        for error, argument in zip(errors, ("u8", "u16")):
+            check(f"set<{argument}>" in error["message"] and "``" not in error["message"], repr(error))
+            check(error["relatedInformation"][0]["location"]["range"]["start"]["line"] == 1, repr(error))
+
+        enum = "enum E { Red }\nvoid f<type T>(T x) { u8 n = Red; }"
+        client.edit(path, 8, enum)
+        items = client.diagnostics(path, 8)
+        start = enum.splitlines()[1].index("Red")
+        check(len(items) == 1 and items[0]["code"] == "type.unknown-name" and items[0]["range"] == {
+            "start": {"line": 1, "character": start}, "end": {"line": 1, "character": start + 3},
+        }, repr(items))
+        calls = "\nvoid g() { f(1u8); f(true); }"
+        client.edit(path, 9, enum + calls)
+        check(client.diagnostics(path, 9) == items, "adding instances changed the enum diagnostic")
+        client.edit(path, 10, enum.replace("u8 n", "E n") + calls)
+        check(not client.diagnostics(path, 10), "the enum diagnostic survived adding the expected type")
+        branch = "void f<type T>(T x, bool b) { if b {} else if true {} else { missing(); } }"
+        client.edit(path, 11, branch + "\nvoid g() { f(1u8, true); f(1u16, false); }")
+        items = client.diagnostics(path, 11)
+        start = branch.index("missing")
+        check(len(items) == 1 and items[0]["code"] == "type.unknown-name" and items[0]["range"] == {
+            "start": {"line": 0, "character": start}, "end": {"line": 0, "character": start + len("missing")},
+        }, repr(items))
+        client.edit(path, 12, branch)
+        check(client.diagnostics(path, 12) == items, "removing instances changed the runtime branch diagnostic")
+        disabled = "void f<type T>(T x) if (1 == 2) { missing(); }"
+        client.edit(path, 13, disabled + "\nvoid g() { f(1u8); }")
+        items = client.diagnostics(path, 13)
+        check(len(items) == 1 and items[0]["code"] == "type.declaration-condition"
+              and items[0]["range"]["start"] == {"line": 1, "character": 11}, repr(items))
+        client.edit(path, 14, disabled)
+        check(not client.diagnostics(path, 14), "the declaration-condition diagnostic survived removing its call")
+
+        args = "enum E { Red } void use(E color, u8 n) {}\nvoid f<type T>() { use(color:=Red,n:=Red); }"
+        client.edit(path, 15, args + "\nvoid g() { f<u8>(); f<u16>(); }")
+        items = client.diagnostics(path, 15)
+        start = args.splitlines()[1].rindex("Red")
+        check(len(items) == 1 and items[0]["code"] == "type.unknown-name" and items[0]["range"] == {
+            "start": {"line": 1, "character": start}, "end": {"line": 1, "character": start + 3},
+        }, repr(items))
+        client.edit(path, 16, args.replace("n:=Red", "n:=1"))
+        check(not client.diagnostics(path, 16), "argument diagnostic survived fixing the argument and removing calls")
+
+
+def structured_diagnostics(compiler: Path, root: Path) -> None:
+    app = root / "diagnostics.aoo"
+    header = root / "release.h"
+    declaration = "/* 中文😺 */ void release(void *p);"
+    header.write_bytes(declaration.encode())
+    function = "void free<type T>(T!* p) { release(p); }"
+    caller = "void test(u8!* p) { free(p); }"
+    source = f'import "C":release;\n{function}\n{caller}'
+    app.write_bytes(source.encode())
+    flags = ["--no-std", str(header)]
+    program: Message = {"name": "diagnostics", "arguments": [app.name, *flags]}
+    with server(compiler, root, [program]) as client:
+        client.open(app, source)
+        items = client.diagnostics(app)
+        compare(compiler, app, items, *flags)
+        check(len(items) == 1 and items[0]["code"] == "type.c-argument", repr(items))
+        error = items[0]
+        check(error["message"] == "Expected `void*?`, got `u8!*`.\nIn `free<u8>`.", repr(error))
+        check(error["range"]["start"] == {"line": 1, "character": function.index("p);")}, repr(error))
+        notes = {note["message"]: note["location"] for note in error["relatedInformation"]}
+        check(set(notes) == {"C declaration", "Instantiated here"} and len(error["relatedInformation"]) == 2, repr(notes))
+        check(notes["C declaration"]["uri"] == header.as_uri() and notes["C declaration"]["range"]["start"]
+              == {"line": 0, "character": units(declaration.split("release")[0])}, repr(notes))
+        check(notes["Instantiated here"]["uri"] == app.as_uri() and notes["Instantiated here"]["range"]["start"]
+              == {"line": 2, "character": caller.index("free")}, repr(notes))
+        client.edit(app, 2, source.replace("release(p)", "release(p as void*)"))
+        check(not client.diagnostics(app, 2), "C argument diagnostic survived a valid conversion")
+
+        nested = "type Box<type T> { public T item; }\nBox<Box<i32>> convert(Box<Box<u32>> value) => value;"
+        client.edit(app, 3, nested)
+        items = client.diagnostics(app, 3)
+        check(len(items) == 1 and items[0]["message"] ==
+              "Type mismatch.\n  Expected: `Box<Box<i32>>`\n  Got:      `Box<Box<u32>>`", repr(items))
+        condition = "type B<type T> if T:type:size <= 4 {} type Bad = B<u64>;"
+        client.edit(app, 4, condition)
+        items = client.diagnostics(app, 4)
+        check(len(items) == 1 and items[0]["code"] == "type.declaration-condition", repr(items))
+        note, = items[0]["relatedInformation"]
+        check(note["message"] == "Declaration condition `T:type:size <= 4`" and note["location"]["uri"] == app.as_uri()
+              and note["location"]["range"]["start"]["character"] == condition.index("T:type:"), repr(note))
+        client.edit(app, 5, "u8 number = 012;")
+        items = client.diagnostics(app, 5)
+        check(len(items) == 1 and items[0]["message"].endswith("\nhelp: Use `0o` for an octal literal."), repr(items))
+
+    result = subprocess.run([compiler, "--emit", "types", app, *flags], capture_output=True, timeout=20)
+    text = result.stderr.decode()
+    check(result.returncode == 1 and f"note: C declaration at {header}:1:" in text and "1 | " + declaration in text
+          and f"note: Instantiated here at {app}:3:" in text and "3 | " + caller in text, text)
+
+
+def type_alias_recovery(compiler: Path, root: Path) -> None:
+    path = root / "alias_edit.aoo"
+    good = "type ID<type T> = T; i32 main() { ID<i32> x = 42; return x; }"
+    with server(compiler, root) as client:
+        client.open(path, good)
+        check(not client.diagnostics(path), "initial alias did not expand")
+        client.edit(path, 2, good.replace("= T;", "= ID<T*>;"))
+        items = client.diagnostics(path, 2)
+        check([item["code"] for item in items] == ["type.declaration-cycle"], repr(items))
+        client.edit(path, 3, good)
+        check(not client.diagnostics(path, 3), "alias cycle survived correction")
+
+
 def header_case(compiler: Path, root: Path) -> None:
     if not root.drive:
         return
@@ -292,6 +563,355 @@ def header_case(compiler: Path, root: Path) -> None:
             check(not client.diagnostics(app), f"-I {include}: closing did not restore the disk header")
 
 
+
+def document_structure(compiler: Path, root: Path) -> None:
+    path = root / "structure.aoo"
+    uri = path.as_uri()
+    text = ("type Array {\r\n"
+            "    u8 count;\r\n"
+            "public:\r\n"
+            "    void new() {\r\n"
+            "        /* 😺 => */ i32! x = 1;\r\n"
+            "        x += 2;\r\n"
+            "    }\r\n"
+            "}\r\n"
+            "enum Choice {\r\n"
+            "    Good,\r\n"
+            "else:\r\n"
+            "    Bad,\r\n"
+            "}")
+    def folding(client: Client, uri: str) -> list[tuple[int, int]]:
+        return [(item["startLine"], item["endLine"]) for item in
+                client.request("textDocument/foldingRange", textDocument={"uri": uri})]
+    with server(compiler, root) as client:
+        client.open(path, text)
+        expected = [(0, 6), (2, 6), (3, 5), (8, 11), (10, 11)]
+        check(folding(client, uri) == expected, repr(folding(client, uri)))
+        client.edit(path, 2, text.replace("}\r\nenum", "enum"))
+        recovered = folding(client, uri)
+        check(all(end < 7 for start, end in recovered if start < 7), repr(recovered))
+        client.edit(path, 3, text)
+        check(folding(client, uri) == expected, repr(folding(client, uri)))
+        untitled = "untitled:Untitled-1"
+        client.send("textDocument/didOpen", {"textDocument": {
+            "uri": untitled, "languageId": "aoo", "version": 1, "text": text,
+        }})
+        check(folding(client, untitled) == expected, "untitled folding")
+        header = root / "structure.h"
+        client.open(header, "struct C { int n; };")
+        for method in ("foldingRange", "documentHighlight"):
+            check(client.request("textDocument/" + method, textDocument={"uri": header.as_uri()},
+                                 position={"line": 0, "character": 9}) is None, method)
+
+
+def symbol_highlights(compiler: Path, root: Path) -> None:
+    lexical = (ROOT / "src/frontend/syntax/lexer.hpp").read_text("utf-8")
+    symbols = re.findall(r'\{"([^"]+)"', lexical.split("Symbol symbols[]", 1)[1].split("};", 1)[0])
+    excluded = set("(){},;:")
+    path = root / "highlight.aoo"
+    code = ["// Compounds and constituent spellings coexist on adjacent lines."]
+    selected: dict[str, list[Message]] = {}
+    for spelling in symbols:
+        selected[spelling] = []
+        for left, right in ((" ", " "), ("alpha", "beta"), ("左", "右")):
+            # Start with a block comment to force a UTF-16 vs UTF-8 column difference.
+            prefix = "/*😺*/ " + left
+            pos = {"line": len(code), "character": units(prefix)}
+            selected[spelling].append({"kind": 1, "range": {
+                "start": pos, "end": {"line": len(code), "character": pos["character"] + len(spelling)},
+            }})
+            code.append(prefix + spelling + right)
+    code.extend(('// ignored = => +=', 'c"ignored = => +="', 'f"ignored = => += {1+2}"'))
+    text = "\r\n".join(code)
+    path.write_bytes(text.encode())
+    emitted = subprocess.run([compiler, "--no-std", "--emit", "token", path],
+                             capture_output=True, check=False, timeout=20)
+    check(emitted.stdout, repr(emitted.stderr))
+    def position(offset: int, source: bytes) -> Message:
+        lines = source[:offset].decode().split("\n")
+        return {"line": len(lines) - 1, "character": units(lines[-1])}
+
+    def from_lexer(output: bytes, source: bytes) -> dict[str, list[Message]]:
+        result: dict[str, list[Message]] = {}
+        for item in map(json.loads, output.splitlines()[1:]):
+            if item["kind"] not in ("Operator", "Punctuation"):
+                continue
+            result.setdefault(item["spelling"], []).append({"kind": 1, "range": {
+                "start": position(item["begin"], source), "end": position(item["end"], source),
+            }})
+        return result
+
+    lexed = from_lexer(emitted.stdout, text.encode())
+    check(set(lexed) == set(symbols), "lexer did not emit the complete fixture symbol table")
+    with server(compiler, root) as client:
+        def query(position: Message) -> Any:
+            return client.request("textDocument/documentHighlight", textDocument={"uri": path.as_uri()}, position=position)
+        client.open(path, text)
+        for spelling, sites in selected.items():
+            if spelling in ("[", "]"):
+                # Their grammar roles and paired ranges are asserted below.
+                continue
+            for site in sites:
+                start = site["range"]["start"]
+                for shift in range(len(spelling)):
+                    result = query({**start, "character": start["character"] + shift})
+                    if spelling in excluded:
+                        check(result == [], f"Excluded punctuation {spelling!r}: {result!r}")
+                    else:
+                        check(result and site in result and all(item in lexed[spelling] for item in result),
+                              f"{spelling!r} at {start} + {shift}: {result!r}")
+                if spelling not in excluded and site is sites[0]:
+                    check(query(site["range"]["end"]) == query(start), f"trailing-space caret for {spelling!r}")
+        for line in range(len(code) - 3, len(code)):
+            check(query({"line": line, "character": code[line].index("=")}) == [], repr(code[line]))
+        client.edit(path, 2, "i32 read() => 2+3;\r\n+")
+        check(len(query({"line": 1, "character": 1})) == 1, "recovered operator at edited EOF")
+        client.edit(path, 3, text)
+        check(selected["=>"][0] in query(selected["=>"][0]["range"]["start"]), "restored source")
+
+        adjacent = "void f(i32! a, i32 b) { a=b; i32 x:=b; a+++b; }\n[]i32() g() => []i32()=>2;"
+        client.edit(path, 4, adjacent)
+        for snippet, spelling in (("a=b", "="), ("x:=b", ":="), ("a+++b", "++"), ("+++b", "+"), ("()=>", "=>")):
+            start = adjacent.index(snippet) + snippet.index(spelling)
+            if snippet == "+++b":
+                start += 2
+            here = position(start, adjacent.encode())
+            result = query(here)
+            check(result and any(entry["range"]["start"] == here
+                                 and entry["range"]["end"]["character"] == here["character"] + len(spelling)
+                                 for entry in result), f"{snippet}: {result}")
+
+        compounds = (
+            "import lib:**;\n"
+            "type Box<type T> {}\n"
+            "type Vec {\n"
+            "    i32 op+(self, i32 v) => v;\n"
+            "    i32* op[](self, usize i) => void;\n"
+            "    i32 op<<type V>(self, V v) => 0;\n"
+            "    i32 op<<<type V>(self, V v) => 0;\n"
+            "}\n"
+            "void test(Vec v, Box<Box<u8>> item, i32 n) {\n"
+            "    Vec:op+(v, n);\n"
+            "    Vec:op[](v, 0);\n"
+            "    n + n; n * n; n << 1; n >> 2;\n"
+            "}"
+        )
+        client.edit(path, 5, compounds)
+        for snippet, spelling, count in (("lib:**", "**", 1), ("i32 op+", "op+", 2),
+                                         ("i32* op[]", "op[]", 2), ("op<<type", "op<", 1),
+                                         ("op<<<type", "op<<", 1), ("n * n", "*", 1),
+                                         ("n + n", "+", 1), ("n >> 2", ">>", 1)):
+            at = compounds.index(snippet) + snippet.index(spelling)
+            expected_start = position(at, compounds.encode())
+            for delta in range(len(spelling)):
+                result = query(position(at + delta, compounds.encode()))
+                check(result and len(result) == count and all(
+                      item["range"]["end"]["character"] - item["range"]["start"]["character"] == len(spelling)
+                      for item in result) and any(item["range"]["start"] == expected_start for item in result),
+                      f"{spelling!r} in {snippet!r} at +{delta}: {result!r}")
+        at = compounds.index("Box<Box<u8>>") + len("Box<Box<u8")
+        for delta in range(2):
+            result = query(position(at + delta, compounds.encode()))
+            check(result and len(result) == 5 and all(
+                  item["range"]["end"]["character"] - item["range"]["start"]["character"] == 1
+                  for item in result), f"split generic closer: {result!r}")
+
+        with_trivia = (
+            "type Vec {\n"
+            "    i32 n;\n"
+            "    i32 op /* note => */ +(self, i32 v) => self.n + v;\n"
+            "}\n"
+            "i32 use(Vec p) => p.n;"
+        )
+        client.edit(path, 6, with_trivia)
+        encoded = with_trivia.encode()
+        at_comment = with_trivia.index("=>")
+        check(query(position(at_comment, encoded)) == [], "operator name must never span a comment")
+        at_operator = with_trivia.index("+(self")
+        result = query(position(at_operator, encoded))
+        check(result and len(result) == 2 and all(
+              item["range"]["end"]["character"] <= position(at_comment, encoded)["character"]
+              or item["range"]["start"]["character"] > position(at_comment, encoded)["character"]
+              for item in result), f"comment intersects an operator name: {result!r}")
+        for snippet in ("self.n", "p.n"):
+            at = with_trivia.index(snippet) + len(snippet) - 1
+            result = query(position(at, encoded))
+            check(result and len(result) == 3 and all(
+                  item["range"]["end"]["character"] - item["range"]["start"]["character"] == 1
+                  for item in result), f"member name at shared caret boundary: {result!r}")
+
+        for name, folds in (
+            ("array.aoo", ((14, 124), (34, 124), (36, 39))),
+            ("string.aoo", ((9, 65), (12, 65), (26, 29))),
+        ):
+            container = ROOT / "std/container" / name
+            original = container.read_bytes()
+            client.open(container, original.decode())
+            document = {"uri": container.as_uri()}
+            ranges = client.request("textDocument/foldingRange", textDocument=document)
+            check(all({"startLine": begin, "endLine": end} in ranges for begin, end in folds), repr(ranges))
+            emitted = subprocess.run([compiler, "--no-std", "--emit", "token", container],
+                                     capture_output=True, check=True, timeout=20)
+            lexed = from_lexer(emitted.stdout, original)
+            opens = [item["range"]["start"] for item in lexed["["]]
+            expected: dict[str, list[Message]] = {}
+            for match in re.finditer(rb"(?<!op)\[([^\]\r\n]*)\]", original):
+                if position(match.start(), original) not in opens:
+                    continue
+                contents = match[1]
+                label = ("slice type" if not contents else "array type" if contents == b"auto" else
+                         "slice" if contents.startswith(b"..") or contents == b"range" else "index")
+                spans = [(match.start(), match.end())] if not contents else [
+                    (match.start(), match.start() + 1), (match.end() - 1, match.end())
+                ]
+                expected.setdefault(label, []).extend({"kind": 1, "range": {
+                    "start": position(first, original), "end": position(last, original),
+                }} for first, last in spans)
+            lines = original.decode().splitlines()
+            expected["expression body"] = lexed["=>"]
+            for item in lexed.get(":=", []):
+                line, column = (item["range"]["start"][part] for part in ("line", "character"))
+                role = "transfer assignment" if lines[line][:column].rstrip().endswith("]") else "transfer initializer"
+                expected.setdefault(role, []).append(item)
+            for item in lexed["="]:
+                line, column = (item["range"]["start"][part] for part in ("line", "character"))
+                prefix = lines[line][:column]
+                if "{" in prefix and re.search(r"\{\w+\s*$", prefix):
+                    role = "field initializer"
+                elif prefix.startswith("    usize count"):
+                    role = "field default"
+                elif prefix.strip() == "self.storage":
+                    role = "assignment"
+                else:
+                    role = "declaration initializer"
+                expected.setdefault(role, []).append(item)
+            for label, sites in expected.items():
+                for item in sites:
+                    result = client.request("textDocument/documentHighlight", textDocument=document, position=item["range"]["start"])
+                    check(result == sites, f"{name} {label} at {item}: {result!r} != {sites!r}")
+            client.close(container)
+
+
+
+def highlight_roles(compiler: Path, root: Path) -> None:
+    # Each marker names the grammar group and the exact span the server must
+    # return. Repeated labels assert positives, distinct labels assert negatives.
+    marked = r'''
+@{module|module} samples;
+@{import|import} @{import module|module} other @{alias|as} tools;
+@{import|import} lib:item @{alias|as} name;
+@{reexport|export} lib:item;
+@{export|export} @{type declaration|type} Pair@{generic open|<}@{type parameter|type} T@{generic close|>} @{positional type|[}
+    T first;
+    T second;
+@{positional type|]}
+@{type alias|type} Alias = Pair@{generic open|<}u16@{generic close|>};
+@{trait declaration|trait} Clone { ... }
+@{trait alias|trait} Copy = Clone;
+@{trait implementation|trait} Clone @{implementation in|in} Pair@{generic open|<}@{type parameter|type} T@{generic close|>} { ... }
+@{enum declaration|enum} Error @{enum tag|as} u16 @{enum for|for} Clone { Good, @{enum failure|else}: Bad }
+
+@{type declaration|type} Buffer {
+@{section public|public}:
+    @{member private|private} u16@{array|[}4@{array|]} buffer;
+    u16@{slice type|[]} view;
+    u16@{pointer|*} pointer;
+    @{dup declaration|dup} = @{dup auto|auto};
+    @{destructor|~}@{receiver|self}@{mutable|!} {}
+    u16@{pointer|*} @{op index|op[]}(@{receiver|self}, usize @{word|index}) => @{self value|self}.pointer;
+    u16@{pointer|*} @{op index mut|op[]!}(@{receiver|self}@{mutable|!}, usize @{word|index}) => @{self value|self}.pointer;
+    u16@{slice type|[]} @{op slice|op[..]}(@{receiver|self}, usize..usize range) => @{self value|self}.view;
+    u16@{slice type|[]} @{op slice mut|op[..]!}(@{receiver|self}@{mutable|!}, usize..usize range) => @{self value|self}.view;
+    bool @{op if|op if}(@{receiver|self}) => true;
+    u16~>u16 @{op in|op in}(@{receiver|self}) => @{void value|void};
+    u16~>u16 @{op in mut|op in!}(@{receiver|self}@{mutable|!}) => @{void value|void};
+    @{void type|void} clear(@{receiver|self}@{mutable|!}) @{void contract|~}@{contract self|self}@{contract dot|.}pointer {
+        @{void expression|~}@{self value|self}.pointer;
+    }
+}
+
+@{void type|void} test@{generic open|<}@{type parameter|type} T, @{trait parameter|trait} C, @{enum parameter|enum} E@{generic close|>}(
+    @{void parameter|~}Buffer b, usize idx, usize..usize rng, usize@{mutable|!} n) @{conditional declaration|if} Clone @{query in|in} T {
+    @{inference|auto} x = @{dup expression|dup} b.buffer@{index|[}idx@{index|]};
+    @{inference|auto} y = b.view@{slice|[}rng@{slice|]};
+    @{inference|auto} z = b.view@{slice|[}..idx@{slice|]}@{index|[}idx@{index|]};
+    @{type expression|type}(x) copy = x @{cast|as} u16;
+    usize length = T:@{type reflection|type}:size + T:@{type reflection|type}:align;
+    u16@{array|[}2@{array|]} init = @{positions|[}1, 2@{positions|]};
+    @{destructure auto|auto} @{destructure|[}first, @{destructure void|void}@{destructure|]} = init;
+    @{closure type|[}u16@{closure type|]}u16() closure = @{captures|[}first@{captures|]}u16() => first;
+    @{closure type|[]}u16() noCapture = @{captures|[]}u16() => 2;
+    @{if statement|if} Clone @{query in|in} T {
+        n = n @{multiplication|*} 2;
+    } @{else statement|else} {
+        n = @{negation|!}n@{grant|!};
+    }
+    usize result = @{if expression|if} (true) n @{else expression|else} 1;
+    @{loop|for} usize i @{loop in|in} 0..idx {
+        @{if statement|if} i @{comparison|<} idx { @{continue|continue}; }
+        @{break|break};
+    }
+    @{loop|for} u16 item @{loop in|in} @{iterator in|in} b {}
+    @{void type|void} done = @{void value|void};
+    @{return|return};
+}
+u16 unwrap(u16@{pointer|*}? ptr) {
+    u16@{pointer|*} next = ptr @{else unwrap|else} @{return|return} 0;
+    @{return|return} @{dereference|*}next;
+}
+usize~>usize run() { @{yield|yield} 2; @{return|return} 0; }
+usize evaluate(usize n) => @{match|match} n { 0 => 2; @{else match|else} => 1; };
+u16 operatorPath(Buffer b) => Buffer:@{op index|op[]}(b, 0)??;
+@{void type|void} text(u16 @{word|index}) {
+    // Do not highlight index, if, as or [ ] in a comment.
+    /// Do not highlight index or T:type:size in documentation.
+    c"index if as [ ]";
+    'i';
+    sink(f"index if as [ ] { @{word|index} + 1 }");
+}
+'''
+    path = root / "highlight-roles.aoo"
+    groups: dict[str, list[tuple[int, int]]] = {}
+    cursor = 0
+    pieces = []
+    size = 0
+    for marker in re.finditer(r"@\{([^|]+)\|([^}]+)\}", marked):
+        before = marked[cursor:marker.start()]
+        pieces.extend((before, marker[2]))
+        size += len(before)
+        groups.setdefault(marker[1], []).append((size, size + len(marker[2])))
+        size += len(marker[2])
+        cursor = marker.end()
+    pieces.append(marked[cursor:])
+    text = "".join(pieces)
+    lexical = (ROOT / "src/frontend/syntax/lexer.hpp").read_text("utf-8")
+    keywords = set(re.findall(r'"([a-z]+)"', lexical.split("keywords[]", 1)[1].split("};", 1)[0]))
+    covered = set(re.findall(r"[a-z]+", " ".join(text[a:b] for sites in groups.values() for a, b in sites)))
+    check(keywords <= covered, f"Uncovered keywords: {keywords - covered}")
+
+    def position(at: int) -> Message:
+        head = text[:at]
+        return {"line": head.count("\n"), "character": units(head.rsplit("\n", 1)[-1])}
+
+    with server(compiler, root) as client:
+        client.open(path, text)
+
+        def query(at: int) -> Any:
+            return client.request("textDocument/documentHighlight", textDocument={"uri": path.as_uri()}, position=position(at))
+
+        for label, sites in groups.items():
+            expected = [{"kind": 1, "range": {"start": position(a), "end": position(b)}} for a, b in sites]
+            for first, last in sites:
+                for at in range(first, last):
+                    check(query(at) == expected, f"{label} at {position(at)}: {query(at)!r} != {expected!r}")
+        for sample in ("index, if", "index or T:", "index if as", "i';"):
+            for offset in (m.start() for m in re.finditer(re.escape(sample), text)):
+                check(query(offset) == [], f"non-code highlight: {sample!r} at {position(offset)}")
+
+        text = "void f(u16[] xs, usize idx) { xs[idx;"
+        client.edit(path, 2, text)
+        check(query(text.rindex("[")) == [], "an unmatched bracket paired with another construct")
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -300,10 +920,20 @@ def main() -> None:
         root = Path(directory)
         subcommand(compiler, root)
         single_file(compiler, root)
+        type_depth(compiler, root)
+        instantiation_limits(compiler, root)
+        nesting_recovery(compiler, root)
         standard_library(compiler)
         multiple_files(compiler, root)
         c_headers(compiler, root)
+        structured_diagnostics(compiler, root)
+        unreachable(compiler, root)
+        generic_bodies(compiler, root)
+        type_alias_recovery(compiler, root)
         header_case(compiler, root)
+        document_structure(compiler, root)
+        symbol_highlights(compiler, root)
+        highlight_roles(compiler, root)
     print("passed stdio lifecycle, CLI parity, standard library, UTF-16, edits, program selection, "
           "disk changes and Clang headers")
 

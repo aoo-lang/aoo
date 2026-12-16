@@ -38,15 +38,33 @@ namespace AOO::LSP {
             bool alias = false;
             bool valueParameter = false;
             std::optional<TypeID> result{};
+            bool view = false;
+            std::string prototype{};
+            const ComptimeParameterList* owner = nullptr;
+            std::optional<std::size_t> signatureName{};
+            std::string exported{};
+            bool nativeOnly = false;
+        };
+
+        struct ImportBinding {
+            bool reexport;
+            std::string original;
+            bool alias = false;
         };
 
         const Boot::AnalysisSession& session;
+        std::map<Site, ImportBinding> importSites;
+        std::map<Site, ImportBinding> importHovers;
         std::map<Site, Entry> sites;
+        std::map<FileID, std::vector<SourceRange>> parameterMarkers;
         std::map<Site, NameIndex::TypeMembers> traits;
 
         inline explicit Declarations(const Boot::AnalysisSession& session) : session(session) {
             for (const auto& file : session.syntax) syntaxTrees.emplace(file.source.id(), &file.parsed);
-            for (const auto& input : session.program) collect(input.ast);
+            for (const auto& input : session.program) {
+                collect(input.ast);
+                collectImports(input.ast);
+            }
             // Constraints can name a later declaration or an imported trait.
             for (auto* entry : constrained) {
                 if (traitConstraint(entry->name.file, *entry->type)) entry->kind = Kind::TypeParameter;
@@ -134,13 +152,21 @@ namespace AOO::LSP {
             return &sites.try_emplace({name.file, name.begin}, Entry{name, kind, std::move(signature), type}).first->second;
         }
 
+        inline Kind binding(FileID file, std::optional<TypeID> type) const {
+            if (!type) return Kind::Constant;
+            const auto& syntax = session.index->files.at(file)->ast.types[type->index].syntax;
+            if (const auto* group = std::get_if<GroupType>(&syntax)) return binding(file, group->type);
+            const auto* qualifier = std::get_if<QualifierType>(&syntax);
+            return qualifier && session.names.text(qualifier->qualifier) == "!" ? Kind::Mutable : Kind::Constant;
+        }
+
         inline void parameters(const std::optional<ComptimeParameterList>& list, Entry* owner) {
             if (!list) return;
             if (owner) owner->comptime = &*list;
             for (const auto& param : list->items) {
                 if (!param.name) continue;
                 const auto name = param.name->at.source;
-                auto* entry = add(name, param.category ? Kind::TypeParameter : Kind::Parameter, text(param.at.source), param.constraint);
+                auto* entry = add(name, param.category ? Kind::TypeParameter : Kind::Constant, text(param.at.source), param.constraint);
                 if (param.category && session.names.text(*param.category) == "trait") traitParameters.emplace(name.file, name.begin);
                 if (entry && param.constraint) constrained.push_back(entry);
             }
@@ -149,26 +175,41 @@ namespace AOO::LSP {
         inline void parameters(const Parameters& list, Entry* owner = nullptr, const std::string& receiver = {}) {
             if (owner) owner->runtime = &list;
             for (const auto& param : list.items) {
+                const auto at = param.at.source;
+                if (param.transfer) parameterMarkers[at.file].push_back({at.file, at.begin, at.begin + 1});
+                if (param.mutableReceiver && param.name) {
+                    const auto end = param.name->at.source.end;
+                    parameterMarkers[at.file].push_back({at.file, end, end + 1});
+                }
                 if (!param.name) continue;
                 auto description = text(param.at.source);
                 if (param.receiver && !receiver.empty())
                     description = (param.transfer ? "~" : "") + receiver + (param.mutableReceiver ? "! self" : " self");
-                add(param.name->at.source, Kind::Parameter, (param.transfer ? "(local) " : "(view) ") + description, param.type);
+                const auto kind = param.receiver ? Kind::Self : binding(param.at.source.file, param.type);
+                if (auto* entry = add(param.name->at.source, kind, (param.transfer ? "(local) " : "(view) ") + description, param.type))
+                    entry->view = !param.receiver && !param.transfer;
             }
         }
 
-        inline void variable(const AST& ast, const std::optional<SpelledName>& name, std::optional<TypeID> type = {}, bool view = false, bool mut = false) {
+        inline void variable(const AST& ast, const std::optional<SpelledName>& name, std::optional<TypeID> type = {}, bool view = false, bool mut = false, bool capture = false) {
             if (!name) return;
-            std::string signature = view ? "(view) " : "(local) ";
+            std::string signature = capture ? "(capture) " : view ? "(view) " : "(local) ";
             signature += type ? text(ast.types[type->index].source) : mut ? "auto!" :
                                                                             "auto";
-            if (auto* entry = add(name->at.source, Kind::Variable, signature + " " + text(name->at.source), type))
+            if (auto* entry = add(name->at.source, mut ? Kind::Mutable : binding(ast.file, type), signature + " " + text(name->at.source), type)) {
                 entry->inferred = !type;
+                entry->view = view;
+            }
         }
 
         // The owner in a member signature uses parameter names, not constraints
         // or defaults. Impl blocks name their concrete target.
-        inline void members(const AST& ast, const std::vector<DeclID>& body, const std::string& owner, std::map<std::size_t, std::string>& owners) {
+        struct Owner {
+            std::string name;
+            const ComptimeParameterList* parameters = nullptr;
+        };
+
+        inline void members(const AST& ast, const std::vector<DeclID>& body, const Owner& owner, std::map<std::size_t, Owner>& owners) {
             for (auto id : body) {
                 if (const auto* wrapper = std::get_if<MemberDecl>(&ast.decls[id.index].syntax)) id = wrapper->declaration;
                 owners.emplace(id.index, owner);
@@ -214,25 +255,61 @@ namespace AOO::LSP {
             }
         }
 
+        inline void collectImports(const AST& ast) {
+            const auto& scope = session.graph.files.at(ast.file);
+            for (auto id : ast.declarations) {
+                if (const auto* wrapper = std::get_if<ExportDecl>(&ast.decls[id.index].syntax)) id = wrapper->declaration;
+                const auto* decl = std::get_if<ImportDecl>(&ast.decls[id.index].syntax);
+                if (!decl) continue;
+                auto item = [&](const SpelledName& original, const std::optional<SpelledName>& alias) {
+                    const auto at = original.at.source;
+                    const auto use = scope.uses.find(at.begin);
+                    if (use == scope.uses.end() || !use->second.target) return;
+                    ImportBinding binding{decl->reexport, text(at)};
+                    importHovers.emplace(Site{ast.file, at.begin}, binding);
+                    binding.alias = alias.has_value();
+                    const auto site = alias ? alias->at.source : at;
+                    importSites.emplace(Site{ast.file, site.begin}, binding);
+                    if (alias) importHovers.emplace(Site{ast.file, site.begin}, std::move(binding));
+                };
+                auto walk = [&](auto&& self, const ImportBranch& part) -> void {
+                    if (const auto* name = std::get_if<ImportName>(&part.syntax)) {
+                        if (name->children.empty() && !name->path.empty()) item(name->path.back(), name->alias);
+                        for (const auto& child : name->children) self(self, child);
+                    }
+                    else if (const auto* group = std::get_if<ImportGroup>(&part.syntax))
+                        for (const auto& child : group->branches) self(self, child);
+                    else if (const auto* star = std::get_if<ImportWildcard>(&part.syntax))
+                        importSites.emplace(Site{ast.file, star->at.source.begin}, ImportBinding{decl->reexport, {}});
+                };
+                if (decl->tail) walk(walk, *decl->tail);
+                else if (!decl->root.empty()) item(decl->root.back(), decl->alias);
+            }
+        }
+
         inline void collect(const AST& ast) {
             module(ast);
             std::set<std::size_t> top;
-            std::map<std::size_t, std::string> owners;
+            std::map<std::size_t, std::string_view> exports;
+            std::map<std::size_t, Owner> owners;
             for (auto id : ast.declarations) {
-                if (auto* wrapper = std::get_if<ExportDecl>(&ast.decls[id.index].syntax)) id = wrapper->declaration;
+                if (auto* wrapper = std::get_if<ExportDecl>(&ast.decls[id.index].syntax)) {
+                    id = wrapper->declaration;
+                    exports[id.index] = wrapper->cLinkage ? "export \"C\" " : "export ";
+                }
                 top.insert(id.index);
                 const auto& syntax = ast.decls[id.index].syntax;
-                auto collectBody = [&](const auto& decl) { members(ast, decl.body.members, ownerName(decl), owners); };
+                auto collectBody = [&](const auto& decl) { members(ast, decl.body.members, {ownerName(decl), decl.parameters ? &*decl.parameters : nullptr}, owners); };
                 if (auto* type = std::get_if<TypeDecl>(&syntax)) collectBody(*type);
                 if (auto* enumeration = std::get_if<EnumDecl>(&syntax)) collectBody(*enumeration);
                 if (auto* trait = std::get_if<TraitDecl>(&syntax)) collectBody(*trait);
                 if (auto* impl = std::get_if<TraitImplementationDecl>(&syntax); impl && impl->target)
-                    members(ast, impl->body.members, text(ast.types[impl->target->index].source), owners);
+                    members(ast, impl->body.members, {text(ast.types[impl->target->index].source)}, owners);
             }
             for (std::size_t i = 0; i < ast.decls.size(); ++i) {
                 const auto& node = ast.decls[i];
                 const auto found = owners.find(i);
-                const auto owner = found == owners.end() ? std::string{} : found->second;
+                const auto owner = found == owners.end() ? std::string{} : found->second.name;
                 const auto prefix = owner.empty() ? std::string{} : owner + ":";
                 auto signature = [&](std::size_t end, std::optional<SourceRange> name = {}) {
                     auto value = llvm::StringRef(text({ast.file, node.source.begin, std::max(node.source.begin, end)})).rtrim(" \t\r\n;").str();
@@ -240,18 +317,48 @@ namespace AOO::LSP {
                         value.insert(name->begin - node.source.begin, prefix);
                     return value;
                 };
-                auto declare = [&](SourceRange name, Kind kind, std::string description, std::size_t slot = 0, std::optional<TypeID> type = {}) {
-                    // Show the real C prototype, including parameter names and
-                    // variadics, instead of the private translation used for checking.
+                auto declare = [&](SourceRange name, Kind kind, std::string description, std::size_t slot = 0, std::optional<TypeID> type = {}, std::optional<std::size_t> nameOffset = {}) {
+                    std::string prototype;
+                    bool nativeOnly = false;
+                    if (!nameOffset && top.contains(i) && name.begin >= node.source.begin)
+                        nameOffset = name.begin - node.source.begin;
                     if (auto it = session.cNative.declarations.find({ast.file, i}); it != session.cNative.declarations.end()) {
                         auto policy = it->second->getASTContext().getPrintingPolicy();
                         policy.TerseOutput = true;
                         policy.SuppressInitializers = true;
-                        description.clear();
-                        llvm::raw_string_ostream output(description);
+                        const auto* native = llvm::dyn_cast<clang::FunctionDecl>(it->second);
+                        policy.SuppressDeclAttributes = native != nullptr;
+                        llvm::raw_string_ostream output(prototype);
                         it->second->print(output, policy);
+                        if (native) {
+                            // Keep the translated types, but discard synthetic parameter names.
+                            const auto& fn = std::get<FunctionDecl>(node.syntax);
+                            description = text(ast.types[fn.result.index].source) + " ";
+                            nameOffset = description.size();
+                            description += text(name) + "(";
+                            for (const auto* param : native->parameters()) {
+                                const auto index = param->getFunctionScopeIndex();
+                                if (index) description += ", ";
+                                const auto& translated = fn.parameters.items.at(index);
+                                if (translated.type) description += "~" + text(ast.types[translated.type->index].source);
+                                if (!param->getName().empty()) description += " " + param->getNameAsString();
+                            }
+                            if (native->isVariadic()) description += native->getNumParams() ? ", ..." : "...";
+                            description += ")";
+                        }
+                        else {
+                            nativeOnly = !nameOffset || *nameOffset >= description.size();
+                            if (nativeOnly) description = prototype;
+                        }
                     }
                     auto* entry = add(name, kind, std::move(description), type);
+                    if (entry) {
+                        entry->prototype = std::move(prototype);
+                        entry->nativeOnly = nativeOnly;
+                        entry->signatureName = nameOffset;
+                        if (const auto found = exports.find(i); found != exports.end()) entry->exported = found->second;
+                        if (found != owners.end()) entry->owner = found->second.parameters;
+                    }
                     declarations[{ast.file, i, slot}] = entry;
                     return entry;
                 };
@@ -307,9 +414,11 @@ namespace AOO::LSP {
                         auto name = var.name->at.source;
                         std::string description = var.comptimeParameters ? "(comptime) " : top.contains(i) ? "(global) " :
                                                                                                              "(local) ";
-                        description += text(ast.types[vars->type.index].source) + " " + text(name);
+                        description += text(ast.types[vars->type.index].source) + " ";
+                        const auto nameOffset = description.size();
+                        description += text(name);
                         if (var.comptimeParameters) description += text(var.comptimeParameters->at.source);
-                        parameters(var.comptimeParameters, declare(name, Kind::Variable, std::move(description), slot, vars->type));
+                        parameters(var.comptimeParameters, declare(name, var.comptimeParameters ? Kind::Constant : binding(ast.file, vars->type), std::move(description), slot, vars->type, nameOffset));
                     }
                 }
                 else if (const auto* fields = std::get_if<FieldDecl>(&node.syntax)) {
@@ -325,7 +434,7 @@ namespace AOO::LSP {
                 }
                 else if (const auto* dtor = std::get_if<DestructorDecl>(&node.syntax)) {
                     if (dtor->receiver)
-                        add(dtor->receiver->at.source, Kind::Parameter, "(local) ~" + owner + (dtor->mutableReceiver ? "! self" : " self"));
+                        add(dtor->receiver->at.source, Kind::Self, "(local) ~" + owner + (dtor->mutableReceiver ? "! self" : " self"));
                 }
             }
             for (const auto& node : ast.stmts) {
@@ -351,7 +460,7 @@ namespace AOO::LSP {
                 else if (const auto* match = std::get_if<MatchExpr>(&node.syntax)) label(match->label);
                 else if (const auto* lambda = std::get_if<LambdaExpr>(&node.syntax)) {
                     parameters(lambda->parameters);
-                    for (const auto& item : lambda->captures.items) variable(ast, item.name, item.type);
+                    for (const auto& item : lambda->captures.items) variable(ast, item.name, item.type, false, false, true);
                 }
             }
             for (const auto& node : ast.types) {
@@ -361,7 +470,7 @@ namespace AOO::LSP {
             // Pattern bindings can be expressions syntactically.
             for (const auto& use : session.resolved.at(ast.file).uses) {
                 if (use.target.status == NameStatus::Local && use.target.binding && !find(*use.target.binding))
-                    add(*use.target.binding, Kind::Variable, text(*use.target.binding));
+                    add(*use.target.binding, use.target.kind == "expansion-label" ? Kind::Label : Kind::Constant, text(*use.target.binding));
             }
         }
     };
