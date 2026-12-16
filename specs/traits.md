@@ -165,13 +165,47 @@ A field requirement can be met by a private field of the type, also by an implem
 
 Methods in traits are independent from methods in types, even if they have the same name and signature. They don't override each other and can coexist without conflict. This includes operator overloads.
 
-If there is a conflict between a trait method and a type method, using `Type:method()` syntax will always try to call the type method, while `(Trait in Type):method()` syntax will always try to call the trait method.
+If there is a conflict between a trait method and a type method, using `Type:method()` syntax will always try to call the type method, while `(Trait in Type):method()` and `Trait:method(instance)` syntax will always try to call the trait method.
 
-A path keeps the two kinds of methods apart. `Type:method` only names a method that the type declares itself, and a method of a trait is only named from a trait implementation object, `(Trait in Type):method` or `(Trait in instance).method` ([Trait queries](#trait-queries)). The name of a trait alone doesn't lead to its methods, so `Trait:method(instance)` is a compile error.
+A path keeps the two kinds of methods apart. `Type:method` only names a method that the type declares itself. A method of a trait is named from a trait implementation object, `(Trait in Type):method` or `(Trait in instance).method` ([Trait queries](#trait-queries)), or called through the path of the trait, as in `Trait:method(instance)`.
 
-Calling the method from an instance like `instance.method()` will try to call the type's method if it exists. Otherwise, it looks for the method among the traits implemented for the type that are names in scope where the call is written ([Scopes](program.md#scopes)): the traits declared in the module, the traits imported by name, and the trait aliases in scope, which stand for their traits ([Trait aliases](#trait-aliases)). A trait that can only be reached through a path, such as `m:Trait` after `import module m;`, isn't one of them ([Imports](program.md#imports)), so an implementation added in another module never changes what such a call means in a file that doesn't import that trait. The traits are found by the name of the method alone, not by its parameters, because there's no overloading ([Function declarations](functions.md#function-declarations)). If exactly one of them has a method with that name, the call will try to call that method. If more than one has, it's an ambiguity error, which is resolved by naming the trait, as in `(Trait in instance).method()`. If none has, it's a compile error.
+A call `Trait:method(instance, args)` is the same as `(Trait in T):method(instance, args)`, where `T` is the static type of `instance`. It never calls a method that `T` declares itself. In a function with a comptime parameter `<Trait T>`, it therefore always calls the method of `Trait`, while `instance.method(args)` calls the method of `T` itself if there is one. The call follows these rules:
 
-These rules also apply to operator overloads, which are just special methods with symbolic names ([Operator overloading](expressions.md#operator-overloading)). When an operator is written in an expression, the built-in operators of a type count as its own, so a trait never changes what a built-in operator does, and each form of a binary operator is looked up separately. For [comparisons](expressions.md#comparison-operators), lookup on the right operand uses the same operator for equality and the opposite operator for ordering. For example, `a < b` looks for `op<` on the type of `a` and `op>` on the type of `b`. The condition operator `op if` can't be declared in a trait ([Condition operator](expressions.md#condition-operator)).
+1. `Trait` must be one concrete trait ([Comptime parameters](compile-time.md#comptime-parameters)), so a union or an intersection can't be used, nor an alias for one. The comptime arguments of a parametric trait are written, as in `Into<u32>:into(x)`. They aren't deduced from the call, because a type can implement several instantiations of the trait.
+2. The method must have a receiver. No argument gives the type for a static member function, which is called as `(Trait in Type):create()`.
+3. The argument for the receiver is the first one, or the second one for an operator function whose form puts `self` second ([Operator overloading](expressions.md#operator-overloading)). It has no expected type, and its static type must implement `Trait`. A pointer isn't followed, so for a pointer `p` to a type that implements `Trait`, the call is `Trait:method(*p)`. A trait pointer can't be dereferenced, so its methods are only called with `->` ([Trait pointers](#trait-pointers)).
+4. `Trait:method` must be called. Without a call, nothing gives the type, so a function value is made from `(Trait in Type):method`.
+
+```aoo
+trait Show {
+    u8 show(self);
+    type(self) blank();
+}
+
+type Page {
+    public u8 show(self) => 1;
+
+    trait Show {
+        u8 show(self) => 2;
+        Page blank() => {};
+    }
+}
+
+u8 own<Show T>(T value) => value.show(); // OK: `1` for `Page`, whose own method comes first.
+u8 shown<Show T>(T value) => Show:show(value); // OK: `2` for `Page`.
+
+void pages(Page page, Page* pointer) {
+    u8 a = Show:show(page); // OK: `2`
+    u8 b = Show:show(*pointer); // OK: `2`
+    u8 c = Show:show(pointer); // Error: `Page*` doesn't implement `Show`.
+    Page d = Show:blank(); // Error: `blank` has no receiver. Write `(Show in Page):blank()`.
+    auto e = Show:show; // Error: Without a call, nothing gives the type. Write `(Show in Page):show`.
+}
+```
+
+Calling the method from an instance like `instance.method()` will try to call the type's method if it exists. Otherwise, it looks for the method among the traits implemented for the type that are names in scope where the call is written ([Scopes](program.md#scopes)): the traits declared in the module, the traits imported by name, and the trait aliases in scope, which stand for their traits ([Trait aliases](#trait-aliases)). A trait that can only be reached through a path, such as `m:Trait` after `import module m;`, isn't one of them ([Imports](program.md#imports)), so an implementation added in another module never changes what such a call means in a file that doesn't import that trait. The traits are found by the name of the method alone, not by its parameters, because there's no overloading ([Function declarations](functions.md#function-declarations)). If exactly one of them has a method with that name, the call will try to call that method. If more than one has, it's an ambiguity error, which is resolved by naming the trait, as in `Trait:method(instance)` or `(Trait in instance).method()`. If none has, it's a compile error.
+
+These rules also apply to operator overloads, which are just special methods with symbolic names ([Operator overloading](expressions.md#operator-overloading)). When an operator is written in an expression, a built-in operator that can take the operands counts as the type's own, so a trait never changes what a built-in operator does, and each form of a binary operator is looked up separately. For [comparisons](expressions.md#comparison-operators), lookup on the right operand uses the same operator for equality and the opposite operator for ordering. For example, `a < b` looks for `op<` on the type of `a` and `op>` on the type of `b`. The condition operator `op if` can't be declared in a trait ([Condition operator](expressions.md#condition-operator)).
 
 "Try to call" means the compiler checks whether the method exists and is callable with the given arguments, and:
 
@@ -187,9 +221,33 @@ The syntax for getting a declaration space trait implementation is `Trait in Typ
 
 The syntax for getting a memory space trait implementation is `Trait in instance`, which evaluates to a compile time object that behaves like a view to the instance from the trait, doesn't need to have a visible type, and should usually be enclosed in parentheses. This syntax can be used for getting a field specification from a trait ([Field requirements](#field-requirements)), in addition to calling a trait method on the instance.
 
+A path from a trait implementation object only uses the type of an instance, like any path that starts from a value ([Paths](program.md#paths)). `(Trait in instance):name` is the same as `(Trait in type(instance)):name`, so `instance` isn't evaluated and isn't passed as the receiver. Only `.` uses the instance as the receiver.
+
+```aoo
+trait Named {
+    u8 name(self);
+    u8 count();
+}
+
+type Cat {
+    trait Named {
+        u8 name(self) => 1;
+        u8 count() => 2;
+    }
+}
+
+void cats(Cat cat) {
+    u8 a = (Named in cat).name(); // OK: `cat` is the receiver.
+    u8 b = (Named in cat):name(cat); // OK: The same as `(Named in Cat):name(cat)`.
+    u8 c = (Named in cat):name(); // Error: The argument for the receiver is missing.
+    u8 d = (Named in cat):count(); // OK: The same as `(Named in Cat):count()`.
+    u8 e = (Named in cat).count(); // Error: `count` has no receiver.
+}
+```
+
 The trait implementation object has a built-in `op if` ([Condition operator](expressions.md#condition-operator)), which returns `true` if the type implements the trait and `false` otherwise at compile time. This allows it to be used as a condition ([Conditions](expressions.md#conditions)), for conditional branching based on trait implementation.
 
-A trait implementation object can't be the operand of an operator function, so `(Trait in x) + y` and `(Trait in x)[i]` are compile errors, and `!(Trait in x)` always inverts whether the type implements the trait, even if the trait declares `op!`. An operator function of the trait is called through a path instead, as in `(Trait in Type):op+(a, b)` ([Method resolution](#method-resolution)).
+A trait implementation object can't be the operand of an operator function, so `(Trait in x) + y` and `(Trait in x)[i]` are compile errors, and `!(Trait in x)` always inverts whether the type implements the trait, even if the trait declares `op!`. An operator function of the trait is called through a path instead, as in `Trait:op+(a, b)` or `(Trait in Type):op+(a, b)` ([Method resolution](#method-resolution)).
 
 In a declaration space query `Trait in Type`, a function type can be written in place of the trait. `(ReturnType(ParamType1, ParamType2, ...) in F)` is `true` if `F` is a closure type or a function type with exactly that signature ([Callable types](types.md#callable-types)), and `false` for an iterator type. Combined with a declaration condition ([Conditional declarations](compile-time.md#conditional-declarations)), it lets generic code accept any closure value or function value without converting it to a function type, so no block is allocated. Values of `F` can be called in such a declaration.
 

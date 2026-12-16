@@ -19,7 +19,7 @@ void typeAndTraitMethods() {
 
     u8 explicit_type_method = HasTypeAndTraitMethod:source(type_and_trait); // 1
     u8 explicit_trait_impl_method = (SourceA in HasTypeAndTraitMethod):source(type_and_trait); // 2
-    u8 explicit_trait_instance_method = (SourceA in type_and_trait):source(); // 2
+    u8 explicit_trait_instance_method = (SourceA in type_and_trait).source(); // 2
     u8 instance_method = type_and_trait.source(); // 1: The type method takes precedence.
 }
 
@@ -219,8 +219,8 @@ void traitMethodPaths() {
 
     u8 from_instance = (SourceA in one_trait).source(); // OK: 2
     u8 from_type = (SourceA in HasOneTraitMethod):source(one_trait); // OK: 2
-    u8 from_trait = SourceA:source(one_trait); // Error: The name of a trait doesn't lead to its methods. Write `(SourceA in one_trait).source()`.
-    u8 from_type_name = HasOneTraitMethod:source(one_trait); // Error: `HasOneTraitMethod` declares no method `source` itself. Write `(SourceA in HasOneTraitMethod):source(one_trait)`.
+    u8 from_trait = SourceA:source(one_trait); // OK: 2
+    u8 from_type_name = HasOneTraitMethod:source(one_trait); // Error: `HasOneTraitMethod` declares no method `source` itself. Write `SourceA:source(one_trait)`.
 }
 
 type Price {
@@ -270,4 +270,116 @@ type Offer {
 void compareOffer(Offer offer, Price price) {
     bool less = offer < price; // Error: Both `BelowPrice` on `Offer` and `Price:op>` apply.
     bool equal = price == offer; // OK: `Price:op==` accepts only `Budget`, so the trait on `Offer` supplies equality.
+}
+
+u8 ownSource<SourceA T>(T value) => value.source(); // OK: Calls the method that `T` declares itself if there is one.
+u8 traitSource<SourceA T>(T value) => SourceA:source(value); // OK: Always calls the method of `SourceA`.
+
+trait Level {
+    u8 level(self);
+    void raise(self!, u8 step := 1);
+    u8 finish(~self);
+    u8 scaled<type U>(self, U factor);
+    type(self) lowest();
+    type(self) op-(u8 left, self);
+}
+
+type Volume {
+    u8 value;
+
+    trait Level {
+        u8 level(self) => self.value;
+        void raise(self!, u8 step) => self.value += step;
+        u8 finish(~self) => self.value;
+        u8 scaled<type U>(self, U factor) => self.value * (factor as u8);
+        Volume lowest() => {value = 0};
+        Volume op-(u8 left, self) => {value = left - self.value};
+    }
+}
+
+trait Into<type U> {
+    U into(self);
+}
+
+trait Into<u16> in Volume {
+    u16 into(self) => 16;
+}
+
+trait Into<u32> in Volume {
+    u32 into(self) => 32;
+}
+
+trait LevelAlias = Level;
+trait LevelAndSource = Level & SourceA;
+
+Volume makeVolume() => (Level in Volume):lowest();
+
+void callsThroughTraits(HasTypeAndTraitMethod both, HasAmbiguousTraitMethods ambiguous, HasOneTraitMethod* pointer, SourceA* object) {
+    u8 own = ownSource(both); // OK: 1
+    u8 of_trait = traitSource(both); // OK: 2
+    u8 direct = SourceA:source(both); // OK: 2
+    u8 a = SourceA:source(ambiguous); // OK: 1
+    u8 b = SourceB:source(ambiguous); // OK: 2
+
+    u8 pointee = SourceA:source(*pointer); // OK: 2
+    u8 address = SourceA:source(pointer); // Error: `HasOneTraitMethod*` doesn't implement `SourceA`. Write `*pointer`.
+    u8 through_object = SourceA:source(*object); // Error: A trait pointer can't be dereferenced. Write `object->source()`.
+    u8 missing = SourceB:source(both); // Error: `HasTypeAndTraitMethod` doesn't implement `SourceB`.
+
+    Volume! volume = makeVolume();
+    Level:raise(volume!); // OK: `step` is `1`.
+    Level:raise(volume!, step := 2); // OK
+    Level:raise(volume); // Error: A mutable view needs `volume!`.
+    u8 current = Level:level(volume); // OK: The `!` of `Volume!` doesn't matter.
+    u8 temporary = Level:level(makeVolume()); // OK: `makeVolume` is called once.
+    u8 scaled = Level:scaled(volume, 2u8); // OK: `U` is deduced.
+    u8 written = Level:scaled<u16>(volume, 2); // OK
+    u8 aliased = LevelAlias:level(volume); // OK: `LevelAlias` is `Level`.
+    Volume difference = Level:op-(9, volume); // OK: The second argument is the receiver.
+    u8 last = Level:finish(~volume); // OK: `volume` is moved.
+
+    Volume other = makeVolume();
+    u16 narrow = Into<u16>:into(other); // OK: 16
+    u32 wide = Into<u32>:into(other); // OK: 32
+    u32 deduced = Into:into(other); // Error: The comptime arguments of the trait aren't deduced from the call.
+    u8 combined = LevelAndSource:level(other); // Error: `LevelAndSource` isn't one concrete trait.
+    Volume lowest = Level:lowest(); // Error: `lowest` has no receiver. Write `(Level in Volume):lowest()`.
+    auto function = Level:level; // Error: Without a call, nothing gives the type. Write `(Level in Volume):level`.
+    u8 braces = Level:level({value = 1}); // Error: The argument for the receiver has no expected type.
+}
+
+void pathsThroughInstances(Volume volume, Volume* pointer) {
+    u8 bound = (Level in volume).level(); // OK: `volume` is the receiver.
+    u8 passed = (Level in volume):level(volume); // OK: The same as `(Level in Volume):level(volume)`.
+    u8 unbound = (Level in volume):level(); // Error: A path only uses the type of `volume`, so the argument for the receiver is missing.
+    Volume lowest = (Level in volume):lowest(); // OK: The same as `(Level in Volume):lowest()`.
+    Volume from_pointee = (Level in *pointer):lowest(); // OK: `pointer` isn't read.
+    Volume on_instance = (Level in volume).lowest(); // Error: `lowest` has no receiver.
+    auto function = (Level in volume):level; // OK: The same as `(Level in Volume):level`.
+    u8 called = function(volume); // OK
+}
+
+type Coupon {
+    public i32 value;
+}
+
+trait CouponMath {
+    i32 op-(self, Coupon coupon);
+    i32 op-(Coupon coupon, self);
+    bool op<(self, Coupon coupon);
+}
+
+trait CouponMath in i32 {
+    i32 op-(self, Coupon coupon) => self * 2 - coupon.value; // OK
+    i32 op-(Coupon coupon, self) => coupon.value - self * 2; // OK
+    bool op<(self, Coupon coupon) => self < coupon.value; // OK: The built-in `<` takes two `i32` values.
+}
+
+void builtInOperatorCannotTake(i32 count, Coupon coupon) {
+    i32 left = count - coupon; // OK: The built-in `-` can't take a `Coupon`, so the left form of `CouponMath` is used.
+    i32 right = coupon - count; // OK: The right form of `CouponMath`.
+    i32 built_in = count - 1; // OK: The built-in `-` takes both operands.
+    bool less = count < coupon; // OK: The built-in `<` can't take a `Coupon`.
+    bool greater = coupon > count; // OK: Uses `op<` of `i32`.
+    i32 product = count * coupon; // Error: `CouponMath` has no `op*`, and the built-in `*` can't take a `Coupon`.
 }
