@@ -200,7 +200,7 @@ void loopAddresses(u32[4]! slots) {
     for auto v in slots {
         u32!* w = &v!; // Error: `v` is an immutable view.
     }
-    u32*? counter = void;
+    u32*?! counter = void;
     for auto i in 0u32..4 {
         counter = &i; // OK: Not checked, although the storage of `i` is destroyed with the iterator.
     }
@@ -211,5 +211,65 @@ u32~>void values() {
 }
 
 void valueIterators() {
-    for auto n in values() {} // Error: `u32~>void` doesn't yield pointers, so it can't be iterated by a loop. Resume it by hand.
+    for auto n in values() {} // OK: `n` is the `u32` that the iterator produced.
+}
+
+type Text {
+    public u32 id;
+
+    ~self {}
+}
+
+Text~>void texts() {
+    yield Text {id = 1};
+}
+
+void~>void ticks() {
+    yield;
+}
+
+void keepText(~Text text) {}
+
+T~>void forward<type T>(~(T~>void) source) {
+    for auto x in source {
+        yield x; // OK: `x` owns a `T`, whether or not `T` is a pointer.
+    }
+}
+
+void producedValues(Bag<u32>! bag) {
+    for auto! n in values() {
+        n += 1; // OK: `n` is a mutable variable of its own.
+    }
+    for auto n in values() {
+        n += 1; // Error: `n` is immutable.
+    }
+    for bool n in values() {} // Error: The iterator produces `u32`, not `bool`.
+    for auto t in texts() {
+        keepText(~t); // OK: `t` owns the `Text`.
+    }
+    for auto t in ticks() {} // Error: The iterator produces no value to bind.
+    u32*?! last = void;
+    for auto n in values() {
+        last = &n; // Error: `n` is destroyed at the end of the iteration.
+    }
+    for auto p in countdown(3) {
+        u32 n = *p; // OK: `p` is the `u32*` that the iterator produced.
+    }
+    for u32 n in countdown(3) {} // Error: The iterator produces `u32*`, not `u32`.
+    auto it = in bag;
+    for auto p in it {
+        u32 n = *p; // OK: `it` is an iterator, so `p` is a `u32*`.
+    }
+    for auto n in forward(values()) {
+        u32 copy = n; // OK
+    }
+    for auto p in forward(countdown(3)) {
+        u32 n = *p; // OK: `T` is `u32*`.
+    }
+}
+
+void pointerItems(u32*[2] pointers) {
+    for auto p in pointers {
+        u32 n = *p; // OK: Only the pointer to the element is dereferenced, so `p` is a `u32*`.
+    }
 }

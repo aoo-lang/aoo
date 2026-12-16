@@ -43,7 +43,7 @@ void useNaturals() {
     u32*~>^ numbers = naturals();
     u32* first = numbers(); // OK: Resuming an iterator that never finishes gives the yield type directly.
     for auto n in numbers {
-        if (n > 10) break; // OK: Only `break` leaves the loop.
+        if (*n > 10) break; // OK: Only `break` leaves the loop.
     }
 }
 

@@ -150,7 +150,7 @@ void count() {
 
 The object that a `self` or `self!` receiver refers to belongs to the caller, so returning `&self` or a pointer into it, or storing such a pointer into a place that outlives the call, isn't restricted by [Pointer safety](ownership.md#pointer-safety). Whether the pointer stays valid after the call isn't checked, for example when the pointer outlives the object, or when the receiver is a temporary, as in `makeNode().address()`, whose object is destroyed at the end of the statement. Taking `&self` doesn't make the caller's place address-exposed.
 
-A loop variable ([Loops](statements.md#loops)) and a binding of a `match` that isn't consuming ([Payload bindings](statements.md#payload-bindings)) are views like `self`, and they're always bound by reference: a loop variable to the item whose address the iterator produced, and a binding to the payload inside the matched value. So their address can be taken in the same way: `&item` is the pointer that the iterator produced, and `&value` is the address of the payload. `&item!` and `&value!` need a mutable view. Like `&self`, such a pointer isn't restricted by [Pointer safety](ownership.md#pointer-safety), and taking it doesn't make the viewed place address-exposed. Whether it stays valid isn't checked: the item of an iterator that computes its items lives in the iterator's frame, so a pointer to the loop variable of `for auto i in 0..n` points to storage that holds the next item after the iteration and is destroyed with the iterator ([Iteration](statements.md#iteration)). The bindings of a consuming `match` own their payloads, so taking their address follows the rules for a local variable.
+A loop variable that views an item ([Loops](statements.md#loops)) and a binding of a `match` that isn't consuming ([Payload bindings](statements.md#payload-bindings)) are views like `self`, and they're always bound by reference: a loop variable to the item whose address the iteration operator produced, and a binding to the payload inside the matched value. So their address can be taken in the same way: `&item` is the pointer that the iterator produced, and `&value` is the address of the payload. `&item!` and `&value!` need a mutable view. Like `&self`, such a pointer isn't restricted by [Pointer safety](ownership.md#pointer-safety), and taking it doesn't make the viewed place address-exposed. Whether it stays valid isn't checked: the item of an iterator that computes its items lives in the iterator's frame, so a pointer to the loop variable of `for auto i in 0..n` points to storage that holds the next item after the iteration and is destroyed with the iterator ([Iteration](statements.md#iteration)). The bindings of a consuming `match` own their payloads, and the loop variable of a loop over an iterator owns the value that the iterator produced, so taking their address follows the rules for a local variable.
 
 In a method with a `~self` receiver and in a destructor block ([Destruction](ownership.md#destruction)), `self` is owned by the function, so `&self` follows the rules for a local variable in [Pointer safety](ownership.md#pointer-safety).
 
@@ -169,6 +169,18 @@ A capture belongs to the capture group, not to a single call, so a change to a m
 ## Generator functions
 
 A function or a lambda whose return type is an iterator type `Y~>R` ([Iterator types](types.md#iterator-types)) and whose body contains a `yield` statement is a generator function. A generator function written as a lambda is a generator lambda ([Lambdas and captures](#lambdas-and-captures)). A function with an iterator return type and no `yield` is an ordinary function that returns an iterator, as in `u32*~>void firstTen() => countdown(10);`.
+
+Whether a body contains a `yield` is decided by its source, so it doesn't depend on the comptime arguments. A `yield` counts even if it's in a branch of a compile-time `if` that isn't taken ([Compile-time `if`](compile-time.md#compile-time-if)) or in a loop over an empty pack ([Iterating a pack](compile-time.md#iterating-a-pack)), and the iterator then finishes without producing a value there. A `yield` in a nested lambda belongs to that lambda and doesn't count.
+
+```aoo
+u32~>void maybe<bool enabled>() {
+    if enabled { yield 1; }
+}
+
+void example() {
+    auto none = maybe<false>(); // OK: A generator function whose iterator finishes when it's first resumed.
+}
+```
 
 `yield expr;` produces the value of `expr`, which must be of type `Y`, and suspends the iterator. Like `return expr;`, it moves `expr`, so it voids a named place, which the current scope must own, unless the type of `expr` has implicit `dup` ([`return`](statements.md#return)). `yield` is a statement and has no value ([Design principles](introduction.md#design-principles)). If `Y` is `void`, a value isn't produced, and the iterator is suspended with `yield;`. A `yield` belongs to the innermost function or lambda that contains it, which must be a generator function: a `yield` in a lambda whose return type isn't an iterator type is a compile error, even when the lambda is written inside a generator function ([Lambdas and captures](#lambdas-and-captures)).
 
@@ -200,8 +212,10 @@ A loop over an iterator holds only the iterator ([Access overlap](ownership.md#a
 Destroying an iterator ([Iterator values](types.md#iterator-values)) destroys:
 
 1. its owned parameters, if its body hasn't started,
-2. the local variables that are alive at the `yield` where it's suspended, in the reverse order of their declarations, followed by its owned parameters, if it's suspended, or
+2. everything that leaving its body with a `return` at the `yield` where it's suspended would destroy, in the same order ([Destruction](ownership.md#destruction)), if it's suspended, or
 3. nothing more, if it has finished.
+
+In the second case, that includes the local variables that are alive at the `yield`, what the loops and `match` statements around the `yield` hold, such as the iterator and the temporaries of a `for ... in` loop ([Places and prvalues](expressions.md#places-and-prvalues)), and then the owned parameters. So destroying an iterator that is suspended in `for auto x in makeBag() { yield x; }` destroys the iterator of the loop and then the result of `makeBag()`.
 
 Then its frame is released, if it was allocated. Destroying an iterator while its body is running, which can only happen through a pointer to it, panics, like resuming it ([Iterator values](types.md#iterator-values)).
 
@@ -220,7 +234,7 @@ type Bag<type T> {
 u64 total(u32*~>void numbers) {
     u64! sum = 0;
     for auto n in numbers {
-        sum += n;
+        sum += *n; // `n` is the `u32*` that the iterator produced.
     }
     return sum;
 }

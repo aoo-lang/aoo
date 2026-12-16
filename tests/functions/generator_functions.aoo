@@ -110,7 +110,7 @@ u32*~>void nestedLambda() {
 u64 total(u32*~>void numbers) {
     u64! sum = 0;
     for auto n in numbers {
-        sum += n;
+        sum += *n; // OK: `n` is the `u32*` that the iterator produced.
     }
     return sum;
 }
@@ -205,4 +205,27 @@ void~>void wrongTick() {
 
 u32~>void missingValue() {
     yield; // Error: `yield` needs a value of type `u32`.
+}
+
+u32~>void maybe<bool enabled>() {
+    if enabled { yield 1; }
+}
+
+u32~>void each<type... Ts>(~Ts... values) {
+    for auto v in values { yield 1; }
+}
+
+u32~>void either<bool direct>() {
+    if direct { return echo(1); } // Error: The `yield` in the other branch makes this a generator function, so `return` takes no value.
+    else { yield 1; }
+}
+
+u32~>void onlyInLambda() {
+    auto inner = [] u32~>void () { yield 1; };
+} // Error: The `yield` belongs to the lambda, so the function returns `void` instead of `u32~>void`.
+
+void sourceYields() {
+    auto notTaken = maybe<false>(); // OK: The `yield` counts although its branch isn't taken.
+    auto noValues = each(); // OK: The `yield` counts although the pack is empty.
+    auto direct = either<true>();
 }

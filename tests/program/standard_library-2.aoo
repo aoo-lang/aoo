@@ -8,3 +8,10 @@ i32 main() {
     for u8 i in 0..10 {} // OK: Range types are built into the language.
     return 0;
 }
+
+u32~>^ naturals() {...}
+
+void resumeEndless() {
+    auto it = naturals();
+    u32 first = it(); // OK: An iterator that never finishes gives its yield type, without a `Step`.
+}

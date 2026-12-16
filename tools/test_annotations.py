@@ -15,7 +15,6 @@ WAITING: dict[str, set[int]] = {}
 # These OK markers contradict the ownership rules. Verify the specific disagreement.
 CONFLICTS: dict[str, dict[int, set[str]]] = {
     "reflection/reflection_handles.aoo": {61: {"own.parameter-address"}, 76: {"own.immutable", "own.view-marker"}},
-    "statements/loops.aoo": {205: {"own.immutable"}},
     "types/range_types.aoo": {16: {"own.parameter-address"}},
 }
 # The marker is on the closing brace. Check the diagnostic on the token that
@@ -32,16 +31,16 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
-    "functions/generator_functions.aoo": {13: {32, 41, 49, 57, 66, 76, 86, 92, 97, 98, 106, 124, 135, 147, 150, 161, 193, 203, 207}},
+    "functions/generator_functions.aoo": {13: {32, 41, 49, 57, 66, 76, 86, 92, 97, 98, 106, 113, 124, 135, 147, 150, 161, 193, 203, 207, 219}},
     "program/standard_library-2.aoo": {13: {7}},
     "program/standard_library-3.aoo": {13: {14}},
     "reflection/enum_items.aoo": {14: {12, 14, 18}},
     "reflection/reflection_handles.aoo": {14: {25, 41, 42, 47, 58, 59, 60, 63, 77, 124, 125}},
     "reflection/reflection_items.aoo": {14: {22, 23, 24, 25, 26}},
     "reflection/type_items.aoo": {14: {23, 27, 29, 41, 59, 84, 109, 110, 111, 123, 129, 130, 137}},
-    "statements/loops.aoo": {13: {123, 127, 132, 147, 149, 150, 173, 186, 214}},
+    "statements/loops.aoo": {13: {123, 127, 132, 147, 149, 150, 173, 186, 244, 246, 250, 253, 256, 258, 261, 267}},
     "types/enums.aoo": {14: {262}},
-    "types/noreturn_type.aoo": {13: {40}},
+    "types/noreturn_type.aoo": {13: {40, 46}},
 }
 # An unlisted Error in the checking core must be diagnosed by the type checker.
 FAMILIES: dict[str, dict[str, set[int]]] = {
@@ -139,7 +138,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "statements/break_and_continue.aoo": {"parse.": {36}, "resolve.": {19, 43}},
     "statements/destructuring.aoo": {"parse.": {35, 59, 60}, "resolve.": {33}, "own.": {20, 27, 32, 44, 48, 53}},
     "statements/if.aoo": {"parse.": {11, 34, 49, 116, 117, 118, 119}, "own.": {109}},
-    "statements/loops.aoo": {"parse.": {12, 16, 28, 40, 44, 58, 62, 80, 192}, "own.": {67, 70, 78, 82, 148, 152, 158, 164, 181, 187, 201}},
+    "statements/loops.aoo": {"parse.": {12, 16, 28, 40, 44, 58, 62, 80, 192}, "own.": {67, 70, 78, 82, 148, 152, 158, 164, 181, 187, 201, 244, 253}},
     "statements/match.aoo": {"parse.": {114, 121, 321}, "parse.match-only-else": {373, 376}, "resolve.": {177, 181}, "own.": {125, 132, 136, 152, 205, 212, 217, 223, 246, 255, 268, 276}},
     "statements/return.aoo": {"own.": {26, 30}},
     "statements/unwrapping_with_else.aoo": {"parse.": {121, 125, 127, 130}, "parse.unwrap-initializer": {157}, "parse.match-only-else": {145, 171}, "type.unwrap-block-value": {169, 190, 194}, "own.": {117}},

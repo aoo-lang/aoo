@@ -482,7 +482,7 @@ An iterator type is written `YieldType~>ReturnType`, as in `u32*~>void`. A value
 
 An iterator holds a pointer to its frame, which stores the state of its generator function: its parameters, the local variables that are alive at a `yield`, and where to continue. The layout of a frame isn't specified.
 
-An iterator is resumed by calling it with an empty argument list, as in `g()`. The result is a value of the standard library enum `std:iterator:Step<Y, R>` ([Standard library](program.md#standard-library)), where `Y` is the yield type and `R` is the return type. Its success variant `Yielded(Y)` holds a produced value, or nothing if `Y` is `void`, and its failure variant `Returned(R)` holds the value the iterator finished with, or nothing if `R` is `void` ([Failure variants](#failure-variants), [Payloads](#payloads)). So `if (auto item = g()) { ... }` runs its branch with each produced value ([Unwrapping declarations](statements.md#unwrapping-declarations)). An iterator whose return type is `^` never finishes, so resuming it gives a value of the yield type directly instead of a `Step`, as in `u32 next = numbers();` for a `u32~>^`, because a `Step` whose failure variant can never be constructed holds exactly the values of its success variant. Resuming an iterator that has finished panics, and so does resuming an iterator whose body is running, for example from a function that its body calls.
+An iterator is resumed by calling it with an empty argument list, as in `g()`. The result is a value of the standard library enum `std:iterator:Step<Y, R>` ([Standard library](program.md#standard-library)), where `Y` is the yield type and `R` is the return type. Its success variant `Yielded(Y)` holds a produced value, or nothing if `Y` is `void`, and its failure variant `Returned(R)` holds the value the iterator finished with, or nothing if `R` is `void` ([Failure variants](#failure-variants), [Payloads](#payloads)). So `if (auto item = g()) { ... }` runs its branch with each produced value ([Unwrapping declarations](statements.md#unwrapping-declarations)). An iterator whose return type is `^` never finishes, so resuming it gives a value of the yield type directly instead of a `Step`, as in `u32 next = numbers();` for a `u32~>^`, because a `Step` whose failure variant can never be constructed holds exactly the values of its success variant. Calling an iterator that has finished panics, because there's no value to return a second time, while a loop over it runs zero times ([Iteration](statements.md#iteration)). Resuming an iterator whose body is running, for example from a function that its body calls, panics in both cases.
 
 An iterator refers to its frame the way a pointer refers to its pointee, and immutability is shallow over it, as over pointers and function values ([Mutability](ownership.md#mutability)): an immutable iterator can be resumed, and nothing is written at the call site.
 
@@ -492,29 +492,33 @@ Destroying an iterator destroys the values its frame holds and releases the fram
 
 ### Frame storage
 
-The frame of an iterator is allocated on the heap when the iterator is created. If the allocation fails, the program panics ([Terminology](introduction.md#terminology)). The frame isn't allocated when the iterator is a prvalue that is directly:
+The frame of an iterator is allocated on the heap when the iterator is created. If the allocation fails, the program panics ([Terminology](introduction.md#terminology)). The frame isn't allocated when both of these are true:
 
-1. the iterable of a `for ... in` loop ([Loops](statements.md#loops)), or
-2. an argument for a view parameter ([View parameters](functions.md#view-parameters)).
+1. The call that creates the iterator is directly the iterable of a `for ... in` loop ([Loops](statements.md#loops)) or an argument for a view parameter ([View parameters](functions.md#view-parameters)). This includes a call of an iteration operator made by the loop itself or by an `in` expression that is such an argument ([Iteration](statements.md#iteration)).
+2. The call names the generator function that it calls, so the function is known at compile time, or it calls a built-in iteration operator. This isn't the case for a call through a closure value or a function value, including one created from a generator lambda, for a call through a trait pointer ([Trait pointers](traits.md#trait-pointers)), or for a call of an ordinary function that returns an iterator, whose frame is created by another call inside that function.
 
-In these cases the frame is stored like a temporary of the loop or the call. If they're in a generator function and the iterator is alive at a `yield`, the frame is stored inside the frame of that generator function. If this would make a frame contain a frame of the same generator function with the same comptime arguments, directly or through other frames, as a recursive generator function does, the inner frame is allocated instead. The implementation can also avoid allocating in other cases ([Implementation freedom](introduction.md#implementation-freedom)).
+The frame is then stored like a temporary of the loop or the call. If the loop is in a generator function and the iterator is alive at a `yield`, the frame is stored inside the frame of that generator function. A frame can't contain itself, so if storing frames inside each other would form a cycle of generator functions with the same comptime arguments, as in a recursive generator function or in two that loop over each other, the inner frames that are part of the cycle can be allocated instead. The implementation can also avoid allocating in other cases ([Implementation freedom](introduction.md#implementation-freedom)).
 
 > Note: To store a frame without allocating, the caller needs its size, so an implementation makes the body of a generator function available to the modules that call it, as for parametric declarations.
 
 ```aoo
-u32*~>void countdown(~u32 from) {
+u32~>void countdown(~u32 from) {
     for (u32! current = from; current > 0; current--) {
-        u32 item = current;
-        yield &item;
+        yield current;
     }
 }
 
+u32~>void fromTen() => countdown(10);
+
 void example() {
-    u32*~>void numbers = countdown(3); // The frame is allocated, because `numbers` stores the iterator.
+    u32~>void numbers = countdown(3); // The frame is allocated, because `numbers` stores the iterator.
     if (auto first = numbers()) {} // `numbers` is immutable, but it can be resumed.
-    u32*~>void moved = numbers; // Moves the pointer to the frame.
-    u32*~>void copy = dup moved; // Error: Iterator types have `dup` disabled.
+    u32~>void moved = numbers; // Moves the pointer to the frame.
+    u32~>void copy = dup moved; // Error: Iterator types have `dup` disabled.
     for auto n in countdown(5) {} // The frame is stored with the loop, without allocating.
+    for auto n in fromTen() {} // The frame can be allocated, because `fromTen` isn't a generator function.
+    auto lambda = [] u32~>void () { yield 1; };
+    for auto n in lambda() {} // The frame can be allocated, because `lambda` is a closure value.
 }
 ```
 

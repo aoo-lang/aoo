@@ -230,7 +230,12 @@ A loop is written with `for` in one of these forms:
 
 In the C-style form, the body can be a single statement without braces. In the iterator-based and anonymous range forms, a pair of parentheses can be written around `Type item in iterable` or around the range, and then the body can be a single statement without braces. Otherwise the body must be a block.
 
-In an iterator-based loop, `item` is the loop variable, and `Type` is its type. It can be `auto`, but it can't be omitted. The loop variable is always a view of an item, never its owner ([View parameters](functions.md#view-parameters)): `for auto item in iterable` declares an immutable view, and `for auto! item in iterable! { body }` declares a mutable view, which needs an iterator that produces pointers with a mutable pointee ([Iteration](#iteration)). For most iterables, that means granting mutable access to the iterable: a place must be mutable and written with `!` ([Mutability](ownership.md#mutability)), and a prvalue grants it implicitly ([Places and prvalues](expressions.md#places-and-prvalues)). Its address can be taken, as in `&item`, which gives the pointer that the iterator produced ([Methods and receivers](functions.md#methods-and-receivers)). The loop variable can't be declared with `~` ([Void contracts](functions.md#void-contracts)), and the iterable can't be written with `~` ([Moving and voiding](ownership.md#moving-and-voiding)), because a loop never takes items out of what it iterates. To keep an item beyond its iteration, copy it with `dup`.
+In an iterator-based loop, `item` is the loop variable, and `Type` is its type. It can be `auto`, but it can't be omitted. What the loop variable is depends only on whether `iterable` is an iterator ([Iteration](#iteration)):
+
+1. If `iterable` is an iterator, the loop variable is a variable that owns the value that the iterator produced, like one declared in the body with that value as its initial value ([Variable declarations](#variable-declarations)). `auto! item` declares a mutable variable, which needs no mutable access to anything else. The value is destroyed at the end of the iteration unless the body has moved it.
+2. Otherwise, the loop variable is a view of an item of `iterable`, never its owner ([View parameters](functions.md#view-parameters)). `for auto item in iterable` declares an immutable view, and `for auto! item in iterable! { body }` declares a mutable view, which needs an iteration operator that produces pointers with a mutable pointee. For most iterables, that means granting mutable access to the iterable: a place must be mutable and written with `!` ([Mutability](ownership.md#mutability)), and a prvalue grants it implicitly ([Places and prvalues](expressions.md#places-and-prvalues)). The address of the loop variable can be taken, as in `&item`, which gives the pointer that the iterator produced ([Methods and receivers](functions.md#methods-and-receivers)). To keep an item beyond its iteration, copy it with `dup`, because the loop never takes items out of such an iterable.
+
+The loop variable can't be declared with `~` ([Void contracts](functions.md#void-contracts)), and the iterable can't be written with `~` ([Moving and voiding](ownership.md#moving-and-voiding)).
 
 While the loop runs, the iterable is held by the loop like an argument of a call, so the body can't access it in a conflicting way ([Access overlap](ownership.md#access-overlap)). The iterator itself isn't accessible in the loop body. A value pack of runtime parameters can also be iterated this way, which is unrolled at compile time ([Iterating a pack](compile-time.md#iterating-a-pack)).
 
@@ -247,13 +252,26 @@ T*~>R op in(self)
 T!*~>R op in!(self!)
 ```
 
-The yield type of `op in` must be a non-nullable pointer, and the yield type of `op in!` must be a non-nullable pointer with a mutable pointee. If a type declares both, their pointee types must be the same apart from that `!`. Their return types can be any types. Making a type iterable is a language feature, so it's done with these operators rather than with member functions of special names ([Design principles](introduction.md#design-principles)).
+The yield type of `op in` must be a non-nullable pointer, and the yield type of `op in!` must be a non-nullable pointer with a mutable pointee, because a loop binds its variable as a view of what the pointer points to. If a type declares both, their pointee types must be the same apart from that `!`. Their return types can be any types. Making a type iterable is a language feature, so it's done with these operators rather than with member functions of special names ([Design principles](introduction.md#design-principles)).
 
-`op in!` is called if `iterable` is a place written with `!`, as in `in items!`, or if it's a prvalue and mutable access is needed, which is the case for a loop with a mutable loop variable and for an `in` expression whose expected type is the return type of `op in!` ([Expected type](expressions.md#expected-type)). `op in` is called otherwise. A use that calls an operator the type doesn't declare is a compile error. `op in!` has a `self!` receiver, so the call grants mutable access to `iterable` ([Access overlap](ownership.md#access-overlap)).
+`op in!` is called if `iterable` is a place written with `!`, as in `in items!`, or if it's a prvalue and mutable access is needed, which is the case for a loop with a mutable loop variable over it and for an `in` expression whose expected type is the return type of `op in!` ([Expected type](expressions.md#expected-type)). `op in` is called otherwise. A use that calls an operator the type doesn't declare is a compile error. `op in!` has a `self!` receiver, so the call grants mutable access to `iterable` ([Access overlap](ownership.md#access-overlap)).
 
 An array `T[N]` has built-in iteration operators: `op in` yields `T*`, and `op in!` yields `T!*`. A slice `T[]` has a built-in `op in` that yields `T*`, and a slice `T![]` has one that yields `T!*`, because the mutability of its elements doesn't depend on the slice ([Slices](types.md#slices)). Range types have both built-in operators ([Range types](types.md#range-types)). A value pack of runtime parameters isn't iterated through an iterator, but unrolled at compile time ([Iterating a pack](compile-time.md#iterating-a-pack)), and it can't be the operand of an `in` expression outside of a loop.
 
-An iterator-based loop `for Type item in iterable { body }` runs like this block, in which `items` stands for a binding that the body can't name:
+If `iterable` is an iterator, the loop `for Type item in iterable { body }` runs like this loop, in which a prvalue `iterable` is evaluated only once, before the loop:
+
+```aoo
+for {
+    if (Type item = iterable()) {
+        body
+    }
+    else break;
+}
+```
+
+So the loop variable is exactly what the iterator produces: a `u32` for a `u32~>void`, an owned `String` for a `String~>void`, and the pointer itself for a `u32*~>void`, whose pointee is written `*item`. As in any unwrapping declaration, `Type` is the yield type, a type that it converts to implicitly, or `auto`, and an iterator whose yield type is `void` has nothing to bind, so a loop over it is a compile error ([Unwrapping declarations](#unwrapping-declarations)). The rule is the same for pointers and other yield types, so generic code can loop over a `T~>void` without knowing what `T` is.
+
+If `iterable` isn't an iterator, the loop runs like this block, in which `items` stands for a binding that the body can't name:
 
 ```aoo
 {
@@ -268,9 +286,13 @@ An iterator-based loop `for Type item in iterable { body }` runs like this block
 }
 ```
 
-The loop resumes the iterator directly, without producing the `std:iterator:Step` that `items()` gives in the block above, so it doesn't depend on the standard library ([Standard library](program.md#standard-library)). The iterator produces the address of each item rather than the item itself. The loop variable is bound as a view of the pointee, so it's checked like any other view even though the iterator works with unchecked pointers ([Pointer safety](ownership.md#pointer-safety)). `Type` must be the pointee type, apart from mutability, or `auto`, and a mutable loop variable needs a yield type with a mutable pointee. So an iterator whose yield type isn't a non-nullable pointer, such as a `u32~>void`, can't be iterated by a loop, which is a compile error that suggests resuming it by hand, as in `for { if (auto n = numbers()) { ... } else break; }`, because a loop variable is always a view of an item that exists outside of it ([Iterator values](types.md#iterator-values)). The loop ends when the iterator finishes, and the value it finishes with is discarded. An iterator whose return type is `^` never finishes, and resuming it gives the pointer directly ([Iterator values](types.md#iterator-values)), so the loop binds the item from `items()` without the `if`, and only `break`, `return` or a diverging expression leaves it. `break` leaves the loop and `continue` resumes the iterator, and an iterator owned by the loop is destroyed when the loop ends ([Destroying an iterator](functions.md#destroying-an-iterator)).
+The iteration operator produces the address of each item rather than the item itself, and the loop variable is bound as a view of the pointee, so it's checked like any other view even though the iterator works with unchecked pointers ([Pointer safety](ownership.md#pointer-safety)). Only this one pointer is dereferenced, so the items of a `u32*[4]` are `u32*`. `Type` must be the pointee type, apart from mutability, or `auto`, and a mutable loop variable needs a yield type with a mutable pointee.
 
-An iterator that computes its items instead of reading them from storage, such as the iterator of a range ([Ranges](expressions.md#ranges)), stores the current item in its frame and produces its address. Changing that stored item through a mutable loop variable doesn't change which items come next. For example, a range like `0..n` is a prvalue, so `for auto! i in 0..n` is valid ([Places and prvalues](expressions.md#places-and-prvalues)), and the iterator computes each next item from its own counter, so `for auto! i in 0..n { i += 2; }` still runs `n` times. An iterator that yields the address of its counter itself doesn't keep this, which isn't checked.
+The two forms differ for an iterator taken from an iterable: in `for auto n in bag`, `n` is a view of an item, while in `for auto p in it` after `auto it = in bag;`, `p` is the pointer that `it` produces.
+
+In both cases, the loop resumes the iterator directly, without producing the `std:iterator:Step` that the calls above give, so it doesn't depend on the standard library ([Standard library](program.md#standard-library)). The loop ends when the iterator finishes, and the value it finishes with is discarded. If the iterator has already finished before the loop, the body runs zero times, although the calls above would panic ([Iterator values](types.md#iterator-values)): a loop only needs to know that there's no next item. So after a loop that ends with `break` or by reaching the end, another loop over the same iterator runs for whatever is left. An iterator whose return type is `^` never finishes, and resuming it gives the produced value directly ([Iterator values](types.md#iterator-values)), so the loop takes it without the `if`, and only `break`, `return` or a diverging expression leaves the loop. `break` leaves the loop and `continue` resumes the iterator, and an iterator owned by the loop is destroyed when the loop ends ([Destroying an iterator](functions.md#destroying-an-iterator)).
+
+An iteration operator that computes its items instead of reading them from storage, such as that of a range ([Ranges](expressions.md#ranges)), returns an iterator that stores the current item in its frame and produces its address. Changing that stored item through a mutable loop variable doesn't change which items come next. For example, a range like `0..n` is a prvalue, so `for auto! i in 0..n` is valid ([Places and prvalues](expressions.md#places-and-prvalues)), and the iterator computes each next item from its own counter, so `for auto! i in 0..n { i += 2; }` still runs `n` times. An iteration operator that yields the address of its counter itself doesn't keep this, which isn't checked. A generator function that isn't an iteration operator can yield computed values themselves, as in `yield i;`.
 
 ```aoo
 type Bag<type T> {
@@ -296,8 +318,27 @@ void use(Bag<u32>! bag, u32*~>void numbers) {
     for auto n in bag {} // OK: Calls `op in`.
     for auto! n in bag! { n += 1; } // OK: Calls `op in!`.
     for auto! n in bag {} // Error: `op in` yields `u32*`, so the loop variable can't be mutable. Use `in bag!`.
-    for auto n in numbers { break; } // OK: Resumes `numbers` itself.
-    for auto n in numbers {} // OK: Continues where the previous loop stopped.
+    for auto p in numbers { break; } // OK: Resumes `numbers` itself. `p` is a `u32*`.
+    for auto p in numbers {} // OK: Continues where the previous loop stopped.
+}
+
+u32~>void squares(~u32 count) {
+    for u32 i in 0..count {
+        yield i * i;
+    }
+}
+
+String~>void lines(~String text) {...}
+
+void collect(~String text, Array<String>! kept) {
+    u32! total = 0;
+    for auto n in squares(4) { total += n; } // OK: `n` is a `u32`.
+    for auto line in lines(~text) { kept.push(~line); } // OK: `line` owns the `String`, so it can be moved.
+}
+
+void parts(~u32~>void numbers) {
+    for auto n in numbers { if n == 0 { break; } }
+    for auto n in numbers {} // OK: Runs zero times if the first loop reached the end.
 }
 ```
 
