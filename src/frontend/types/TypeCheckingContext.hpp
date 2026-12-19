@@ -1447,7 +1447,8 @@ namespace AOO::Frontend {
             const auto target = *checked.target;
             const auto* fn = std::get_if<FunctionDecl>(&syntaxOf(target));
             if (!fn && !std::holds_alternative<OperatorDecl>(syntaxOf(target))) return type;
-            if (fn && fn->contracts && context != ExpressionUse::Callee)
+            if (fn && fn->contracts && context != ExpressionUse::Callee && std::ranges::any_of(fn->contracts->items,
+                [&](const PartialVoid& contract) { return !contract.namesTransferredParameter(fn->parameters); }))
                 return fail(ast(file).exprs[id.index].source, "own.contract-callable", "A function with a partial `void` contract must be called directly.");
             SemanticType value{TypeForm::ValueArgument, {}, {type}};
             value.function = ConstantFunction{target.file, target.declaration.index, false, checked.instance};

@@ -763,6 +763,7 @@ namespace AOO::Frontend::MIR {
                 const bool partialSlot = target
                     && target->contracts
                     && sourceSlot < target->parameters.items.size()
+                    && !target->parameters.items[sourceSlot].transfer
                     && target->parameters.items[sourceSlot].name
                     && std::ranges::any_of(target->contracts->items, [&](const auto& c) { return !c.path.empty() && c.path.front().symbol == target->parameters.items[sourceSlot].name->symbol; });
                 const bool consumeMarker = marked && (consume || partialSlot);

@@ -529,6 +529,15 @@ namespace AOO::Frontend {
             bind(param.name, param.receiver ? "receiver" : param.pack ? "pack" : "parameter");
         }
 
+        inline void checkOwnedContracts(const FunctionDecl& fn) {
+            if (!fn.contracts) return;
+            for (const auto& contract : fn.contracts->items) {
+                if (contract.path.size() >= 2 && contract.namesTransferredParameter(fn.parameters))
+                    error(contract.at.source, "own.contract-owned",
+                        "The function already owns this parameter, so a partial void contract can't name its fields.");
+            }
+        }
+
         template<typename Fn>
         inline void callable(const Fn& fn) {
             nested([&] {
@@ -540,7 +549,10 @@ namespace AOO::Frontend {
                 walk(fn.condition);
                 for (const auto& param : fn.parameters.items)
                     if (!param.receiver) walk(param);
-                if constexpr (requires { fn.contracts; }) walk(fn.contracts);
+                if constexpr (requires { fn.contracts; }) {
+                    checkOwnedContracts(fn);
+                    walk(fn.contracts);
+                }
                 walk(fn.body);
             });
         }

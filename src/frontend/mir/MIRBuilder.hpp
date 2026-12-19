@@ -171,10 +171,12 @@ namespace AOO::Frontend::MIR {
 
         inline std::vector<Place> contract(const FunctionDecl* f, std::size_t slot, Place base, bool declaration = false) {
             std::vector<Place> parts;
-            if (!f || !f->contracts || slot >= f->parameters.items.size() || !f->parameters.items[slot].name) return parts;
+            if (!f || !f->contracts || slot >= f->parameters.items.size()) return parts;
+            const auto& parameter = f->parameters.items[slot];
+            if (parameter.transfer || !parameter.name) return parts;
             std::map<std::vector<std::size_t>, Place> ordered;
             for (const auto& c : f->contracts->items) {
-                if (c.path.size() < 2 || c.path.front().symbol != f->parameters.items[slot].name->symbol) continue;
+                if (c.path.size() < 2 || c.path.front().symbol != parameter.name->symbol) continue;
                 auto p = base;
                 std::vector<std::size_t> order;
                 for (std::size_t i = 1; i < c.path.size(); ++i) {

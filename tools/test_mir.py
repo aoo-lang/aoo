@@ -497,6 +497,13 @@ def partial_void_contracts(exe: Path) -> None:
         check(function["complete"] and len(consumed) == 1 and consumed[0]["type"] == kind
               and [step.get("name") for step in consumed[0]["path"]] == path, repr(consumed))
 
+    receivers = probe(exe, types + ("type Views { public Item value; "
+                      "public void read(self) ~self.value {} public void write(self!) ~self.value {} }"))
+    for receiver in (row for row in receivers if row["function"] in {"read", "write"}):
+        destroyed = [op["place"]["path"] for block in receiver["blocks"] for op in block["instructions"]
+                     if op["kind"] == "destroy"]
+        check([[part.get("name") for part in path] for path in destroyed] == [["value"]], repr(destroyed))
+
     for binding, argument, codes in (
         ("", "~c", ("own.view-marker",)),
         ("", "~c!", ("own.immutable",)),
@@ -511,6 +518,13 @@ def partial_void_contracts(exe: Path) -> None:
         ("void f(Cell<Item> c) { read(~c); }", "own.not-owned"),
         ("void f(Cell<Item>!* p) { take(~(*p)!); }", "type.void-place"),
         ("void f(Cell<Item> c) ~c.value, ~c.value.n {}", "own.contract-overlap"),
+        ("void f(~Cell<Item> c) ~c.value {}", "own.contract-owned"),
+        ("void f(~Cell<Item>! c) ~c.value {}", "own.contract-owned"),
+        ("type Owned { public Item value; public void f(~self) ~self.value {} }", "own.contract-owned"),
+        ("void f(~Cell<Item> c) ~c.missing {}", "own.contract-owned"),
+        ("void f<type T>(~Cell<T> c) ~c.value {}", "own.contract-owned"),
+        ("void f(~Cell<Item> c) ~c.value {} void use() { auto callable = f; }", "own.contract-owned"),
+        ("void use() { auto callable = drop; }", "own.contract-callable"),
         ("type Private { u16 id; } void f(Private p) ~p.id {}", "own.contract-visibility"),
         ("type Guard { public u16 id; ~self {} } void f(Guard g) ~g.id {}", "own.destructor-field"),
         ("u16 f(~Cell<u16> c) { drop(~c); return c.value; }", "own.use-void"),
@@ -520,6 +534,25 @@ def partial_void_contracts(exe: Path) -> None:
          "void use(~Cell<Item> c) { f(~c); }", "own.immutable"),
     ):
         probe(exe, types + readonly + writable + fixed + nested + body, (code,))
+
+    probe(exe, types + ("void f(~Cell<Item> owned, Cell<Item> view) ~owned.value, ~view.value {} "
+                       "void use() { auto callable = f; }"), ("own.contract-owned", "own.contract-callable"))
+
+    invalid = ("void owned<type T>(~Cell<T> c) ~c.value, ~c.value {} "
+               "void caller(~Cell<Item> item, ~Cell<u16> number) { owned(~item); owned(~number); }")
+    rows = probe(exe, types + invalid, ("own.contract-owned", "own.contract-owned"))
+    callees = [row for row in rows if row["function"] == "owned"]
+    check(len(callees) == 2, repr([row["function"] for row in rows]))
+    for callee in callees:
+        parameter = next(i for i, local in enumerate(callee["locals"]) if local["name"] == "c")
+        destroyed = [op["place"]["path"] for block in callee["blocks"] for op in block["instructions"]
+                     if op["kind"] == "destroy" and op["place"]["local"] == parameter]
+        check(destroyed == [[]], repr(destroyed))
+    caller, = (row for row in rows if row["function"] == "caller")
+    check(all(op["op"] != "consume-part" for block in caller["blocks"] for op in block["instructions"]),
+          "an invalid partial contract reached call lowering")
+    calls = [block["exit"] for block in caller["blocks"] if block["exit"]["kind"] == "call"]
+    check([[arg["access"] for arg in call["inputs"]] for call in calls] == [["move"], ["move"]], repr(calls))
 
     for modifier, marker in (("!", "~c!"), ("", "~c")):
         other = "u16" if modifier else "u16!"

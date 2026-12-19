@@ -123,7 +123,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
         "parse.": {24}, "own.": {43, 55, 57},
         "type.positional-argument-order": {90}, "parse.pack-expansion-position": {91},
     },
-    "functions/void_contracts.aoo": {"parse.": {46, 49}, "own.": {22, 26, 42, 66, 112}},
+    "functions/void_contracts.aoo": {"parse.": {46, 49}, "own.": {22, 26, 42, 66, 114}, "own.contract-owned": {85}},
     "lexical/identifiers.aoo": {"lex.": {7, 11, 23}, "parse.": {1, 8, 10, 13, 14, 15, 18, 22}},
     "lexical/labels.aoo": {
         "lex.": {7}, "parse.": {11}, "parse.pack-expansion-adjacency": {30, 31},

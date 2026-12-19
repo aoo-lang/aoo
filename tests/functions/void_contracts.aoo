@@ -82,6 +82,8 @@ public:
 
 void voidsTheWholeObject(~Person p) {}
 
+void invalidPartialContract(~Person p) ~p.name {} // Error: The function already owns the whole parameter, so its fields cannot be named in a partial void contract.
+
 void voidsTheWholeObject_mutable(~Person! p) {
     p.name = String:new(""); // The old `p.name` is destroyed here.
     p.age = 0; // The old `p.age` is destroyed here.

@@ -294,6 +294,14 @@ namespace AOO::Frontend {
         std::vector<SpelledName> path;
         std::vector<ASTRef> errors;
 
+        inline bool namesTransferredParameter(const Parameters& parameters) const {
+            if (path.empty()) return false;
+            const auto root = path.front().symbol;
+            for (const auto& parameter : parameters.items)
+                if (parameter.transfer && parameter.name && parameter.name->symbol == root) return true;
+            return false;
+        }
+
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
             visit("at", at);
