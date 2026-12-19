@@ -7,7 +7,7 @@
 
 #include "source.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     using NodeID = std::size_t;
 
     enum struct CSTKind {
@@ -290,4 +290,4 @@ namespace AOO {
         NodeID root;
         std::vector<Diagnostic> diagnostics;
     };
-} // namespace AOO
+} // namespace AOO::Frontend

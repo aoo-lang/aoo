@@ -52,7 +52,7 @@ namespace AOO::LSP {
         inline AnalysisWorker(const std::filesystem::path& executable, const PerformanceLog& log,
             std::function<void(Job)> completed, std::function<void(Collection)> collected, std::function<std::size_t()> pending)
             : executable(executable), log(log), completed(std::move(completed)), collected(std::move(collected)), pending(std::move(pending)),
-              thread(std::optional<unsigned>{InstantiationLimits::stackSize}, [this] { run(); }) {}
+              thread(std::optional<unsigned>{Frontend::InstantiationLimits::stackSize}, [this] { run(); }) {}
 
         inline ~AnalysisWorker() {
             {
@@ -127,7 +127,7 @@ namespace AOO::LSP {
 
         inline void run() {
             const char marker = 0;
-            InstantiationLimits::stackStart = reinterpret_cast<std::uintptr_t>(&marker);
+            Frontend::InstantiationLimits::stackStart = reinterpret_cast<std::uintptr_t>(&marker);
 #ifdef _WIN32
             llvm::sys::InitializeCOMRAII com(llvm::sys::COMThreadingMode::SingleThreaded);
 #endif

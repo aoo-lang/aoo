@@ -6,7 +6,7 @@
 
 #include "mir.hpp"
 
-namespace AOO::MIR {
+namespace AOO::Frontend::MIR {
     struct AccessAnalysis {
     private:
         struct Location {
@@ -333,4 +333,4 @@ namespace AOO::MIR {
             }
         }
     };
-} // namespace AOO::MIR
+} // namespace AOO::Frontend::MIR

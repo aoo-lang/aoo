@@ -1,0 +1,1 @@
+"""Language server protocol and integration checks for test_lsp.py."""

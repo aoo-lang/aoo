@@ -5,7 +5,6 @@
 
 #include "mir/analysis.hpp"
 #include "mir/lowering.hpp"
-#include "resolve/Documentation.hpp"
 #include "resolve/ModuleResolver.hpp"
 #include "resolve/NameResolver.hpp"
 #include "source.hpp"
@@ -16,7 +15,7 @@
 #include "syntax/lexer.hpp"
 #include "types/TypeChecker.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     [[nodiscard]] inline LexResult lex(const SourceFile& source) {
         return detail::Scanner(source).scan();
     }
@@ -49,4 +48,4 @@ namespace AOO {
         GenericBodyChecks::publish(types.definitionWrites, program.diagnostics);
         return program;
     }
-} // namespace AOO
+} // namespace AOO::Frontend

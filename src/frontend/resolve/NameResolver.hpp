@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -12,7 +13,7 @@
 #include "NameIndex.hpp"
 #include "builtinNames.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     struct NameResolver {
         inline NameResolver(const ProgramFile& input, const NameIndex& declarations, const Interner& names) :
             file(input),
@@ -820,4 +821,4 @@ namespace AOO {
             expansions = std::move(outerExpansions);
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

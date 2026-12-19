@@ -141,9 +141,9 @@ namespace AOO::Backend {
     // The initial target is x86_64-windows-msvc. Output files are published
     // only after emission and (for executables) successful linking.
     inline bool emit(
-        const MIR::Program& program,
-        const TypeTable& types,
-        const SourceManager& sources,
+        const Frontend::MIR::Program& program,
+        const Frontend::TypeTable& types,
+        const Frontend::SourceManager& sources,
         const CNativeDeclarations& native,
         const Outputs& outputs,
         const Options& options,

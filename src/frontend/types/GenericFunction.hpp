@@ -6,7 +6,7 @@
 
 #include "semanticTypes.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     struct GenericFunction {
         using ID = SemanticTypeID;
         enum struct Match { Success, ShapeMismatch, Conflict };
@@ -32,6 +32,9 @@ namespace AOO {
             }
             const auto& from = table[pattern];
             const auto& to = table[actual];
+            // A computed argument is checked after substitution, never inverted
+            // to deduce the parameters mentioned in its expression.
+            if (from.form == TypeForm::ValueExpression) return Match::Success;
             if (from.form == TypeForm::Mutable && to.form == TypeForm::Primitive && to.name == "void")
                 return match(table, from.parts.front(), actual, arguments, fixed, returnContext);
             if (returnContext && to.form == TypeForm::Nullable && from.form != TypeForm::Nullable)
@@ -70,4 +73,4 @@ namespace AOO {
             return Match::Success;
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

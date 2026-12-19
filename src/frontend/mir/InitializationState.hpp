@@ -9,7 +9,7 @@
 
 #include "mir.hpp"
 
-namespace AOO::MIR {
+namespace AOO::Frontend::MIR {
     enum struct Initialization { Dead, Uninitialized, Initialized, Voided, Conflict };
     using Path = std::vector<std::string>;
     struct LocalState {
@@ -211,4 +211,4 @@ namespace AOO::MIR {
             else visitPage(small.get(), other.small.get(), other, 0, visit);
         }
     };
-} // namespace AOO::MIR
+} // namespace AOO::Frontend::MIR

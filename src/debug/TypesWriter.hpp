@@ -18,9 +18,9 @@ namespace AOO::Debug {
             std::size_t slot, start, length;
         };
 
-        inline void writeExpression(std::size_t index, SourceRange range, const TypedExpression& expr) {
+        inline void writeExpression(std::size_t index, Frontend::SourceRange range, const Frontend::TypedExpression& expr) {
             output << "{\"index\":" << index << ",\"begin\":" << range.begin << ",\"end\":" << range.end << ",\"type\":" << expr.type.index;
-            if (expr.category != ValueCategory::Unknown) output << ",\"category\":\"" << (expr.category == ValueCategory::Place ? "place" : "prvalue") << '"';
+            if (expr.category != Frontend::ValueCategory::Unknown) output << ",\"category\":\"" << (expr.category == Frontend::ValueCategory::Place ? "place" : "prvalue") << '"';
             if (!expr.conversions.empty()) {
                 output << ",\"conversions\":[";
                 for (std::size_t i = 0; i < expr.conversions.size(); ++i) {
@@ -81,7 +81,7 @@ namespace AOO::Debug {
                 output << '"';
             }
             if (expr.stringSliceLength) output << ",\"stringSliceLength\":" << *expr.stringSliceLength;
-            if (expr.expected != TypeTable::deferred) output << ",\"expected\":" << expr.expected.index;
+            if (expr.expected != Frontend::TypeTable::deferred) output << ",\"expected\":" << expr.expected.index;
             if (expr.instance) output << ",\"instance\":" << *expr.instance;
             if (expr.packElement) output << ",\"packElement\":" << *expr.packElement;
             if (!expr.foldPatterns.empty()) {
@@ -97,11 +97,11 @@ namespace AOO::Debug {
             output << '}';
         }
 
-        inline void writeTarget(DeclarationRef ref) {
+        inline void writeTarget(Frontend::DeclarationRef ref) {
             output << "{\"fileID\":" << ref.file << ",\"index\":" << ref.declaration.index << ",\"declarator\":" << ref.declarator << '}';
         }
 
-        inline void writeControl(ControlTarget target) {
+        inline void writeControl(Frontend::ControlTarget target) {
             std::visit(
                 [&](auto node) {
                     output << "{\"category\":\"" << decltype(node)::category << "\",\"index\":" << node.index << '}';
@@ -110,7 +110,7 @@ namespace AOO::Debug {
             );
         }
 
-        inline void writeStatements(const std::map<std::size_t, TypedStatement>& statements) {
+        inline void writeStatements(const std::map<std::size_t, Frontend::TypedStatement>& statements) {
             output << ",\"statements\":[";
             bool first = true;
             for (const auto& [id, stmt] : statements) {
@@ -124,7 +124,7 @@ namespace AOO::Debug {
             output << ']';
         }
 
-        inline void writeDeclarations(const std::vector<TypedBinding>& declarations, const Interner& names) {
+        inline void writeDeclarations(const std::vector<Frontend::TypedBinding>& declarations, const Frontend::Interner& names) {
             output << "\"declarations\":[";
             for (std::size_t i = 0; i < declarations.size(); ++i) {
                 if (i) output << ',';
@@ -147,10 +147,10 @@ namespace AOO::Debug {
             output << ']';
         }
 
-        inline void writeArguments(const std::vector<SemanticTypeID>& arguments, const TypeTable& table) {
+        inline void writeArguments(const std::vector<Frontend::SemanticTypeID>& arguments, const Frontend::TypeTable& table) {
             std::vector<PackBoundary> packs;
             std::size_t count = 0;
-            const auto writeArgument = [&](SemanticTypeID argument) {
+            const auto writeArgument = [&](Frontend::SemanticTypeID argument) {
                 if (count++) output << ',';
                 output << argument.index;
             };
@@ -158,7 +158,7 @@ namespace AOO::Debug {
             for (std::size_t slot = 0; slot < arguments.size(); ++slot) {
                 const auto argument = arguments[slot];
                 const auto& type = table[argument];
-                if (type.form == TypeForm::Pack) {
+                if (type.form == Frontend::TypeForm::Pack) {
                     packs.push_back({slot, count, type.parts.size()});
                     for (const auto element : type.parts) writeArgument(element);
                 } else writeArgument(argument);
@@ -167,8 +167,8 @@ namespace AOO::Debug {
             writePackBoundaries("argumentPacks", packs);
         }
 
-        inline void writeRuntimePacks(const FunctionInstance& instance, const AST& ast) {
-            const auto* fn = std::get_if<FunctionDecl>(&ast.decls[instance.declaration.index].syntax);
+        inline void writeRuntimePacks(const Frontend::FunctionInstance& instance, const Frontend::AST& ast) {
+            const auto* fn = std::get_if<Frontend::FunctionDecl>(&ast.decls[instance.declaration.index].syntax);
             if (!fn) return;
             std::vector<PackBoundary> packs;
             std::size_t next = 0;
@@ -180,7 +180,7 @@ namespace AOO::Debug {
             writePackBoundaries("runtimePacks", packs);
         }
 
-        inline void writeInstanceBody(const auto& body, const AST& ast, const Interner& names) {
+        inline void writeInstanceBody(const auto& body, const Frontend::AST& ast, const Frontend::Interner& names) {
             output << ',';
             writeDeclarations(body.declarations, names);
             writeStatements(body.statements);
@@ -194,7 +194,7 @@ namespace AOO::Debug {
             output << ']';
         }
 
-        inline void writeExpansionPath(const ExpansionPath& path) {
+        inline void writeExpansionPath(const Frontend::ExpansionPath& path) {
             output << '[';
             bool first = true;
             for (const auto& [site, element] : path) {
@@ -205,7 +205,7 @@ namespace AOO::Debug {
             output << ']';
         }
 
-        inline void writeExpansions(const std::map<ExpansionPath, TypedExpansion>& expansions, const AST& ast, const Interner& names) {
+        inline void writeExpansions(const std::map<Frontend::ExpansionPath, Frontend::TypedExpansion>& expansions, const Frontend::AST& ast, const Frontend::Interner& names) {
             if (expansions.empty()) return;
             output << ",\"expansions\":[";
             bool first = true;
@@ -220,7 +220,7 @@ namespace AOO::Debug {
             output << ']';
         }
 
-        inline void write(const SourceFile& source, const AST& ast, const ProgramTypes& program, const Interner& names) {
+        inline void write(const Frontend::SourceFile& source, const Frontend::AST& ast, const Frontend::ProgramTypes& program, const Frontend::Interner& names) {
             const auto& file = program.files.at(ast.file);
             output << "{\"file\":";
             writeJSONString(output, source.path());
@@ -230,7 +230,7 @@ namespace AOO::Debug {
                 const auto& entry = program.table.entries[i];
                 output << "{\"id\":" << i << ",\"spelling\":";
                 writeJSONString(output, program.table.spelling({i}));
-                if (const auto it = program.enums.find(SemanticTypeID{i}); it != program.enums.end()) {
+                if (const auto it = program.enums.find(Frontend::SemanticTypeID{i}); it != program.enums.end()) {
                     output << ",\"tagType\":" << it->second.tag.index << ",\"discriminants\":[";
                     bool first = true;
                     for (const auto& [variant, value] : it->second.discriminants) {

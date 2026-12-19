@@ -13,7 +13,6 @@
 
 #include <CLI/CLI.hpp>
 
-#include "AnalysisSession.hpp"
 #include "boot/CommandLine.hpp"
 #include "WatchedInputs.hpp"
 #include "locations.hpp"
@@ -36,7 +35,7 @@ namespace AOO::LSP {
                 const auto replacement = edit->getString("text");
                 if (!replacement) return false;
                 if (auto* span = edit->getObject("range")) {
-                    SourceFile file(0, {}, updated);
+                    Frontend::SourceFile file(0, {}, updated);
                     auto start = byteOffset(file, span->getObject("start"));
                     auto end = byteOffset(file, span->getObject("end"));
                     if (!start || !end || *end < *start) return false;

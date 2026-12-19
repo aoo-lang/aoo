@@ -6,7 +6,7 @@
 #include <optional>
 #include <string_view>
 
-namespace AOO {
+namespace AOO::Frontend {
     struct IntegerValue {
         unsigned width;
         bool signedType;
@@ -70,4 +70,4 @@ namespace AOO {
             return {};
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

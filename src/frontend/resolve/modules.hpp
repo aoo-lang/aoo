@@ -11,7 +11,7 @@
 
 #include "syntax/ast.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     struct ModuleID {
         std::size_t index;
         inline bool operator==(const ModuleID&) const = default;
@@ -185,4 +185,4 @@ namespace AOO {
             );
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

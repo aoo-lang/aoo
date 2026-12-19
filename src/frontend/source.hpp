@@ -1,12 +1,10 @@
 #pragma once
 
 #include <algorithm>
-#include <compare>
 #include <cstddef>
 #include <deque>
 #include <filesystem>
 #include <fstream>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -15,7 +13,7 @@
 
 #include "utf8.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     using FileID = std::size_t;
 
     struct SourceRange {
@@ -238,4 +236,4 @@ namespace AOO {
         }
         return "Invalid";
     }
-} // namespace AOO
+} // namespace AOO::Frontend

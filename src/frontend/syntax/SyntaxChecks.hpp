@@ -8,7 +8,7 @@
 #include "cst.hpp"
 #include "source.hpp"
 
-namespace AOO::detail {
+namespace AOO::Frontend::detail {
     struct SyntaxChecks {
         const SourceFile& source;
         ParseResult& tree;
@@ -190,4 +190,4 @@ namespace AOO::detail {
             }
         }
     };
-} // namespace AOO::detail
+} // namespace AOO::Frontend::detail

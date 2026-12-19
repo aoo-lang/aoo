@@ -19,7 +19,6 @@
 #include "WatchedInputs.hpp"
 #include "Workspace.hpp"
 #include "locations.hpp"
-#include "protocol.hpp"
 
 namespace AOO::LSP {
     using Diagnostics = std::map<std::string, DocumentDiagnostics>;
@@ -28,7 +27,7 @@ namespace AOO::LSP {
         SourceLocations& locations;
         Diagnostics results{};
 
-        inline void add(SourceLocations::Location at, int severity, const std::string& code, std::string message, const Diagnostic* diagnostic = nullptr) {
+        inline void add(SourceLocations::Location at, int severity, const std::string& code, std::string message, const Frontend::Diagnostic* diagnostic = nullptr) {
             json::Object item{
                 {"range", std::move(at.range)},
                 {"severity", severity},
@@ -41,8 +40,8 @@ namespace AOO::LSP {
                 if (!diagnostic->help.empty()) message += "\nhelp: " + diagnostic->help;
                 json::Array related;
                 for (const auto& note : diagnostic->related) {
-                    const auto* source = std::get_if<SourceRange>(&note.location);
-                    auto target = source ? locations.location(*source) : locations.header(std::get<CLocation>(note.location));
+                    const auto* source = std::get_if<Frontend::SourceRange>(&note.location);
+                    auto target = source ? locations.location(*source) : locations.header(std::get<Frontend::CLocation>(note.location));
                     related.push_back(json::Object{
                         {"location", json::Object{{"uri", target.uri}, {"range", std::move(target.range)}}},
                         {"message", json::fixUTF8(locations.session.relatedMessage(note))}
@@ -64,8 +63,8 @@ namespace AOO::LSP {
                 add({primary, point()}, 1, "input.file", prefix + error.message);
             }
             session.forEachDiagnostic(
-                [&](const Diagnostic& d) {
-                    add(locations.location(d.range), d.severity == DiagnosticSeverity::Error ? 1 : 2, d.code, d.message, &d);
+                [&](const Frontend::Diagnostic& d) {
+                    add(locations.location(d.range), d.severity == Frontend::DiagnosticSeverity::Error ? 1 : 2, d.code, d.message, &d);
                 },
                 [&] {
                     for (const auto& d : session.headerDiagnostics.items) {
@@ -87,7 +86,7 @@ namespace AOO::LSP {
         WatchedInputs inputs;
         Diagnostics diagnostics;
         std::map<std::string, Navigation> navigation;
-        std::map<SourceRange, std::map<SourceRange, SourceLocations::Location>> references;
+        std::map<Frontend::SourceRange, std::map<Frontend::SourceRange, SourceLocations::Location>> references;
         std::vector<std::string> runFiles;
         std::string error;
     };
@@ -109,14 +108,14 @@ namespace AOO::LSP {
             // The text belongs to the requested revision. An intervening disk
             // replacement may have changed which paths that text aliases.
             const auto workspace = WorkspaceInputs::freeze(frozen.documents, &identities);
-            std::map<FileID, std::string> openSources;
+            std::map<Frontend::FileID, std::string> openSources;
             std::map<std::string, std::vector<std::string>> owned;
             for (const auto& uri : documents) {
                 const auto& input = workspace.documents.at(uri);
                 const auto* preferred = input.identity ? workspace.uris.find(*input.identity) : nullptr;
                 owned[preferred ? *preferred : uri].push_back(uri);
             }
-            auto loaded = [&](const SourceFile& source, const std::filesystem::path* path) {
+            auto loaded = [&](const Frontend::SourceFile& source, const std::filesystem::path* path) {
                 const auto* uri = path ? workspace.openURI(*path, identities) : &primary;
                 if (uri) openSources.emplace(source.id(), *uri);
             };
@@ -156,7 +155,7 @@ namespace AOO::LSP {
                 }
 
                 phase("editor references");
-                std::map<SourceRange, std::set<SourceRange>> sites;
+                std::map<Frontend::SourceRange, std::set<Frontend::SourceRange>> sites;
                 for (const auto& [uri, navigation] : result.navigation)
                     for (const auto* indexed : {&navigation.referenceSites, &navigation.referenceBindings})
                         for (const auto& [offset, occurrence] : *indexed)
@@ -169,12 +168,12 @@ namespace AOO::LSP {
                     check();
                     const auto path = session.sources.file(file).path();
                     if (path.starts_with('<') && !locations.uris.contains(file)) continue;
-                    auto add = [&](const Declarations::Entry* entry, SourceRange at) {
+                    auto add = [&](const Declarations::Entry* entry, Frontend::SourceRange at) {
                         if (entry)
                             if (auto found = sites.find(entry->name); found != sites.end()) found->second.insert(at);
                     };
                     for (const auto& use : resolved.uses) {
-                        if (use.target.status == NameStatus::Error || use.target.kind == "current-module") continue;
+                        if (use.target.status == Frontend::NameStatus::Error || use.target.kind == "current-module") continue;
                         add(declarations.find(use.target), use.range);
                     }
                     const auto& scope = session.graph.files.at(file);

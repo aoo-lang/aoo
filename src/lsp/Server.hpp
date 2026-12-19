@@ -596,7 +596,7 @@ namespace AOO::LSP {
                 if (!site) return json::Array{};
                 const auto* context = params.getObject("context");
                 const bool includeDeclaration = context && context->getBoolean("includeDeclaration").value_or(false);
-                std::set<SourceRange> seen;
+                std::set<Frontend::SourceRange> seen;
                 json::Array matches;
                 for (auto target : site->targets) {
                     const auto it = analysis.references.find(target);

@@ -308,6 +308,9 @@ def check_disambiguation(executable: Path) -> None:
         ("void f() { in iterator; bool a = Trait in Type; }", {"IterationExpression", "TraitQueryExpression"}),
         ("void f(i32 x := 1) { f(x := 2); x := 3; }", {"NamedArgument", "AssignmentExpression", "Parameter"}),
         ("bool b = A<B> == C<D>;", {"ComparisonExpression", "ComptimeArguments"}),
+        ("type T if if (true) true else false [ public u8 a; ]", {"IfExpression", "MemberBody", "FieldDecl"}),
+        ("type T if if (a) Flags [true].enabled else if (b) true else c [ public u8 a; ]",
+         {"IfExpression", "ConstructionExpression", "MemberBody", "FieldDecl"}),
     ]
     for number, (source, expected) in enumerate(rules, 1):
         tree, codes, leaves = literal(executable, source)
@@ -564,9 +567,9 @@ def check_nesting_recovery(executable: Path) -> None:
         "type parameter default": TYPE_DEFAULT_DEPTH,
         "alias parameter default": ALIAS_DEFAULT_DEPTH,
         "positional type condition": NestingCase(
-            "type T<u8 N> if if (", "true", ") { yield true; } else { yield false; } [ public u8 a; ]\n"
-            "type T<u8 N> []\nvoid g(T x) {}",
-            1, "TypeDecl",
+            "type T<u8 N> if (if (", "true", ") true else false) [ public u8 a; ]\n"
+            "type T<u8 N> []\nvoid g(T<1> x) {}",
+            2, "TypeDecl",
         ),
         "dependent type body": NestingCase(
             "type T<usize N := ", "1", "> if N > 0 [ public u8[N] data; ]\ntype T<usize N := 1> []\nvoid g(T x) {}",

@@ -6,8 +6,8 @@
 namespace AOO::Debug {
     struct MIRWriter {
         std::ostream& out;
-        const TypeTable& types;
-        inline void place(const MIR::Place& p) {
+        const Frontend::TypeTable& types;
+        inline void place(const Frontend::MIR::Place& p) {
             out << "{\"local\":" << p.local << ",\"typeID\":" << p.type.index << ",\"type\":";
             writeJSONString(out, types.spelling(p.type));
             out << ",\"path\":[";
@@ -25,7 +25,7 @@ namespace AOO::Debug {
             }
             out << "]}";
         }
-        inline void operands(const std::vector<MIR::Operand>& args) {
+        inline void operands(const std::vector<Frontend::MIR::Operand>& args) {
             out << ",\"inputs\":[";
             for (std::size_t i = 0; i < args.size(); ++i) {
                 if (i) out << ',';
@@ -36,14 +36,14 @@ namespace AOO::Debug {
             }
             out << ']';
         }
-        inline void target(const std::optional<DeclarationRef>& ref) {
+        inline void target(const std::optional<Frontend::DeclarationRef>& ref) {
             if (ref) out << ",\"target\":{\"file\":" << ref->file << ",\"decl\":" << ref->declaration.index << ",\"slot\":" << ref->declarator << '}';
         }
-        inline void operation(std::string_view name, SourceRange at) {
+        inline void operation(std::string_view name, Frontend::SourceRange at) {
             out << ",\"begin\":" << at.begin << ",\"end\":" << at.end << ",\"op\":";
             writeJSONString(out, name);
         }
-        inline void write(const SourceFile& source, const MIR::Function& fn) {
+        inline void write(const Frontend::SourceFile& source, const Frontend::MIR::Function& fn) {
             out << "{\"file\":";
             writeJSONString(out, source.path());
             out << ",\"fileID\":" << source.id() << ",\"decl\":" << fn.source.declaration.index << ",\"function\":";
@@ -74,7 +74,7 @@ namespace AOO::Debug {
                     static constexpr const char* kinds[]{"live", "dead", "destroy", "assign", "void", "observe"};
                     out << "{\"kind\":\"" << kinds[static_cast<unsigned>(ins.kind)] << "\",\"place\":";
                     place(ins.place);
-                    if (ins.kind == MIR::InstructionKind::Destroy) {
+                    if (ins.kind == Frontend::MIR::InstructionKind::Destroy) {
                         if (ins.ifLive) out << ",\"ifLive\":true";
                         out << ",\"destroyRoot\":" << (ins.destroyRoot ? "true" : "false") << ",\"parts\":[";
                         for (std::size_t k = 0; k < ins.destructionParts.size(); ++k) {
@@ -101,14 +101,14 @@ namespace AOO::Debug {
                 operation(e.operation, e.at);
                 operands(e.inputs);
                 target(e.target);
-                if (e.kind == MIR::ExitKind::Call) { out << ",\"signature\":"; writeJSONString(out, types.spelling(e.signature)); }
+                if (e.kind == Frontend::MIR::ExitKind::Call) { out << ",\"signature\":"; writeJSONString(out, types.spelling(e.signature)); }
                 if (e.inlineFrame) out << ",\"inlineFrame\":true";
                 if (e.instance) out << ",\"instance\":" << *e.instance;
                 if (e.result) { out << ",\"result\":"; place(*e.result); }
                 if (e.iteratorReturn) { out << ",\"iteratorReturn\":"; place(*e.iteratorReturn); }
                 out << ",\"edges\":[";
                 for (std::size_t j = 0; j < e.edges.size(); ++j) { if (j) out << ','; out << e.edges[j]; }
-                if (e.kind == MIR::ExitKind::GeneratorStart || e.kind == MIR::ExitKind::Yield) {
+                if (e.kind == Frontend::MIR::ExitKind::GeneratorStart || e.kind == Frontend::MIR::ExitKind::Yield) {
                     out << "],\"suspendedLocals\":[";
                     for (std::size_t j = 0; j < e.suspendedLocals.size(); ++j) { if (j) out << ','; out << e.suspendedLocals[j]; }
                 }

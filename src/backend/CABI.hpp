@@ -43,14 +43,14 @@ namespace AOO::Backend {
         using Site = CNativeDeclarations::Site;
         const CNativeDeclarations& native;
         llvm::Module& module;
-        const TypeTable& types;
-        std::map<FileID, std::unique_ptr<clang::CodeGenerator>> generators;
-        std::map<std::pair<Site, std::vector<SemanticTypeID>>, llvm::FunctionCallee> calls;
+        const Frontend::TypeTable& types;
+        std::map<Frontend::FileID, std::unique_ptr<clang::CodeGenerator>> generators;
+        std::map<std::pair<Site, std::vector<Frontend::SemanticTypeID>>, llvm::FunctionCallee> calls;
         std::map<Site, llvm::GlobalVariable*> globalDeclarations;
         std::map<Site, llvm::Constant*> addresses;
-        std::map<SemanticTypeID, Signature> signatures;
+        std::map<Frontend::SemanticTypeID, Signature> signatures;
 
-        inline clang::CodeGenerator& generator(FileID file) {
+        inline clang::CodeGenerator& generator(Frontend::FileID file) {
             auto& gen = generators[file];
             if (!gen) {
                 auto& unit = *native.units.at(file);
@@ -71,15 +71,15 @@ namespace AOO::Backend {
             return *gen;
         }
 
-        inline clang::QualType clangType(FileID file, SemanticTypeID id) const {
+        inline clang::QualType clangType(Frontend::FileID file, Frontend::SemanticTypeID id) const {
             auto& ctx = native.units.at(file)->getASTContext();
             const auto& t = types[types.valueType(id)];
-            if (t.form == TypeForm::Nullable || t.form == TypeForm::Pointer || t.form == TypeForm::Closure) return ctx.VoidPtrTy;
+            if (t.form == Frontend::TypeForm::Nullable || t.form == Frontend::TypeForm::Pointer || t.form == Frontend::TypeForm::Closure) return ctx.VoidPtrTy;
             if (t.name == "f64") return ctx.DoubleTy;
             if (t.name == "f32") return ctx.FloatTy;
             if (t.name == "bool") return ctx.BoolTy;
             if (t.name == "void" || t.name == "^") return ctx.VoidTy;
-            if (auto width = TypeTable::width(t.name)) return ctx.getIntTypeForBitwidth(width, t.name.starts_with('i'));
+            if (auto width = Frontend::TypeTable::width(t.name)) return ctx.getIntTypeForBitwidth(width, t.name.starts_with('i'));
             if (t.declaration) {
                 if (auto record = native.records.find({file, *t.declaration}); record != native.records.end())
                     return ctx.getCanonicalTagType(record->second);
@@ -89,7 +89,7 @@ namespace AOO::Backend {
 
         // Windows x64 classifies each slot independently. Use the record's own
         // ASTContext even when a signature mixes public and private headers.
-        inline Part classify(SemanticTypeID id, bool result) {
+        inline Part classify(Frontend::SemanticTypeID id, bool result) {
             const auto& t = types[types.valueType(id)];
             auto file = t.declaration ? t.declaration->first : native.units.begin()->first;
             auto& ctx = native.units.at(file)->getASTContext();
@@ -117,13 +117,13 @@ namespace AOO::Backend {
         }
 
     public:
-        inline CABI(const CNativeDeclarations& native, llvm::Module& module, const TypeTable& types) :
+        inline CABI(const CNativeDeclarations& native, llvm::Module& module, const Frontend::TypeTable& types) :
             native(native),
             module(module),
             types(types)
         {}
 
-        inline const Signature& signature(SemanticTypeID id) {
+        inline const Signature& signature(Frontend::SemanticTypeID id) {
             if (auto it = signatures.find(id); it != signatures.end()) return it->second;
             auto& ctx = module.getContext();
             const auto& parts = types[id].parts;
@@ -149,12 +149,12 @@ namespace AOO::Backend {
             return signatures.emplace(id, std::move(sig)).first->second;
         }
 
-        inline bool hasFunction(DeclarationRef ref) const {
+        inline bool hasFunction(Frontend::DeclarationRef ref) const {
             auto it = native.declarations.find({ref.file, ref.declaration.index});
             return it != native.declarations.end() && llvm::isa<clang::FunctionDecl>(it->second);
         }
 
-        inline llvm::Constant* functionAddress(DeclarationRef ref) {
+        inline llvm::Constant* functionAddress(Frontend::DeclarationRef ref) {
             Site site{ref.file, ref.declaration.index};
             auto& entry = addresses[site];
             if (entry) return entry;
@@ -169,12 +169,12 @@ namespace AOO::Backend {
             return entry = llvm::cast<llvm::Constant>(module.getOrInsertFunction(name, fn->getFunctionType()).getCallee());
         }
 
-        inline bool hasGlobal(DeclarationRef ref) const {
+        inline bool hasGlobal(Frontend::DeclarationRef ref) const {
             auto it = native.declarations.find({ref.file, ref.declaration.index});
             return it != native.declarations.end() && llvm::isa<clang::VarDecl>(it->second);
         }
 
-        inline llvm::Constant* globalAddress(DeclarationRef ref) {
+        inline llvm::Constant* globalAddress(Frontend::DeclarationRef ref) {
             Site site{ref.file, ref.declaration.index};
             auto& entry = globalDeclarations[site];
             if (entry) return entry;
@@ -194,7 +194,7 @@ namespace AOO::Backend {
             return entry;
         }
 
-        inline llvm::FunctionCallee call(DeclarationRef ref, const std::vector<SemanticTypeID>& arguments) {
+        inline llvm::FunctionCallee call(Frontend::DeclarationRef ref, const std::vector<Frontend::SemanticTypeID>& arguments) {
             Site site{ref.file, ref.declaration.index};
             auto& entry = calls[{site, arguments}];
             if (entry) return entry;

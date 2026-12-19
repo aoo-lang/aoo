@@ -15,7 +15,7 @@
 #include "NameIndex.hpp"
 #include "syntax/lexer.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     struct Documentation {
         using Site = std::pair<FileID, std::size_t>;
 
@@ -487,4 +487,4 @@ namespace AOO {
             return text;
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

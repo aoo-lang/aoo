@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace AOO {
+namespace AOO::Frontend {
     struct InstantiationLimits {
         static constexpr std::size_t defaultDepth = 256;
         static constexpr std::size_t count = 65536;
@@ -21,4 +21,4 @@ namespace AOO {
             return used < stackSize / 2 - stackReserve;
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

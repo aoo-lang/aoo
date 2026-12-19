@@ -5,7 +5,7 @@
 
 #include "utf8.hpp"
 
-namespace AOO::detail {
+namespace AOO::Frontend::detail {
     namespace literals {
         inline constexpr bool isPrefix(char byte) {
             return byte == 'c' || byte == 'f' || byte == 'r';
@@ -39,4 +39,4 @@ namespace AOO::detail {
                 || std::string_view{",;:)]}.+-*/%<>=!&|^?"}.contains(input[at]);
         }
     }
-} // namespace AOO::detail
+} // namespace AOO::Frontend::detail

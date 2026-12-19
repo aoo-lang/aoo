@@ -11,9 +11,9 @@
 
 namespace AOO::Backend {
     struct CNativeDeclarations {
-        using Site = std::pair<FileID, std::size_t>;
+        using Site = std::pair<Frontend::FileID, std::size_t>;
         std::map<Site, const clang::NamedDecl*> declarations;
-        std::map<FileID, clang::ASTUnit*> units;
-        std::map<std::pair<FileID, Site>, const clang::RecordDecl*> records;
+        std::map<Frontend::FileID, clang::ASTUnit*> units;
+        std::map<std::pair<Frontend::FileID, Site>, const clang::RecordDecl*> records;
     };
 } // namespace AOO::Backend

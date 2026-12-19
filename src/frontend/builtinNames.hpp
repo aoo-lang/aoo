@@ -4,7 +4,7 @@
 #include <iterator>
 #include <string_view>
 
-namespace AOO::detail {
+namespace AOO::Frontend::detail {
     inline constexpr std::string_view integerSuffixes[] = {
         "u8",
         "u16",
@@ -25,4 +25,4 @@ namespace AOO::detail {
             || std::ranges::find(integerSuffixes, name) != std::end(integerSuffixes)
             || std::ranges::find(floatSuffixes, name) != std::end(floatSuffixes);
     }
-} // namespace AOO::detail
+} // namespace AOO::Frontend::detail

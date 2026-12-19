@@ -22,7 +22,7 @@ namespace AOO::LSP {
         };
         std::vector<Fix> fixes;
 
-        inline void addFixes(SourceLocations& locations, const std::string& uri, json::Object& item, const Diagnostic& diagnostic) {
+        inline void addFixes(SourceLocations& locations, const std::string& uri, json::Object& item, const Frontend::Diagnostic& diagnostic) {
             const auto doc = locations.workspace.documents.find(uri);
             if (doc == locations.workspace.documents.end() || !doc->second.isAOO || locations.session.imports.origin(diagnostic.range)) return;
             const auto& file = locations.session.sources.file(diagnostic.range.file);
@@ -32,7 +32,7 @@ namespace AOO::LSP {
                 // An alternative is atomic. Order insertions before a
                 // replacement at the same offset, preserving their order.
                 auto ordered = fix.edits;
-                std::ranges::stable_sort(ordered, {}, &DiagnosticEdit::range);
+                std::ranges::stable_sort(ordered, {}, &Frontend::DiagnosticEdit::range);
                 json::Array edits;
                 std::size_t previousEnd = 0;
                 for (const auto& edit : ordered) {

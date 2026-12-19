@@ -70,14 +70,14 @@ namespace AOO::LSP {
     // compiler or Clang survive the analysis that produced them.
     struct Navigation {
         struct Item {
-            SourceRange range;
+            Frontend::SourceRange range;
             SymbolKind kind;
             std::optional<SourceLocations::Location> definition{};
             std::vector<SourceLocations::Location> definitions{};
         };
 
         struct Highlight {
-            SourceRange range;
+            Frontend::SourceRange range;
             SymbolKind kind;
             bool view = false;
             bool modified = false;
@@ -86,7 +86,7 @@ namespace AOO::LSP {
         };
 
         struct Hover {
-            SourceRange range;
+            Frontend::SourceRange range;
             std::string code;
             std::string documentation;
             std::string prototype{};
@@ -94,9 +94,9 @@ namespace AOO::LSP {
             std::string expression{};
         };
 
-        struct Lexeme : SourceRange {
+        struct Lexeme : Frontend::SourceRange {
             bool name;
-            TokenKind kind;
+            Frontend::TokenKind kind;
         };
 
         struct InlayHint {
@@ -104,7 +104,7 @@ namespace AOO::LSP {
             std::string label;
         };
 
-        SourceFile source;
+        Frontend::SourceFile source;
         bool markdown;
         // Hover-only ranges (keywords and built-ins) never change the semantic
         // tokens or the definition selected at the boundary between two names.
@@ -114,20 +114,20 @@ namespace AOO::LSP {
         std::map<std::size_t, Item> items{};
         std::vector<Lexeme> tokens{};
         std::vector<InlayHint> hints{};
-        using HighlightGroup = std::pair<CSTKind, std::string>;
-        std::map<HighlightGroup, std::vector<SourceRange>> symbols{};
-        struct SymbolSite : SourceRange {
+        using HighlightGroup = std::pair<Frontend::CSTKind, std::string>;
+        std::map<HighlightGroup, std::vector<Frontend::SourceRange>> symbols{};
+        struct SymbolSite : Frontend::SourceRange {
             HighlightGroup group;
         };
         std::vector<SymbolSite> symbolSites{};
         struct ReferenceSite {
-            SourceRange range;
-            std::vector<SourceRange> targets;
+            Frontend::SourceRange range;
+            std::vector<Frontend::SourceRange> targets;
             bool topLevel = false;
         };
         std::map<std::size_t, ReferenceSite> referenceSites{};
         std::map<std::size_t, ReferenceSite> referenceBindings{};
-        std::map<SourceRange, std::set<SourceRange>> referencesByDefinition{};
+        std::map<Frontend::SourceRange, std::set<Frontend::SourceRange>> referencesByDefinition{};
         std::map<std::size_t, std::size_t> folds{};
         // Syntax colors can span several tokens or sit directly after a name.
         // Neither changes which declaration the caret selects.
@@ -168,22 +168,22 @@ namespace AOO::LSP {
             }
             // The caret can be just past the last character, even at EOF.
             // Prefer a name starting here over the one ending here.
-            const auto right = std::ranges::lower_bound(tokens, *offset, {}, &SourceRange::begin);
+            const auto right = std::ranges::lower_bound(tokens, *offset, {}, &Frontend::SourceRange::begin);
             const auto* left = right == tokens.begin() ? nullptr : &*std::prev(right);
             const bool starts = right != tokens.end() && right->begin == *offset;
             const bool startsName = starts && right->name;
             if (method == "textDocument/documentHighlight") {
-                const bool separator = starts && left && (left->name || left->kind == TokenKind::Keyword)
-                    && right->kind == TokenKind::Punctuation && std::string_view("(){},;:").contains(source.bytes()[*offset]);
+                const bool separator = starts && left && (left->name || left->kind == Frontend::TokenKind::Keyword)
+                    && right->kind == Frontend::TokenKind::Punctuation && std::string_view("(){},;:").contains(source.bytes()[*offset]);
                 const bool atBoundary = separator || *offset == source.bytes().size()
                     || std::string_view(" \t\r\n").contains(source.bytes()[*offset]);
-                const auto after = std::ranges::upper_bound(symbolSites, *offset, {}, &SourceRange::begin);
+                const auto after = std::ranges::upper_bound(symbolSites, *offset, {}, &Frontend::SourceRange::begin);
                 const bool startsSymbol = after != symbolSites.begin() && std::prev(after)->begin == *offset;
                 const auto reference = referenceSites.upper_bound(*offset);
                 if (reference != referenceSites.begin()) {
                     const auto& site = std::prev(reference)->second;
                     if (*offset < site.range.end || (*offset == site.range.end && atBoundary && (!site.topLevel || !startsSymbol))) {
-                        std::set<SourceRange> matches;
+                        std::set<Frontend::SourceRange> matches;
                         for (const auto& target : site.targets) {
                             const auto& references = referencesByDefinition.at(target);
                             matches.insert(references.begin(), references.end());

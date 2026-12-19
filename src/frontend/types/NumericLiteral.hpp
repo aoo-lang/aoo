@@ -5,7 +5,7 @@
 
 #include "builtinNames.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     struct NumericLiteral {
         int base = 10;
         std::string digits;
@@ -27,4 +27,4 @@ namespace AOO {
                 if (c != '\'') digits += c;
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

@@ -4,7 +4,7 @@
 
 #include "ast.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     inline bool hasSourceYield(const AST& tree, StmtID body) {
         const auto contains = [](SourceRange outer, SourceRange inner) {
             return outer.begin <= inner.begin && inner.end <= outer.end;
@@ -23,4 +23,4 @@ namespace AOO {
             });
         });
     }
-} // namespace AOO
+} // namespace AOO::Frontend

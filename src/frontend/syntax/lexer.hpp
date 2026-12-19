@@ -21,7 +21,7 @@
 #include "source.hpp"
 #include "utf8.hpp"
 
-namespace AOO::detail {
+namespace AOO::Frontend::detail {
 
     inline char byteAt(std::string_view input, std::size_t pos) {
         return pos < input.size() ? input[pos] : '\0';
@@ -801,4 +801,4 @@ namespace AOO::detail {
             return std::ranges::find(keywords, word) != std::end(keywords);
         }
     };
-} // namespace AOO::detail
+} // namespace AOO::Frontend::detail

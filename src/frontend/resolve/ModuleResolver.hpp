@@ -15,7 +15,7 @@
 #include "DeclarationBlocks.hpp"
 #include "modules.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     struct ModuleResolver {
         inline ModuleResolver(std::span<const ProgramFile> inputs, const Interner& interner, const CImports* headers = nullptr) :
             inputs(inputs),
@@ -534,4 +534,4 @@ namespace AOO {
             }
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

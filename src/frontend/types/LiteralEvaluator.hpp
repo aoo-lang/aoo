@@ -11,7 +11,7 @@
 #include "NumericLiteral.hpp"
 #include "semanticTypes.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     struct LiteralEvaluator {
         const AST& ast;
         const Interner& names;
@@ -229,4 +229,4 @@ namespace AOO {
             return target;
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

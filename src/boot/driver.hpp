@@ -129,9 +129,9 @@ namespace AOO::Boot {
 
     inline int run(int argc, char** argv) {
         int status = 1;
-        llvm::thread worker(std::optional<unsigned>{InstantiationLimits::stackSize}, [&] {
+        llvm::thread worker(std::optional<unsigned>{Frontend::InstantiationLimits::stackSize}, [&] {
             const char marker = 0;
-            InstantiationLimits::stackStart = reinterpret_cast<std::uintptr_t>(&marker);
+            Frontend::InstantiationLimits::stackStart = reinterpret_cast<std::uintptr_t>(&marker);
             status = runDriver(argc, argv);
         });
         worker.join();

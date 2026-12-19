@@ -13,7 +13,7 @@
 #include "builtinNames.hpp"
 #include "modules.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     struct DeclarationBlocks {
         ModuleGraph& graph;
         const Interner& interner;
@@ -155,4 +155,4 @@ namespace AOO {
                 error(first.name->at.source, "resolve.empty-enum", "An enum must declare at least one variant across its blocks.");
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

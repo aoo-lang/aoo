@@ -1,0 +1,1 @@
+"""Navigation, semantic token and hover checks for test_navigation.py."""

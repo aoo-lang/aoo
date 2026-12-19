@@ -1,0 +1,264 @@
+#pragma once
+
+#include <initializer_list>
+#include <optional>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "ParserCore.hpp"
+
+namespace AOO::Frontend::detail {
+    enum struct ExpressionPrecedence {
+        None,
+        Assignment,
+        If,
+        Iteration,
+        Range,
+        LogicalOr,
+        LogicalAnd,
+        BitOr,
+        BitXor,
+        BitAnd,
+        Equality,
+        Relational,
+        Shift,
+        Add,
+        Multiply,
+        Cast
+    };
+
+    struct ExpressionLookahead : ParserCore {
+        using ParserCore::ParserCore;
+
+        inline bool moduleRoot(std::size_t offset = 0) const {
+            return text(offset) == "module" && text(offset + 1) == ":" && adjacent(offset + 1) && adjacent(offset + 2);
+        }
+
+    protected:
+
+        using Precedence = ExpressionPrecedence;
+        using enum ExpressionPrecedence;
+
+        struct Context {
+            bool beforeBlock = false;
+            bool comptime = false;
+            bool beforeDeclarationBody = false;
+            bool beforeLoopIn = false;
+        };
+
+        mutable std::vector<std::optional<std::size_t>> groupEnds;
+
+        static inline bool oneOf(std::string_view word, std::initializer_list<std::string_view> choices) {
+            for (const auto choice : choices) {
+                if (word == choice) return true;
+            }
+            return false;
+        }
+
+        inline void required(std::string_view spelling, std::string_view message) {
+            error("parse.expected-token", std::string(message));
+            missing(spelling);
+        }
+
+        inline bool boundary() const {
+            return eof()
+                || kind() == TokenKind::InterpolationEnd
+                || kind() == TokenKind::FormatEnd
+                || oneOf(text(), {")", "]", "}", ";", ",", "else", "=>"});
+        }
+
+        inline void name(bool path = false) {
+            if (kind() == TokenKind::Identifier || (path && oneOf(text(), {"type", "trait", "enum", "module"}))) {
+                bump();
+            } else {
+                required("identifier", "Expected a name.");
+            }
+        }
+
+        template<typename Item, typename Done>
+        inline void list(Item item, Done done) {
+            while (!eof() && !done()) {
+                const auto prior = position();
+                item();
+                if (done()) return;
+                if (eat(",")) continue;
+                if (boundary() || hasGreater()) return;
+                if (prior == position()) {
+                    const auto bad = mark();
+                    bump();
+                    finish(bad, CSTKind::Error);
+                }
+                else {
+                    required(",", "Expected `,` between list items.");
+                }
+            }
+        }
+
+        inline bool typeStart(std::size_t offset = 0) const {
+            const auto token = text(offset);
+            return kind(offset) == TokenKind::Identifier
+                || token == "\"C\""
+                || moduleRoot(offset)
+                || oneOf(token, {"void", "auto", "^", "type", "(", "["});
+        }
+
+        inline bool operandStart(Context context) const {
+            const auto token = text();
+            if (context.beforeBlock && token == "{") return false;
+            const auto category = kind();
+            return typeStart()
+                || category == TokenKind::Integer
+                || category == TokenKind::Float
+                || category == TokenKind::String
+                || category == TokenKind::Character
+                || category == TokenKind::Label
+                || category == TokenKind::CompilerIdentifier
+                || category == TokenKind::FormatStart
+                || oneOf(token, {"+", "-", "!", "~", "*", "&", "dup", "self", "match", "if", "in", "{"});
+        }
+
+        inline std::string_view labelTarget() const {
+            if (kind() == TokenKind::Label && text(1) == ":") return text(2);
+            return {};
+        }
+
+        inline void label() {
+            if (kind() != TokenKind::Label) return;
+            const auto start = mark();
+            bump();
+            labelSeparator();
+            finish(start, CSTKind::Label);
+        }
+
+        inline std::size_t afterGroup(std::size_t opening) const {
+            const auto first = position().token;
+            if (groupEnds.empty()) groupEnds.resize(lexed.tokens.size());
+            if (const auto cached = groupEnds[first + opening]) return *cached ? *cached - first : 0;
+            std::vector<std::pair<std::size_t, char>> closers;
+            for (auto i = opening; kind(i) != TokenKind::End; ++i) {
+                const auto category = kind(i);
+                if (category == TokenKind::FormatStart) {
+                    std::size_t formats = 1;
+                    while (kind(++i) != TokenKind::End) {
+                        if (kind(i) == TokenKind::FormatStart) ++formats;
+                        if (kind(i) == TokenKind::FormatEnd && --formats == 0) break;
+                    }
+                    if (kind(i) == TokenKind::End) break;
+                    continue;
+                }
+                if (category != TokenKind::Punctuation) continue;
+                const auto token = text(i);
+                if (token == "(") closers.emplace_back(first + i, ')');
+                else if (token == "[") closers.emplace_back(first + i, ']');
+                else if (token == "{") closers.emplace_back(first + i, '}');
+                else if (oneOf(token, {")", "]", "}"})) {
+                    if (closers.empty() || closers.back().second != token.front()) break;
+                    groupEnds[closers.back().first] = first + i + 1;
+                    closers.pop_back();
+                    if (closers.empty()) return i + 1;
+                }
+            }
+            for (const auto& [start, close] : closers) groupEnds[start] = 0;
+            return 0;
+        }
+
+        inline bool beginsValueComptimeArguments() const {
+            return valueComptimeArgs({});
+        }
+
+        static inline bool assignmentOperator(std::string_view token) {
+            return oneOf(token, {"=", ":=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "^=", "|="});
+        }
+
+        static inline Precedence precedence(std::string_view token) {
+            if (token == "as") return Cast;
+            if (oneOf(token, {"*", "/", "%"})) return Multiply;
+            if (oneOf(token, {"+", "-"})) return Add;
+            if (oneOf(token, {"<<", ">>"})) return Shift;
+            if (oneOf(token, {"<", "<=", ">", ">=", "in"})) return Relational;
+            if (oneOf(token, {"==", "!="})) return Equality;
+            if (token == "&") return BitAnd;
+            if (token == "^") return BitXor;
+            if (token == "|") return BitOr;
+            if (token == "&&") return LogicalAnd;
+            if (token == "||") return LogicalOr;
+            if (oneOf(token, {"..", "..="})) return Range;
+            return assignmentOperator(token) ? Assignment : None;
+        }
+
+        static inline bool comptimeFollower(std::string_view next, bool nested) {
+            if (nested && (next.starts_with('>') || next == "..." || next == "?")) return true;
+            const auto level = precedence(next);
+            return level >= Range
+                || oneOf(
+                    next,
+                    {
+                        "(",
+                        ")",
+                        "[",
+                        "]",
+                        "{",
+                        "}",
+                        ".",
+                        ":",
+                        "->",
+                        ";",
+                        ",",
+                        "!",
+                        "?",
+                        "??",
+                        "else"
+                    }
+                );
+        }
+
+        inline bool valueComptimeArgs(Context context) const {
+            if (!at("<") || !adjacent()) return false;
+            std::size_t depth = 1;
+            for (std::size_t i = 1; kind(i) != TokenKind::End; ++i) {
+                const auto token = text(i);
+                if (kind(i) == TokenKind::FormatStart) return false;
+                if (oneOf(token, {"(", "[", "{"})) {
+                    const auto after = afterGroup(i);
+                    if (after == 0) return false;
+                    i = after - 1;
+                }
+                else if (token == "..." && adjacent(i + 1) && foldOperator(text(i + 1))) ++i;
+                else if (token == "<") ++depth;
+                else if (token.starts_with('>')) {
+                    if (depth == 1 && (oneOf(token, {">>", ">>=", ">="}) && !context.comptime)) {
+                        if (token == ">>=") return false;
+                        continue;
+                    }
+                    std::size_t part = 0;
+                    while (part < token.size() && token[part] == '>') {
+                        ++part;
+                        if (--depth == 0) {
+                            return comptimeFollower(
+                                part == token.size() ? text(i + 1) : token.substr(part),
+                                context.comptime
+                            );
+                        }
+                    }
+                }
+                else if (
+                    (token == ":=" || token == "=")
+                    && kind(i - 1) == TokenKind::Identifier
+                    && i >= 2
+                    && oneOf(text(i - 2), {"<", ","})
+                ) {
+                    continue;
+                }
+                else if (assignmentOperator(token) || oneOf(token, {";", "=>", "&&", "||", ")", "]", "}"})) {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        static inline bool foldOperator(std::string_view token) {
+            return oneOf(token, {"+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^", "&&", "||"});
+        }
+    };
+} // namespace AOO::Frontend::detail

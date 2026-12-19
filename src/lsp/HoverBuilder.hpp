@@ -31,7 +31,7 @@ namespace AOO::LSP {
     struct HoverBuilder {
         using Entry = Declarations::Entry;
         using Site = Declarations::Site;
-        using ID = SemanticTypeID;
+        using ID = Frontend::SemanticTypeID;
         using Arguments = std::vector<std::pair<std::string, std::string>>;
 
         const Declarations& declarations;
@@ -42,13 +42,13 @@ namespace AOO::LSP {
 
         struct Fact {
             ID type;
-            const FunctionInstance* instance;
+            const Frontend::FunctionInstance* instance;
         };
 
         struct Call {
-            const FunctionInstance* callee;
-            const FunctionInstance* caller;
-            const std::vector<ValueSpelling>* spellings = nullptr;
+            const Frontend::FunctionInstance* callee;
+            const Frontend::FunctionInstance* caller;
+            const std::vector<Frontend::ValueSpelling>* spellings = nullptr;
         };
 
         std::map<Site, std::vector<Fact>> bindings;
@@ -56,7 +56,7 @@ namespace AOO::LSP {
 
         using Binding = Declarations::ImportBinding;
         std::map<std::size_t, Binding> visibleBindings;
-        std::map<std::size_t, SourceRange> namedParameters;
+        std::map<std::size_t, Frontend::SourceRange> namedParameters;
 
         inline std::string builtinTypeDocumentation(std::string_view name) const {
             static constexpr std::pair<std::string_view, std::string_view> descriptions[] = {
@@ -86,7 +86,7 @@ namespace AOO::LSP {
             return {};
         }
 
-        inline std::string modulePrefix(FileID file) const {
+        inline std::string modulePrefix(Frontend::FileID file) const {
             auto scope = session.graph.files.find(file);
             if (scope == session.graph.files.end()) return {};
             std::string prefix;
@@ -101,7 +101,7 @@ namespace AOO::LSP {
 
         inline HoverBuilder(const Declarations& declarations, SourceLocations& locations, Navigation& result, unsigned pointerBits) :
             declarations(declarations), session(declarations.session), locations(locations), result(result), pointerBits(pointerBits) {
-            auto collect = [&](const auto& entries, const FunctionInstance* instance) {
+            auto collect = [&](const auto& entries, const Frontend::FunctionInstance* instance) {
                 for (const auto& entry : entries)
                     bindings[{entry.site.file, entry.site.begin}].push_back({entry.type, instance});
             };
@@ -110,10 +110,10 @@ namespace AOO::LSP {
                 collect(instance.declarations, &instance);
                 for (const auto& [path, expansion] : instance.expansions) collect(expansion.declarations, &instance);
                 const auto file = instance.source.file;
-                const auto* entry = declarations.find(DeclarationRef{file, instance.declaration});
+                const auto* entry = declarations.find(Frontend::DeclarationRef{file, instance.declaration});
                 if (!entry || !entry->runtime) continue;
                 const auto& signature = session.types.table[instance.signature];
-                if (signature.form != TypeForm::Closure && signature.form != TypeForm::Function) continue;
+                if (signature.form != Frontend::TypeForm::Closure && signature.form != Frontend::TypeForm::Function) continue;
                 const auto noteAlias = [&](const AliasApplication& alias, Fact fact) {
                     aliasSignatureFacts[{alias.name.file, alias.name.begin}].push_back(fact);
                 };
@@ -125,12 +125,13 @@ namespace AOO::LSP {
             }
         }
 
-        inline bool complete(ID id, const TypeTable& table, bool symbolic = false) const {
-            if (id.index <= TypeTable::inferred.index) return false;
+        inline bool complete(ID id, const Frontend::TypeTable& table, bool symbolic = false) const {
+            if (id.index <= Frontend::TypeTable::inferred.index) return false;
             if (table.abbreviated(id)) return !symbolic;
             const auto& type = table[id];
-            if (type.form == TypeForm::Parameter || type.form == TypeForm::ValueParameter) return symbolic;
-            if (type.form == TypeForm::Array && !type.length && !type.lengthParameter) return false;
+            if (type.form == Frontend::TypeForm::Parameter || type.form == Frontend::TypeForm::ValueParameter) return symbolic;
+            if (type.form == Frontend::TypeForm::ValueExpression) return false;
+            if (type.form == Frontend::TypeForm::Array && !type.length && !type.lengthParameter) return false;
             if (type.lengthParameter && !complete(*type.lengthParameter, table, symbolic)) return false;
             for (auto part : type.parts)
                 if (!complete(part, table, symbolic)) return false;
@@ -143,18 +144,18 @@ namespace AOO::LSP {
 
         inline bool complete(ID id) const { return complete(id, session.types.table); }
 
-        inline std::string spelling(ID id, const TypeTable& table, bool symbolic, const ValueSpelling* source = nullptr) const {
+        inline std::string spelling(ID id, const Frontend::TypeTable& table, bool symbolic, const Frontend::ValueSpelling* source = nullptr) const {
             if (table.abbreviated(id)) return symbolic ? std::string{} : table.spelling(id);
             if (!complete(id, table, symbolic)) return {};
             const auto& type = table[id];
-            const auto name = type.form == TypeForm::ValueArgument && type.bits ? std::string_view(table[type.parts.front()].name) : std::string_view{};
+            const auto name = type.form == Frontend::TypeForm::ValueArgument && type.bits ? std::string_view(table[type.parts.front()].name) : std::string_view{};
             auto text = table.spelling(id, name.starts_with('u') || name.starts_with('i'), source);
             // Strip the module prefix only when the unqualified name in this
             // document denotes that type. C translation units have private names.
             auto shorten = [&](auto&& self, ID part) -> void {
                 if (table.abbreviated(part)) return;
                 const auto& shape = table[part];
-                if ((shape.form == TypeForm::Nominal || shape.form == TypeForm::Trait) && shape.declaration && shape.name.contains(':')) {
+                if ((shape.form == Frontend::TypeForm::Nominal || shape.form == Frontend::TypeForm::Trait) && shape.declaration && shape.name.contains(':')) {
                     const auto [file, decl] = *shape.declaration;
                     const auto shortName = shape.name.substr(shape.name.rfind(':') + 1);
                     const auto& scope = session.graph.files.at(result.source.id());
@@ -162,7 +163,7 @@ namespace AOO::LSP {
                         auto symbol = session.names.find(shortName);
                         if (!symbol) return false;
                         auto it = items.find(*symbol);
-                        return it != items.end() && it->second == ModuleBinding{DeclarationRef{file, DeclID{decl}}};
+                        return it != items.end() && it->second == Frontend::ModuleBinding{Frontend::DeclarationRef{file, Frontend::DeclID{decl}}};
                     };
                     if (session.imports.translatedFiles.contains(file) || visible(scope.imports) || visible(scope.names)) {
                         for (auto pos = text.find(shape.name); pos != std::string::npos; pos = text.find(shape.name, pos))
@@ -175,13 +176,13 @@ namespace AOO::LSP {
             return text;
         }
 
-        inline std::string spelling(ID id, const ValueSpelling* source = nullptr) const {
+        inline std::string spelling(ID id, const Frontend::ValueSpelling* source = nullptr) const {
             return spelling(id, session.types.table, false, source);
         }
 
-        inline std::string argumentSpelling(ID id, const ValueSpelling* source = nullptr) const {
+        inline std::string argumentSpelling(ID id, const Frontend::ValueSpelling* source = nullptr) const {
             const auto& arg = session.types.table[id];
-            if (arg.form != TypeForm::Pack) return spelling(id, source);
+            if (arg.form != Frontend::TypeForm::Pack) return spelling(id, source);
             const auto maxElements = hoverDisplayLimits.packElements;
             std::string text = "(pack";
             for (std::size_t i = 0; i < std::min(arg.parts.size(), maxElements); ++i) {
@@ -194,7 +195,7 @@ namespace AOO::LSP {
             return text + ')';
         }
 
-        inline std::string documentation(SourceRange at) const {
+        inline std::string documentation(Frontend::SourceRange at) const {
             const auto& docs = session.documentation;
             const auto found = docs.paragraphs.find(docs.key(at));
             if (found == docs.paragraphs.end()) return {};
@@ -223,7 +224,7 @@ namespace AOO::LSP {
         static inline std::size_t characters(std::string_view text) {
             std::size_t count = 0;
             for (std::size_t offset = 0; offset < text.size(); ++count)
-                offset += decodeUTF8(text, offset).width;
+                offset += Frontend::decodeUTF8(text, offset).width;
             return count;
         }
 
@@ -231,7 +232,7 @@ namespace AOO::LSP {
             const auto& table = session.types.table;
             const auto& value = table[id];
             const auto fit = [&](const std::string& text) { return characters(text) <= limits.conditionValueCharacters; };
-            if (value.form == TypeForm::Pack) {
+            if (value.form == Frontend::TypeForm::Pack) {
                 std::string text = "(pack";
                 std::size_t count = 0;
                 for (auto part : value.parts) {
@@ -272,8 +273,8 @@ namespace AOO::LSP {
                 text = spelling(id);
                 if (!text.empty() && fit(text)) return text;
             }
-            if (value.form == TypeForm::ValueArgument && !value.parts.empty()
-                && table[value.parts.front()].form == TypeForm::Array) {
+            if (value.form == Frontend::TypeForm::ValueArgument && !value.parts.empty()
+                && table[value.parts.front()].form == Frontend::TypeForm::Array) {
                 const auto type = spelling(value.parts.front());
                 if (!value.elements.runs.empty()) {
                     const auto first = conditionValue(value.elements.runs.front().second, limits);
@@ -284,18 +285,18 @@ namespace AOO::LSP {
                 auto preview = type + " [...]";
                 if (fit(preview)) return preview;
             }
-            if (value.form == TypeForm::Nominal || value.form == TypeForm::Trait) {
+            if (value.form == Frontend::TypeForm::Nominal || value.form == Frontend::TypeForm::Trait) {
                 auto preview = value.name + "<...>";
                 if (fit(preview)) return preview;
             }
             return {};
         }
 
-        inline Arguments arguments(const FunctionInstance& instance, const Entry* called = nullptr, const std::vector<ValueSpelling>* spellings = nullptr,
+        inline Arguments arguments(const Frontend::FunctionInstance& instance, const Entry* called = nullptr, const std::vector<Frontend::ValueSpelling>* spellings = nullptr,
             const HoverDisplayLimits* limits = nullptr, const std::set<std::string>* dependencies = nullptr) const {
             Arguments result;
-            std::map<SourceRange, std::size_t> displayedPackLengths;
-            auto append = [&](const Entry* entry, const std::vector<ID>& args, const std::vector<ValueSpelling>* sources = nullptr) {
+            std::map<Frontend::SourceRange, std::size_t> displayedPackLengths;
+            auto append = [&](const Entry* entry, const std::vector<ID>& args, const std::vector<Frontend::ValueSpelling>* sources = nullptr) {
                 if (!entry || !entry->comptime) return;
                 const auto& params = entry->comptime->items;
                 if (args.size() < params.size()) return;
@@ -307,7 +308,7 @@ namespace AOO::LSP {
                     auto value = limits ? conditionValue(args[slot], *limits)
                         : argumentSpelling(args[slot], sources && slot < sources->size() ? &(*sources)[slot] : nullptr);
                     const auto& argument = session.types.table[args[slot]];
-                    if (limits && params[i].pack && argument.form == TypeForm::Pack && !value.empty() && !value.contains("..."))
+                    if (limits && params[i].pack && argument.form == Frontend::TypeForm::Pack && !value.empty() && !value.contains("..."))
                         displayedPackLengths.emplace(params[i].name->at.source, argument.parts.size());
                     if (limits || !value.empty()) result.emplace_back(std::move(name), std::move(value));
                 }
@@ -316,10 +317,10 @@ namespace AOO::LSP {
                 const auto& owner = session.types.table[*instance.owner];
                 if (owner.declaration) {
                     auto [file, decl] = *owner.declaration;
-                    append(declarations.find(DeclarationRef{file, DeclID{decl}}), owner.parts);
+                    append(declarations.find(Frontend::DeclarationRef{file, Frontend::DeclID{decl}}), owner.parts);
                 }
             }
-            const auto* entry = called ? called : declarations.find(DeclarationRef{instance.source.file, instance.declaration});
+            const auto* entry = called ? called : declarations.find(Frontend::DeclarationRef{instance.source.file, instance.declaration});
             append(entry, instance.arguments, spellings);
             if (entry && entry->runtime) {
                 const auto& params = entry->runtime->items;
@@ -357,7 +358,7 @@ namespace AOO::LSP {
         }
 
         struct AliasApplication {
-            SourceRange name;
+            Frontend::SourceRange name;
             std::string written;
         };
 
@@ -371,11 +372,11 @@ namespace AOO::LSP {
         };
 
         struct Results {
-            using Row = std::pair<std::string, const FunctionInstance*>;
+            using Row = std::pair<std::string, const Frontend::FunctionInstance*>;
             std::vector<std::pair<std::string, std::vector<Row>>> groups;
             std::optional<std::set<std::string>> dependencies{};
 
-            inline void add(std::string name, std::string value, const FunctionInstance* instance) {
+            inline void add(std::string name, std::string value, const Frontend::FunctionInstance* instance) {
                 if (value.empty() || name == value) return;
                 auto it = std::ranges::find_if(groups, [&](const auto& group) { return group.first == name; });
                 if (it == groups.end()) it = groups.emplace(groups.end(), std::move(name), std::vector<Row>{});
@@ -387,12 +388,12 @@ namespace AOO::LSP {
         inline std::string format(const Results& results, const HoverDisplayLimits& limits = hoverDisplayLimits) const {
             std::string common;
             struct Case {
-                const FunctionInstance* instance;
+                const Frontend::FunctionInstance* instance;
                 std::vector<std::string> lines;
                 std::string condition;
             };
             std::vector<Case> cases;
-            std::map<const FunctionInstance*, std::size_t> index;
+            std::map<const Frontend::FunctionInstance*, std::size_t> index;
             auto append = [](std::string& text, const std::string& line, std::string_view separator = "\n") {
                 if (!text.empty()) text += separator;
                 text += line;
@@ -457,33 +458,33 @@ namespace AOO::LSP {
             return common;
         }
 
-        inline std::optional<AliasApplication> aliasApplication(FileID file, TypeOrExpr syntax) const {
+        inline std::optional<AliasApplication> aliasApplication(Frontend::FileID file, Frontend::TypeOrExpr syntax) const {
             const auto& tree = session.index->files.at(file)->ast;
-            const ComptimeArgumentList* arguments = nullptr;
-            SourceRange source;
+            const Frontend::ComptimeArgumentList* arguments = nullptr;
+            Frontend::SourceRange source;
             for (;;) {
-                if (const auto* id = std::get_if<TypeID>(&syntax)) {
+                if (const auto* id = std::get_if<Frontend::TypeID>(&syntax)) {
                     const auto& node = tree.types[id->index];
-                    if (const auto* group = std::get_if<GroupType>(&node.syntax)) {
+                    if (const auto* group = std::get_if<Frontend::GroupType>(&node.syntax)) {
                         syntax = group->type;
                         continue;
                     }
-                    if (const auto* named = std::get_if<NamedType>(&node.syntax); named && named->arguments) arguments = &*named->arguments;
-                    if (const auto* path = std::get_if<PathType>(&node.syntax); path && path->segment.arguments) arguments = &*path->segment.arguments;
+                    if (const auto* named = std::get_if<Frontend::NamedType>(&node.syntax); named && named->arguments) arguments = &*named->arguments;
+                    if (const auto* path = std::get_if<Frontend::PathType>(&node.syntax); path && path->segment.arguments) arguments = &*path->segment.arguments;
                     source = node.source;
                 }
                 else {
-                    const auto& node = tree.exprs[std::get<ExprID>(syntax).index];
-                    if (const auto* group = std::get_if<GroupExpr>(&node.syntax)) {
+                    const auto& node = tree.exprs[std::get<Frontend::ExprID>(syntax).index];
+                    if (const auto* group = std::get_if<Frontend::GroupExpr>(&node.syntax)) {
                         syntax = group->expression;
                         continue;
                     }
-                    if (const auto* wrapped = std::get_if<TypeOperandExpr>(&node.syntax)) {
+                    if (const auto* wrapped = std::get_if<Frontend::TypeOperandExpr>(&node.syntax)) {
                         syntax = wrapped->type;
                         continue;
                     }
-                    if (const auto* named = std::get_if<NameExpr>(&node.syntax); named && named->arguments) arguments = &*named->arguments;
-                    if (const auto* path = std::get_if<PathExpr>(&node.syntax); path && path->segment.arguments) arguments = &*path->segment.arguments;
+                    if (const auto* named = std::get_if<Frontend::NameExpr>(&node.syntax); named && named->arguments) arguments = &*named->arguments;
+                    if (const auto* path = std::get_if<Frontend::PathExpr>(&node.syntax); path && path->segment.arguments) arguments = &*path->segment.arguments;
                     source = node.source;
                 }
                 break;
@@ -497,12 +498,12 @@ namespace AOO::LSP {
         }
 
         struct AliasType {
-            const TypeTable& table;
+            const Frontend::TypeTable& table;
             ID type;
         };
 
         inline std::optional<AliasType> definitionAlias(const AliasApplication& alias) const {
-            const auto find = [&](const ProgramTypes& types, const std::vector<std::size_t>* bodies) -> std::optional<AliasType> {
+            const auto find = [&](const Frontend::ProgramTypes& types, const std::vector<std::size_t>* bodies) -> std::optional<AliasType> {
                 const auto file = types.files.find(alias.name.file);
                 if (file == types.files.end()) return {};
                 const auto& applications = file->second.aliasApplications;
@@ -523,7 +524,7 @@ namespace AOO::LSP {
         }
 
         inline void addAlias(Results& results, const AliasApplication& alias, std::string_view alreadyWritten = {}, bool instances = true) const {
-            const auto add = [&](const TypeTable& table, ID type, const FunctionInstance* instance) {
+            const auto add = [&](const Frontend::TypeTable& table, ID type, const Frontend::FunctionInstance* instance) {
                 auto value = spelling(type, table, instance == nullptr);
                 const auto lines = 1 + std::ranges::count(alias.written, '\n') + std::ranges::count(value, '\n');
                 if (!value.empty() && (instance || value != alreadyWritten)
@@ -538,7 +539,7 @@ namespace AOO::LSP {
             const auto file = session.types.files.find(alias.name.file);
             if (file == session.types.files.end()) return;
             const auto& applications = file->second.aliasApplications;
-            std::set<const FunctionInstance*> recorded;
+            std::set<const Frontend::FunctionInstance*> recorded;
             if (const auto uses = applications.find(alias.name.begin); uses != applications.end()) {
                 for (const auto& [type, instance] : uses->second) if (instance) {
                     const auto* observed = &session.types.instances[*instance];
@@ -551,17 +552,17 @@ namespace AOO::LSP {
                     if (!recorded.contains(fact.instance)) add(session.types.table, session.types.table.valueType(fact.type), fact.instance);
         }
 
-        inline std::string bareAliasTarget(const Entry& entry, FileID file) const {
+        inline std::string bareAliasTarget(const Entry& entry, Frontend::FileID file) const {
             if (!entry.typeAlias || entry.comptime) return {};
             const auto* target = &entry;
-            std::set<SourceRange> visited;
+            std::set<Frontend::SourceRange> visited;
             while (target->typeAlias && !target->comptime && visited.insert(target->name).second) {
                 const auto& tree = session.index->files.at(target->name.file)->ast;
                 auto id = target->typeAlias->target;
-                while (const auto* group = std::get_if<GroupType>(&tree.types[id.index].syntax)) id = group->type;
+                while (const auto* group = std::get_if<Frontend::GroupType>(&tree.types[id.index].syntax)) id = group->type;
                 const auto& syntax = tree.types[id.index].syntax;
-                const auto* named = std::get_if<NamedType>(&syntax);
-                const auto* path = std::get_if<PathType>(&syntax);
+                const auto* named = std::get_if<Frontend::NamedType>(&syntax);
+                const auto* path = std::get_if<Frontend::PathType>(&syntax);
                 if ((!named && !path) || (named && named->arguments) || (path && path->segment.arguments)) return {};
                 const auto* use = declarations.primary(tree.file, id);
                 target = use ? declarations.find(use->target) : nullptr;
@@ -574,25 +575,25 @@ namespace AOO::LSP {
             return signature;
         }
 
-        inline void resolve(Results* results, FileID file, TypeOrExpr syntax, Fact fact, const auto& onAlias) const {
+        inline void resolve(Results* results, Frontend::FileID file, Frontend::TypeOrExpr syntax, Fact fact, const auto& onAlias) const {
             const auto& ast = session.index->files.at(file)->ast;
             const auto& table = session.types.table;
             const auto& shape = table[fact.type];
-            if (const auto* id = std::get_if<TypeID>(&syntax)) {
+            if (const auto* id = std::get_if<Frontend::TypeID>(&syntax)) {
                 const auto& node = ast.types[id->index];
-                if (const auto* group = std::get_if<GroupType>(&node.syntax))
+                if (const auto* group = std::get_if<Frontend::GroupType>(&node.syntax))
                     return resolve(results, file, group->type, fact, onAlias);
-                if (const auto* qualifier = std::get_if<QualifierType>(&node.syntax)) {
-                    if (shape.form == TypeForm::Mutable || shape.form == TypeForm::Pointer || shape.form == TypeForm::Nullable)
+                if (const auto* qualifier = std::get_if<Frontend::QualifierType>(&node.syntax)) {
+                    if (shape.form == Frontend::TypeForm::Mutable || shape.form == Frontend::TypeForm::Pointer || shape.form == Frontend::TypeForm::Nullable)
                         fact.type = shape.parts.front();
                     return resolve(results, file, qualifier->type, fact, onAlias);
                 }
-                if (const auto* array = std::get_if<ArrayType>(&node.syntax); array && shape.form == TypeForm::Array) {
+                if (const auto* array = std::get_if<Frontend::ArrayType>(&node.syntax); array && shape.form == Frontend::TypeForm::Array) {
                     resolve(results, file, array->element, {shape.parts.front(), fact.instance}, onAlias);
                     if (results && array->inferLength && shape.length) results->add("auto", std::to_string(*shape.length), fact.instance);
                     return;
                 }
-                if (const auto* slice = std::get_if<SliceType>(&node.syntax); slice && shape.form == TypeForm::Slice)
+                if (const auto* slice = std::get_if<Frontend::SliceType>(&node.syntax); slice && shape.form == Frontend::TypeForm::Slice)
                     return resolve(results, file, slice->element, {shape.parts.front(), fact.instance}, onAlias);
                 if (results && declarations.text(node.source) == "auto") {
                     results->add("auto", spelling(fact.type), fact.instance);
@@ -602,7 +603,7 @@ namespace AOO::LSP {
             if (const auto alias = aliasApplication(file, syntax)) onAlias(*alias, fact);
         }
 
-        inline Navigation::Hover describe(SourceRange at, const Entry& entry, ID type, const std::vector<Call>& calls = {}, const Context& context = {}) const {
+        inline Navigation::Hover describe(Frontend::SourceRange at, const Entry& entry, ID type, const std::vector<Call>& calls = {}, const Context& context = {}) const {
             Results results;
             results.dependencies = context.dependencies;
             // The spelling at the reference takes precedence over individual
@@ -617,7 +618,7 @@ namespace AOO::LSP {
             if (entry.runtime && !session.imports.translatedFiles.contains(entry.name.file)) {
                 const auto resolveAlias = [&](const AliasApplication& alias, Fact) { addAlias(results, alias, {}, false); };
                 const auto& signature = session.types.table[type];
-                if ((signature.form == TypeForm::Closure || signature.form == TypeForm::Function)
+                if ((signature.form == Frontend::TypeForm::Closure || signature.form == Frontend::TypeForm::Function)
                     && signature.parts.size() == entry.runtime->items.size() + 1) {
                     if (entry.result) resolve(&results, entry.name.file, *entry.result, {signature.parts.front(), nullptr}, resolveAlias);
                     for (std::size_t i = 0; i < entry.runtime->items.size(); ++i) {
@@ -628,7 +629,7 @@ namespace AOO::LSP {
             }
             if (!context.inferred.empty()) results.add("auto", context.inferred, nullptr);
             else if (!entry.comptime && (entry.type || entry.inferred)) {
-                std::set<SourceRange> aliasSites;
+                std::set<Frontend::SourceRange> aliasSites;
                 const auto resolveAlias = [&](const AliasApplication& alias, Fact) {
                     if (aliasSites.insert(alias.name).second) addAlias(results, alias);
                 };
@@ -696,7 +697,7 @@ namespace AOO::LSP {
             }
             if (entry.type && at.file == entry.name.file && at.begin == entry.name.begin) {
                 const auto source = session.index->files.at(at.file)->ast.types[entry.type->index].source;
-                const auto first = std::ranges::lower_bound(result.tokens, source.begin, {}, &SourceRange::begin);
+                const auto first = std::ranges::lower_bound(result.tokens, source.begin, {}, &Frontend::SourceRange::begin);
                 for (auto token = first; token != result.tokens.end() && token->end <= source.end; ++token) {
                     if (declarations.text(*token) != "auto") continue;
                     for (const auto& group : results.groups)

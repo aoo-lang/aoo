@@ -20,7 +20,7 @@ namespace AOO::Debug {
                 output << "\\u00" << hex[byte >> 4] << hex[byte & 0x0f];
                 ++offset;
             }
-            else if (const auto length = AOO::utf8ScalarLength(bytes, offset)) {
+            else if (const auto length = Frontend::utf8ScalarLength(bytes, offset)) {
                 output << bytes.substr(offset, length);
                 offset += length;
             }
@@ -32,11 +32,11 @@ namespace AOO::Debug {
         output.put('"');
     }
 
-    inline void writeToken(std::ostream& output, const AOO::SourceFile& source, const AOO::Token& token) {
+    inline void writeToken(std::ostream& output, const Frontend::SourceFile& source, const Frontend::Token& token) {
         output << "{\"file\":";
         writeJSONString(output, source.path());
         output << ",\"kind\":";
-        writeJSONString(output, AOO::tokenKindName(token.kind));
+        writeJSONString(output, Frontend::tokenKindName(token.kind));
         output
             << ",\"begin\":"
             << token.range.begin
@@ -55,7 +55,7 @@ namespace AOO::Debug {
         output << "}\n";
     }
 
-    inline void writeCST(std::ostream& output, const SourceFile& source, const ParseResult& result) {
+    inline void writeCST(std::ostream& output, const Frontend::SourceFile& source, const Frontend::ParseResult& result) {
         output << "{\"file\":";
         writeJSONString(output, source.path());
         output << ",\"root\":" << result.root << ",\"nodes\":[";
@@ -64,7 +64,7 @@ namespace AOO::Debug {
             if (!firstNode) output.put(',');
             firstNode = false;
             output << "{\"kind\":";
-            writeJSONString(output, cstKindName(node.kind));
+            writeJSONString(output, Frontend::cstKindName(node.kind));
             if (const auto& leaf = node.leaf) {
                 output
                     << ",\"token\":"

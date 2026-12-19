@@ -10,7 +10,7 @@
 #include "cst.hpp"
 #include "source.hpp"
 
-namespace AOO::detail {
+namespace AOO::Frontend::detail {
     struct ParserCore {
         using Mark = std::size_t;
         static constexpr std::size_t maxNestingDepth = 1024;
@@ -270,4 +270,4 @@ namespace AOO::detail {
             else cursor.offset = end - token.range.begin;
         }
     };
-} // namespace AOO::detail
+} // namespace AOO::Frontend::detail

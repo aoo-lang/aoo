@@ -16,6 +16,7 @@
 #include "boot/SourceInputs.hpp"
 #include "boot/cHeaders.hpp"
 #include "frontend.hpp"
+#include "resolve/Documentation.hpp"
 
 namespace AOO::Boot {
     // One snapshot owns all the storage referenced by its syntax, name index
@@ -24,37 +25,37 @@ namespace AOO::Boot {
         // The AST output numbers symbols separately in each file. Name
         // resolution uses a shared interner for the entire program.
         struct LocalAST {
-            Interner names;
-            AST ast;
+            Frontend::Interner names;
+            Frontend::AST ast;
         };
 
         struct Syntax {
-            const SourceFile& source;
-            LexResult lexed;
-            ParseResult parsed;
+            const Frontend::SourceFile& source;
+            Frontend::LexResult lexed;
+            Frontend::ParseResult parsed;
             std::unique_ptr<LocalAST> local;
         };
 
         static inline const SourceOverrides noEdits{};
         SourceInputs paths;
-        SourceManager sources;
-        std::vector<const SourceFile*> inputs;
+        Frontend::SourceManager sources;
+        std::vector<const Frontend::SourceFile*> inputs;
         std::vector<Syntax> syntax;
-        Interner names;
-        std::vector<ProgramFile> program;
+        Frontend::Interner names;
+        std::vector<Frontend::ProgramFile> program;
         HeaderDiagnostics headerDiagnostics;
         std::vector<std::shared_ptr<HeaderParse>> headers;
         std::vector<std::shared_ptr<const HeaderDependencies>> headerDependencies;
-        CImports imports;
+        Frontend::CImports imports;
         Backend::CNativeDeclarations cNative;
-        ModuleGraph graph;
-        std::optional<NameIndex> index;
-        std::map<FileID, FileNames> resolved;
-        Documentation documentation;
-        ProgramTypes types;
-        MIR::Program mir;
-        std::optional<GenericDefinitions> genericDefinitions;
-        MIR::Program definitionMIR;
+        Frontend::ModuleGraph graph;
+        std::optional<Frontend::NameIndex> index;
+        std::map<Frontend::FileID, Frontend::FileNames> resolved;
+        Frontend::Documentation documentation;
+        Frontend::ProgramTypes types;
+        Frontend::MIR::Program mir;
+        std::optional<Frontend::GenericDefinitions> genericDefinitions;
+        Frontend::MIR::Program definitionMIR;
         bool failed = false;
 
         inline AnalysisSession(
@@ -65,7 +66,7 @@ namespace AOO::Boot {
             HeaderCache* headerCache = nullptr,
             PathIdentities* identities = nullptr,
             llvm::function_ref<void()> check = {},
-            llvm::function_ref<void(const SourceFile&, const std::filesystem::path*)> loaded = {}
+            llvm::function_ref<void(const Frontend::SourceFile&, const std::filesystem::path*)> loaded = {}
         ) :
             paths(std::move(files)),
             options(options),
@@ -94,7 +95,7 @@ namespace AOO::Boot {
                 if (check) check();
                 const auto& path = paths.files[i];
                 std::error_code error;
-                const SourceFile* source = nullptr;
+                const Frontend::SourceFile* source = nullptr;
                 if (auto* text = edits.find(path, identities)) source = &sources.add(SourceInputs::utf8(path), *text);
                 else if (identities ? identities->get(path).regular() : std::filesystem::is_regular_file(path, error)) source = sources.load(path);
                 if (!source) {
@@ -115,20 +116,20 @@ namespace AOO::Boot {
         inline void analyze(Stage last, bool localAST = false, bool editorHints = false, llvm::function_ref<void(const char*)> phase = {}) {
             if (phase) phase("parse and lower AST");
             for (const auto* source : inputs) {
-                auto& file = syntax.emplace_back(Syntax{*source, lex(*source), {}, {}});
+                auto& file = syntax.emplace_back(Syntax{*source, Frontend::lex(*source), {}, {}});
                 if (last == Stage::Token) continue;
-                file.parsed = parse(*source, file.lexed);
+                file.parsed = Frontend::parse(*source, file.lexed);
                 if (last == Stage::CST) continue;
                 if (last == Stage::AST || localAST) {
                     file.local = std::make_unique<LocalAST>();
-                    file.local->ast = lowerAST(*source, file.lexed, file.parsed, file.local->names);
+                    file.local->ast = Frontend::lowerAST(*source, file.lexed, file.parsed, file.local->names);
                 }
                 if (last == Stage::AST) continue;
-                auto& unit = program.emplace_back(ProgramFile{lowerAST(*source, file.lexed, file.parsed, names), {}, source->path()});
+                auto& unit = program.emplace_back(Frontend::ProgramFile{Frontend::lowerAST(*source, file.lexed, file.parsed, names), {}, source->path()});
                 for (const auto& diagnostic : file.lexed.diagnostics)
-                    if (diagnostic.severity == DiagnosticSeverity::Error) unit.syntaxErrors.push_back(diagnostic.range);
+                    if (diagnostic.severity == Frontend::DiagnosticSeverity::Error) unit.syntaxErrors.push_back(diagnostic.range);
                 for (const auto& diagnostic : file.parsed.diagnostics)
-                    if (diagnostic.severity == DiagnosticSeverity::Error && diagnostic.code != "parse.hole") unit.syntaxErrors.push_back(diagnostic.range);
+                    if (diagnostic.severity == Frontend::DiagnosticSeverity::Error && diagnostic.code != "parse.hole") unit.syntaxErrors.push_back(diagnostic.range);
             }
             if (last > Stage::AST && !program.empty()) {
                 if (!paths.headers.empty() || !paths.standardHeaders.empty()) {
@@ -136,11 +137,11 @@ namespace AOO::Boot {
                     importHeaders();
                 }
                 if (phase) phase("modules and names");
-                graph = resolveModules(program, names, &imports);
+                graph = Frontend::resolveModules(program, names, &imports);
                 index.emplace(graph, program, imports);
                 for (const auto& file : program)
-                    resolved.emplace(file.ast.file, resolveNames(file, *index, names));
-                std::optional<DocumentationResolver> docs;
+                    resolved.emplace(file.ast.file, Frontend::resolveNames(file, *index, names));
+                std::optional<Frontend::DocumentationResolver> docs;
                 for (const auto& file : syntax) {
                     if (file.lexed.documentation.empty()) continue;
                     if (!docs) docs.emplace(documentation, *index, resolved, names);
@@ -149,20 +150,20 @@ namespace AOO::Boot {
                 if (last >= Stage::Types) {
                     if (phase) phase("types");
                     auto* definitions = editorHints ? &genericDefinitions.emplace() : nullptr;
-                    types = checkTypes(*index, resolved, names, options.instantiationDepth, definitions);
+                    types = Frontend::checkTypes(*index, resolved, names, options.instantiationDepth, definitions);
                     for (auto& [file, result] : resolved)
-                        std::erase_if(result.diagnostics, [&](const Diagnostic& d) { return types.discarded(d.range); });
+                        std::erase_if(result.diagnostics, [&](const Frontend::Diagnostic& d) { return types.discarded(d.range); });
                     if (last >= Stage::MIR && !types.stopped) {
                         if (phase) phase("MIR");
-                        const MIR::Options options{.checkWrappable = !this->options.unchecked, .recordImplicitCopies = editorHints};
-                        mir = lowerMIR(*index, resolved, names, types, options);
+                        const Frontend::MIR::Options options{.checkWrappable = !this->options.unchecked, .recordImplicitCopies = editorHints};
+                        mir = Frontend::lowerMIR(*index, resolved, names, types, options);
                         if (definitions && !definitions->bodies.empty())
-                            definitionMIR = MIR::lower(*index, resolved, names, definitions->types, options, definitions->bodies);
+                            definitionMIR = Frontend::MIR::lower(*index, resolved, names, definitions->types, options, definitions->bodies);
                     }
                 }
             }
             if (phase) phase("compiler diagnostics");
-            auto check = [&](const Diagnostic& item) { failed |= item.severity == DiagnosticSeverity::Error; };
+            auto check = [&](const Frontend::Diagnostic& item) { failed |= item.severity == Frontend::DiagnosticSeverity::Error; };
             forEachDiagnostic(check, [] {});
             if (!failed && last >= Stage::IR && cNative.units.empty() && !mir.cClosures.empty()) {
                 auto parsed = loadHeaders({}, {}, {});
@@ -191,11 +192,11 @@ namespace AOO::Boot {
             for (const auto& d : mir.diagnostics) report(d);
         }
 
-        inline std::string relatedMessage(const DiagnosticRelated& note) const {
-            const auto* at = std::get_if<SourceRange>(&note.location);
+        inline std::string relatedMessage(const Frontend::DiagnosticRelated& note) const {
+            const auto* at = std::get_if<Frontend::SourceRange>(&note.location);
             if (!at || !note.includeSource) return note.message;
             const auto text = sources.file(at->file).bytes().substr(at->begin, at->end - at->begin);
-            return note.message + " " + diagnosticCode(text);
+            return note.message + " " + Frontend::diagnosticCode(text);
         }
 
     private:
@@ -203,13 +204,13 @@ namespace AOO::Boot {
         const std::filesystem::path& executable;
         const SourceOverrides& edits;
         HeaderCache* headerCache;
-        std::set<FileID> standardFiles;
+        std::set<Frontend::FileID> standardFiles;
 
-        inline bool excluded(const SourceFile& source) const {
-            const auto tokens = lex(source);
-            const auto tree = parse(source, tokens);
-            Interner symbols;
-            const auto ast = lowerAST(source, tokens, tree, symbols);
+        inline bool excluded(const Frontend::SourceFile& source) const {
+            const auto tokens = Frontend::lex(source);
+            const auto tree = Frontend::parse(source, tokens);
+            Frontend::Interner symbols;
+            const auto ast = Frontend::lowerAST(source, tokens, tree, symbols);
             std::string module;
             if (ast.module)
                 for (const auto& segment : ast.module->segments) {
@@ -229,7 +230,7 @@ namespace AOO::Boot {
         }
 
         inline void importHeaders() {
-            const auto preliminary = resolveModules(program, names, nullptr);
+            const auto preliminary = Frontend::resolveModules(program, names, nullptr);
             std::set<std::size_t> standardModules;
             for (auto file : standardFiles) standardModules.insert(preliminary.files.at(file).module.index);
             std::set<std::string> commonNames, standardNames;
@@ -237,10 +238,10 @@ namespace AOO::Boot {
                 const bool ownHeaders = !paths.standardHeaders.empty() && standardModules.contains(scope.module.index);
                 if (ownHeaders) imports.standardScope.insert(file);
                 for (const auto& [site, use] : scope.uses)
-                    if (use.target && std::holds_alternative<CDeclaration>(*use.target))
+                    if (use.target && std::holds_alternative<Frontend::CDeclaration>(*use.target))
                         (ownHeaders ? standardNames : commonNames).insert(std::string(names.text(use.name.symbol)));
             }
-            auto load = [&](const auto& files, const auto& requested, CNamespace& table) {
+            auto load = [&](const auto& files, const auto& requested, Frontend::CNamespace& table) {
                 if (files.empty()) return;
                 auto parsed = loadHeaders(files, options.includePaths, options.definitions);
                 if (!parsed->unit) {

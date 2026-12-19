@@ -9,7 +9,7 @@
 #include "semanticTypes.hpp"
 #include "syntax/literals.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     struct LiteralTyper {
         TypeTable& table;
         std::vector<Diagnostic>& diagnostics;
@@ -111,4 +111,4 @@ namespace AOO {
             return table[expected].form == TypeForm::Nullable ? table.wrap(TypeForm::Nullable, pointer) : pointer;
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

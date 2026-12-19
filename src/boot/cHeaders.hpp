@@ -50,7 +50,7 @@ namespace AOO::Boot {
         clang::DiagnosticsEngine::Level level;
         unsigned id;
         std::string message;
-        std::optional<CLocation> location;
+        std::optional<Frontend::CLocation> location;
     };
 
     struct HeaderDiagnostics {
@@ -72,11 +72,11 @@ namespace AOO::Boot {
             clang::TextDiagnosticPrinter::HandleDiagnostic(level, info);
             llvm::SmallString<128> message;
             info.FormatDiagnostic(message);
-            std::optional<CLocation> location;
+            std::optional<Frontend::CLocation> location;
             if (info.hasSourceManager() && info.getLocation().isValid()) {
                 const auto& manager = info.getSourceManager();
                 const auto where = manager.getPresumedLoc(manager.getExpansionLoc(info.getLocation()));
-                if (where.isValid()) location = CLocation{where.getFilename(), where.getLine(), where.getColumn()};
+                if (where.isValid()) location = Frontend::CLocation{where.getFilename(), where.getLine(), where.getColumn()};
             }
             output.items.push_back({level, info.getID(), message.str().str(), std::move(location)});
         }
@@ -384,13 +384,13 @@ namespace AOO::Boot {
         std::map<std::string, const clang::NamedDecl*> items;
         std::map<const clang::RecordDecl*, std::string> records;
         std::set<std::string> reserved, incomplete;
-        std::map<std::string, CExternal> externals;
+        std::map<std::string, Frontend::CExternal> externals;
         std::map<std::string, const clang::NamedDecl*> generated;
         std::map<std::pair<std::string, std::string>, const clang::FieldDecl*> fieldOrigins;
         std::string source = "module c_headers;\n";
         std::map<std::size_t, const clang::NamedDecl*> sourceOrigins;
 
-        inline CLocation location(const clang::NamedDecl* decl) const {
+        inline Frontend::CLocation location(const clang::NamedDecl* decl) const {
             const auto& sm = context.getSourceManager();
             auto where = sm.getPresumedLoc(sm.getExpansionLoc(decl->getLocation()));
             return {where.getFilename(), where.getLine(), where.getColumn()};
@@ -402,7 +402,7 @@ namespace AOO::Boot {
         }
 
         static inline bool reservedName(std::string_view name) {
-            return std::ranges::find(detail::keywords, name) != std::end(detail::keywords) || detail::isPrimitiveTypeName(name) || name == "true" || name == "false";
+            return std::ranges::find(Frontend::detail::keywords, name) != std::end(Frontend::detail::keywords) || Frontend::detail::isPrimitiveTypeName(name) || name == "true" || name == "false";
         }
 
         static inline std::string unique(std::string name, std::set<std::string>& taken) {
@@ -615,13 +615,13 @@ namespace AOO::Boot {
 
         inline void append(
             const std::set<std::string>& requested,
-            CNamespace& table,
-            CImports& imports,
+            Frontend::CNamespace& table,
+            Frontend::CImports& imports,
             Backend::CNativeDeclarations& native,
             clang::ASTUnit& unit,
-            SourceManager& sources,
-            Interner& names,
-            std::vector<ProgramFile>& program
+            Frontend::SourceManager& sources,
+            Frontend::Interner& names,
+            std::vector<Frontend::ProgramFile>& program
         ) {
             std::set<std::string> available;
             for (const auto& name : requested)
@@ -634,21 +634,21 @@ namespace AOO::Boot {
                 }
             if (available.empty()) return;
             const auto& file = sources.add("<C headers>", std::move(source));
-            auto lexed = lex(file);
-            auto parsed = parse(file, lexed);
+            auto lexed = Frontend::lex(file);
+            auto parsed = Frontend::parse(file, lexed);
             if (!parsed.diagnostics.empty() || !lexed.diagnostics.empty()) {
                 const auto& error = lexed.diagnostics.empty() ? parsed.diagnostics.front() : lexed.diagnostics.front();
                 auto next = sourceOrigins.upper_bound(error.range.begin);
                 const auto origin = next == sourceOrigins.begin() ? next : std::prev(next);
                 throw std::runtime_error(location(origin->second).spelling() + ": could not translate C declaration: " + error.message);
             }
-            auto tree = lowerAST(file, lexed, parsed, names);
+            auto tree = Frontend::lowerAST(file, lexed, parsed, names);
             tree.module->segments.front().symbol = names.intern("<C" + std::to_string(file.id()) + ">");
             for (auto id : tree.declarations) {
                 const auto binding = std::visit(
-                    [](const auto& d) -> std::optional<SpelledName> {
+                    [](const auto& d) -> std::optional<Frontend::SpelledName> {
                         if constexpr (requires { d.name; }) return d.name;
-                        else if constexpr (std::is_same_v<std::decay_t<decltype(d)>, VariableDecl>) return d.declarators.front().name;
+                        else if constexpr (std::is_same_v<std::decay_t<decltype(d)>, Frontend::VariableDecl>) return d.declarators.front().name;
                         else return {};
                     },
                     tree.decls[id.index].syntax
@@ -661,12 +661,12 @@ namespace AOO::Boot {
                 auto& lines = imports.sourceLines[file.id()];
                 const auto& node = tree.decls[id.index];
                 lines.emplace(node.source.begin, origin);
-                if (auto* record = std::get_if<TypeDecl>(&node.syntax)) {
+                if (auto* record = std::get_if<Frontend::TypeDecl>(&node.syntax)) {
                     for (auto child : record->body.members) {
-                        const auto* wrapper = std::get_if<MemberDecl>(&tree.decls[child.index].syntax);
+                        const auto* wrapper = std::get_if<Frontend::MemberDecl>(&tree.decls[child.index].syntax);
                         if (wrapper) child = wrapper->declaration;
                         const auto& field = tree.decls[child.index];
-                        auto* fields = std::get_if<FieldDecl>(&field.syntax);
+                        auto* fields = std::get_if<Frontend::FieldDecl>(&field.syntax);
                         if (!fields || !fields->fields.front().name) continue;
                         auto member = std::string(names.text(fields->fields.front().name->symbol));
                         const auto loc = location(fieldOrigins.at({key, member}));
@@ -677,7 +677,7 @@ namespace AOO::Boot {
                 }
                 const auto* cDecl = generated.at(key);
                 auto headerLocation = std::tuple{origin.file, origin.line, origin.column, cDecl->getDeclKindName(), cDecl->getNameAsString()};
-                const auto& canonical = imports.byHeaderLocation.try_emplace(std::move(headerLocation), DeclarationRef{file.id(), id}).first->second;
+                const auto& canonical = imports.byHeaderLocation.try_emplace(std::move(headerLocation), Frontend::DeclarationRef{file.id(), id}).first->second;
                 if (llvm::isa<clang::RecordDecl>(cDecl)) {
                     imports.recordIdentity.emplace(site, canonical);
                     native.records[{file.id(), {canonical.file, canonical.declaration.index}}] = llvm::cast<clang::RecordDecl>(cDecl);

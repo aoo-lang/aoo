@@ -1,0 +1,377 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from test_frontend import ROOT, check
+from lsp_checks.client import server
+
+from .support import point, span, token_map, definition, hover_text, hover, MARKDOWN, exact
+
+
+def field_defaults(compiler: Path, root: Path) -> None:
+    path = root / "field_defaults.aoo"
+    short = "é" * 78
+    long = short + "é"
+    code = r'''type Config<type T> {
+    /// The default item size.
+    public usize count = T:type:size, spare, steps = 0xFF;
+    public u8[2] text = "a\n";
+    public usize split = (1 +
+        2);
+    public u8[156] short = "{short}";
+    public u8[158] long = "{long}";
+}
+void observe() {
+    Config<u32> cfg = { count = 8, spare = 9, text = "xy" };
+    cfg.count;
+    cfg.spare;
+    cfg.steps;
+    cfg.text;
+}
+'''.replace("{short}", short).replace("{long}", long)
+    headers = (
+        ("count = T:type:size", "count", "usize", " = T:type:size", "The default item size."),
+        ("spare, steps", "spare", "usize", "", "The default item size."),
+        ("steps = 0xFF", "steps", "usize", " = 0xFF", "The default item size."),
+        ('text = "a', "text", "u8[2]", r' = "a\n"', ""),
+        ("split = (1", "split", "usize", " = ...", ""),
+        ('short = "', "short", "u8[156]", f' = "{short}"', ""),
+        ('long = "', "long", "u8[158]", " = ...", ""),
+    )
+    references = (("cfg.count", "count"), ("cfg.spare", "spare"), ("cfg.steps", "steps"), ("cfg.text", "text"),
+                  ("count = 8", "count"), ("spare = 9", "spare"), ('text = "xy"', "text"))
+    for plaintext in (False, True):
+        with server(compiler, root, capabilities=None if plaintext else MARKDOWN, stdio=True) as client:
+            client.open(path, code)
+            check(not (issues := client.diagnostics(path)), repr(issues))
+            for snippet, field, type_name, suffix, docs in headers:
+                exact(client, path, code, snippet, field, f"(field) {type_name} Config<T>:{field}{suffix}", docs, plaintext=plaintext)
+            for snippet, field in references:
+                declaration, _, type_name, suffix, docs = next(item for item in headers if item[1] == field)
+                signature = f"(field) {type_name} Config<T>:{field}{suffix}"
+                content = (signature, "T = u32") if snippet.startswith("cfg.") else signature
+                exact(client, path, code, snippet, field, content, docs, plaintext=plaintext)
+                offset = code.index(snippet) + snippet.index(field)
+                at = code.index(declaration) + declaration.index(field)
+                check(definition(client, path.as_uri(), code, offset) == {"uri": path.as_uri(), "range": span(code, at, field)}, snippet)
+
+
+def type_constructor_hovers(compiler: Path, root: Path) -> None:
+    path = root / "type_constructor_hovers.aoo"
+    code = """type Value = u8!;
+type Pointed = u8!*;
+type MutablePointer = u8*!;
+type SliceItems = u8![];
+type WholeSlice = u8[]!;
+type WholeArray = u8[4]!;
+type PointerSlice = u8*![];
+type PointerToPointer = u8*!*;
+type Both = u8!*!;
+type Box<type T> {}
+type Generic<type T> = Box<T>!*;
+type Grouped = (/* before */ u8! /* after */)*;
+type IteratorPointer = (u8~>void)*;
+type Fn = u16(u8!, u32);
+type Closure = [u32[2], u8*]u16(u8!*, (u8~>void)*);
+type NullableClosure = []u8(u16)?;
+type NullablePointer = u8*?;
+type GroupOnly = (u8);
+bool compareSlice<type T>() => T == u8![];
+bool compareValue<type T>() => T == u8!;
+void take<type T>() {}
+void typeSites<type T>() {
+    bool same = T == u8[4] || T == u8(u8);
+    take<u8[3]>();
+    take<u8(u8)>();
+    take<u8[4]!>();
+    take<T[3]!>();
+    take<u8[2][3]>();
+    take<T[3]*>();
+    take<u8(~u16)>();
+}
+void consume<type... Ts>(Ts... args) { Ts[0] first = dup args[0]; }
+void identifier(u8 n) {}
+void real(u8! x) {
+    x!;
+    identifier(1u8);
+    u8[auto] inferred = [1, 2, 3];
+    auto actual = inferred[1];
+    consume(1u8);
+}
+"""
+    for plaintext in (False, True):
+        def quoted(type_name: str) -> str:
+            return type_name if plaintext else f"`{type_name}`"
+
+        mutable = (
+            ("Value = u8!", "u8!", "the value", "u8", 0),
+            ("Pointed = u8!*", "u8!*", "the pointed-to value", "u8", 0),
+            ("MutablePointer = u8*!", "u8*!", "the pointer itself", "u8*", 0),
+            ("SliceItems = u8![]", "u8![]", "the elements of the slice", "u8", 0),
+            ("WholeSlice = u8[]!", "u8[]!", "the slice itself", "u8[]", 0),
+            ("WholeArray = u8[4]!", "u8[4]!", "the array", "u8[4]", 0),
+            ("PointerSlice = u8*![]", "u8*![]", "the elements of the slice", "u8*", 0),
+            ("PointerToPointer = u8*!*", "u8*!*", "the pointed-to value", "u8*", 0),
+            ("Both = u8!*!", "u8!*!", "the pointed-to value", "u8", 0),
+            ("Both = u8!*!", "u8!*!", "the pointer itself", "u8!*", 1),
+            ("Generic<type T> = Box<T>!*", "Box<T>!*", "the pointed-to value", "Box<T>", 0),
+            ("Grouped = (/* before */ u8! /* after */)*", "(/* before */ u8! /* after */)*", "the pointed-to value", "u8", 0),
+            ("u16(u8!, u32)", "u8!", "the value", "u8", 0),
+            ("u16(u8!*, (u8~>void)*)", "u8!*", "the pointed-to value", "u8", 0),
+            ("compareSlice<type T>() => T == u8![]", "u8![]", "the elements of the slice", "u8", 0),
+            ("compareValue<type T>() => T == u8!", "u8!", "the value", "u8", 0),
+            ("take<u8[4]!>", "u8[4]!", "the array", "u8[4]", 0),
+            ("take<T[3]!>", "T[3]!", "the array", "T[3]", 0),
+        )
+        closure = "[u32[2], u8*]u16(u8!*, (u8~>void)*)"
+        constructors = (
+            ("Pointed = u8!*", "*", "u8!*", f"Pointer to {quoted('u8!')}.", 0),
+            ("IteratorPointer = (u8~>void)*", "*", "(u8~>void)*", f"Pointer to {quoted('(u8~>void)')}.", 0),
+            ("IteratorPointer = (u8~>void)*", "~>", "u8~>void", f"Yield type {quoted('u8')}, return type {quoted('void')}.", 0),
+            ("NullableClosure = []u8(u16)?", "?", "[]u8(u16)?", f"Makes the closure without captures nullable: {quoted('[]u8(u16)')}.", 0),
+            ("NullablePointer = u8*?", "?", "u8*?", f"Makes the pointer nullable: {quoted('u8*')}.", 0),
+            *(("WholeArray = u8[4]!", word, "u8[4]", f"Array of {quoted('u8')} elements with length {quoted('4')}.", 0) for word in "[]"),
+            *(("u8[auto] inferred", word, "u8[auto]", f"Array of {quoted('u8')} elements with length inferred from context.", 0) for word in "[]"),
+            *(("SliceItems = u8![]", word, "u8![]", f"Slice of {quoted('u8!')} elements.", 0) for word in "[]"),
+            *(("Fn = u16(u8!, u32)", word, "u16(u8!, u32)", "Parameter list of the function type.", 0) for word in "()"),
+            (closure, "[", closure, "Capture list of the closure type.", 0),
+            (closure, "]", closure, "Capture list of the closure type.", 1),
+            (closure, "(", closure, "Parameter list of the closure type.", 0),
+            (closure, ")", closure, "Parameter list of the closure type.", 1),
+            *((closure, word, "u32[2]", f"Array of {quoted('u32')} elements with length {quoted('2')}.", 1 if word == "[" else 0) for word in "[]"),
+            *(("T == u8[4]", word, "u8[4]", f"Array of {quoted('u8')} elements with length {quoted('4')}.", 0) for word in "[]"),
+            *(("take<u8[3]>", word, "u8[3]", f"Array of {quoted('u8')} elements with length {quoted('3')}.", 0) for word in "[]"),
+            *(("take<u8[2][3]>", word, "u8[2]", f"Array of {quoted('u8')} elements with length {quoted('2')}.", 0) for word in "[]"),
+            *(("take<u8[2][3]>", word, "u8[2][3]", f"Array of {quoted('u8[2]')} elements with length {quoted('3')}.", 1) for word in "[]"),
+            *(("take<T[3]*>", word, "T[3]", f"Array of {quoted('T')} elements with length {quoted('3')}.", 0) for word in "[]"),
+            *(("T == u8(u8)", word, "u8(u8)", "Parameter list of the function type.", 0) for word in "()"),
+            *(("take<u8(u8)>", word, "u8(u8)", "Parameter list of the function type.", 0) for word in "()"),
+            *(("take<u8(~u16)>", word, "u8(~u16)", "Parameter list of the function type.", 0) for word in "()"),
+        )
+        with server(compiler, root, capabilities=None if plaintext else MARKDOWN, stdio=True) as client:
+            client.open(path, code)
+            check(not (issues := client.diagnostics(path)), repr(issues))
+            uri = path.as_uri()
+            for snippet, shape, subject, part, nth in mutable:
+                at = [m for m, letter in enumerate(snippet) if letter == "!"][nth]
+                exact(client, path, code, snippet, "!", shape, f"Makes {subject} mutable: {quoted(part)}.", plaintext=plaintext, within=at)
+            for snippet, word, shape, docs, nth in constructors:
+                at = [m for m in range(len(snippet)) if snippet.startswith(word, m)][nth]
+                for caret in range(len(word)):
+                    exact(client, path, code, snippet, word, shape, docs, plaintext=plaintext, within=at, caret=caret)
+            exact(client, path, code, "u8[auto] inferred", "auto", "auto = 3", plaintext=plaintext)
+            exact(client, path, code, "identifier(1u8)", "1u8", "(literal) u8 = 1", plaintext=plaintext)
+            exact(client, path, code, "inferred[1]", "[", "u8* u8[auto]:op[](self, usize index)", "Built-in operator.", plaintext=plaintext)
+            for snippet, words in (("GroupOnly = (u8)", "()"), ("Ts[0] first", "[]"), ("identifier(u8 n)", "()"),
+                                   ("identifier(1u8)", "()"), ("u16(u8!, u32)", ","), ("Box<T>!*", "<>"), ("x!;", "!")):
+                for word in words:
+                    at = code.index(snippet) + snippet.index(word)
+                    answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, at))
+                    check(answer is None, repr((snippet, word, answer)))
+            styles: dict[tuple[int, int], set[str]] = {}
+            token_map(client, uri, code, styles)
+            for snippet, word, expected in (("x!;", "x", True), ("T == u8![]", "u8", False)):
+                pos = point(code, code.index(snippet) + snippet.index(word))
+                check(("aooModification" in styles[pos["line"], pos["character"]]) == expected, repr(pos))
+            partial = code + "type Draft = u8["
+            client.edit(path, 2, partial)
+            check(bool(client.diagnostics(path, 2)), "missing incomplete type diagnostic")
+            answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(partial, len(partial) - 1))
+            check(answer is None or answer["range"] == span(partial, len(partial) - 1, "["), repr(answer))
+            fixed = partial + "4];"
+            client.edit(path, 3, fixed)
+            check(not (issues := client.diagnostics(path, 3)), repr(issues))
+            exact(client, path, fixed, "Draft = u8[4]", "]", "u8[4]", f"Array of {quoted('u8')} elements with length {quoted('4')}.", plaintext=plaintext)
+
+
+def builtin_types(compiler: Path, root: Path) -> None:
+    path = root / "builtin_types.aoo"
+    unsigned = (
+        (8, "255"), (16, "65,535"), (32, "4,294,967,295"), (64, "18,446,744,073,709,551,615"),
+    )
+    signed = (
+        (8, "-128", "127"), (16, "-32,768", "32,767"), (32, "-2,147,483,648", "2,147,483,647"),
+        (64, "-9,223,372,036,854,775,808", "9,223,372,036,854,775,807"),
+    )
+    # This driver runs against x86_64-windows-msvc, the currently supported target.
+    descriptions = {
+        **{f"u{bits}": f"An unsigned {bits}-bit integer ranging from 0 to {end}." for bits, end in unsigned},
+        **{f"i{bits}": f"A signed {bits}-bit integer ranging from {first} to {last}." for bits, first, last in signed},
+        "usize": "An unsigned, pointer-sized integer used for sizes, lengths and indexes. 64 bits on the current target.",
+        "isize": "A signed, pointer-sized integer used for sizes, lengths and indexes. 64 bits on the current target.",
+        "f32": "A 32-bit IEEE 754 single-precision floating-point number.",
+        "f64": "A 64-bit IEEE 754 double-precision floating-point number.",
+        "bool": "A 1-byte Boolean type with the values `true` and `false`.",
+        "void": "A 0-byte type with no values.",
+    }
+    code = "\n".join(f"type Alias_{name} = {name};" for name in descriptions) + """
+type Cell<type T> { public T value; }
+type UIntCell = Cell<u32>;
+type VoidCell = Cell<void>;
+usize size() => u32:type:size;
+bool same() => u32 == u32;
+^ halt() { for {} }
+type Callback = []^();
+type Derives { dup = auto; public u8 value; }
+u32 xor(u32 x, u32 y) => x ^ y;
+void sample(Alias_u32 n) {
+    auto answer = n;
+    i32*? nope = void;
+    bool yes = true;
+    bool no = false;
+    u8[auto] bytes = [1, 2];
+}
+void unresolved() { auto unknown = missing; }
+"""
+    for plaintext in (False, True):
+        with server(compiler, root, capabilities=None if plaintext else MARKDOWN) as client:
+            client.open(path, code)
+            issues = client.diagnostics(path)
+            check({item["code"] for item in issues} == {"type.unknown-name"}, repr(issues))
+            for name, docs in descriptions.items():
+                exact(client, path, code, f"= {name};", name, name, docs, plaintext=plaintext)
+            for snippet, name in (("Cell<u32>", "u32"), ("Cell<void>", "void"), ("u32:type:size", "u32"),
+                                  ("u32 ==", "u32"), ("== u32", "u32")):
+                exact(client, path, code, snippet, name, name, descriptions[name], plaintext=plaintext)
+            for snippet in ("^ halt", "[]^()"):
+                exact(client, path, code, snippet, "^", "^",
+                      "The ear of a manul that has gone into hiding and will not come back. A function with this return type never returns.",
+                      plaintext=plaintext)
+            for snippet, word, signature, docs in (
+                ("auto answer", "auto", "auto = Alias_u32", ""),
+                ("auto unknown", "auto", "auto", "The type is inferred from context."),
+                ("[auto]", "auto", "auto = 2", ""),
+                ("nope = void", "void", "(literal) i32*? = void", "The null value of a nullable pointer. It points to no object."),
+                ("yes = true", "true", "(literal) bool = true", ""),
+                ("no = false", "false", "(literal) bool = false", ""),
+                ("x ^ y", "^", "u32 u32:op^(self, u32 other)", "Built-in operator."),
+            ):
+                exact(client, path, code, snippet, word, signature, docs, plaintext=plaintext)
+            hover(client, path.as_uri(), code, code.index("Alias_u32 n"), "Alias_u32", "type Alias_u32 = u32")
+            exact(client, path, code, "dup = auto", "auto", "dup = auto",
+                  "Allows implicit duplication of this type.", plaintext=plaintext)
+
+
+def keyword_roles(compiler: Path, root: Path) -> None:
+    path = root / "roles.aoo"
+    code = """type Disabled { dup = void; }
+type Pair [
+    public u8 a = 1;
+    public u8 b = 2;
+]
+bool isVoid<type T>() => T == void;
+void config<u8 N := 1>(u8 value := N) {}
+void pack(u8... xs := 1; 2) {}
+void inspect(~i64 fe, i64 size) { i64 arg = fe + size; }
+void sample(~i64 fe, i64 size) {
+    i32*? p = void;
+    bool empty = p == void;
+    []i32()? f = void;
+    bool none = f == void;
+    Pair x = [auto, 2];
+    Pair y = [auto; 2];
+    auto [a, void] = x;
+    config<auto>(auto);
+    config<N := auto>(value := auto);
+    pack(xs := auto);
+    isVoid<u8>();
+    inspect(fe := fe, size := size);
+}"""
+    with server(compiler, root, capabilities=MARKDOWN) as client:
+        client.open(path, code)
+        issues = client.diagnostics(path)
+        check(not issues, repr(issues))
+        styles: dict[tuple[int, int], set[str]] = {}
+        marked = token_map(client, path.as_uri(), code, styles)
+
+        def role(snippet: str, word: str, kind: str, signature: str, docs: str = "") -> None:
+            pos = point(code, code.index(snippet) + snippet.index(word))
+            site = pos["line"], pos["character"]
+            check(site in marked and marked[site].kind == kind, f"{snippet}: {marked.get(site)}")
+            exact(client, path, code, snippet, word, signature, docs)
+
+        role("dup = void", "void", "keyword", "dup = void", "Disables duplication of this type.")
+        role("T == void", "void", "type", "void", "A 0-byte type with no values.")
+        for snippet in ("i32*? p = void", "p == void"):
+            role(snippet, "void", "aooLiteral", "(literal) i32*? = void",
+                 "The null value of a nullable pointer. It points to no object.")
+        for snippet in ("f = void", "f == void"):
+            role(snippet, "void", "aooLiteral", "(literal) []i32()? = void",
+                 "The null value of a nullable closure. No function is bound.")
+        role("[a, void]", "void", "keyword", "(skip) void", "Skips this field or element without binding, moving or duplicating it.")
+        for snippet in ("[auto, 2]", "[auto; 2]"):
+            role(snippet, "auto", "aooLiteral", "(default) auto", "Uses the default value of each corresponding field.")
+        for snippet in ("<auto>", "(auto)", "N := auto", "value := auto", "xs := auto"):
+            role(snippet, "auto", "aooLiteral", "(default) auto",
+                 "Uses the default value of this parameter. A parameter pack uses all its defaults.")
+        for snippet, word, expected in (
+            ("~i64 fe", "fe", "(local) ~i64 fe"),
+            ("fe +", "fe", "(local) ~i64 fe"),
+            ("fe :=", "fe", "(parameter) ~i64 fe"),
+            (":= fe,", "fe", "(local) ~i64 fe"),
+            ("i64 size", "size", "(view) i64 size"),
+            ("+ size", "size", "(view) i64 size"),
+            ("size :=", "size", "(parameter) i64 size"),
+            (":= size)", "size", "(view) i64 size"),
+        ):
+            role(snippet, word, "aooConstant", expected)
+            pos = point(code, code.index(snippet) + snippet.index(word))
+            modifiers = styles[pos["line"], pos["character"]]
+            check(("aooView" in modifiers) == (word == "size"), f"{snippet}: {modifiers}")
+
+
+def container_contexts(compiler: Path) -> None:
+    path = ROOT / "std/container/array.aoo"
+    code = path.read_text("utf-8")
+    with server(compiler, ROOT, capabilities=MARKDOWN) as client:
+        client.open(path, code)
+        issues = client.diagnostics(path)
+        check(not issues, repr(issues))
+        doc = {"uri": path.as_uri()}
+        exact(client, path, code, "auto! result = Array<T>:new()", "auto", "auto = Array<T>")
+        std = ROOT / "std/std.aoo"
+        clone = next(i for i, line in enumerate(std.read_text("utf-8").splitlines(), 1) if "trait Clone" in line)
+        exact(client, path, code, "result.append(self[..])", "append",
+              "void Array<T>:append(self!, T[] items) if Clone in T || !T:type:dup_void",
+              f"Copies the elements of `items`, using [`std:Clone`]({std.as_uri()}#L{clone}) in preference to `dup`.")
+        exact(client, path, code, "result.append(self[..])", "[", "T[] Array<T>:op[..](self, usize..usize range)")
+        for offset in range(code.index("export type Array"), len(code)):
+            if code[offset].isspace():
+                continue
+            answer = client.request("textDocument/hover", textDocument=doc, position=point(code, offset))
+            if answer and "T = u8" in hover_text(answer):
+                content = hover_text(answer)
+                check("Clone in T = false if (T = u8)" in content, f"{offset}: {answer}")
+        exact(client, path, code, 'panic("allocation failed")', '"allocation failed"', "(literal) u8[]",
+              "Type inferred from context, otherwise `u8[17]`.\nLength: 17")
+        exact(client, path, code, "usize count = 0", "count", "(field) usize Array<T>:count = 0")
+        exact(client, path, code, "self.count", "count", "(field) usize Array<T>:count = 0")
+        exact(client, path, code, "~self.storage[self.count]", "~", "~T → void", "Destroys the value of the place immediately.")
+        exact(client, path, code, "~self.storage[self.count]", "storage", "(field) T![] Array<T>:storage")
+        exact(client, path, code, "~self.storage[self.count]", "[", "T* T![]:op[](self, usize index)", "Built-in operator.")
+        exact(client, path, code, "next[i] :=", "[", "T* T![]:op[](self, usize index)", "Built-in operator.")
+        exact(client, path, code, "self.storage[..self.count][index]", "[",
+              "T![] T![]:op[..](self, usize..usize range)", "Built-in operator.")
+        client.close(path)
+        path = ROOT / "std/container/string.aoo"
+        code = path.read_text("utf-8")
+        client.open(path, code)
+        issues = client.diagnostics(path)
+        check(not issues, repr(issues))
+        styles: dict[tuple[int, int], set[str]] = {}
+        marked = token_map(client, path.as_uri(), code, styles)
+        pos = point(code, code.index("bytes[index]!"))
+        check("aooModification" in styles[pos["line"], pos["character"]], "lost mutable access through Array:op[]!")
+        pos = point(code, code.index("u8![] op[..]!"))
+        check(marked[(pos["line"], pos["character"])].kind == "type", "lost type color of u8![]")
+        bang = (pos["line"], pos["character"] + len("u8"))
+        check(marked[bang].kind == "type" and "aooModification" not in styles[bang], "marked a type qualifier as a mutation")
+        exact(client, path, code, "self.bytes.len()", "len", ("usize Array<T>:len(self)", "T = u8"))
+        exact(client, path, code, "self.bytes.clear()", "clear", ("void Array<T>:clear(self!)", "T = u8"),
+              "Destroys the elements in reverse order and keeps the capacity.")
+        client.close(path)
+        path = ROOT / "tests/examples/shared_ptr.aoo"
+        code = path.read_text("utf-8")
+        client.open(path, code)
+        exact(client, path, code, "if (auto cb = self.cb)", "auto", "auto = ControlBlock<T>!*")
+        exact(client, path, code, "auto cb = self.cb else", "auto", "auto = ControlBlock<T>!*")

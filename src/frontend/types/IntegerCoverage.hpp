@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <map>
 
-namespace AOO {
+namespace AOO::Frontend {
     struct IntegerCoverage {
         std::map<std::uint64_t, std::uint64_t> intervals;
 
@@ -32,4 +32,4 @@ namespace AOO {
             return true;
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

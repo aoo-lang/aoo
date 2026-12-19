@@ -15,7 +15,7 @@
 
 #include "NumericLiteral.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     struct ExactNumber {
         struct Error {
             std::string code;
@@ -227,4 +227,4 @@ namespace AOO {
             check(mp_int_read_binary(numerator(), left.data(), size));
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

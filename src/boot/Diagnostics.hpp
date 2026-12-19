@@ -25,15 +25,15 @@ namespace AOO::Boot {
         inline void write() {
             // Two diagnostics may link to each other (e.g. a generic body and its use).
             // Keep both links, but show each primary excerpt only under its own message.
-            session.forEachDiagnostic([&](const Diagnostic& d) { primaryRanges.insert(d.range); }, [] {});
-            session.forEachDiagnostic([&](const Diagnostic& d) { writeDiagnostic(d); }, [&] { output << session.headerDiagnostics.text; });
+            session.forEachDiagnostic([&](const Frontend::Diagnostic& d) { primaryRanges.insert(d.range); }, [] {});
+            session.forEachDiagnostic([&](const Frontend::Diagnostic& d) { writeDiagnostic(d); }, [&] { output << session.headerDiagnostics.text; });
         }
 
     private:
-        inline void writeDiagnostic(const Diagnostic& diagnostic) {
+        inline void writeDiagnostic(const Frontend::Diagnostic& diagnostic) {
             const auto primary = locate(diagnostic.range, false);
             output << primary.location
-                << (diagnostic.severity == DiagnosticSeverity::Error ? ": error[" : ": warning[")
+                << (diagnostic.severity == Frontend::DiagnosticSeverity::Error ? ": error[" : ": warning[")
                 << diagnostic.code << "]: " << safeText(diagnostic.message, true) << '\n';
             if (!diagnostic.context.empty()) output << "  " << safeText(diagnostic.context) << '\n';
             writeSnippet(primary);
@@ -41,14 +41,14 @@ namespace AOO::Boot {
             for (const auto& related : diagnostic.related) {
                 const auto note = std::visit([&](const auto& location) { return locate(location, true); }, related.location);
                 output << "note: " << safeText(session.relatedMessage(related)) << " at " << note.location << ".\n";
-                const auto* range = std::get_if<SourceRange>(&related.location);
+                const auto* range = std::get_if<Frontend::SourceRange>(&related.location);
                 if (!range || !primaryRanges.contains(*range)) writeSnippet(note);
             }
         }
 
         struct Snippet {
             std::string location;
-            const SourceFile* source = nullptr;
+            const Frontend::SourceFile* source = nullptr;
             std::size_t begin = 0;
             std::size_t end = 0;
         };
@@ -61,9 +61,9 @@ namespace AOO::Boot {
 
         std::ostream& output;
         const AnalysisSession& session;
-        std::set<SourceRange> primaryRanges;
-        SourceManager headers;
-        std::map<std::filesystem::path, const SourceFile*> headerFiles;
+        std::set<Frontend::SourceRange> primaryRanges;
+        Frontend::SourceManager headers;
+        std::map<std::filesystem::path, const Frontend::SourceFile*> headerFiles;
 
         static inline Character displayCharacter(std::string_view text, std::size_t offset, std::size_t column) {
             const auto byte = static_cast<unsigned char>(text[offset]);
@@ -72,7 +72,7 @@ namespace AOO::Boot {
                 const auto spaces = 4 - column % 4;
                 return {1, spaces, std::string(spaces, ' ')};
             }
-            const auto scalar = decodeUTF8(text, offset);
+            const auto scalar = Frontend::decodeUTF8(text, offset);
             if (scalar.value >= 0) {
                 const int width = llvm::sys::unicode::columnWidthUTF8(llvm::StringRef(text.data() + offset, scalar.width));
                 if (width >= 0 && scalar.value != 0x00AD) return {scalar.width, static_cast<std::size_t>(width)};
@@ -109,7 +109,7 @@ namespace AOO::Boot {
             return safeText(path);
         }
 
-        inline Snippet locate(SourceRange range, bool related) {
+        inline Snippet locate(Frontend::SourceRange range, bool related) {
             if (const auto* header = session.imports.origin(range)) return locate(*header, related);
             const auto& source = session.sources.file(range.file);
             const auto start = source.location(range.begin);
@@ -119,7 +119,7 @@ namespace AOO::Boot {
             return {std::move(location), &source, range.begin, range.end};
         }
 
-        inline Snippet locate(const CLocation& location, bool related) {
+        inline Snippet locate(const Frontend::CLocation& location, bool related) {
             Snippet snippet{std::format("{}:{}:{}", displayPath(location.file, related), location.line, location.column)};
             if (location.file.empty() || location.file.starts_with('<') || !location.line || !location.column) return snippet;
             const auto path = SourceInputs::filesystemPath(location.file);

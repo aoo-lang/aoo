@@ -12,10 +12,10 @@
 namespace AOO::Debug {
     struct NamesWriter {
         std::ostream& output;
-        const CImports& headers;
+        const Frontend::CImports& headers;
 
-        inline void write(const SourceFile& file, const FileNames& names, const Interner& interner) {
-            std::vector<const NameUse*> ordered;
+        inline void write(const Frontend::SourceFile& file, const Frontend::FileNames& names, const Frontend::Interner& interner) {
+            std::vector<const Frontend::NameUse*> ordered;
             for (const auto& use : names.uses) ordered.push_back(&use);
             std::stable_sort(
                 ordered.begin(),
@@ -60,24 +60,24 @@ namespace AOO::Debug {
         }
 
     private:
-        inline void writeLocation(std::string_view key, SourceRange at) {
+        inline void writeLocation(std::string_view key, Frontend::SourceRange at) {
             output << ',';
             writeJSONString(output, key);
             output << ":{\"fileID\":" << at.file << ",\"begin\":" << at.begin << ",\"end\":" << at.end << '}';
         }
-        static inline std::string_view statusName(NameStatus status) {
+        static inline std::string_view statusName(Frontend::NameStatus status) {
             switch (status) {
-                case NameStatus::None: return "none";
-                case NameStatus::Local: return "local";
-                case NameStatus::Declaration: return "declaration";
-                case NameStatus::Import: return "import";
-                case NameStatus::Builtin: return "builtin";
-                case NameStatus::Deferred: return "deferred";
-                case NameStatus::Error: return "error";
+                case Frontend::NameStatus::None: return "none";
+                case Frontend::NameStatus::Local: return "local";
+                case Frontend::NameStatus::Declaration: return "declaration";
+                case Frontend::NameStatus::Import: return "import";
+                case Frontend::NameStatus::Builtin: return "builtin";
+                case Frontend::NameStatus::Deferred: return "deferred";
+                case Frontend::NameStatus::Error: return "error";
             }
             return {};
         }
-        inline void writeIdentity(DeclarationRef decl, const Interner&) {
+        inline void writeIdentity(Frontend::DeclarationRef decl, const Frontend::Interner&) {
             output
                 << ",\"declaration\":{\"fileID\":"
                 << decl.file
@@ -92,16 +92,16 @@ namespace AOO::Debug {
             }
             output << '}';
         }
-        inline void writeIdentity(ModuleID module, const Interner&) {
+        inline void writeIdentity(Frontend::ModuleID module, const Frontend::Interner&) {
             output << ",\"moduleID\":" << module.index;
         }
-        inline void writeIdentity(CDeclaration item, const Interner& interner) {
+        inline void writeIdentity(Frontend::CDeclaration item, const Frontend::Interner& interner) {
             output << ",\"moduleID\":" << item.module.index << ",\"cName\":";
             writeJSONString(output, interner.text(item.name));
         }
-        inline void writeIdentity(CKeywordType keyword, const Interner&) {
+        inline void writeIdentity(Frontend::CKeywordType keyword, const Frontend::Interner&) {
             output << ",\"cName\":";
             writeJSONString(output, keyword.name);
         }
     };
-} // namespace AOO
+} // namespace AOO::Debug

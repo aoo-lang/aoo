@@ -7,7 +7,7 @@
 
 #include "semanticTypes.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     struct Layout {
         std::uint64_t size = 0;
         unsigned alignment = 1;
@@ -136,4 +136,4 @@ namespace AOO {
             return known.emplace(id, std::move(layout)).first->second;
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

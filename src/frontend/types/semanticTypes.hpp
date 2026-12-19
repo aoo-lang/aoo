@@ -21,7 +21,7 @@
 #include "resolve/modules.hpp"
 #include "IntegerValue.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     struct SemanticTypeID {
         std::size_t index = 0;
         inline std::strong_ordering operator<=>(const SemanticTypeID&) const = default;
@@ -51,6 +51,7 @@ namespace AOO {
         TraitCombination,
         TraitImplementation,
         ValueParameter,
+        ValueExpression,
         ValueArgument,
         Pack,
         PackElement
@@ -90,11 +91,12 @@ namespace AOO {
         }
     };
 
-    struct ArrayLengthExpression {
+    // The same syntax can occur under different alias and function bindings.
+    struct DependentExpression {
         FileID file;
         std::size_t expression;
         std::map<std::size_t, SemanticTypeID> bindings;
-        inline auto operator<=>(const ArrayLengthExpression&) const = default;
+        inline auto operator<=>(const DependentExpression&) const = default;
     };
 
     struct SemanticType {
@@ -111,7 +113,7 @@ namespace AOO {
         std::optional<StaticAddress> address{};
         std::optional<ConstantTarget> variant{};
         std::optional<ConstantFunction> function{};
-        std::optional<ArrayLengthExpression> lengthExpression{};
+        std::optional<DependentExpression> dependentExpression{};
         std::optional<SourceRange> packIndexSource{};
         inline std::strong_ordering operator<=>(const SemanticType&) const = default;
     };
@@ -371,6 +373,7 @@ namespace AOO {
                 return text;
             }
             if (!type.name.empty()) return type.name;
+            if (type.form == TypeForm::ValueExpression) return "<dependent>";
             if (type.form == TypeForm::ValueArgument) return constantSpelling(type, contextual, source);
             const auto grouped = [&](SemanticTypeID part) {
                 const auto form = (*this)[part].form;
@@ -390,7 +393,7 @@ namespace AOO {
                 case TypeForm::Array: {
                     if (type.length) return base + "[" + std::to_string(*type.length) + "]";
                     if (type.lengthParameter) return base + "[" + spelling(*type.lengthParameter) + "]";
-                    return base + (type.lengthExpression ? "[<dependent>]" : "[auto]");
+                    return base + (type.dependentExpression ? "[<dependent>]" : "[auto]");
                 }
                 default: break;
             }
@@ -437,7 +440,7 @@ namespace AOO {
 
         inline bool inferredArray(SemanticTypeID id) const {
             const auto& shape = (*this)[valueType(id)];
-            return shape.form == TypeForm::Array && ((!shape.length && !shape.lengthParameter && !shape.lengthExpression) || inferredArray(shape.parts.front()));
+            return shape.form == TypeForm::Array && ((!shape.length && !shape.lengthParameter && !shape.dependentExpression) || inferredArray(shape.parts.front()));
         }
 
         inline bool matchesArray(SemanticTypeID expected, SemanticTypeID actual) const {
@@ -448,7 +451,7 @@ namespace AOO {
                 && from.form == TypeForm::Array
                 && (!to.length || to.length == from.length)
                 && (!to.lengthParameter || to.lengthParameter == from.lengthParameter)
-                && (!to.lengthExpression || to.lengthExpression == from.lengthExpression)
+                && (!to.dependentExpression || to.dependentExpression == from.dependentExpression)
                 && matchesArray(to.parts.front(), from.parts.front());
         }
 
@@ -464,7 +467,7 @@ namespace AOO {
                 && (a.form == TypeForm::Array || a.form == TypeForm::Pointer || a.form == TypeForm::Slice)
                 && a.length == b.length
                 && a.lengthParameter == b.lengthParameter
-                && a.lengthExpression == b.lengthExpression
+                && a.dependentExpression == b.dependentExpression
                 && sameShape(a.parts.front(), b.parts.front());
         }
 
@@ -818,4 +821,4 @@ namespace AOO {
         ProgramTypes types;
         std::vector<std::size_t> bodies;
     };
-} // namespace AOO
+} // namespace AOO::Frontend

@@ -58,12 +58,12 @@ namespace AOO::LSP {
         return uri;
     }
 
-    inline std::size_t utf16Length(const SourceFile& file, std::size_t begin, std::size_t end) {
+    inline std::size_t utf16Length(const Frontend::SourceFile& file, std::size_t begin, std::size_t end) {
         const auto bytes = file.bytes();
         std::size_t i = begin, character = 0;
         if (!i && bytes.starts_with("\xef\xbb\xbf")) i = 3;
-        while (i < std::min(end, bytes.size()) && !lineBreakWidth(bytes, i)) {
-            const auto scalar = decodeUTF8(bytes, i);
+        while (i < std::min(end, bytes.size()) && !Frontend::lineBreakWidth(bytes, i)) {
+            const auto scalar = Frontend::decodeUTF8(bytes, i);
             if (i + scalar.width > end) break;
             character += scalar.value > 0xffff ? 2 : 1;
             i += scalar.width;
@@ -71,20 +71,20 @@ namespace AOO::LSP {
         return character;
     }
 
-    inline json::Object position(const SourceFile& file, std::size_t offset) {
+    inline json::Object position(const Frontend::SourceFile& file, std::size_t offset) {
         const auto line = file.lineIndex(offset);
         return json::Object{{"line", line}, {"character", utf16Length(file, file.lineStart(line), offset)}};
     }
 
-    inline std::optional<std::size_t> byteOffset(const SourceFile& file, const json::Object* where) {
+    inline std::optional<std::size_t> byteOffset(const Frontend::SourceFile& file, const json::Object* where) {
         if (!where) return {};
         auto line = where->getInteger("line"), character = where->getInteger("character");
         if (!line || !character || *line < 0 || *character < 0) return {};
         const auto bytes = file.bytes();
         auto i = file.lineStart(static_cast<std::size_t>(*line));
         if (!i && bytes.starts_with("\xef\xbb\xbf")) i = 3;
-        while (*character && i < bytes.size() && !lineBreakWidth(bytes, i)) {
-            const auto scalar = decodeUTF8(bytes, i);
+        while (*character && i < bytes.size() && !Frontend::lineBreakWidth(bytes, i)) {
+            const auto scalar = Frontend::decodeUTF8(bytes, i);
             *character -= scalar.value > 0xffff ? 2 : 1;
             if (*character < 0) return {};
             i += scalar.width;
@@ -92,7 +92,7 @@ namespace AOO::LSP {
         return i;
     }
 
-    inline json::Object range(const SourceFile& file, std::size_t begin, std::size_t end) {
+    inline json::Object range(const Frontend::SourceFile& file, std::size_t begin, std::size_t end) {
         return json::Object{{"start", position(file, begin)}, {"end", position(file, end)}};
     }
 

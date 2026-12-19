@@ -9,7 +9,7 @@
 #include "InitializationState.hpp"
 #include "resolve/NameIndex.hpp"
 
-namespace AOO::MIR {
+namespace AOO::Frontend::MIR {
     struct InitializationAnalysis {
         using State = InitializationState;
     private:
@@ -535,4 +535,4 @@ namespace AOO::MIR {
                 && ((d.code == "own.self-assignment" && failedAssignments.contains(d.range)) || !reported.emplace(d.range, d.code).second);
         });
     }
-} // namespace AOO::MIR
+} // namespace AOO::Frontend::MIR

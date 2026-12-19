@@ -14,13 +14,13 @@ namespace AOO::Debug {
     struct ASTWriter {
         std::ostream& output;
 
-        inline void write(const SourceFile& source, const AST& ast, const Interner& interner) {
+        inline void write(const Frontend::SourceFile& source, const Frontend::AST& ast, const Frontend::Interner& interner) {
             output << "{\"file\":";
             writeJSONString(output, source.path());
             output << ",\"fileID\":" << ast.file << ",\"symbols\":[";
             for (std::size_t index = 0; index < interner.size(); ++index) {
                 if (index != 0) output.put(',');
-                writeJSONString(output, interner.text(Symbol{index}));
+                writeJSONString(output, interner.text(Frontend::Symbol{index}));
             }
             output << "],\"module\":";
             writeValue(ast.module);
@@ -42,7 +42,7 @@ namespace AOO::Debug {
     private:
         template <typename T>
         inline void writeValue(const T& value) {
-            if constexpr (std::is_same_v<T, Symbol>) {
+            if constexpr (std::is_same_v<T, Frontend::Symbol>) {
                 output << "{\"symbol\":" << value.index << '}';
             }
             else if constexpr (requires { T::category; value.index; }) {
@@ -50,11 +50,11 @@ namespace AOO::Debug {
                 writeJSONString(output, T::category);
                 output << ",\"index\":" << value.index << '}';
             }
-            else if constexpr (std::is_same_v<T, SourceRange>) {
+            else if constexpr (std::is_same_v<T, Frontend::SourceRange>) {
                 output << "{\"fileID\":" << value.file << ",\"begin\":" << value.begin << ",\"end\":" << value.end << '}';
             }
-            else if constexpr (std::is_same_v<T, TokenKind>) {
-                writeJSONString(output, tokenKindName(value));
+            else if constexpr (std::is_same_v<T, Frontend::TokenKind>) {
+                writeJSONString(output, Frontend::tokenKindName(value));
             }
             else if constexpr (std::is_same_v<T, bool>) {
                 output << (value ? "true" : "false");

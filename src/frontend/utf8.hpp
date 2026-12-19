@@ -11,7 +11,7 @@
     #include <unicode/utf8.h>
 #endif
 
-namespace AOO {
+namespace AOO::Frontend {
     struct UTF8Scalar {
         UChar32 value;
         std::size_t width;
@@ -38,4 +38,4 @@ namespace AOO {
         if (text[offset] == '\r' && offset + 1 < text.size() && text[offset + 1] == '\n') return 2;
         return 0;
     }
-} // namespace AOO
+} // namespace AOO::Frontend

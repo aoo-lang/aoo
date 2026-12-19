@@ -11,6 +11,7 @@ from typing import NotRequired, TypedDict, cast
 from stage_schema import records
 from test_annotations import TESTS, inputs_for
 from test_frontend import check, diagnostic_messages, diagnostics, run
+from test_grouped_calls import grouped_call_mir
 from test_resolve import ROOT, module_fixtures, standard_fixtures
 
 
@@ -868,6 +869,7 @@ def main() -> None:
     parser.add_argument("executable", type=Path)
     options = parser.parse_args(namespace=Options())
     exe = options.executable.resolve()
+    grouped_call_mir(exe)
     statement_if(exe)
     self_assignments(exe)
     partial_void_contracts(exe)

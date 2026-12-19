@@ -6,7 +6,7 @@
 #include <optional>
 #include <vector>
 
-namespace AOO {
+namespace AOO::Frontend {
     struct ArgumentSlot {
         bool pack = false;
         bool optional = false;

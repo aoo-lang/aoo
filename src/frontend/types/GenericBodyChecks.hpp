@@ -16,7 +16,7 @@
 #include "resolve/NameIndex.hpp"
 #include "semanticTypes.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     inline bool canSelectCompileTimeBranch(const ConditionHead& head, bool runtimeElseIf) {
         return !head.type && !runtimeElseIf;
     }
@@ -929,4 +929,4 @@ namespace AOO {
             output.insert(output.end(), definitions.begin(), definitions.end());
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend

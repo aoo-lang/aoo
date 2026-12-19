@@ -6,32 +6,32 @@ namespace AOO::LSP {
     struct DocumentSyntax {
         const Boot::AnalysisSession::Syntax& syntax;
         Navigation& result;
-        const std::map<NodeID, CSTKind>& semanticRoles;
-        const FileNames& names;
-        std::map<std::size_t, SourceRange> expansionLabels{};
+        const std::map<Frontend::NodeID, Frontend::CSTKind>& semanticRoles;
+        const Frontend::FileNames& names;
+        std::map<std::size_t, Frontend::SourceRange> expansionLabels{};
 
         struct Bounds {
-            const CSTLeaf* first = nullptr;
-            const CSTLeaf* last = nullptr;
+            const Frontend::CSTLeaf* first = nullptr;
+            const Frontend::CSTLeaf* last = nullptr;
         };
 
         std::vector<Bounds> bounds{syntax.parsed.nodes.size()};
         std::vector<bool> covered = std::vector<bool>(syntax.lexed.tokens.size());
 
-        inline std::string_view text(SourceRange at) const {
+        inline std::string_view text(Frontend::SourceRange at) const {
             return result.source.bytes().substr(at.begin, at.end - at.begin);
         }
 
-        inline void addOccurrence(SourceRange at, CSTKind role = CSTKind::Token, std::string_view spelling = {}) {
+        inline void addOccurrence(Frontend::SourceRange at, Frontend::CSTKind role = Frontend::CSTKind::Token, std::string_view spelling = {}) {
             if (spelling.empty()) spelling = text(at);
             Navigation::HighlightGroup group{role, spelling};
             result.symbols[group].push_back(at);
             result.symbolSites.push_back({at, std::move(group)});
         }
 
-        inline void addOperatorName(SourceRange at) {
+        inline void addOperatorName(Frontend::SourceRange at) {
             std::string name;
-            std::vector<SourceRange> fragments;
+            std::vector<Frontend::SourceRange> fragments;
             const auto& tokens = syntax.lexed.tokens;
             for (auto it = std::ranges::lower_bound(tokens, at.begin, {}, [](const auto& token) { return token.range.begin; });
                  it != tokens.end() && it->range.begin < at.end; ++it) {
@@ -44,11 +44,11 @@ namespace AOO::LSP {
                     fragments.back().end = part.end;
                 else fragments.push_back(part);
             }
-            for (auto part : fragments) addOccurrence(part, CSTKind::OperatorName, name);
+            for (auto part : fragments) addOccurrence(part, Frontend::CSTKind::OperatorName, name);
         }
 
-        inline CSTKind role(std::string_view spelling, CSTKind parent) const {
-            using K = CSTKind;
+        inline Frontend::CSTKind role(std::string_view spelling, Frontend::CSTKind parent) const {
+            using K = Frontend::CSTKind;
             if (parent == K::FoldExpansion || parent == K::TraitFoldExpansion) return parent;
             // Group spellings with one grammatical use together. For the
             // overloaded spellings, normalize equivalent productions first.
@@ -137,31 +137,31 @@ namespace AOO::LSP {
             return K::Token;
         }
 
-        inline void addToken(SourceRange at, TokenKind kind, CSTKind parent = CSTKind::Error) {
+        inline void addToken(Frontend::SourceRange at, Frontend::TokenKind kind, Frontend::CSTKind parent = Frontend::CSTKind::Error) {
             const auto spelling = text(at);
             switch (kind) {
-                case TokenKind::Identifier: case TokenKind::CompilerIdentifier:
+                case Frontend::TokenKind::Identifier: case Frontend::TokenKind::CompilerIdentifier:
                     addOccurrence(at);
                     return;
-                case TokenKind::Label:
+                case Frontend::TokenKind::Label:
                     if (const auto found = expansionLabels.find(at.begin); found != expansionLabels.end())
-                        addOccurrence(at, CSTKind::PackSelection, std::to_string(found->second.begin));
-                    else if (parent != CSTKind::PackSelection && parent != CSTKind::PackExpansion
-                        && parent != CSTKind::FoldExpansion && parent != CSTKind::TraitFoldExpansion) addOccurrence(at);
+                        addOccurrence(at, Frontend::CSTKind::PackSelection, std::to_string(found->second.begin));
+                    else if (parent != Frontend::CSTKind::PackSelection && parent != Frontend::CSTKind::PackExpansion
+                        && parent != Frontend::CSTKind::FoldExpansion && parent != Frontend::CSTKind::TraitFoldExpansion) addOccurrence(at);
                     return;
-                case TokenKind::Operator: case TokenKind::Keyword:
+                case Frontend::TokenKind::Operator: case Frontend::TokenKind::Keyword:
                     break;
-                case TokenKind::Punctuation:
+                case Frontend::TokenKind::Punctuation:
                     if (spelling == ":=" || spelling == "=>") break;
                     return;
                 default: return;
             }
             const auto tokenRole = role(spelling, parent);
             // The editor pairs these delimiters with their own endpoints.
-            if (tokenRole != CSTKind::ComptimeArguments) addOccurrence(at, tokenRole);
+            if (tokenRole != Frontend::CSTKind::ComptimeArguments) addOccurrence(at, tokenRole);
         }
 
-        inline void addBrackets(const CSTLeaf& open, const CSTLeaf& close, CSTKind role) {
+        inline void addBrackets(const Frontend::CSTLeaf& open, const Frontend::CSTLeaf& close, Frontend::CSTKind role) {
             // Both halves use the same group. A contiguous empty pair has a
             // single range so either bracket selects the whole construct.
             if (open.range.end == close.range.begin)
@@ -172,8 +172,8 @@ namespace AOO::LSP {
             }
         }
 
-        inline Bounds collect(NodeID id, bool insideCompound = false, CSTKind parent = CSTKind::Error) {
-            using K = CSTKind;
+        inline Bounds collect(Frontend::NodeID id, bool insideCompound = false, Frontend::CSTKind parent = Frontend::CSTKind::Error) {
+            using K = Frontend::CSTKind;
             const auto& node = syntax.parsed.nodes[id];
             if (node.leaf) {
                 const auto& leaf = *node.leaf;
@@ -183,7 +183,7 @@ namespace AOO::LSP {
             }
             const auto inferred = semanticRoles.find(id);
             auto syntaxRole = inferred == semanticRoles.end() ? node.kind : inferred->second;
-            if (node.kind == K::Export && std::ranges::any_of(node.children, [&](NodeID child) {
+            if (node.kind == K::Export && std::ranges::any_of(node.children, [&](Frontend::NodeID child) {
                 return syntax.parsed.nodes[child].kind == K::ReExport;
             })) syntaxRole = K::ReExport;
             const bool reference = node.kind == K::OperatorName && !node.children.empty()
@@ -225,7 +225,7 @@ namespace AOO::LSP {
                 if (text(op.range) == "op") addOperatorName({op.range.file, op.range.begin, span.last->range.end});
             }
             if (!insideCompound && declarationName.first) {
-                const SourceRange at{declarationName.first->range.file, declarationName.first->range.begin, declarationName.last->range.end};
+                const Frontend::SourceRange at{declarationName.first->range.file, declarationName.first->range.begin, declarationName.last->range.end};
                 if (declarationName.first != declarationName.last) addOperatorName(at);
                 else addOccurrence(at, K::OperatorDecl);
             }
@@ -251,8 +251,8 @@ namespace AOO::LSP {
             existing = std::max(last, existing);
         }
 
-        inline void regions(NodeID id, const CSTLeaf* header = nullptr) {
-            using K = CSTKind;
+        inline void regions(Frontend::NodeID id, const Frontend::CSTLeaf* header = nullptr) {
+            using K = Frontend::CSTKind;
             const auto& node = syntax.parsed.nodes[id];
             const auto [first, last] = bounds[id];
             if (!first || first == last) return;
@@ -284,7 +284,7 @@ namespace AOO::LSP {
                     end = lineStart - 1;
                 fold((header ? header : first)->range.begin, end);
             }
-            const CSTLeaf* branchHeader = header ? header : first;
+            const Frontend::CSTLeaf* branchHeader = header ? header : first;
             for (std::size_t i = 0; i < node.children.size(); ++i) {
                 const auto child = node.children[i];
                 const auto kind = syntax.parsed.nodes[child].kind;
@@ -307,7 +307,7 @@ namespace AOO::LSP {
                 }
                 if ((node.kind == K::IfStmt || node.kind == K::IfExpression) && text(start->range) == "else")
                     branchHeader = start;
-                const CSTLeaf* childHeader = first;
+                const Frontend::CSTLeaf* childHeader = first;
                 if (node.kind == K::Export) childHeader = header ? header : first;
                 else if (kind != K::Block && kind != K::MemberBody && kind != K::EnumBody && kind != K::MatchBody) childHeader = nullptr;
                 else childHeader = branchHeader;
@@ -316,7 +316,7 @@ namespace AOO::LSP {
             }
         }
 
-        inline void comments(SourceRange at) {
+        inline void comments(Frontend::SourceRange at) {
             auto trivia = text(at);
             for (std::size_t pos = 0; pos < trivia.size();) {
                 if (trivia.substr(pos).starts_with("//")) {
@@ -345,8 +345,8 @@ namespace AOO::LSP {
                 comments(token.leadingTrivia);
                 comments(token.trailingTrivia);
             }
-            std::ranges::sort(result.symbolSites, {}, &SourceRange::begin);
-            for (auto& [name, sites] : result.symbols) std::ranges::sort(sites, {}, &SourceRange::begin);
+            std::ranges::sort(result.symbolSites, {}, &Frontend::SourceRange::begin);
+            for (auto& [name, sites] : result.symbols) std::ranges::sort(sites, {}, &Frontend::SourceRange::begin);
             std::vector<std::size_t> ends;
             for (auto it = result.folds.begin(); it != result.folds.end();) {
                 const auto [first, last] = *it;

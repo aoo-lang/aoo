@@ -16,16 +16,16 @@ namespace AOO::LSP {
         const Boot::AnalysisSession& session;
         const std::string& primary;
         Boot::PathIdentities& identities;
-        std::map<FileID, std::string> uris{};
-        SourceManager headers{};
-        std::map<std::filesystem::path, const SourceFile*> headerFiles{};
+        std::map<Frontend::FileID, std::string> uris{};
+        Frontend::SourceManager headers{};
+        std::map<std::filesystem::path, const Frontend::SourceFile*> headerFiles{};
 
         struct Location {
             std::string uri;
             json::Object range;
         };
 
-        inline Location header(const CLocation& at, std::string_view name = {}) {
+        inline Location header(const Frontend::CLocation& at, std::string_view name = {}) {
             if (at.file.empty() || at.file.starts_with('<')) return {primary, point()};
             const auto path = SourceInputs::filesystemPath(at.file);
             auto [it, fresh] = headerFiles.try_emplace(path, nullptr);
@@ -41,11 +41,11 @@ namespace AOO::LSP {
             auto offset = std::min(file->lineStart(line) + column, file->bytes().size());
             auto end = offset;
             if (!name.empty() && file->bytes().substr(offset, name.size()) == name) end += name.size();
-            else if (offset < file->bytes().size() && !lineBreakWidth(file->bytes(), offset)) end += decodeUTF8(file->bytes(), offset).width;
+            else if (offset < file->bytes().size() && !Frontend::lineBreakWidth(file->bytes(), offset)) end += Frontend::decodeUTF8(file->bytes(), offset).width;
             return {uri, range(*file, offset, end)};
         }
 
-        inline Location location(SourceRange at, bool identifier = false) {
+        inline Location location(Frontend::SourceRange at, bool identifier = false) {
             if (auto* origin = session.imports.origin(at)) {
                 auto bytes = session.sources.file(at.file).bytes();
                 return header(*origin, identifier ? bytes.substr(at.begin, at.end - at.begin) : std::string_view{});

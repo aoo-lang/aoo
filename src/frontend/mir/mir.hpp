@@ -4,13 +4,11 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <tuple>
-#include <variant>
 #include <vector>
 
 #include "types/semanticTypes.hpp"
 
-namespace AOO::MIR {
+namespace AOO::Frontend::MIR {
     using LocalID = std::size_t;
     using BlockID = std::size_t;
 
@@ -144,4 +142,4 @@ namespace AOO::MIR {
         bool checkWrappable = true;
         bool recordImplicitCopies = false;
     };
-} // namespace AOO::MIR
+} // namespace AOO::Frontend::MIR

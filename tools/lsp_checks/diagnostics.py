@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+from pathlib import Path
+import subprocess
+
+from test_frontend import check
+
+from .client import Message, server, units, compare
+
+
+def unreachable(compiler: Path, root: Path) -> None:
+    path = root / "flow.aoo"
+    code = "bool f() {\n    return true;\n    u8 testConstant = 123;\n    testConstant = 1;\n    nonExistent = 123;\n}"
+    path.write_bytes(code.encode())
+    program: Message = {"name": "flow", "arguments": [path.name, "--no-std"]}
+    with server(compiler, root, [program]) as client:
+        client.open(path, code)
+        items = client.diagnostics(path)
+        compare(compiler, path, items, "--no-std")
+        check([d["code"] for d in items] == ["flow.unreachable", "type.unknown-name", "own.immutable"], repr(items))
+        warning, unknown, immutable = items
+        check(warning["severity"] == 2 and warning["tags"] == [1] and warning["range"] == {
+            "start": {"line": 2, "character": 4}, "end": {"line": 4, "character": len("    nonExistent = 123;")},
+        }, repr(warning))
+        check(unknown["range"]["start"]["line"] == 4 and immutable["range"]["start"]["line"] == 3
+              and all(d["severity"] == 1 and "tags" not in d for d in (unknown, immutable)), repr(items))
+        client.edit(path, 2, "bool f() { return true; u8 x = 1; }")
+        items = client.diagnostics(path, 2)
+        check([d["code"] for d in items] == ["flow.unreachable"], repr(items))
+        client.edit(path, 3, "bool f() { u8 x = 1; return true; }")
+        check(not client.diagnostics(path, 3), "unreachable warning survived a corrected return")
+
+        for version, (source, discarded, condition) in enumerate((
+            ("/* 😀 */ i32 a() { if 1 == 3 { return 1; } else for {} }", "return 1;", "false"),
+            ("i32 a() { if true { for {} } else { missing(); } }", "missing();", "true"),
+            ("i32 a() { for (; false; ) { return 1; } for {} }", "return 1;", "false"),
+        ), 4):
+            path.write_bytes(source.encode())
+            client.edit(path, version, source)
+            items = client.diagnostics(path, version)
+            compare(compiler, path, items, "--no-std")
+            check(len(items) == 2, repr(items))
+            for item, code, text in zip(items, ("flow.never-returns", "flow.unreachable"), ("i32", discarded)):
+                column = units(source[:source.index(text)])
+                check(item["severity"] == 2 and item["code"] == code and item["range"] == {
+                    "start": {"line": 0, "character": column}, "end": {"line": 0, "character": column + units(text)},
+                }, repr(item))
+            check("tags" not in items[0] and items[1]["tags"] == [1]
+                  and items[1]["message"] == f"Unreachable code. The condition is always {condition}.", repr(items))
+        source = "i32 a(bool b) { if b { return 1; } else for {} }"
+        client.edit(path, 7, source)
+        check(not client.diagnostics(path, 7), "constant-condition diagnostics survived an edit")
+
+
+def generic_bodies(compiler: Path, root: Path) -> None:
+    path = root / "generic.aoo"
+    body = "void f<type T>(T x) {\n    return;\n    u8 n = 123;\n    n = 1;\n    nonExistent = 123;\n}"
+    path.write_bytes(body.encode())
+    with server(compiler, root, [{"name": "generic", "arguments": [path.name, "--no-std"]}]) as client:
+        client.open(path, body)
+        items = client.diagnostics(path)
+        compare(compiler, path, items, "--no-std")
+        check([d["code"] for d in items] == ["flow.unreachable", "type.unknown-name", "own.immutable"], repr(items))
+        check(items[0]["tags"] == [1] and items[0]["severity"] == 2, repr(items))
+        client.edit(path, 2, body + "\nvoid g() { f(1u8); f(1u16); }")
+        check(client.diagnostics(path, 2) == items, "instances duplicated or changed definition diagnostics")
+        guarded = "void f<type T>(T x) { if T == u8 { missing(); } }"
+        client.edit(path, 3, guarded + "\nvoid g() { f(1u16); }")
+        check(not client.diagnostics(path, 3), "diagnosed a discarded branch")
+        client.edit(path, 4, guarded + "\nvoid g() { f(1u8); f(1u16); }")
+        errors = client.diagnostics(path, 4)
+        check(len(errors) == 1 and errors[0]["code"] == "type.unknown-name"
+              and "f<u8>" in errors[0]["message"] and errors[0]["relatedInformation"], repr(errors))
+        client.edit(path, 5, guarded)
+        check(not client.diagnostics(path, 5), "instance error survived removal of its call")
+        write = "void set<type T>(T* p) { *p = 1; }"
+        client.edit(path, 6, write + "\nvoid g(u8!* p) { set(p); }")
+        check(not client.diagnostics(path, 6), "mutable pointee rejected")
+        client.edit(path, 7, write + "\nvoid g(u8* p, u16* q) { set(p); set(q); }")
+        errors = client.diagnostics(path, 7)
+        check([e["code"] for e in errors] == ["own.immutable", "own.immutable"], repr(errors))
+        for error, argument in zip(errors, ("u8", "u16")):
+            check(f"set<{argument}>" in error["message"] and "``" not in error["message"], repr(error))
+            check(error["relatedInformation"][0]["location"]["range"]["start"]["line"] == 1, repr(error))
+
+        enum = "enum E { Red }\nvoid f<type T>(T x) { u8 n = Red; }"
+        client.edit(path, 8, enum)
+        items = client.diagnostics(path, 8)
+        start = enum.splitlines()[1].index("Red")
+        check(len(items) == 1 and items[0]["code"] == "type.unknown-name" and items[0]["range"] == {
+            "start": {"line": 1, "character": start}, "end": {"line": 1, "character": start + 3},
+        }, repr(items))
+        calls = "\nvoid g() { f(1u8); f(true); }"
+        client.edit(path, 9, enum + calls)
+        check(client.diagnostics(path, 9) == items, "adding instances changed the enum diagnostic")
+        client.edit(path, 10, enum.replace("u8 n", "E n") + calls)
+        check(not client.diagnostics(path, 10), "the enum diagnostic survived adding the expected type")
+        branch = "void f<type T>(T x, bool b) { if b {} else if true {} else { missing(); } }"
+        client.edit(path, 11, branch + "\nvoid g() { f(1u8, true); f(1u16, false); }")
+        items = client.diagnostics(path, 11)
+        start = branch.index("missing")
+        check(len(items) == 1 and items[0]["code"] == "type.unknown-name" and items[0]["range"] == {
+            "start": {"line": 0, "character": start}, "end": {"line": 0, "character": start + len("missing")},
+        }, repr(items))
+        client.edit(path, 12, branch)
+        check(client.diagnostics(path, 12) == items, "removing instances changed the runtime branch diagnostic")
+        disabled = "void f<type T>(T x) if (1 == 2) { missing(); }"
+        client.edit(path, 13, disabled + "\nvoid g() { f(1u8); }")
+        items = client.diagnostics(path, 13)
+        check(len(items) == 1 and items[0]["code"] == "type.declaration-condition"
+              and items[0]["range"]["start"] == {"line": 1, "character": 11}, repr(items))
+        client.edit(path, 14, disabled)
+        check(not client.diagnostics(path, 14), "the declaration-condition diagnostic survived removing its call")
+
+        args = "enum E { Red } void use(E color, u8 n) {}\nvoid f<type T>() { use(color:=Red,n:=Red); }"
+        client.edit(path, 15, args + "\nvoid g() { f<u8>(); f<u16>(); }")
+        items = client.diagnostics(path, 15)
+        start = args.splitlines()[1].rindex("Red")
+        check(len(items) == 1 and items[0]["code"] == "type.unknown-name" and items[0]["range"] == {
+            "start": {"line": 1, "character": start}, "end": {"line": 1, "character": start + 3},
+        }, repr(items))
+        client.edit(path, 16, args.replace("n:=Red", "n:=1"))
+        check(not client.diagnostics(path, 16), "argument diagnostic survived fixing the argument and removing calls")
+
+
+def structured_diagnostics(compiler: Path, root: Path) -> None:
+    app = root / "diagnostics.aoo"
+    header = root / "release.h"
+    declaration = "/* 中文😺 */ void release(void *p);"
+    header.write_bytes(declaration.encode())
+    function = "void free<type T>(T!* p) { release(p); }"
+    caller = "void test(u8!* p) { free(p); }"
+    source = f'import "C":release;\n{function}\n{caller}'
+    app.write_bytes(source.encode())
+    flags = ["--no-std", str(header)]
+    program: Message = {"name": "diagnostics", "arguments": [app.name, *flags]}
+    with server(compiler, root, [program]) as client:
+        client.open(app, source)
+        items = client.diagnostics(app)
+        compare(compiler, app, items, *flags)
+        check(len(items) == 1 and items[0]["code"] == "type.c-argument", repr(items))
+        error = items[0]
+        check(error["message"] == "Expected `void*?`, got `u8!*`.\nIn `free<u8>`.", repr(error))
+        check(error["range"]["start"] == {"line": 1, "character": function.index("p);")}, repr(error))
+        notes = {note["message"]: note["location"] for note in error["relatedInformation"]}
+        check(set(notes) == {"C declaration", "Instantiated here"} and len(error["relatedInformation"]) == 2, repr(notes))
+        check(notes["C declaration"]["uri"] == header.as_uri() and notes["C declaration"]["range"]["start"]
+              == {"line": 0, "character": units(declaration.split("release")[0])}, repr(notes))
+        check(notes["Instantiated here"]["uri"] == app.as_uri() and notes["Instantiated here"]["range"]["start"]
+              == {"line": 2, "character": caller.index("free")}, repr(notes))
+        client.edit(app, 2, source.replace("release(p)", "release(p as void*)"))
+        check(not client.diagnostics(app, 2), "C argument diagnostic survived a valid conversion")
+
+        nested = "type Box<type T> { public T item; }\nBox<Box<i32>> convert(Box<Box<u32>> value) => value;"
+        client.edit(app, 3, nested)
+        items = client.diagnostics(app, 3)
+        check(len(items) == 1 and items[0]["message"] ==
+              "Type mismatch.\n  Expected: `Box<Box<i32>>`\n  Got:      `Box<Box<u32>>`", repr(items))
+        condition = "type B<type T> if T:type:size <= 4 {} type Bad = B<u64>;"
+        client.edit(app, 4, condition)
+        items = client.diagnostics(app, 4)
+        check(len(items) == 1 and items[0]["code"] == "type.declaration-condition", repr(items))
+        note, = items[0]["relatedInformation"]
+        check(note["message"] == "Declaration condition `T:type:size <= 4`" and note["location"]["uri"] == app.as_uri()
+              and note["location"]["range"]["start"]["character"] == condition.index("T:type:"), repr(note))
+        client.edit(app, 5, "u8 number = 012;")
+        items = client.diagnostics(app, 5)
+        check(len(items) == 1 and items[0]["message"].endswith("\nhelp: Use `0o` for an octal literal."), repr(items))
+
+    result = subprocess.run([compiler, "--emit", "types", app, *flags], capture_output=True, timeout=20)
+    text = result.stderr.decode()
+    check(result.returncode == 1 and f"note: C declaration at {header}:1:" in text and "1 | " + declaration in text
+          and f"note: Instantiated here at {app}:3:" in text and "3 | " + caller in text, text)
+
+
+def type_alias_recovery(compiler: Path, root: Path) -> None:
+    path = root / "alias_edit.aoo"
+    good = "type ID<type T> = T; i32 main() { ID<i32> x = 42; return x; }"
+    with server(compiler, root) as client:
+        client.open(path, good)
+        check(not client.diagnostics(path), "initial alias did not expand")
+        client.edit(path, 2, good.replace("= T;", "= ID<T*>;"))
+        items = client.diagnostics(path, 2)
+        check([item["code"] for item in items] == ["type.declaration-cycle"], repr(items))
+        client.edit(path, 3, good)
+        check(not client.diagnostics(path, 3), "alias cycle survived correction")

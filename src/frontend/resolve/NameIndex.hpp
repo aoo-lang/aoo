@@ -12,7 +12,7 @@
 
 #include "names.hpp"
 
-namespace AOO {
+namespace AOO::Frontend {
     struct NameIndex {
         const ModuleGraph& graph;
         const CImports& cImports;
@@ -134,4 +134,4 @@ namespace AOO {
             }
         }
     };
-} // namespace AOO
+} // namespace AOO::Frontend
