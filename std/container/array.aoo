@@ -132,3 +132,5 @@ public:
         if self.storage.len() != 0 { free(self.storage.ptr()); }
     }
 }
+
+export type Vector = Array;
