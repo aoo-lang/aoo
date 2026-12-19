@@ -73,6 +73,19 @@ void suffixes() {
     u8 j = 1.5; // Error: A floating-point literal can't get an integer type.
 }
 
+void signedMinimums() {
+    i8 a = -128i8; // OK
+    i16 b = -(0x8000i16); // OK
+    i32 c = - (0b10000000'00000000'00000000'00000000i32); // OK
+    i64 d = -0o1000000000000000000000i64; // OK
+    isize e = -9223372036854775808isize; // OK on x64.
+    i8 f = 128i8; // Error: The literal is outside the range of `i8`.
+    i8 g = -129i8; // Error: The negated value is outside the range of `i8`.
+    i8 h = 0i8 - 128i8; // Error: A binary subtraction doesn't change the literal's range.
+    i8 i = -(-128i8); // Error: Negating the minimum `i8` overflows.
+    u8 j = -1u8; // Error: An unsigned integer can't be negated.
+}
+
 void smallestTypes(u8* p, u8[4] a) {
     u8* next = p + 1; // OK: `1` takes `u8`, the smallest type that holds it, which converts to `usize`.
     u8* back = p + (0 - 1); // OK: `0 - 1` is `-1`, which takes `i8` and converts to `isize`.

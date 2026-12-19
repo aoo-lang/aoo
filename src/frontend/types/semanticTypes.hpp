@@ -55,10 +55,12 @@ namespace AOO {
 
     using ConstantTarget = std::tuple<FileID, std::size_t, std::size_t>;
     struct ConstantFunction {
+        enum struct Builtin { None, F32FromBits, F64FromBits, F32ToBits, F64ToBits };
         FileID file;
         std::size_t index;
         bool lambda;
         std::optional<std::size_t> instance{};
+        Builtin builtin = Builtin::None;
         inline auto operator<=>(const ConstantFunction&) const = default;
     };
     struct StaticAddress {

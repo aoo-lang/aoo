@@ -651,7 +651,7 @@ def main() -> int:
         conversion_runs = shorthand_conversions(compiler, cwd) + branch_conversions(compiler, cwd)
         for name, expected in EXITS.items():
             run_case(compiler, cwd, name, expected)
-        optimized = ("destruction", "transfers", "operator_resolution", "comparison_operators", "comptime_values", "parametric_members", "unwrap_blocks",
+        optimized = ("floating", "destruction", "transfers", "operator_resolution", "comparison_operators", "comptime_values", "parametric_members", "unwrap_blocks",
                      "static_initializers", "aggregate_parameters", "parametric_constants", "dependent_array_lengths", "comptime_conditions",
                      "lambda_comptime", "call_results", "callable_defaults", "trait_methods", "trait_path_calls", "trait_forwarding", "trait_generic",
                      "trait_dispatch", "trait_slices", "trait_self", "trait_query_order", "trait_private",

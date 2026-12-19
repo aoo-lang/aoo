@@ -1051,7 +1051,10 @@ namespace AOO::LSP {
                 }
             }
             // Parents supply expected types before their operands are visited.
-            for (std::size_t i = ast.exprs.size(); i-- > 0;)
+            for (std::size_t i = ast.exprs.size(); i-- > 0;) {
+                const auto* prefix = std::get_if<PrefixExpr>(&ast.exprs[i].syntax);
+                if (prefix && session.names.text(prefix->operation) == "-" && !evaluator.signedSuffix(prefix->operand).empty())
+                    signedLiterals.emplace(ungroup(prefix->operand).index, ExprID{i});
                 if (!instances[i].empty() || checked(ExprID{i}, nullptr).type == TypeTable::deferred) literalHints(ExprID{i}, evaluator);
             for (std::size_t i = 0; i < ast.exprs.size(); ++i) {
                 const auto& syntax = ast.exprs[i].syntax;

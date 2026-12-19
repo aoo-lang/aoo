@@ -1,2 +1,31 @@
 f64 half(f64 x) => x / 2.0;
-i32 main() => half(85.0) as i32;
+type Real = f32;
+type Other {
+    public u32 fromBits(u32 bits) => bits + 1;
+    public u32 toBits(self) => 7;
+}
+f32 globalNaN = f32:fromBits(0x7f800001);
+u64 globalZero = (-0.0f64).toBits();
+[]f32(u32) from32 = f32:fromBits;
+[]u64(f64) to64 = f64:toBits;
+
+u32 bits32(u32 bits) => (-f32:fromBits(bits)).toBits();
+u64 bits64(u64 bits) => (-f64:fromBits(bits)).toBits();
+f32 aliasBits(u32 bits) => Real:fromBits(bits);
+u32 numericBits(u32 number) => (number as f32).toBits();
+u32 globalBits32(f32* source) => source->toBits();
+u64 globalBits64(u64* source) => *source;
+i64 smallest() => -(0x8000000000000000i64);
+
+i32 main() {
+    if globalBits32(&globalNaN) != 0x7f800001 || globalBits64(&globalZero) != 0x8000000000000000 { return 1; }
+    if bits32(0x7f800001) != 0xff800001 || bits64(0xfff0000000000001) != 0x7ff0000000000001 { return 2; }
+    if bits32(0) != 0x80000000 || bits64(0x8000000000000000) != 0 { return 3; }
+    if bits32(0x7fc12345) != 0xffc12345 || bits64(0xfff8fedcba987654) != 0x7ff8fedcba987654 { return 4; }
+    if smallest() != -9223372036854775808i64 { return 5; }
+    if from32(0x7f800001).toBits() != 0x7f800001 || to64(f64:fromBits(0xfff8000000000001)) != 0xfff8000000000001 { return 6; }
+    if aliasBits(0x3f800000) != 1.0 || numericBits(0x3f800000) == 0x3f800000 { return 7; }
+    Other other {};
+    if Other:fromBits(5) != 6 || other.toBits() != 7 { return 8; }
+    return half(85.0) as i32;
+}

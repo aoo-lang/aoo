@@ -413,6 +413,8 @@ namespace AOO::MIR {
             if (t.stringUnits) return stringLiteral(type, at, *t.stringUnits);
             if (t.builtin == "comptime-value" && t.constantBits) return value(type, "bits." + std::to_string(*t.constantBits), at);
             if (t.builtin == "comptime-value" && t.constantValue) return value(type, "comptime." + std::to_string(t.constantValue->index), at);
+            if ((t.builtin == "fromBits" || t.builtin == "toBits") && std::holds_alternative<PathExpr>(s) && t.constantValue)
+                return value(type, "comptime." + std::to_string(t.constantValue->index), at);
             if (const auto* g = std::get_if<GroupExpr>(&s)) return expression(g->expression);
             if (
                 t.target
@@ -844,6 +846,21 @@ namespace AOO::MIR {
             }
             auto calleeID = call.callee;
             while (const auto* g = std::get_if<GroupExpr>(&ast.exprs[calleeID.index].syntax)) calleeID = g->expression;
+            if (t.builtin == "fromBits" || t.builtin == "toBits") {
+                if (const auto* receiver = std::get_if<MemberExpr>(&ast.exprs[calleeID.index].syntax)) {
+                    auto input = expression(receiver->operand);
+                    if (receiver->dereference) input = dereference(input, at);
+                    if (marker(receiver->operand, "!"))
+                        error(at, "own.receiver-marker", "A method receiver cannot be marked with `!`.", "Call the method directly on its receiver.");
+                    return value(t.type, "bitcast", at, {{input}});
+                }
+                const auto& arg = t.arguments->front();
+                InExpansion frame(expansionPath, arg.expansion);
+                auto input = expression(arg.value);
+                if (info(arg.value).category == ValueCategory::Place && marker(arg.value, "!"))
+                    error(arg.source, "own.view-marker", "This parameter takes an immutable view.", "Remove `!`.");
+                return value(t.type, "bitcast", at, {{input}});
+            }
             const auto& callee = info(calleeID);
             if (t.builtin == "condition" && !call.arguments.items.empty() && call.arguments.items.front().value)
                 return value(t.type, "condition", at, {{expression(*call.arguments.items.front().value)}});

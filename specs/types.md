@@ -25,6 +25,27 @@ There is no character type. A character literal is an integer of the type of a c
 
 The alignment of a primitive type depends on the target platform ([Layout](#layout)). `void` has no values ([Pointer types](#pointer-types)).
 
+### Floating-point constants and bit conversions
+
+The floating-point types have two built-in constants, a static function `fromBits` and a method `toBits` with a `self` receiver. The integer type for the bits is `u32` for `f32` and `u64` for `f64`.
+
+| Member | `f32` | `f64` |
+|---|---|---|
+| `inf` | Positive infinity, bits `0x7f800000` | Positive infinity, bits `0x7ff0000000000000` |
+| `nan` | Quiet NaN, bits `0x7fc00000` | Quiet NaN, bits `0x7ff8000000000000` |
+| `fromBits` | `f32 fromBits(u32 bits)` | `f64 fromBits(u64 bits)` |
+| `toBits` | `u32 toBits(self)` | `u64 toBits(self)` |
+
+`fromBits` takes the bits of the unsigned integer as the IEEE 754 encoding of the result, with the sign in the most significant bit. `toBits` does the inverse. Both preserve every bit, including the sign of zero and the sign, quiet bit and payload of a NaN. Every bit pattern is valid. For example, `f32:fromBits(0x3f800000)` is `1.0f32`, while `0x3f800000 as f32` converts the integer numerically ([`as`](expressions.md#as)).
+
+```aoo
+f32 lower = -f32:inf;
+u64 sign = (-0.0f64).toBits(); // 0x8000000000000000
+u32 bits = f32:fromBits(0x7fc00001).toBits(); // 0x7fc00001
+```
+
+These constants and conversions can be used in [compile-time known expressions](compile-time.md#compile-time-known-expressions).
+
 ### `void` through comptime parameters
 
 Writing `void` as the type of a variable, a field, a parameter or an array element is a compile error, because such a declaration would hold nothing, like a payload written `Variant(void)` ([Payloads](#payloads)). A type that becomes `void` through a comptime parameter is allowed instead, as `T` in `Slot<void>` for a type `Slot<type T>` with a field `T value`, so that generic code works for `void` without a specialization:

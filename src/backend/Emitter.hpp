@@ -29,6 +29,7 @@ namespace AOO::Backend {
         std::map<ID, T*> representations;
         std::vector<llvm::Function*> functions;
         std::map<std::size_t, llvm::Function*> callbacks;
+        std::map<ConstantFunction::Builtin, llvm::Function*> floatBitConversions;
         std::map<std::vector<ID>, llvm::Function*> captureDestructors;
         std::vector<std::size_t> pending;
         std::map<Ref, std::size_t> targets, lambdas;
@@ -615,6 +616,27 @@ namespace AOO::Backend {
             return storage;
         }
 
+        inline llvm::Function* floatBitConversion(ConstantFunction::Builtin builtin, ID id) {
+            if (const auto it = floatBitConversions.find(builtin); it != floatBitConversions.end()) return it->second;
+            if (shape(id).form == TypeForm::Nullable) id = shape(id).parts.front();
+            const auto& callable = shape(id);
+            const auto result = callable.parts.front();
+            const auto input = callable.parts.back();
+            auto closure = callable;
+            closure.form = TypeForm::Closure;
+            const auto normal = types.ids.find(closure);
+            const bool c = normal != types.ids.end() && mir.cClosures.contains(normal->second);
+            const auto* abi = c ? &cABI.signature(normal->second) : nullptr;
+            auto* function = llvm::Function::Create(abi ? abi->type : signature(result, 2), llvm::GlobalValue::InternalLinkage,
+                "aoo.float.bits." + std::to_string(static_cast<unsigned>(builtin)), mod);
+            if (abi) function->setAttributes(abi->attributes);
+            llvm::IRBuilder<> bridge(llvm::BasicBlock::Create(mod.getContext(), "entry", function));
+            auto* bits = abi ? static_cast<V*>(function->getArg(0)) : bridge.CreateAlignedLoad(type(input), function->getArg(1), llvm::Align(1));
+            bridge.CreateRet(bridge.CreateBitCast(bits, type(result)));
+            floatBitConversions.emplace(builtin, function);
+            return function;
+        }
+
         inline llvm::Constant* constantStorage(ID valueID) {
             const auto& value = types[valueID];
             const auto id = value.parts.front();
@@ -625,7 +647,8 @@ namespace AOO::Backend {
                 const auto& fn = *value.function;
                 const DeclarationRef ref{fn.file, DeclID{fn.index}};
                 llvm::Constant* address;
-                if (fn.lambda) address = closureAddress(lambdas.at({fn.file, fn.index, fn.instance}));
+                if (fn.builtin != ConstantFunction::Builtin::None) address = floatBitConversion(fn.builtin, id);
+                else if (fn.lambda) address = closureAddress(lambdas.at({fn.file, fn.index, fn.instance}));
                 else if (cABI.hasFunction(ref)) address = cABI.functionAddress(ref);
                 else address = closureAddress(targets.at(key(ref, fn.instance)));
                 if (t.form == TypeForm::Function) return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(type(id)), {address, llvm::ConstantPointerNull::get(ir.getPtrTy())});
@@ -1077,6 +1100,7 @@ namespace AOO::Backend {
                 v = cast(load(p), p.type, id);
             }
             else if (op == "enum-tag") v = read(T, address(args.at(0).place));
+            else if (op == "bitcast") v = ir.CreateBitCast(load(args.at(0).place), T);
             else if (op == "success") {
                 const auto& source = args.at(0).place;
                 v = shape(source.type).form == TypeForm::Nullable ?

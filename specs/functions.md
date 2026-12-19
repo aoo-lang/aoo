@@ -184,7 +184,7 @@ void example() {
 
 `yield expr;` produces the value of `expr`, which must be of type `Y`, and suspends the iterator. Like `return expr;`, it moves `expr`, so it voids a named place, which the current scope must own, unless the type of `expr` has implicit `dup` ([`return`](statements.md#return)). `yield` is a statement and has no value ([Design principles](introduction.md#design-principles)). If `Y` is `void`, a value isn't produced, and the iterator is suspended with `yield;`. A `yield` belongs to the innermost function or lambda that contains it, which must be a generator function: a `yield` in a lambda whose return type isn't an iterator type is a compile error, even when the lambda is written inside a generator function ([Lambdas and captures](#lambdas-and-captures)).
 
-An iterator never runs in a compile-time known expression, because a call is never compile-time known ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)).
+An iterator never runs in a compile-time known expression, because a call of a generator function is never compile-time known ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)).
 
 `return expr;` finishes the iterator with the value of `expr`, which must be of type `R`. If `R` is `void`, the iterator finishes with `return;` or by reaching the end of its body. If `R` is `^`, the iterator never finishes: like the body of a function returning `^`, the body can't reach its end or execute a `return`, so it ends in an infinite loop or a call that diverges ([NoReturn type](types.md#noreturn-type)). A loop over such an iterator ends only with `break` or `return` ([Loops](statements.md#loops)).
 

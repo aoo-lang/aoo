@@ -42,12 +42,20 @@ namespace AOO {
             return *cached;
         }
 
-        // An explicit suffix is allowed on a single leaf, never inside a folded operator subtree.
+        inline std::string_view signedSuffix(ExprID operand) const {
+            while (const auto* group = std::get_if<GroupExpr>(&ast.exprs[operand.index].syntax)) operand = group->expression;
+            const auto* literal = std::get_if<LiteralExpr>(&ast.exprs[operand.index].syntax);
+            if (!literal || literal->tokenKind != TokenKind::Integer) return {};
+            const auto suffix = NumericLiteral(names.text(literal->spelling), false).suffix;
+            return suffix.starts_with('i') ? suffix : std::string_view{};
+        }
+
+        // A single signed literal can include its directly enclosing negation.
         inline SemanticTypeID number(ExprID id, SemanticTypeID expected, std::string_view suffix = {}) {
             auto at = ast.exprs[id.index].source;
             const auto target = suffix.empty() ? expected : program.table.primitive(suffix);
             try {
-                const auto value = evaluate(id, at);
+                const auto value = evaluate(id, at, suffix.empty() || std::holds_alternative<LiteralExpr>(ast.exprs[id.index].syntax));
                 return materialize(id, value, target);
             } catch (const ExactNumber::Error& err) {
                 const auto& shape = program.table[target];

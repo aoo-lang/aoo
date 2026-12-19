@@ -116,7 +116,7 @@ After the implicit conversions ([Implicit conversions](#implicit-conversions)), 
 | Built-in operator | Required operands | Result and effect |
 | --- | --- | --- |
 | Prefix `+` | A primitive numeric value | The same value and type |
-| Prefix `-` | A primitive signed integer or floating-point value | The negated value of the same type |
+| Prefix `-` | A primitive signed integer or floating-point value | The negated value of the same type. For a signed integer literal with a suffix, see [Type suffixes](lexical.md#type-suffixes). Floating-point negation flips just the sign bit, including for zero and NaN. |
 | Prefix `!` | A `bool` value | A `bool` with the logical value inverted |
 | Prefix `!` | A primitive integer value | The bitwise complement of the same type |
 | Prefix `!` | A value whose type has `op if` ([Conditions](#conditions)), such as a nullable pointer or a trait check | A `bool` with the logical value of the condition inverted |

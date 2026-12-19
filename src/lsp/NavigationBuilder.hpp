@@ -693,6 +693,19 @@ namespace AOO::LSP {
                         if (access && use.name && entry && !details.instances[id->index].empty() && receiverMember(details.origin(access->operand), *use.name) != entry)
                             details.instanceMembers.insert(id->index);
                     }
+                    if (!entry && (expr.builtin == "fromBits" || expr.builtin == "toBits" || expr.builtin == "inf" || expr.builtin == "nan")) {
+                        const bool method = expr.builtin == "fromBits" || expr.builtin == "toBits";
+                        const auto& parts = session.types.table[type].parts;
+                        if (method && !parts.empty()) {
+                            const auto owner = expr.builtin == "fromBits" ? hover.spelling(parts.front()) :
+                                session.types.table[parts.front()].name == "u32" ? "f32" : "f64";
+                            const auto signature = hover.spelling(parts.front()) + " " + owner + ":" + std::string(expr.builtin)
+                                + (expr.builtin == "fromBits" ? "(" + hover.spelling(parts.back()) + " bits)" : "(self)");
+                            builtin(at, Kind::Method, signature);
+                        }
+                        else if (!method) builtin(at, Kind::Property, hover.spelling(type) + " " + hover.spelling(type) + ":" + std::string(expr.builtin));
+                        return;
+                    }
                     if (!entry && use.name && access) {
                         const auto& trait = session.types.table[expr.trait];
                         if (trait.declaration) entry = member(*trait.declaration, *use.name, true);

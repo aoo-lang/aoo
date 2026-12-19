@@ -158,7 +158,9 @@ A floating-point literal is converted to the nearest value of its type, with tie
 
 ### Type suffixes
 
-A type suffix is the name of a primitive numeric type ([Primitive types](types.md#primitive-types)) written directly after the literal, with no trivia between them, as in `0u8`, `42i32`, `0xFFu64`, `2.5f32`, `1e10f64` or `0x1.8p4f32`. A literal with a type suffix has that type, and its value must be in the range of that type.
+A type suffix is the name of a primitive numeric type ([Primitive types](types.md#primitive-types)) written directly after the literal, with no trivia between them, as in `0u8`, `42i32`, `0xFFu64`, `2.5f32`, `1e10f64` or `0x1.8p4f32`. A literal with a type suffix has that type, and its value must be in the range of that type. For a signed integer suffix, apply a prefix `-` directly on the literal before checking this range. Grouping parentheses around the literal and trivia between the operator and its operand make no difference. The sign is still a separate token.
+
+This rule lets the smallest value of each signed type be written with its suffix. For example, `-128i8`, `- 128i8`, `-(128i8)` and `-0x80i8` all have the same value. The rule applies only to that one negation. In `0i8 - 128i8` the minus is binary, so `128i8` is out of range. In `-(-128i8)` the outer negation is a checked operation ([Built-in operators](expressions.md#built-in-operators)).
 
 1. An integer suffix, which is `u8`, `u16`, `u32`, `u64`, `usize`, `i8`, `i16`, `i32`, `i64` or `isize`, can follow any integer literal. A floating-point literal with an integer suffix, as in `1.5u8`, is a compile error.
 2. A floating-point suffix, which is `f32` or `f64`, can follow a floating-point literal or a decimal integer literal, so `1f32` is the same as `1.0f32`. After a hexadecimal integer literal, `f` is a hexadecimal digit, so `0x10f32` is the integer `0x10F32`. A hexadecimal floating-point literal ends with its decimal exponent, so a suffix can follow it directly, as in `0x10p0f32`. A floating-point suffix after a binary or octal literal is a compile error.

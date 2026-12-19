@@ -5269,6 +5269,11 @@ namespace AOO {
                 owner = result.table.valueType(result.table[owner].parts.front());
             }
             const auto& shape = result.table[owner];
+            if (floatingType(owner) && interner.text(name.symbol) == "toBits") {
+                checked.receiver = "self";
+                checked.builtin = "toBits";
+                return callableType({TypeForm::Closure, {}, {floatBitsType(owner)}});
+            }
             if (shape.form == TypeForm::TraitImplementation) {
                 checked.traitReceiver = record(file, ungroup(file, member.operand)).traitReceiver;
                 if (!checked.traitReceiver) return fail(name.at.source, "type.trait-receiver", "A method or field needs an instance.");
@@ -5513,14 +5518,18 @@ namespace AOO {
                 return left && right && !checked.target && !checked.equalityOperator && pendingOperands(*left, *right);
             }
             if (const auto* call = std::get_if<CallExpr>(&syntax)) {
-                const auto* callee = use(file, call->callee);
+                const auto target = ungroup(file, call->callee);
+                const auto ready = [&](ExprID arg) {
+                    return knownValue(file, arg, deferred) != deferred || pendingConstant(file, arg);
+                };
+                if (checked.builtin == "toBits")
+                    if (const auto* member = std::get_if<MemberExpr>(&ast(file).exprs[target.index].syntax))
+                        return !member->dereference && ready(member->operand);
+                if (checked.builtin == "fromBits" || checked.builtin == "toBits")
+                    return checked.arguments && checked.arguments->size() == 1 && ready(checked.arguments->front().value);
+                const auto* callee = use(file, target);
                 if (!callee || callee->target.kind != "reflection" || !callee->name || interner.text(*callee->name) != "tag_of") return false;
-                return std::ranges::all_of(
-                    call->arguments.items,
-                    [&](const auto& arg) {
-                        return arg.value && (knownValue(file, *arg.value, deferred) != deferred || pendingConstant(file, *arg.value));
-                    }
-                );
+                return std::ranges::all_of(call->arguments.items, [&](const auto& arg) { return arg.value && ready(*arg.value); });
             }
             return false;
         }
@@ -5530,7 +5539,14 @@ namespace AOO {
             id = ungroup(file, id);
             const auto& syntax = ast(file).exprs[id.index].syntax;
             if (const auto* call = std::get_if<CallExpr>(&syntax)) {
-                const auto* callee = use(file, call->callee);
+                const auto target = ungroup(file, call->callee);
+                const auto& checked = record(file, id);
+                if (checked.builtin == "toBits")
+                    if (const auto* member = std::get_if<MemberExpr>(&ast(file).exprs[target.index].syntax))
+                        return member->dereference || runtimeInput(file, member->operand);
+                if (checked.builtin == "fromBits" || checked.builtin == "toBits")
+                    return std::ranges::any_of(call->arguments.items, [&](const auto& arg) { return arg.value && runtimeInput(file, *arg.value); });
+                const auto* callee = use(file, target);
                 return callee
                     && (
                         callee->target.kind == "FunctionDecl"
@@ -6582,6 +6598,34 @@ namespace AOO {
                 }
                 if (const auto* path = std::get_if<PathExpr>(&syntax); path && path->segment.name) {
                     const auto item = interner.text(path->segment.name->symbol);
+                    const auto* name = use(file, id);
+                    if (name && name->target.kind == "type-dependent" && (item == "inf" || item == "nan" || item == "fromBits" || item == "toBits")) {
+                        const auto owner = pathOwner(file, id, *path);
+                        if (floatingType(owner)) {
+                            if (path->segment.arguments) return fail(node.source, "type.argument-count", "This member takes no compile-time arguments.");
+                            auto& checked = record(file, id);
+                            checked.builtin = item;
+                            if (item == "inf" || item == "nan") {
+                                const bool single = result.table[owner].name == "f32";
+                                checked.constantBits = item == "inf" ? (single ? 0x7f800000ull : 0x7ff0000000000000ull)
+                                    : (single ? 0x7fc00000ull : 0x7ff8000000000000ull);
+                                return owner;
+                            }
+                            const auto bits = floatBitsType(owner);
+                            const bool fromBits = item == "fromBits";
+                            const auto signature = callableType({TypeForm::Closure, {}, fromBits ? std::vector<ID>{owner, bits} : std::vector<ID>{bits, owner}, {false}});
+                            if (context != ExpressionUse::Callee) {
+                                using Builtin = ConstantFunction::Builtin;
+                                const bool single = result.table[owner].name == "f32";
+                                const auto builtin = fromBits ? (single ? Builtin::F32FromBits : Builtin::F64FromBits)
+                                    : (single ? Builtin::F32ToBits : Builtin::F64ToBits);
+                                SemanticType value{TypeForm::ValueArgument, {}, {signature}};
+                                value.function = ConstantFunction{{}, {}, false, {}, builtin};
+                                checked.constantValue = result.table.intern(std::move(value));
+                            }
+                            return signature;
+                        }
+                    }
                     const auto* pack = operandName(file, path->base);
                     if (pack && pack->target.kind == "reflection-pack" && pack->expansion) {
                         const auto selected = selectedPackElement(*pack);
@@ -7019,6 +7063,10 @@ namespace AOO {
             if (const auto* member = std::get_if<MemberExpr>(&syntax)) {
                 const auto owner = expression(file, member->operand, fixedType(deferred), false, member->dereference ? ExpressionUse::Value : ExpressionUse::Projection);
                 const auto part = memberType(file, id, owner, *member);
+                if (record(file, id).builtin == "toBits") {
+                    if (member->member.arguments) return fail(node.source, "type.argument-count", "This method takes no compile-time arguments.");
+                    if (context != ExpressionUse::Callee) return fail(node.source, "type.float-bit-call", "Call this built-in method directly.");
+                }
                 if (!member->dereference && context != ExpressionUse::Projection && part != error) {
                     const bool mut = context == ExpressionUse::MutablePlace || record(file, id).receiver == "self!";
                     if (!projectionAccess(file, member->operand, mut)) return error;
@@ -7121,6 +7169,8 @@ namespace AOO {
                     return condition(file, prefix->operand, type);
                 }
                 if (op == "+" || op == "-") {
+                    if (op == "-") if (auto suffix = constants.signedSuffix(prefix->operand); !suffix.empty())
+                        return constants.number(id, expected, suffix);
                     auto value = expression(file, prefix->operand);
                     const auto& shape = result.table[value];
                     if (value == error) return error;
@@ -9352,6 +9402,48 @@ namespace AOO {
             return genericCall(file, id, *call, expected, ref, fn, params, pattern, mode, owner, explicitOwner, receiver);
         }
 
+        inline bool floatingType(ID type) const {
+            const auto& shape = result.table[type];
+            return shape.form == TypeForm::Primitive && (shape.name == "f32" || shape.name == "f64");
+        }
+
+        inline ID floatBitsType(ID type) {
+            return result.table.primitive(result.table[type].name == "f32" ? "u32" : "u64");
+        }
+
+        inline ID floatBitCall(FileID file, ExprID id, const NormalizedCall& call, const TypedExpression& callee,
+            const MemberExpr* member) {
+            const auto& types = result.table[callee.type].parts;
+            auto& checked = record(file, id);
+            const auto& args = call.arguments;
+            if (!call.pieces.empty() || args.items.size() != (member ? 0 : 1))
+                return fail(args.at.source, "type.argument-count", member ? "`toBits` takes no arguments after its receiver." : "This bit conversion takes one argument.");
+            if (member) {
+                if (!member->dereference) {
+                    const auto& receiver = record(file, member->operand);
+                    checked.constantBits = receiver.constantBits;
+                    checked.unevaluatedConstant = receiver.unevaluatedConstant;
+                }
+            }
+            else {
+                const auto& arg = args.items.front();
+                const auto name = callee.builtin == "fromBits" ? "bits" : "self";
+                if (arg.name && interner.text(arg.name->symbol) != name)
+                    return fail(arg.name->at.source, "type.argument-name", "Unknown parameter " + diagnosticCode(interner.text(arg.name->symbol)) + ".");
+                if (!arg.value) return fail(arg.at.source, "type.argument-count", "This parameter has no default argument.");
+                if (inExpansion(call.frames.front(), [&] {
+                    const auto actual = expression(file, *arg.value, fixedType(types[1]), true);
+                    const auto& operand = record(file, *arg.value);
+                    checked.constantBits = operand.constantBits;
+                    checked.unevaluatedConstant = operand.unevaluatedConstant;
+                    return actual;
+                }) == error) return error;
+                checked.arguments = std::vector<TypedArgument>{{*arg.value, arg.at.source, 0, call.frames.front().path}};
+            }
+            checked.builtin = callee.builtin;
+            return types.front();
+        }
+
         inline ID callType(FileID file, ExprID id, const CallExpr& call, Expected expected, DeductionMode mode = DeductionMode::Final) {
             if (pathBase && pathBase->file == file) {
                 const auto at = ast(file).exprs[id.index].source;
@@ -9515,6 +9607,9 @@ namespace AOO {
             const auto diagnostics = result.diagnostics.size();
             if (!normalized) normalized = normalizeCall(file, call.arguments);
             if (!normalized) return result.diagnostics.size() == diagnostics ? deferred : error;
+            const auto& selected = record(file, calleeID);
+            if (selected.builtin == "fromBits" || selected.builtin == "toBits")
+                return floatBitCall(file, id, *normalized, selected, std::get_if<MemberExpr>(&syntax));
             if (!normalized->pieces.empty())
                 return fail(normalized->pieces.front().source, "type.argument-count", "This callable takes no compile-time arguments for the formatted string.");
             std::vector<std::size_t> slots;

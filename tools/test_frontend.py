@@ -88,6 +88,11 @@ DEFERRED: dict[str, dict[bytes, str]] = {
         b"7 / 2 % 2;": "non-integral remainder operand",
         b"u8 flipped = !0;": "width of bitwise complement",
         b"f64 infinite = 1 / 0;": "constant division by zero",
+        b"i8 f = 128i8;": "signed literal range",
+        b"i8 g = -129i8;": "negated literal range",
+        b"i8 h = 0i8 - 128i8;": "binary subtraction and literal range",
+        b"i8 i = -(-128i8);": "checked negation",
+        b"u8 j = -1u8;": "unsigned negation",
     },
     "operators_and_punctuation.aoo": {
         b"a +++ b;": "increment result type",

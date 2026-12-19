@@ -4,6 +4,13 @@ usize i64Size = i64:type:size; // 8
 usize f32Size = f32:type:size; // 4
 usize voidSize = void:type:size; // 0
 
+f32 infinite = f32:inf; // OK
+f64 negativeNaN = -f64:nan; // OK
+u32 payload = f32:fromBits(0x7f800001).toBits(); // OK: 0x7f800001.
+u64 signedZero = (-0.0f64).toBits(); // OK: 0x8000000000000000.
+f64 wrongBits = f64:fromBits(1u32); // Error: `fromBits` takes a `u64` for `f64`.
+u32 extraBits = f32:inf.toBits(1); // Error: `toBits` takes only the receiver.
+
 char letter = 'a'; // Error: There is no type `char`. A character literal is a `u8`, `u16` or `u32`.
 u8 byteLetter = 'a'; // OK
 
