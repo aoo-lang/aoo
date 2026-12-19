@@ -223,7 +223,7 @@ OperatorName    = "+" | "-" | "*" | "/" | "%" | "++" | "--" | "<<" | ">>"
                 | "if"
                 | Type ;                                (* a conversion operator, which has no ComptimeParams *)
 VoidContracts   = PartialVoid ( "," PartialVoid )* ;
-PartialVoid     = "~" · ( IDENT | "self" ) ( "." IDENT )+ ;
+PartialVoid     = "~" · ( IDENT | "self" ) ( "." IDENT )+ ;   (* names a view parameter or a self/self! receiver *)
 DeclCondition   = "if" Expr ;
 
 Param           = Receiver
