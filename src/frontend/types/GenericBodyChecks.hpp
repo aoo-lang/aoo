@@ -863,6 +863,7 @@ namespace AOO {
         inline void declaration(DeclID id, bool generic) {
             const auto& s = tree.decls[id.index].syntax;
             if (const auto* e = std::get_if<ExportDecl>(&s)) declaration(e->declaration, generic);
+            else if (const auto* v = std::get_if<TopLevelVisibilityDecl>(&s)) declaration(v->declaration, generic);
             else if (const auto* m = std::get_if<MemberDecl>(&s)) declaration(m->declaration, generic);
             else if (const auto* fn = std::get_if<FunctionDecl>(&s)) callable(*fn, generic);
             else if (const auto* op = std::get_if<OperatorDecl>(&s)) callable(*op, generic);

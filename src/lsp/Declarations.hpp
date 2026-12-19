@@ -302,6 +302,10 @@ namespace AOO::LSP {
                     id = wrapper->declaration;
                     exports[id.index] = wrapper->cLinkage ? "export \"C\" " : "export ";
                 }
+                if (const auto* wrapper = std::get_if<TopLevelVisibilityDecl>(&ast.decls[id.index].syntax)) {
+                    id = wrapper->declaration;
+                    exports[id.index] = wrapper->visibility && session.names.text(*wrapper->visibility) == "public" ? "public " : "private ";
+                }
                 top.insert(id.index);
                 const auto& syntax = ast.decls[id.index].syntax;
                 auto collectBody = [&](const auto& decl) { members(ast, decl.body.members, {ownerName(decl), decl.parameters ? &*decl.parameters : nullptr}, owners); };

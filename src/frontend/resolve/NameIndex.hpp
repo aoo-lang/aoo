@@ -47,36 +47,34 @@ namespace AOO {
 
         inline NameIndex(const ModuleGraph& modules, std::span<const ProgramFile> inputs, const CImports& headers = CImports::empty()) : graph(modules), cImports(headers) {
             for (const auto& input : inputs) files.emplace(input.ast.file, &input);
-            for (const auto& module : graph.modules) {
-                for (const auto& [name, blocks] : module.blocks) {
-                    auto& table = members[{blocks.front().file, blocks.front().declaration.index}];
-                    table.blocks = blocks;
-                    for (const auto ref : blocks) {
-                        const auto& ast = files.at(ref.file)->ast;
-                        const auto& syntax = ast.decls[ref.declaration.index].syntax;
-                        const auto& file = *files.at(ref.file);
-                        table.completeBody &= !file.hasError(ast.decls[ref.declaration.index].source);
-                        if (const auto* type = std::get_if<TypeDecl>(&syntax)) {
-                            table.completeBody &= !type->body.hole && type->body.errors.empty();
-                            table.complete &= !type->parameters;
-                            table.typeBodies.push_back(type->body.at.source);
-                            table.positional |= type->body.positional;
-                            addMembers(table, ast, type->body.members);
-                        }
-                        if (const auto* enumeration = std::get_if<EnumDecl>(&syntax)) {
-                            table.completeBody &= !enumeration->body.hole && enumeration->body.errors.empty();
-                            table.complete &= !enumeration->parameters;
-                            table.enumeration = true;
-                            table.typeBodies.push_back(enumeration->body.at.source);
-                            addMembers(table, ast, enumeration->body.members);
-                            for (std::size_t i = 0; i < enumeration->body.variants.size(); ++i) {
-                                const auto* item = std::get_if<Variant>(&enumeration->body.variants[i]);
-                                if (item) add(table.names, item->name, {ast.file, ref.declaration, i}, "variant");
-                            }
+            for (const auto& [site, blocks] : graph.blocks) {
+                auto& table = members[site];
+                table.blocks = blocks;
+                for (const auto ref : blocks) {
+                    const auto& ast = files.at(ref.file)->ast;
+                    const auto& syntax = ast.decls[ref.declaration.index].syntax;
+                    const auto& file = *files.at(ref.file);
+                    table.completeBody &= !file.hasError(ast.decls[ref.declaration.index].source);
+                    if (const auto* type = std::get_if<TypeDecl>(&syntax)) {
+                        table.completeBody &= !type->body.hole && type->body.errors.empty();
+                        table.complete &= !type->parameters;
+                        table.typeBodies.push_back(type->body.at.source);
+                        table.positional |= type->body.positional;
+                        addMembers(table, ast, type->body.members);
+                    }
+                    if (const auto* enumeration = std::get_if<EnumDecl>(&syntax)) {
+                        table.completeBody &= !enumeration->body.hole && enumeration->body.errors.empty();
+                        table.complete &= !enumeration->parameters;
+                        table.enumeration = true;
+                        table.typeBodies.push_back(enumeration->body.at.source);
+                        addMembers(table, ast, enumeration->body.members);
+                        for (std::size_t i = 0; i < enumeration->body.variants.size(); ++i) {
+                            const auto* item = std::get_if<Variant>(&enumeration->body.variants[i]);
+                            if (item) add(table.names, item->name, {ast.file, ref.declaration, i}, "variant");
                         }
                     }
-                    table.complete &= table.completeBody;
                 }
+                table.complete &= table.completeBody;
             }
         }
 

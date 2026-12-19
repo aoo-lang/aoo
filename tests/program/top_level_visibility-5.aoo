@@ -1,0 +1,15 @@
+module math;
+
+import other:{Shown, show};
+import math:*; // OK: It reaches `seventh` of this file too, and doesn't bind it again.
+
+export i32 seventh() => shared() + first(); // OK: The import also binds the public declarations of `math`.
+Pair pair {a = 1, b = 2}; // OK
+
+type Ticket { // OK: Private to this file.
+    public u8 number;
+}
+
+trait Shown in Ticket { u8 shown(self) => self.number; } // OK
+
+u8 showTicket(Ticket ticket) => show(ticket); // OK: An implementation has no visibility, so `show` uses it although `other` can't name `Ticket`.

@@ -67,12 +67,17 @@ namespace AOO {
             }
             if (const auto found = scope.imports.find(name); found != scope.imports.end())
                 return index.describe(found->second, scope.importSites.at(name), NameStatus::Import);
-            const auto& module = index.graph.modules[scope.module.index];
-            if (const auto found = module.names.find(name); found != module.names.end())
-                return index.describe(found->second, module.nameSites.at(name), NameStatus::Declaration);
+            if (const auto found = scope.names.find(name); found != scope.names.end())
+                return index.describe(found->second, scope.nameSites.at(name), NameStatus::Declaration);
             if (scope.invalidImports.contains(name)) return {NameStatus::Error};
             if (detail::isPrimitiveTypeName(interner.text(name))) return {NameStatus::Builtin, "type"};
             return missing;
+        }
+
+        inline NameTarget lookupPathRoot(Symbol name) const {
+            if (interner.text(name) == "module")
+                return {NameStatus::Declaration, "current-module", ModuleBinding{scope.module}};
+            return lookup(name);
         }
 
         inline void error(SourceRange at, std::string code, std::string message, std::optional<SourceRange> prior = {}, std::string help = {}) {
@@ -225,7 +230,7 @@ namespace AOO {
 
         inline void walk(const NameExpr& expr) {
             if (expr.name) {
-                auto target = lookup(expr.name->symbol);
+                auto target = lookupPathRoot(expr.name->symbol);
                 if (interner.text(expr.name->symbol) == "true" || interner.text(expr.name->symbol) == "false")
                     target = {NameStatus::Builtin, "literal"};
                 if (expr.compiler) target = {NameStatus::Deferred, "compiler"};
@@ -252,7 +257,7 @@ namespace AOO {
         inline void walk(const NamedType& type) {
             if (type.name) {
                 if (type.cRoot) error(type.name->at.source, "resolve.c-path", "Import the C declaration before using it in code.");
-                primary(*type.name, type.cRoot ? NameTarget{NameStatus::Error, "C"} : lookup(type.name->symbol));
+                primary(*type.name, type.cRoot ? NameTarget{NameStatus::Error, "C"} : lookupPathRoot(type.name->symbol));
             }
             walk(type.arguments);
         }
@@ -279,7 +284,7 @@ namespace AOO {
             if (base.identity && std::holds_alternative<ModuleID>(*base.identity)) {
                 const auto id = std::get<ModuleID>(*base.identity);
                 const auto& module = index.graph.modules[id.index];
-                const auto step = module.lookupPathStep(name.symbol, id == scope.module);
+                const auto step = module.lookupPathStep(name.symbol, id == scope.module, base.kind == "current-module");
                 if (const auto* binding = std::get_if<ModuleBinding>(&step)) {
                     if (std::holds_alternative<ModuleID>(*binding)) return {NameStatus::Declaration, "module", *binding};
                     return index.describe(*binding, module.nameSites.at(name.symbol), NameStatus::Declaration);
@@ -295,7 +300,21 @@ namespace AOO {
                     );
                 }
                 else if (reason == ModulePathError::Missing) {
-                    error(name.at.source, "resolve.path-item", "The module has no visible declaration or submodule named " + diagnosticCode(spelling(name.symbol)) + ".");
+                    const auto printed = diagnosticCode(spelling(name.symbol));
+                    if (const auto hidden = module.privateSites.find(name.symbol); hidden != module.privateSites.end() && !module.names.contains(name.symbol)) {
+                        Diagnostic diagnostic{"resolve.path-item", printed + " is private to each file that declares it.", name.at.source};
+                        for (auto at : hidden->second) diagnostic.related.push_back({at, "Private declaration"});
+                        if (!file.hasError(name.at.source)) result.diagnostics.push_back(std::move(diagnostic));
+                    }
+                    else if (id != scope.module && module.names.contains(name.symbol)) {
+                        error(name.at.source, "resolve.path-item", printed + " is public and can only be used in its module.",
+                            module.nameSites.at(name.symbol), "Use `export` to make the declaration visible to other modules.");
+                    }
+                    else {
+                        error(name.at.source, "resolve.path-item", (base.kind == "current-module"
+                            ? "The current module has no public or exported declaration named "
+                            : "The module has no visible declaration or submodule named ") + printed + ".");
+                    }
                 }
                 return {NameStatus::Error};
             }
@@ -319,7 +338,17 @@ namespace AOO {
                     const auto member = table->second.names.find(name.symbol);
                     if (member != table->second.names.end()) return member->second;
                     if (table->second.complete) {
-                        error(name.at.source, "resolve.type-member", "The type has no member named " + diagnosticCode(spelling(name.symbol)) + ".");
+                        std::string help;
+                        if (index.graph.visibilityOf(ref) == Visibility::Private) {
+                            const auto& syntax = index.files.at(ref.file)->ast.decls[ref.declaration.index].syntax;
+                            const auto* record = std::get_if<TypeDecl>(&syntax);
+                            const auto* enumeration = std::get_if<EnumDecl>(&syntax);
+                            const auto owner = record ? record->name : enumeration ? enumeration->name : std::nullopt;
+                            const auto& module = index.graph.modules[index.graph.files.at(ref.file).module.index];
+                            if (owner && module.names.contains(owner->symbol))
+                                help = "If this is a block of the module's " + diagnosticCode(spelling(owner->symbol)) + ", give it the same visibility as that type.";
+                        }
+                        error(name.at.source, "resolve.type-member", "The type has no member named " + diagnosticCode(spelling(name.symbol)) + ".", {}, std::move(help));
                         return {NameStatus::Error};
                     }
                 }
@@ -365,6 +394,23 @@ namespace AOO {
             return std::ranges::find(items, name) != std::end(items);
         }
 
+        inline void missingRoot(SourceRange at, Symbol key, const char* code) {
+            const auto& module = index.graph.modules[scope.module.index];
+            const auto word = spelling(key);
+            if (!module.conflictingNames.contains(key)) {
+                if (const auto shared = module.nameSites.find(key); shared != module.nameSites.end()) {
+                    error(at, code, "No name " + diagnosticCode(word) + " is visible here.",
+                        shared->second, "Write " + diagnosticCode("module:" + word) + " or import the declaration.");
+                }
+                else if (const auto hidden = module.privateSites.find(key); hidden != module.privateSites.end()) {
+                    Diagnostic diagnostic{code, diagnosticCode(word) + " is private to each file that declares it.", at};
+                    for (auto at : hidden->second) diagnostic.related.push_back({at, "Private declaration"});
+                    if (!file.hasError(at)) result.diagnostics.push_back(std::move(diagnostic));
+                }
+                else error(at, code, "No name " + diagnosticCode(word) + " is visible here.");
+            }
+        }
+
         template<typename Path>
         inline void path(const Path& value) {
             const auto firstUse = result.uses.size();
@@ -374,7 +420,7 @@ namespace AOO {
                 if (const auto prior = entry(value.base)) {
                     const auto& base = result.uses[*prior];
                     if (base.target.status == NameStatus::None) {
-                        error(base.range, "resolve.path-start", "No name " + diagnosticCode(spelling(*base.name)) + " is visible at the start of this path.");
+                        missingRoot(base.range, *base.name, "resolve.path-start");
                         target = {NameStatus::Error};
                     }
                     else if (
@@ -558,7 +604,11 @@ namespace AOO {
                 bool first = true;
                 for (const auto& part : impl.trait) {
                     if (part.name) {
-                        target = first ? lookup(part.name->symbol) : follow(target, *part.name);
+                        target = first ? lookupPathRoot(part.name->symbol) : follow(target, *part.name);
+                        if (target.status == NameStatus::None) {
+                            missingRoot(part.name->at.source, part.name->symbol, "resolve.trait-name");
+                            target = {NameStatus::Error};
+                        }
                         record(*part.name, target);
                     }
                     walk(part.arguments);

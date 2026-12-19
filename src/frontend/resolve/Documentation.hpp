@@ -144,6 +144,7 @@ namespace AOO {
         inline void declare(std::map<std::size_t, Declaration>& starts, const AST& ast, DeclID id, Declaration context) {
             const auto start = ast.decls[id.index].source.begin;
             if (auto* wrapper = std::get_if<ExportDecl>(&ast.decls[id.index].syntax)) id = wrapper->declaration;
+            if (auto* wrapper = std::get_if<TopLevelVisibilityDecl>(&ast.decls[id.index].syntax)) id = wrapper->declaration;
             if (auto* wrapper = std::get_if<MemberDecl>(&ast.decls[id.index].syntax)) id = wrapper->declaration;
             const auto& node = ast.decls[id.index];
             context.names.clear();
@@ -172,11 +173,7 @@ namespace AOO {
                 }
                 if constexpr (requires { decl.body.members; }) {
                     if constexpr (requires { decl.name; }) {
-                        context.owner = ref;
-                        if (decl.name) {
-                            const auto& module = index.graph.modules[index.graph.files.at(ast.file).module.index];
-                            if (auto it = module.blocks.find(decl.name->symbol); it != module.blocks.end()) context.owner = it->second.front();
-                        }
+                        context.owner = index.graph.blockOwner(ref);
                     }
                     else {
                         context.names.push_back(node.source);
@@ -277,8 +274,13 @@ namespace AOO {
 
         inline std::optional<SourceRange> resolve(const Declaration& declaration, SourceRange at, std::string_view path) const {
             const auto& scope = index.graph.files.at(at.file);
-            const auto& module = index.graph.modules[scope.module.index];
             std::optional<ModuleBinding> target;
+            bool declarationOnly = false;
+            if (path.starts_with("module:")) {
+                target = scope.module;
+                declarationOnly = true;
+                path.remove_prefix(std::string_view("module:").size());
+            }
             while (!path.empty()) {
                 const auto colon = path.find(':');
                 const auto word = path.substr(0, colon);
@@ -300,14 +302,15 @@ namespace AOO {
                         target = *ref;
                     }
                     else if (auto it = scope.imports.find(name); it != scope.imports.end()) target = it->second;
-                    else if (auto it = module.names.find(name); it != module.names.end()) target = it->second;
+                    else if (auto it = scope.names.find(name); it != scope.names.end()) target = it->second;
                     else if (!scope.invalidImports.contains(name)) {
                         const auto& roots = index.graph.modules.front().children;
                         if (auto it = roots.find(name); it != roots.end()) target = it->second;
                     }
                 }
                 else if (const auto* id = std::get_if<ModuleID>(&*target)) {
-                    auto step = index.graph.modules[id->index].lookupPathStep(name, *id == scope.module);
+                    auto step = index.graph.modules[id->index].lookupPathStep(name, *id == scope.module, declarationOnly);
+                    declarationOnly = false;
                     const auto* binding = std::get_if<ModuleBinding>(&step);
                     if (!binding) return {};
                     target = *binding;

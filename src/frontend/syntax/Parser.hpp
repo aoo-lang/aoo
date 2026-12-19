@@ -17,7 +17,7 @@ namespace AOO::detail {
         inline Parser(const SourceFile& source, const LexResult& lexed) : ExpressionParser<Parser>(source, lexed) {}
 
         inline ParseResult parseFile() {
-            if (at("module")) moduleDecl();
+            if (moduleDeclaration()) moduleDecl();
             while (!eof()) {
                 const auto item = checkpoint();
                 try {
@@ -286,7 +286,7 @@ namespace AOO::detail {
         }
 
         inline bool beginsFunction() {
-            if (kind() != TokenKind::Identifier && !at("auto") && !at("void") && !at("^") && !at("(") && !at("[") && !(at("type") && text(1) == "(") && !cRoot()) {
+            if (kind() != TokenKind::Identifier && !at("auto") && !at("void") && !at("^") && !at("(") && !at("[") && !(at("type") && text(1) == "(") && !cRoot() && !moduleRoot()) {
                 return false;
             }
             return lookAhead([&] {
@@ -297,6 +297,10 @@ namespace AOO::detail {
                 if (at("<") && adjacent()) comptimeParameters();
                 return at("(");
             });
+        }
+
+        inline bool moduleDeclaration() const {
+            return at("module") && text(1) != ":";
         }
 
         inline void moduleDecl() {
@@ -328,34 +332,50 @@ namespace AOO::detail {
                 importDecl(false);
                 return;
             }
-            if (at("module")) {
+            if (moduleDeclaration()) {
                 error("parse.module-position", "A `module` declaration must be the first item in the file.");
                 moduleDecl();
                 return;
             }
-            if (!at("export")) {
+            if (!at("export") && !visibility()) {
                 declaration(DeclContext::Top);
                 return;
             }
 
             const auto start = mark();
+            const bool exported = at("export");
             bump();
-            if (at("module") || at("import")) {
-                error("parse.invalid-export", "Only declarations or import paths can follow `export`.");
-                if (at("module")) moduleDecl();
+            bool repeated = false;
+            while (visibility() || at("export")) {
+                if (!repeated) error("parse.top-level-visibility", "A top-level declaration can have only one visibility keyword.");
+                repeated = true;
+                bump();
+            }
+            if (at(":")) {
+                error("parse.top-level-visibility-section", "Visibility sections are allowed only inside a type.");
+                bump();
+                finish(start, CSTKind::Error);
+                return;
+            }
+            if (moduleDeclaration() || at("import")) {
+                if (exported) error("parse.invalid-export", "Only declarations or import paths can follow `export`.");
+                else error("parse.top-level-visibility-context", "A module declaration or an import cannot have a visibility keyword.");
+                if (moduleDeclaration()) moduleDecl();
                 else importDecl(false);
             }
             else if (cRoot() && !directPathSeparator(1)) {
+                if (!exported && !repeated) error("parse.top-level-visibility-context", "A C export cannot have another visibility keyword.");
                 bump();
                 declaration(DeclContext::Top, true);
             }
-            else if ((kind() == TokenKind::Identifier || cRoot()) && directPathSeparator(1) && !beginsDeclaration(true)) {
+            else if ((kind() == TokenKind::Identifier || cRoot() || moduleRoot()) && directPathSeparator(1) && !beginsDeclaration(true)) {
+                if (!exported) error("parse.top-level-visibility-context", "A re-export must be written with `export`.");
                 importDecl(true);
             }
             else {
-                declaration(DeclContext::Top, false, true);
+                declaration(DeclContext::Top, false, exported, !exported);
             }
-            finish(start, CSTKind::Export);
+            finish(start, exported ? CSTKind::Export : CSTKind::TopLevelVisibility);
         }
 
         inline void compilerDeclaration() {
@@ -373,6 +393,15 @@ namespace AOO::detail {
         inline void importDecl(bool reexport) {
             const auto start = mark();
             if (!reexport) expect("import");
+            if (at("module") && text(1) == ":") {
+                error("parse.current-module-import", "An import or re-export must use the module's full path instead of `module:`.");
+                bump();
+                importSeparator();
+                importTail(reexport, false);
+                expect(";");
+                finish(start, reexport ? CSTKind::ReExport : CSTKind::ImportDecl);
+                return;
+            }
             const bool module = !reexport && eat("module");
             const bool fromC = cRoot();
             if (fromC) {
@@ -489,7 +518,7 @@ namespace AOO::detail {
             declarationName();
         }
 
-        inline void declaration(DeclContext context, bool cExport = false, bool exported = false) {
+        inline void declaration(DeclContext context, bool cExport = false, bool exported = false, bool explicitVisibility = false) {
             if (context == DeclContext::Top) {
                 const bool typeBody = at("type") && text(1) != "(";
                 if (cExport && (typeBody || at("enum") || at("trait"))) {
@@ -504,7 +533,7 @@ namespace AOO::detail {
                     return;
                 }
                 if (at("trait")) {
-                    traitDecl(false, exported, true);
+                    traitDecl(false, exported, true, explicitVisibility);
                     return;
                 }
             }
@@ -711,13 +740,14 @@ namespace AOO::detail {
             return depth == 0 && (at("{") || at("=>") || at(";") || at("~") || at("if"));
         }
 
-        inline void traitDecl(bool local, bool exported = false, bool topLevel = false) {
+        inline void traitDecl(bool local, bool exported = false, bool topLevel = false, bool explicitVisibility = false) {
             const auto start = mark();
             expect("trait");
             const auto header = checkpoint();
             traitReference();
             if (at("in")) {
                 if (exported) error("parse.export-trait-impl", "A trait implementation cannot be exported.");
+                else if (explicitVisibility) error("parse.trait-impl-visibility", "A trait implementation has no visibility.");
                 traitImplementationBody(start, false);
                 return;
             }
@@ -744,12 +774,14 @@ namespace AOO::detail {
             }
             restore(header);
             if (exported) error("parse.export-trait-impl", "A trait implementation cannot be exported.");
+            else if (explicitVisibility) error("parse.trait-impl-visibility", "A trait implementation has no visibility.");
             traitReference();
             traitImplementationBody(start, false);
         }
 
         inline void traitReference() {
-            identifier();
+            if (moduleRoot()) bump();
+            else identifier();
             if (at("<") && adjacent()) traitArguments();
             while (directPathSeparator()) {
                 bump();
@@ -1198,7 +1230,7 @@ namespace AOO::detail {
             }
             else {
                 while (!eof() && !at("}")) {
-                    if (at("import") || at("export") || at("module") || at("enum") || beginsFunction()) break;
+                    if (at("import") || at("export") || visibility() || moduleDeclaration() || at("enum") || beginsFunction()) break;
                     const auto before = position();
                     statement();
                     advanceOnFailure(before);

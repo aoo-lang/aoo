@@ -109,6 +109,10 @@ namespace AOO::detail {
             return true;
         }
 
+        inline bool moduleRoot(std::size_t offset = 0) const {
+            return text(offset) == "module" && text(offset + 1) == ":" && adjacent(offset + 1) && adjacent(offset + 2);
+        }
+
     private:
         enum struct TypeCall { All, None, ExceptLast };
 
@@ -198,6 +202,7 @@ namespace AOO::detail {
             const auto token = text(offset);
             return kind(offset) == TokenKind::Identifier
                 || token == "\"C\""
+                || moduleRoot(offset)
                 || oneOf(token, {"void", "auto", "^", "type", "(", "["});
         }
 
@@ -602,7 +607,7 @@ namespace AOO::detail {
 
         inline bool postfixType(Context context, TypeCall calls, bool cast) {
             const auto start = mark();
-            if (kind() == TokenKind::Identifier || at("\"C\"")) {
+            if (kind() == TokenKind::Identifier || at("\"C\"") || moduleRoot()) {
                 bump();
                 namedComptime(context, !cast);
                 finish(start, CSTKind::NamedType);
@@ -947,7 +952,7 @@ namespace AOO::detail {
                 listExpansion(start, context, true, CSTKind::Error);
                 return {};
             }
-            if (category == TokenKind::Identifier || category == TokenKind::CompilerIdentifier || (at("\"C\"") && text(1) == ":")) {
+            if (category == TokenKind::Identifier || category == TokenKind::CompilerIdentifier || (at("\"C\"") && text(1) == ":") || moduleRoot()) {
                 const bool type = category != TokenKind::CompilerIdentifier;
                 bump();
                 namedComptime(context, false);

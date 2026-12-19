@@ -120,6 +120,20 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "ownership/mutability.aoo": {"parse.": {25}, "own.": {12, 21, 22, 29, 35, 42, 45, 46, 49}},
     "ownership/pointer_safety.aoo": {"own.": {18, 20, 27, 34, 41, 52, 59}},
     "ownership/transfers.aoo": {"own.": {24, 25, 33, 43, 56, 60, 61}},
+    "program/top_level_visibility-1.aoo": {
+        "resolve.block-export": {21}, "resolve.duplicate-name": {41},
+        "parse.": {38, 48, 49, 50, 51, 52, 60}, "resolve.path-item": {57},
+    },
+    "program/top_level_visibility-2.aoo": {
+        "resolve.missing-export": {4}, "resolve.path-item": {37}, "resolve.shadowing": {40},
+    },
+    "program/top_level_visibility-3.aoo": {
+        "resolve.duplicate-name": {6}, "parse.current-module-import": {17},
+    },
+    "program/top_level_visibility-4.aoo": {
+        "resolve.missing-export": {5, 6}, "resolve.path-item": {18, 19},
+    },
+    "program/top_level_visibility-6.aoo": {"type.interface-visibility": {23, 24, 25, 27, 28, 29, 33, 34, 35, 39, 40, 47, 51, 60}},
     "program/entry_point-2.aoo": {"resolve.": {1}},
     "program/entry_point-3.aoo": {"resolve.": {1}},
     "program/exports.aoo": {"parse.": {8, 9, 11, 27, 38}, "resolve.": {10, 33}},
@@ -177,7 +191,7 @@ class Options(argparse.Namespace):
 
 def inputs_for(file: Path) -> list[Path]:
     group = file.stem.partition("-")[0]
-    if group in {"paths", "re_exports", "field_requirements", "trait_implementations"}:
+    if group in {"paths", "re_exports", "field_requirements", "trait_implementations", "top_level_visibility"}:
         return [file, *(p for p in sorted(file.parent.glob(f"{group}-*.aoo")) if p != file)]
     if file.parent.name == "c-interop" and file.stem != "exporting_functions_to_c":
         return [file, ROOT / "tools/fixtures/c-interop.h"]
@@ -265,7 +279,7 @@ def check_annotations(executable: Path, fixtures: Path) -> list[str]:
                     failures.append(f"{key}:{number}: expected {' or '.join(families)}, got {sorted(actual)}")
             elif actual:
                 failures.append(f"{key}:{number}: unexpected {sorted(actual)}")
-        if key in {"functions/lambdas_and_captures.aoo", "types/callable_types.aoo"}:
+        if key in {"functions/lambdas_and_captures.aoo", "types/callable_types.aoo"} or key.startswith("program/top_level_visibility-"):
             unmarked = {number: actual for number, actual in codes.items() if number not in annotations and actual}
             expected: dict[int, set[str]] = {117: {"parse.hole"}} if key == "types/callable_types.aoo" else {}
             if unmarked != expected:

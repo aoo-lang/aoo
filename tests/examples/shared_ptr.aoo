@@ -1,5 +1,7 @@
 module std:mem;
 
+import std:{Clone, mem:{alloc, free}};
+
 /// The value and the count that every [`SharedPtr`] to it shares.
 type ControlBlock<type T> {
 public:

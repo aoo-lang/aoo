@@ -215,6 +215,7 @@ namespace AOO::detail {
                 kind,
                 {
                     K::Export,
+                    K::TopLevelVisibility,
                     K::ImportDecl,
                     K::ReExport,
                     K::FunctionDecl,
@@ -611,6 +612,7 @@ namespace AOO::detail {
                     auto name = parts.name();
                     auto cRoot = parts.token({"\"C\""});
                     if (cRoot) name = spelledName(*cRoot);
+                    else if (auto root = parts.token({"module"})) name = spelledName(*root);
                     return store(NamedType{name, cRoot.has_value(), optionalComptimeArguments(parts)});
                 }
                 case K::BuiltinType:
@@ -1285,7 +1287,7 @@ namespace AOO::detail {
                 if (parts.used[i]) continue;
                 const auto id = parts.children[i];
                 if (category(id) == K::Token && text(id) == "in") break;
-                if (tokenKind(id) != TokenKind::Identifier) continue;
+                if (tokenKind(id) != TokenKind::Identifier && !(segments.empty() && category(id) == K::Token && text(id) == "module")) continue;
                 PathSegment segment{spelledName(id), {}, {}};
                 parts.used[i] = true;
                 if (i + 1 < parts.children.size() && category(parts.children[i + 1]) == K::ComptimeArguments) {
@@ -1324,6 +1326,8 @@ namespace AOO::detail {
                 return append<DeclID>(ast.decls, id, std::move(syntax), recovery(parts, ASTCategory::Decl));
             };
             switch (category(id)) {
+                case K::TopLevelVisibility:
+                    return appendDecl(TopLevelVisibilityDecl{parts.keyword({"public", "private"}), needDecl(parts)});
                 case K::Export:
                     return appendDecl(ExportDecl{parts.has("\"C\""), needDecl(parts)});
                 case K::ImportDecl:

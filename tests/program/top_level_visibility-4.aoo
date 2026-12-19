@@ -1,0 +1,21 @@
+module other;
+
+import module math;
+import math:first; // OK
+import math:shared; // Error: `shared` is public, so it can be used only in `math`. Only exported declarations can be imported by other modules.
+import math:helper; // Error: `helper` is private.
+
+export i32 hidden() => 4;
+export u64 counter = 5;
+
+export trait Shown {
+    u8 shown(self);
+}
+
+export u8 show<Shown T>(T value) => value.shown();
+
+i32 paths() {
+    math:shared(); // Error: `shared` can be used only in `math`.
+    module:first(); // Error: `module:` stands for `other`, which doesn't declare `first`.
+    return math:first() + module:hidden(); // OK
+}

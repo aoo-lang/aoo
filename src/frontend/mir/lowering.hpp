@@ -1539,7 +1539,7 @@ namespace AOO::MIR {
                 auto exported = types.cExports.find(function->name->symbol);
                 fn.cExport = exported != types.cExports.end() && exported->second == fn.source;
                 if (!ast.module && fn.name == "main") {
-                    const auto& scope = index.graph.modules[index.graph.files.at(ast.file).module.index].names;
+                    const auto& scope = index.graph.files.at(ast.file).names;
                     auto named = scope.find(function->name->symbol);
                     fn.entry = named != scope.end() && named->second == ModuleBinding{fn.source};
                 }

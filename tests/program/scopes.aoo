@@ -24,8 +24,8 @@ void run<type T>(u64 count, T item) {
     u64 count = 1; // Error: `count` is a parameter.
     u64 item = 2; // Error: `item` is a parameter.
     u8 T = 3; // Error: `T` is a comptime parameter of `run`.
-    u64 limit = 5; // Error: `limit` is a top-level declaration of the module.
-    u64 run = 6; // Error: `run` is a top-level declaration of the module.
+    u64 limit = 5; // Error: `limit` is a top-level declaration of the file.
+    u64 run = 6; // Error: `run` is a top-level declaration of the file.
     u64 print = 0; // Error: `print` is imported. Import it with another name with `as`.
     for auto total in 0..count {} // Error: `total` is already declared in an enclosing scope.
 }

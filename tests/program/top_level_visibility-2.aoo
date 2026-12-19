@@ -1,0 +1,41 @@
+module math;
+
+import math:{first, Sized, Pair as MathPair}; // OK: A file can import the public and exported declarations of its own module.
+import math:helper; // Error: `helper` is private in every file that declares it.
+import other:hidden; // OK: The `hidden` of `top_level_visibility-1.aoo` isn't a name in scope here.
+import other:counter; // OK: Neither is `counter`, although it's public. `module:counter` reaches that one.
+
+i32 helper() => 2; // OK: Not the `helper` of `top_level_visibility-1.aoo`.
+i32 shared() => 20; // OK: A private declaration can have the name of a public one of another file.
+export i32 second() => helper() + shared() + module:shared() + first(); // OK
+
+type Node { // OK: Not the `Node` of `top_level_visibility-1.aoo`.
+    public u64 other;
+}
+
+public type Pair { // OK: The blocks of a public type are merged across the module.
+    public i32 sum(self) => self.a + self.b;
+}
+
+trait Sized in Node { u64 size(self) => 1; } // OK: `Sized` is imported.
+trait module:Scaled in Node { u64 scaled(self) => 1; } // OK
+
+void use(Node node, Pair pair) {
+    u64 other = node.other; // OK
+    u64 value = node.value; // Error: This `Node` has no field `value`.
+    node.get(); // Error: This `Node` has no method `get`.
+    pair.sum(); // OK
+    pair.size(); // OK: `Sized` is imported.
+    pair.scaled(); // Error: `Scaled` isn't a name in scope here. Import it or write `module:Scaled:scaled(pair)`.
+    module:Scaled:scaled(pair); // OK
+    pair.name(); // Error: No trait in scope declares `name`.
+    bool same = Pair == MathPair; // true
+    module:Number n = second(); // OK
+    module:Color color = Red; // OK
+    bool small = module:isSmall<u8>; // OK
+    module:counter += 1; // OK
+    u64 local = module:limit; // Error: `limit` is private to `top_level_visibility-1.aoo`.
+    u64 limit = 3; // OK: No `limit` is in scope here.
+    u64 isSmall = 4; // OK: The public `isSmall` of another file isn't in scope here.
+    i32 first = 5; // Error: `first` is imported.
+}

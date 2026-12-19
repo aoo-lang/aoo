@@ -115,7 +115,7 @@ namespace AOO::Boot {
                     file.local->ast = lowerAST(*source, file.lexed, file.parsed, file.local->names);
                 }
                 if (last == Stage::AST) continue;
-                auto& unit = program.emplace_back(ProgramFile{lowerAST(*source, file.lexed, file.parsed, names), {}});
+                auto& unit = program.emplace_back(ProgramFile{lowerAST(*source, file.lexed, file.parsed, names), {}, source->path()});
                 for (const auto& diagnostic : file.lexed.diagnostics)
                     if (diagnostic.severity == DiagnosticSeverity::Error) unit.syntaxErrors.push_back(diagnostic.range);
                 for (const auto& diagnostic : file.parsed.diagnostics)

@@ -85,7 +85,7 @@ Types, traits and enums can be compared using `==` and `!=`. The equal compariso
 1. Both declarations are concrete and are the same type.
 2. Both are the same parametric declaration or instantiations of it, and in each position of its comptime parameters, either neither has an argument yet, or both have arguments that are the same type, trait or compile time value, where whether type and trait are the same is determined recursively with the same rules, and whether two compile time values are the same is defined by the type of the parameter ([Comptime parameters](compile-time.md#comptime-parameters)).
 
-A declaration is identified by the declaration itself, not by its name or its parameters. Types declared with the same name in different modules are different declarations ([Declaration blocks](#declaration-blocks)), so if the modules `a` and `b` each declare `Box<type T>`, `a:Box == b:Box` is `false`, and so is `a:Box<u8> == b:Box<u8>`. A type alias is the same type as its original type, so `originalType == aliasName` is `true` ([Type aliases](#type-aliases)), and an alias of a parametric declaration is that declaration.
+A declaration is identified by the declaration itself, not by its name or its parameters. Types declared with the same name in different modules, and private ones in different files of a module, are different declarations ([Declaration blocks](#declaration-blocks)), so if the modules `a` and `b` each declare `Box<type T>`, `a:Box == b:Box` is `false`, and so is `a:Box<u8> == b:Box<u8>`. A type alias is the same type as its original type, so `originalType == aliasName` is `true` ([Type aliases](#type-aliases)), and an alias of a parametric declaration is that declaration.
 
 ## Type aliases
 
@@ -95,7 +95,7 @@ An alias is not a new type. It's another name for the original type, so they can
 
 An alias can declare comptime parameters, written after its name like those of a type, as in `type Pair<type T> = Tuple<T, T>;` ([Comptime parameters](compile-time.md#comptime-parameters)). It's used with comptime arguments, and `Pair<u8>` is the same type as `Tuple<u8, u8>`. Deduction sees through it, matching the original type with its parameters replaced ([Comptime argument deduction](compile-time.md#comptime-argument-deduction)).
 
-A type alias can be declared at the top level of a file or as a statement in a block, such as a function body. A top-level alias is visible in the whole module, like the other top-level declarations ([Top-level declarations](program.md#top-level-declarations)). An alias declared in a block is visible from the end of its declaration statement to the end of that block, like a local variable. Its original type can use the comptime parameters of the enclosing declarations, like a local parametric constant ([Parametric constants](compile-time.md#parametric-constants)). An alias can't be declared in the body of a type or a trait.
+A type alias can be declared at the top level of a file or as a statement in a block, such as a function body. A top-level alias is visible in its file, and with `public` or `export` it can also be used outside it, like the other top-level declarations ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)). An alias declared in a block is visible from the end of its declaration statement to the end of that block, like a local variable. Its original type can use the comptime parameters of the enclosing declarations, like a local parametric constant ([Parametric constants](compile-time.md#parametric-constants)). An alias can't be declared in the body of a type or a trait.
 
 ## NoReturn type
 
@@ -204,11 +204,11 @@ A type declared with `type` is a compound type.
 
 Type declaration blocks have the following syntax: `type TypeName { ... }` for regular types and `type TypeName [...]` for positional types.
 
-Multiple type declaration blocks naming the same type are merged across the module, including member functions, in-type trait impls, and operators. All blocks must use the same block syntax (curly or square), and either all of them or none of them are written with `export` ([Exports](program.md#exports)).
+Multiple type declaration blocks naming the same type are merged, including member functions, in-type trait impls, and operators. The blocks of a public or exported type are merged across the module, and those of a private type across its file ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)). All blocks must use the same block syntax (curly or square) and have the same visibility, so a block written with `public` and one written with `export` are a compile error. A block without a visibility keyword is private, so in another file than the public blocks of a type, it declares a different, private type.
 
 However, fields must all live in exactly one block. Adding a field in a second block is a compile error.
 
-Same type name in different module paths are not the same type, and thus not merged.
+Same type name in different module paths are not the same type, and thus not merged. The same goes for private types with the same name in different files of a module.
 
 ### Type bodies
 
@@ -246,9 +246,9 @@ public:
 
 In this form, the visibility applies to all fields and member functions declared after it until the next visibility specifier or the end of the type/trait body.
 
-Every field and member function with `private` visibility is only accessible within the type body and the traits implemented for the type. Every field and member function with `public` visibility is accessible from anywhere the type is visible.
+Every field and member function with `private` visibility is only accessible within the type body and the traits implemented for the type. Every field and member function with `public` visibility is accessible from anywhere, also in generic code that reaches the type through a comptime parameter. The type of a public member can't be less visible than the type that declares it ([Types in the interface of a declaration](program.md#types-in-the-interface-of-a-declaration)).
 
-The type body includes all of its declaration blocks ([Declaration blocks](#declaration-blocks)), and the traits implemented for the type are the bodies of its trait implementations, wherever they're written ([Trait implementations](traits.md#trait-implementations)). Other declarations of the same module, such as free functions, can't access private members. This is intended: `export` decides what other modules can see of a module ([Exports](program.md#exports)), and `private` decides what the rest of the code, including the type's own module, can see of a type. A function of the module that needs private members is declared as a static member function of the type ([Methods and receivers](functions.md#methods-and-receivers)).
+The type body includes all of its declaration blocks ([Declaration blocks](#declaration-blocks)), and the traits implemented for the type are the bodies of its trait implementations, wherever they're written ([Trait implementations](traits.md#trait-implementations)). Other declarations of the same module, such as free functions, can't access private members. This is intended: the visibility of a top-level declaration decides which files and modules can name it ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)), and the visibility of a member decides what the rest of the code, including the type's own file, can see of a type. A function of the module that needs private members is declared as a static member function of the type ([Methods and receivers](functions.md#methods-and-receivers)).
 
 A member of a trait, a field requirement or a member function, can be declared `private` in the same two forms. It's accessible only within the trait body, including the default bodies of its member functions, and within the bodies of the implementations of the trait ([Trait implementations](traits.md#trait-implementations)). So a private member function is a helper that the default bodies share, and code that uses the trait, directly or through a trait pointer ([Trait pointers](traits.md#trait-pointers)), can't call it. An implementation must still provide a private member function that has no default body.
 

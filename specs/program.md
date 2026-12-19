@@ -48,13 +48,109 @@ i32 main() { // OK
 
 The top level of a file contains only declarations: the module declaration, imports, types, enums, traits, functions and global variables ([Global variables](#global-variables)). Statements, such as an assignment, a call, a loop or voiding a place with `~place;`, can only be written in a function body.
 
-A top-level declaration is visible in the whole module, whatever the order of declarations and whichever file of the module it's in. Other modules can import it only if it's declared with `export` ([Exports](#exports), [Imports](#imports)).
+The order of the top-level declarations of a file doesn't matter. Each of them is visible in the whole file, also before the place where it's written, and so is each name that an import binds, so an import can be written below the code that uses it.
+
+### Visibility of top-level declarations
+
+A type or enum declaration block, a trait, a function, a global variable, a type alias, a trait alias and a parametric constant at the top level can be written with one of the keywords `private`, `public` and `export`, which decides where else than in its own file the declaration can be used:
+
+| Written with | Can be used in |
+|---|---|
+| `private`, or none of the three | its own file |
+| `public` | the other files of its module too |
+| `export` | the other files of its module and other modules too ([Exports](#exports)) |
+
+`export` includes what `public` gives, so only one of the three can be written: `export public` and `private export` are compile errors. They can't be written before a module declaration, an import or a trait implementation, and `public` and `private` can't be written before a re-export either ([Re-exports](#re-exports)). At the top level there are no `public:` and `private:` sections, unlike in the body of a type ([Visibility](types.md#visibility)), so the visibility of a declaration can always be read at the declaration itself.
+
+Only the file that contains a declaration can use its name directly. Another file of the module reaches a public or exported declaration in one of two ways:
+
+1. With `module:name`, where `module` stands for the module of the file, as in `module:count` ([Paths](#paths)).
+2. With an import, as in `import math:count;` in a file of the module `math`, after which `count` can be written directly ([Imports](#imports)).
+
+So the names that can be written directly in a file come only from the file itself, and a declaration added to another file never collides with them, unless the file imports it with `*` or `**`.
+
+Private declarations of different files are independent of each other, even if the files belong to the same module and the declarations have the same name. A private declaration can also have the name of a public or exported declaration of another file. Two public or exported declarations of a module can't have the same name, unless they're declaration blocks of one type or enum ([Declaration blocks](types.md#declaration-blocks)).
+
+```aoo
+// a.aoo
+module math;
+
+i32 helper() => 1; // OK: Used only in `a.aoo`.
+public i32 shared() => 10; // OK
+export i32 first() => helper() + shared(); // OK
+export public i32 both() => 0; // Error: `export` already includes what `public` gives.
+```
+
+```aoo
+// b.aoo
+module math;
+
+import math:first; // OK: `first` can be written directly in this file.
+
+i32 helper() => 2; // OK: Not the `helper` of `a.aoo`.
+i32 shared() => 20; // OK: A private declaration. `module:shared` is still the one of `a.aoo`.
+export i32 second() => helper() + shared() + first(); // OK: `33`, with the `helper` and the `shared` of `b.aoo`.
+```
+
+```aoo
+// c.aoo
+module math;
+
+i32 third() {
+    i32 shared = module:shared(); // OK: The local variable doesn't collide with the function, whose name isn't in scope here.
+    i32 value = first(); // Error: `first` isn't a name in scope. Write `module:first()` or import it.
+    return shared + module:helper(); // Error: Both functions named `helper` are private to their files.
+}
+```
+
+```aoo
+// main.aoo
+import math:first; // OK
+import math:shared; // Error: `shared` is public, so it can be used only in `math`. Only exported declarations can be imported by other modules.
+```
+
+### Types in the interface of a declaration
+
+A top-level declaration can't expose a type or a trait that is less visible than the declaration itself, where `private` is less visible than `public` and `public` less than `export`. So the interface of a public declaration can't mention a private type or trait, and the interface of an exported one can mention only exported ones. Otherwise, code could get values of a type that it can't name. The interface of a declaration is made of:
+
+1. The parameter types and the return type of a function, including the yield type of a generator function.
+2. The type of a global variable or a parametric constant.
+3. The type or the traits that an alias stands for.
+4. The public fields, the public member functions and the operator functions of a type or an enum, and the payloads of an enum ([Visibility](types.md#visibility)).
+5. The public field requirements and member functions and the operator functions of a trait.
+6. The requirements and the default types of the comptime parameters of any of these ([Comptime parameters](compile-time.md#comptime-parameters)).
+
+Nothing else belongs to the interface, such as the body of a function, a private member, the default value of a parameter or a field, or the condition of a declaration ([Conditional declarations](compile-time.md#conditional-declarations)). An exported type can therefore keep private types in its private fields, and a type that other code should pass around without looking inside is exported with private fields.
+
+The rule is about the types themselves, not about how they're written. A type inferred with `auto` counts like a written one, and a private alias of an exported type counts as the exported type. A type made of other types, such as `Node*`, `Array<Node>` or `Node(u8)`, is as visible as the least visible of them. Built-in types, comptime parameters and C declarations can be mentioned everywhere.
+
+The comptime arguments that other code gives aren't part of an interface, so a private type can be given to a generic function of another module. The function then handles values of the type as values of its comptime parameter, and two private types with the same name stay different types there ([Type identity](types.md#type-identity)).
+
+```aoo
+module math;
+
+type Node { // Private to this file.
+    public i32 value;
+}
+
+Node* local(Node* node) => node; // OK: Both are private.
+public Node* find() {...} // Error: `Node` is private, but `find` is public. Write `public type Node` or make `find` private.
+export type Alias = Node; // Error: `Alias` would let other modules name `Node`.
+
+export type Tree {
+    Node*? root = void; // OK: The field is private.
+    public Node*? top(self) => self.root; // Error: `top` is a public member of an exported type.
+}
+
+public type Shared {...}
+export void use(Shared shared) {...} // Error: `Shared` is public, but `use` is exported.
+```
 
 ## Scopes
 
 A name is visible in the scope it's declared in and in the scopes nested in it. The scopes of a file nest in this order:
 
-1. The scope of the file, which holds the top-level declarations of its module, from all of the module's files ([Top-level declarations](#top-level-declarations)), and the names that the imports of the file bind ([Imports](#imports)).
+1. The scope of the file, which holds the top-level declarations of the file and the names that the imports of the file bind ([Imports](#imports)). The declarations of the other files of its module aren't in it ([Visibility of top-level declarations](#visibility-of-top-level-declarations)).
 2. The scope of a declaration, which holds its comptime parameters ([Comptime parameters](compile-time.md#comptime-parameters)) and, for a function, its receiver and runtime parameters. The comptime parameters of a type are visible in its member functions.
 3. The scopes in a function body: blocks ([Blocks](statements.md#blocks)), the heads of `if` and of loops, `match` arms and lambdas.
 
@@ -84,7 +180,7 @@ void run(u64 count) {
         u64 total = 1; // Error: `total` is already declared in an enclosing scope.
     }
     u64 count = 1; // Error: `count` is a parameter.
-    u64 limit = 5; // Error: `limit` is a top-level declaration of the module.
+    u64 limit = 5; // Error: `limit` is a top-level declaration of the file.
     u64 print = 0; // Error: `print` is imported. Import it with another name with `as`.
     auto add = [total] u64 (u64 v) => v + total; // OK: A capture can have the name of the variable it's initialized from.
     auto twice = [total] u64 (u64 total) => total * 2; // Error: `total` is already a capture of the lambda.
@@ -95,9 +191,11 @@ void run(u64 count) {
 
 A single colon `:` is the declaration traverser, while `.` is the member access operator. No trivia is allowed on either side of `:` in a path, so `std : io` isn't a path. A path such as `container:String` or `String:new` reaches a declaration through the modules and declarations that contain it, while `text.len()` calls a member function on a value.
 
-A path in code starts from a name in scope ([Scopes](#scopes)): a local name, a top-level declaration of the module, an imported declaration, or a module imported with `import module`, from which the path continues through its submodules and their declarations ([Imports](#imports)). A full module path is written only in a module declaration, an import and a re-export, so nothing in another module can be reached without an import. After `import module std:container;`, the type `String` of `std:container` is written `container:String`, and `std:container:String` in code is a compile error, unless the file also imports the module `std`. Declarations of C headers are reached the same way, through an import ([Importing C declarations](c-interop.md#importing-c-declarations)).
+A path in code starts from a name in scope ([Scopes](#scopes)): a local name, a top-level declaration of the file, an imported declaration, or a module imported with `import module`, from which the path continues through its submodules and their declarations ([Imports](#imports)). A full module path is written only in a module declaration, an import and a re-export, so nothing in another module can be reached without an import. After `import module std:container;`, the type `String` of `std:container` is written `container:String`, and `std:container:String` in code is a compile error, unless the file also imports the module `std`. Declarations of C headers are reached the same way, through an import ([Importing C declarations](c-interop.md#importing-c-declarations)).
 
-A module and a declaration can have the same path ([Imports](#imports)). When a step of a path from a module reaches both a submodule and a declaration of that module with the same name, the step is an ambiguity error, whatever follows it. A declaration counts only if it's visible where the path is written, so outside its module, a declaration without `export` is never one of the two ([Exports](#exports)). The compiler doesn't prefer either one, because then adding a submodule or an export would silently change what an existing path means. The target is chosen with an import and an alias instead, as in `import app:stats as counter;` for the declaration and `import module app:stats as flags;` for the module.
+A path in code can also start with `module:`, written without trivia, which stands for the module of the file. `module:name` reaches the public or exported declaration `name` of that module, including a re-exported one, whichever file it's in, and the path can continue from it, as in `module:Pair:new` ([Visibility of top-level declarations](#visibility-of-top-level-declarations)). It means the same in every file of the module: it never reaches a private declaration, not even one of the file itself. It doesn't reach a submodule either, which needs an import like any other module. `module:name` is only written in code, so `import module:name;` is a compile error.
+
+A module and a declaration can have the same path ([Imports](#imports)). When a step of a path from a module reaches both a submodule and a declaration of that module with the same name, the step is an ambiguity error, whatever follows it. A path from a module reaches only the declarations that the file could import from it, so a private declaration is never one of the two, nor is a public one outside its module ([Visibility of top-level declarations](#visibility-of-top-level-declarations)). The compiler doesn't prefer either one, because then adding a submodule or an export would silently change what an existing path means. The target is chosen with an import and an alias instead, as in `import app:stats as counter;` for the declaration and `import module app:stats as flags;` for the module.
 
 A path can also start from a value expression, which stands for its static type, as if `type(value)` were written ([Type expressions](types.md#type-expressions)): `value:name` is the same as `type(value):name`, and the value expression isn't evaluated. The type attributes of the outermost level of the type are dropped ([Postfix type constructs](types.md#postfix-type-constructs)), so in a member function of `SharedPtr<T>` with a `self!` receiver, `self:adopt` is `SharedPtr<T>:adopt`. A pointer isn't followed: for a value `p` of type `SharedPtr<T>*`, `p:adopt` looks for `adopt` in the pointer type, which has no such member, so it's a compile error, while `(*p):adopt` names it without reading through `p`. Because the value expression isn't evaluated, the compiler emits a warning when it contains a call, as in `makeBox():wrap(5)`, whose `makeBox()` never runs. This is also how a namespace of reflection items follows a value, as in `value:type:size` ([Reflection items](reflection.md#reflection-items)). A value in a trait query at the start of a path follows the same rules, so `(Trait in value):name` is the same as `(Trait in type(value)):name` ([Trait queries](traits.md#trait-queries)).
 
@@ -129,16 +227,16 @@ void report() {
 
 ## Imports
 
-Only explicitly exported items and whole modules are visible to import. A module can't be written with `export`, because modules are always visible to import.
+Only explicitly exported items and whole modules are visible to import, and for the files of a module also its own public items. A module can't be written with `export`, because modules are always visible to import.
 
 An import binds names in the scope of its file ([Scopes](#scopes)), and it binds either items or modules, never both:
 
-1. An import without the `module` keyword imports items, which are the declarations that a module exports, including its re-exports ([Re-exports](#re-exports)). After `import std:container:String;`, `String` names the type.
+1. An import without the `module` keyword imports items, which are the declarations that a module exports, including its re-exports ([Re-exports](#re-exports)), and for an import of the file's own module also its public declarations ([Visibility of top-level declarations](#visibility-of-top-level-declarations)). After `import std:container:String;`, `String` names the type.
 2. An import with `module` written directly after `import` imports modules. After `import module std:io;`, `io` names the module, and `io:print` reaches the function `print` in it ([Paths](#paths)).
 
 Every name before the last one in an import path is a module. The last one must be an item in an import without `module` and a module in an import with `module`, so `import std:io;` and `import module std:io:print;` are compile errors. A module and a declaration can have the same path, as the module `app:stats` and a declaration `stats` of the module `app`: `import app:stats;` imports the declaration and `import module app:stats;` the module. A path in code that reaches both of them is a compile error ([Paths](#paths)).
 
-`import path:*` imports what `path` contains directly, and `import path:**`, whose two `*` are written without trivia between them, imports what `path` and all of its descendant modules contain, at every depth. Without `module`, these are the items that the modules export, so `import std:io:*;` imports every item that `std:io` exports. With `module`, these are the modules, each named by the last name of its path, so `import module std:*;` imports every submodule of `std`, as `io`, `container` and so on, and `import module std:**;` imports every module whose path begins with `std:`. An import without `module` never binds a module and one with `module` never binds an item, so `import std:*;` doesn't make `io:print` a path.
+`import path:*` imports what `path` contains directly, and `import path:**`, whose two `*` are written without trivia between them, imports what `path` and all of its descendant modules contain, at every depth. Without `module`, these are the items that the modules export, and the public ones of the file's own module, so `import std:io:*;` imports every item that `std:io` exports. With `module`, these are the modules, each named by the last name of its path, so `import module std:*;` imports every submodule of `std`, as `io`, `container` and so on, and `import module std:**;` imports every module whose path begins with `std:`. An import without `module` never binds a module and one with `module` never binds an item, so `import std:*;` doesn't make `io:print` a path.
 
 > Note: The lexer doesn't have to read `**` as one token; the parser can combine two `*` tokens into a recursive import. The modules form a tree of paths, so `**` can't loop.
 
@@ -155,7 +253,7 @@ More than one item or module can be imported from the same path in a single impo
 
 A path that starts with `"C"` names a declaration of C headers, and it's imported in the same way, as in `import "C":strlen;` ([Importing C declarations](c-interop.md#importing-c-declarations)). C declarations are items only.
 
-An import, including its aliases, only takes effect in the file it's written in. The other files of the same module don't see the names it imports and need their own imports. This differs from the top-level declarations of a module, which are visible in all of its files ([Top-level declarations](#top-level-declarations)). Importing a name that is the same as the name of a top-level declaration of the module is a compile error, in whichever file of the module that declaration is.
+An import, including its aliases, only takes effect in the file it's written in. The other files of the same module don't see the names it imports and need their own imports. Importing a name that is the same as the name of a top-level declaration of the file is a compile error. The declarations of the other files of the module don't count ([Visibility of top-level declarations](#visibility-of-top-level-declarations)). An import with `*` or `**` may reach a declaration that the file itself declares or re-exports under the same name, as `import math:*;` does in a file of `math`. That isn't an error, and the import doesn't bind the name again.
 
 A file binds each name once. When two imports of a file, or one import with braces, `*` or `**`, bind the same name to different declarations or different modules, the import that binds it the second time is a compile error. Binding the same declaration or module again under the same name isn't an error. A re-export names the original declaration ([Re-exports](#re-exports)), so `import std:**;` that reaches `std:container:String` both in `std:container` and through a re-export in `std` binds `String` once. An import with `*` or `**` binds every name it reaches, whether or not the file uses it.
 
@@ -175,11 +273,11 @@ export module aa; // Error: Modules cannot be explicitly written to export.
 
 ## Exports
 
-`export` is written before a top-level declaration to let other modules import it ([Imports](#imports)), as in `export type SharedPtr<type T> { ... }` or `export u64 limit = 1000;`. It can be written before a type or enum declaration block, a trait, a function, a global variable, a type alias, a trait alias and a parametric constant. A declaration without `export` can only be used inside its own module. `export "C"` written before a function also gives C code a symbol for it ([Exporting functions to C](c-interop.md#exporting-functions-to-c)).
+`export` is written before a top-level declaration to let other modules import it ([Imports](#imports)), as in `export type SharedPtr<type T> { ... }` or `export u64 limit = 1000;`. It can be written before a type or enum declaration block, a trait, a function, a global variable, a type alias, a trait alias and a parametric constant. A declaration without `export` can only be used inside its own module, and only inside its own file unless it's `public` ([Visibility of top-level declarations](#visibility-of-top-level-declarations)). `export "C"` written before a function also gives C code a symbol for it ([Exporting functions to C](c-interop.md#exporting-functions-to-c)).
 
-A type or an enum declared in several declaration blocks is exported if its blocks are written with `export`, and either all of them or none of them must be ([Declaration blocks](types.md#declaration-blocks)).
+A type or an enum declared in several declaration blocks is exported if its blocks are written with `export`, and all of them must have the same visibility ([Declaration blocks](types.md#declaration-blocks)).
 
-`export` can't be written before a module declaration, an import, a trait implementation or a member of a type or a trait. Modules are always visible to import, a trait implementation can be used wherever both its trait and its type are visible ([Trait implementations](traits.md#trait-implementations)), and the visibility of members is set with `public` and `private` ([Visibility](types.md#visibility)).
+`export` can't be written before a module declaration, an import, a trait implementation or a member of a type or a trait. Modules are always visible to import, a trait implementation has no visibility ([Trait implementations](traits.md#trait-implementations)), and the visibility of members is set with `public` and `private` ([Visibility](types.md#visibility)).
 
 ### Re-exports
 
@@ -187,9 +285,9 @@ A re-export makes a declaration of another module importable from the current mo
 
 A declaration of C headers can be re-exported in the same way, as in `export "C":strlen;`, so that other modules can import it from the current module ([Importing C declarations](c-interop.md#importing-c-declarations)). It's told apart from `export "C"` before a function by the `:` after `"C"` ([Exporting functions to C](c-interop.md#exporting-functions-to-c)). `export "C":*;` is a compile error, like `import "C":*;`.
 
-A re-export is a top-level declaration of the current module, so the name is visible in every file of the module, and importing the same name in one of its files is a compile error ([Imports](#imports)). It doesn't make a new declaration: the re-exported name refers to the original declaration, so `app:String == std:container:String`, and reflection gives the module of the original declaration ([`type` items](reflection.md#type-items)). The re-exported declaration must be visible to the current module.
+A re-export is an exported top-level declaration of the file it's written in, so the name can be written directly in that file. Declaring the same name there, or importing it by name, is a compile error. An import with `*` or `**` that reaches the re-exported declaration isn't, as `import std:container:*;` beside `export std:container:String;`, and it doesn't bind the name again ([Imports](#imports)). The other files of the module reach it like any exported declaration, as `module:String` or with an import ([Visibility of top-level declarations](#visibility-of-top-level-declarations)). It doesn't make a new declaration: the re-exported name refers to the original declaration, so `app:String == std:container:String`, and reflection gives the module of the original declaration ([`type` items](reflection.md#type-items)). The re-exported declaration must be visible to the current module.
 
-Re-exports can reach each other, as when the module `a` writes `export b:*;` and the module `b` writes `export a:*;`. That isn't an error: a re-export never makes a declaration, so each module exports every declaration that its own exported declarations and its re-exports reach, and here `a` and `b` both export the declarations of both. A re-export of a name that only reaches other re-exports and never a declaration, as `export b:x;` in `a` and `export a:x;` in `b` with no `x` declared in either, is a compile error at each of them. When the re-exports of a module give it one name for two different declarations, or a re-export gives it the name of one of its own declarations, the module has two top-level declarations with the same name, which is a compile error.
+Re-exports can reach each other, as when the module `a` writes `export b:*;` and the module `b` writes `export a:*;`. That isn't an error: a re-export never makes a declaration, so each module exports every declaration that its own exported declarations and its re-exports reach, and here `a` and `b` both export the declarations of both. A re-export of a name that only reaches other re-exports and never a declaration, as `export b:x;` in `a` and `export a:x;` in `b` with no `x` declared in either, is a compile error at each of them. Names that re-exports give are compared by the declaration they refer to. When the re-exports of a module give it one name for two different declarations, or give it the name of one of its own public or exported declarations for a different declaration, the module has two such declarations with the same name, which is a compile error. Reaching the same declaration again isn't a conflict, as `left` of `a` comes back to `a` through `export a:*;` in `b`.
 
 ```aoo
 module app;
@@ -199,7 +297,7 @@ export std:io:{print, read}; // OK
 export std:io:*; // OK
 export std:container:**; // Error: A re-export can't be recursive.
 export std:container:Array as Arr; // Error: A re-export keeps the name of its declaration.
-import std:container:String; // Error: `String` is already a top-level declaration of `app`.
+import std:container:String; // Error: `String` is already a top-level declaration of this file.
 export trait Clone in Point {...} // Error: A trait implementation isn't exported.
 ```
 
@@ -207,11 +305,11 @@ export trait Clone in Point {...} // Error: A trait implementation isn't exporte
 
 A variable declared at the top level of a file is a global variable. A global variable exists for the whole run of the program: it already holds its initial value before any code of the program runs, and it's never destroyed, not even when the program ends.
 
-The initial value of a global variable must be a compile-time known expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), which can also hold the addresses of global variables, as in `Node* head = &first;` ([Address constants](compile-time.md#address-constants)). As a result, the initial value never depends on the order in which modules are loaded, and no code can see a global variable before it's initialized. Because a function call is never compile-time known, `String name = String:new("");` isn't a valid global variable. A global that needs a value computed at run time can be a nullable pointer that the program sets once it starts, as in `Config*?! config = void;`.
+The initial value of a global variable must be a compile-time known expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), which can also hold the addresses of global variables, as in `Node* head = &first;` ([Address constants](compile-time.md#address-constants)). As a result, the initial value never depends on the order in which modules are loaded, and no code can see a global variable before it's initialized. Because a call of a user-defined function is never compile-time known, `String name = String:new("");` isn't a valid global variable. A global that needs a value computed at run time can be a nullable pointer that the program sets once it starts, as in `Config*?! config = void;`.
 
 A global variable can be declared mutable, as in `u64! counter = 0;`, and then assigned in any function that can see it. It can't be voided ([Moving and voiding](ownership.md#moving-and-voiding)), and a pointer to a place in a temporary scope can't be stored into it ([Pointer safety](ownership.md#pointer-safety)). Taking its address doesn't restrict it any further, because it's never voided anyway, and the pointer to the variable stays valid for the whole run of the program.
 
-A global variable declared without `export` can be used only inside its own module, in any of the files of that module. With `export`, other modules can also import it ([Imports](#imports)). The body of a lambda uses global variables without capturing them ([Lambdas and captures](functions.md#lambdas-and-captures)).
+Like other top-level declarations, a global variable can be used only in its own file by default, in the other files of its module with `public`, and also in other modules with `export` ([Visibility of top-level declarations](#visibility-of-top-level-declarations)). The body of a lambda uses global variables without capturing them ([Lambdas and captures](functions.md#lambdas-and-captures)).
 
 ```aoo
 module app:stats;

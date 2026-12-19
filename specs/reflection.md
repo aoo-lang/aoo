@@ -38,7 +38,7 @@ The `type` items are:
 | `needs_destroy` | `bool` | every type | Whether destroying a value of the type runs code ([Destruction](ownership.md#destruction)). It's `true` if the type has a destructor, if a field, an array element, an enum payload or a capture it holds by value needs it, or if the type is a function type, whose values release their shared block when destroyed ([Callable types](types.md#callable-types)). It's `false` for primitive types, pointers and slices. |
 | `is_named` | `bool` | every type | Whether the type has a name: it's declared with `type` or `enum` ([Compound types](types.md#compound-types)), or it's a built-in type with a name, such as `u8` and `bool`. It's `false` for the types built by type constructors, such as `u8*`, `u8[]`, `u8[4]`, trait pointers and callable types. |
 | `name` | `u8[N]` | named types | The name of the type, without its module path, its comptime arguments or its type attributes ([Postfix type constructs](types.md#postfix-type-constructs)). For `std:container:HashMap<u8, u64>` it's `"HashMap"`, and for `u8!` it's `"u8"`. An alias gives the name of its original type ([Type aliases](types.md#type-aliases)). |
-| `module` | `u8[N]` | named types | The full path of the module that declares the type, such as `"std:container"` ([Modules](program.md#modules)). It's `""` for built-in types. |
+| `module` | `u8[N]` | named types | The full path of the module that declares the type, such as `"std:container"` ([Modules](program.md#modules)). It's `""` for built-in types. Private types in different files of a module can have the same `name` and `module` ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)), so only `==` tells whether two types are the same. |
 | `args` | a pack of argument handles | named types | The comptime arguments of the type in order ([Comptime parameters](compile-time.md#comptime-parameters)). It's empty for a type without comptime parameters. Each element of an argument for a parameter pack is an element of `args`, so `Tuple<u8, u16>` has two arguments even if it's declared with one parameter `type... Ts`. |
 | `is_mutable` | `bool` | every type | Whether the type carries the mutable type attribute `!` ([Postfix type constructs](types.md#postfix-type-constructs)). Each level of a type carries its own attributes, so `u8![]:type:is_mutable` is `false`, and `u8![]:type:ElementType:type:is_mutable` is `true`. |
 | `is_nullable` | `bool` | every type | Whether the type carries the nullable type attribute `?` ([Nullable pointers](types.md#nullable-pointers)), as `u8*?` does. |
@@ -90,7 +90,7 @@ The `trait` items are:
 |---|---|---|---|
 | `is_named` | `bool` | every trait | Whether the trait is declared with `trait Name`. It's `false` for unions and intersections ([Unions and intersections](traits.md#unions-and-intersections)) and for a function type written in place of a trait ([Trait queries](traits.md#trait-queries)). |
 | `name` | `u8[N]` | named traits | The name of the trait, without its module path or its comptime arguments. |
-| `module` | `u8[N]` | named traits | The full path of the module that declares the trait. |
+| `module` | `u8[N]` | named traits | The full path of the module that declares the trait. As for types, private traits in different files can have the same `name` and `module`. |
 | `args` | a pack of argument handles | named traits | The comptime arguments of the trait in order, like the `args` of a type. |
 
 ## Reflection handles

@@ -55,8 +55,7 @@ namespace AOO::LSP {
                 hover.visibleBindings.emplace(it->first.second, it->second);
             const auto& scope = session.graph.files.at(ast.file);
             aliases(scope.imports, scope.importSites);
-            const auto& module = session.graph.modules[scope.module.index];
-            aliases(module.names, module.nameSites);
+            aliases(scope.names, scope.nameSites);
             for (const auto& use : names.uses) reference(use);
             details.sourceOperandTypes.resize(ast.exprs.size());
             // Initializers and arguments may point at names later in the file.
@@ -1030,6 +1029,14 @@ namespace AOO::LSP {
         }
 
         inline void keywords() {
+            for (const auto& token : result.tokens) {
+                if (token.kind != TokenKind::Keyword) continue;
+                const auto word = declarations.text(token);
+                if (word == "public" || word == "private") {
+                    result.highlights.try_emplace(token.begin, Navigation::Highlight{token, Kind::Keyword});
+                    result.hovers.try_emplace(token.begin, Navigation::Hover{token, std::string(word), {}});
+                }
+            }
             for (const auto& node : ast.stmts) {
                 if (const auto* branch = std::get_if<IfStmt>(&node.syntax); branch && !branch->head.type)
                     conditionKeyword(node.source, branch->head.condition);

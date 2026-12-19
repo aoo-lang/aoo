@@ -491,6 +491,63 @@ def programs(compiler: Path, root: Path) -> None:
         check(Token("main", "function", True) in tokens(client, uri, code), "inline source replaced the open file")
 
 
+def top_level_visibility(compiler: Path, root: Path) -> None:
+    first, second, third = (root / name for name in ("visibility_a.aoo", "visibility_b.aoo", "visibility_c.aoo"))
+    source = """module scope;
+public i32 shared() => 42;
+private i32 secret() => 1;
+i32 local() => secret();
+"""
+    code = """module scope;
+private i32 secret() => 2;
+/// See [`module:shared`].
+i32 forward() { return module:shared() + secret(); }
+"""
+    unopened = "module scope; import scope:shared as get; i32 forward() => module:shared() + get();"
+    files = {first: source, second: code, third: unopened}
+    for path, content in files.items():
+        path.write_text(content, encoding="utf-8")
+    program: Message = {"name": "scope", "arguments": [*(str(path) for path in files), "--no-std"]}
+    with server(compiler, root, [program], capabilities=MARKDOWN) as client:
+        client.open(first, source)
+        client.open(second, code)
+        uri = second.as_uri()
+        doc = {"uri": uri}
+        shared = code.index("shared()")
+        secret = code.rindex("secret")
+        declare_shared = {"uri": first.as_uri(), "range": span(source, source.index("shared"), "shared")}
+        declare_secret = {"uri": uri, "range": span(code, code.index("secret"), "secret")}
+        check(client.capabilities["referencesProvider"], repr(client.capabilities))
+        check(definition(client, uri, code, shared) == declare_shared, "module:shared did not resolve across files")
+        check(definition(client, uri, code, secret) == declare_secret, "a private function from another file was chosen")
+        hover(client, uri, code, code.rindex("module:"), "module", "module scope")
+        hover(client, uri, code, code.index("forward"), "forward", f"[`module:shared`]({first.as_uri()}#L2)")
+        hover(client, uri, code, shared, "shared", "public i32 shared()")
+        hover(client, uri, code, secret, "secret", "private i32 secret()")
+        hover(client, uri, code, code.index("private"), "private", "private")
+        semantic = token_map(client, uri, code)
+        for word in ("module:", "private"):
+            pos = point(code, code.rindex(word))
+            check(semantic[pos["line"], pos["character"]] == Token(word.rstrip(":"), "keyword", False), repr(semantic))
+        shared_uses = [{"uri": uri, "range": span(code, shared, "shared")}]
+        for snippet, word in (("shared as", "shared"), ("get;", "get"), ("shared()", "shared"), ("get()", "get")):
+            shared_uses.append({"uri": third.as_uri(), "range": span(unopened, unopened.index(snippet), word)})
+        secret_use = {"uri": uri, "range": span(code, secret, "secret")}
+        for include in (False, True):
+            for position, uses, decl in ((shared, shared_uses, declare_shared), (secret, [secret_use], declare_secret)):
+                result = client.request("textDocument/references", textDocument=doc, position=point(code, position),
+                                        context={"includeDeclaration": include})
+                expected = [*uses, decl] if include else uses
+                check(len(result) == len(expected) and all(location in result for location in expected), repr((result, expected)))
+        client.open(third, unopened)
+        reopened = client.request("textDocument/references", textDocument=doc, position=point(code, shared),
+                                  context={"includeDeclaration": False})
+        check(len(reopened) == len(shared_uses) and all(location in reopened for location in shared_uses), repr(reopened))
+        for position, uses in ((shared, [shared_uses[0]]), (secret, [declare_secret, secret_use])):
+            result = client.request("textDocument/documentHighlight", textDocument=doc, position=point(code, position))
+            check(result == [{"range": location["range"], "kind": 1} for location in uses], repr(result))
+
+
 def headers(compiler: Path, root: Path) -> None:
     path = root / "native.aoo"
     code = 'import "C":answer;\ni32 main() => answer(42);'
@@ -852,7 +909,7 @@ def documentation_program(compiler: Path, root: Path) -> None:
     peer = root / "api_peer.aoo"
     relay = root / "relay.aoo"
     files = {
-        peer: "module api; import geo:Point; Point copy() => create();",
+        peer: "module api; import geo:Point; Point copy() => module:create();",
         relay: "module relay; export api:*; import geo:Point; Point copy() => create();",
         a: ("/// First module.\nmodule geo;\n/// First block. See [`Point:x`].\n"
             "export type Point { public i32 x; }\n/// Returns [`Point`].\nexport Point create() => {x = 1};"),
@@ -2863,6 +2920,7 @@ def main() -> None:
         requirements(compiler, root)
         incomplete_types(compiler, root)
         programs(compiler, root)
+        top_level_visibility(compiler, root)
         headers(compiler, root)
         builtin_types(compiler, root)
         keyword_roles(compiler, root)

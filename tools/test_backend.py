@@ -581,6 +581,56 @@ def pack_and_format_errors(compiler: Path, cwd: Path) -> None:
         check(result.returncode == 1 and all(part in result.stderr for part in expected), f"{source}: {result.stderr!r}")
 
 
+def visibility_runs(compiler: Path, cwd: Path) -> int:
+    helper = cwd / "visibility_generic.aoo"
+    left = cwd / "visibility_left.aoo"
+    right = cwd / "visibility_right.aoo"
+    implementation = """import execute:{{run, Score}};
+import std:{{fmt:Display, io:{{ByteSink, println}}}};
+u8 global = {value};
+u8 helper() => global;
+trait Local {{ u8 score(self); }}
+type Node {{}}
+trait Local in Node {{ u8 score(self) => helper(); }}
+trait Score in Node {{ u8 value(self) => helper(); }}
+u8 dispatch<type T>(T value) => value.score();
+export u8 {name}<type T>(T value) {{
+    Node node {{}};
+    return helper() + dispatch(node);
+}}
+export u8 {through}() {{ Node node {{}}; return run(node); }}
+type Label {{}}
+trait Display in Label {{
+    void format<ByteSink S>(self, S! out) => (ByteSink in out).append("{name}");
+}}
+export void {print}() {{ Label label {{}}; println(label); }}
+"""
+    left.write_text("module peers;\n" + implementation.format(value=5, name="left", through="runLeft", print="printLeft"),
+                    encoding="utf-8")
+    right.write_text("module peers;\n" + implementation.format(value=16, name="right", through="runRight", print="printRight"),
+                     encoding="utf-8")
+    helper.write_text("""module execute;
+export trait Score { u8 value(self); }
+export u8 run<Score T>(T item) => item.value();
+""", encoding="utf-8")
+    client = cwd / "visibility_main.aoo"
+    client.write_text("""import peers:{left, right, runLeft, runRight, printLeft, printRight};
+i32 main() {
+    printLeft();
+    printRight();
+    return (left(0u8) + right(0u8) + runLeft() + runRight()) as i32;
+}
+""", encoding="utf-8")
+    for inputs in ((left, right, helper, client), (client, helper, right, left)):
+        for flags in ((), ("-O2",)):
+            image = cwd / "visibility.exe"
+            compile_ok(compiler, cwd, *inputs, *flags, "-o", image)
+            program = invoke(image, cwd=cwd)
+            check(program.returncode == 63 and program.stdout.splitlines() == [b"left", b"right"]
+                  and not program.stderr, f"private declarations {inputs} {flags}: {program}")
+    return 4
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -597,6 +647,7 @@ def main() -> int:
         container_runs = container_panics(compiler, cwd)
         pack_and_format_errors(compiler, cwd)
         formatting_runs = pack_and_format_runs(compiler, cwd)
+        private_runs = visibility_runs(compiler, cwd)
         conversion_runs = shorthand_conversions(compiler, cwd) + branch_conversions(compiler, cwd)
         for name, expected in EXITS.items():
             run_case(compiler, cwd, name, expected)
@@ -628,7 +679,7 @@ def main() -> int:
         for name in ("division", "bounds", "slice_bounds", "div_overflow"):
             run_case(compiler, cwd, name, PANICS[name], "--no-wrappable-checks", "-O2")
     native_runs = (len(EXITS) + len(optimized) + len(PANICS) + 22 + c_runs + container_runs
-                   + conversion_runs + callables + no_std_runs + formatting_runs)
+                   + conversion_runs + callables + no_std_runs + formatting_runs + private_runs)
     print(f"Passed {native_runs} native runs and CLI output checks.")
     return 0
 

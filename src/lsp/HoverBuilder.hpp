@@ -134,7 +134,7 @@ namespace AOO::LSP {
                         auto it = items.find(*symbol);
                         return it != items.end() && it->second == ModuleBinding{DeclarationRef{file, DeclID{decl}}};
                     };
-                    if (session.imports.translatedFiles.contains(file) || visible(scope.imports) || visible(module.names)) {
+                    if (session.imports.translatedFiles.contains(file) || visible(scope.imports) || visible(scope.names)) {
                         for (auto pos = text.find(shape.name); pos != std::string::npos; pos = text.find(shape.name, pos))
                             text.replace(pos, shape.name.size(), shortName);
                     }

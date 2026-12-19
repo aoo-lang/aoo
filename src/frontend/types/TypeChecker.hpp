@@ -202,6 +202,7 @@ namespace AOO {
             }
             for (const auto& [file, input] : index.files)
                 for (auto id : input->ast.declarations) declaration(file, id, true);
+            checkInterfaces();
             std::set<ID> inspected, visiting;
             for (const auto& [owner, members] : index.members) {
                 const auto value = declarationType({owner.first, DeclID{owner.second}});
@@ -248,7 +249,7 @@ namespace AOO {
                     for (auto ref : m->blocks) checkEnum(ref, std::get<EnumDecl>(ast(ref.file).decls[ref.declaration.index].syntax), id);
             }
             std::set<Key> checkedGlobals;
-            for (const auto& module : index.graph.modules) for (const auto& [name, binding] : module.names) {
+            for (const auto& [file, scope] : index.graph.files) for (const auto& [name, binding] : scope.names) {
                 const auto* ref = std::get_if<DeclarationRef>(&binding);
                 if (!ref || index.cImports.external(*ref)) continue;
                 const auto* vars = std::get_if<VariableDecl>(&ast(ref->file).decls[ref->declaration.index].syntax);
@@ -1137,6 +1138,10 @@ namespace AOO {
                 collectGeneric(file, exported->declaration);
                 return;
             }
+            if (const auto* visibility = std::get_if<TopLevelVisibilityDecl>(&syntax)) {
+                collectGeneric(file, visibility->declaration);
+                return;
+            }
             const auto* fn = std::get_if<FunctionDecl>(&syntax);
             if (!fn || !fn->name) return;
             if (fn->comptimeParameters) collectParameters({file, id.index}, *fn->comptimeParameters, generics);
@@ -1364,8 +1369,7 @@ namespace AOO {
                 && record->second != ref
             ) return declarationType(record->second);
             const auto module = index.graph.files.at(ref.file).module;
-            const auto& blocks = index.graph.modules[module.index].blocks;
-            if (const auto it = blocks.find(name.symbol); it != blocks.end()) ref = it->second.front();
+            ref = index.graph.blockOwner(ref);
             std::string spelling(interner.text(name.symbol));
             auto ancestor = module;
             while (index.graph.modules[ancestor.index].parent) {
@@ -2381,6 +2385,19 @@ namespace AOO {
                 if (shape.declaration) {
                     const auto it = index.members.find(*shape.declaration);
                     if (it != index.members.end() && !it->second.complete) return deferred;
+                }
+                if (entry->name) {
+                    const auto& module = index.graph.modules[index.graph.files.at(entry->range.file).module.index];
+                    const auto symbol = *entry->name;
+                    if (module.conflictingNames.contains(symbol)) return error;
+                    if (const auto shared = module.nameSites.find(symbol); shared != module.nameSites.end())
+                        return fail(entry->range, "type.unknown-name", "No binding for " + diagnosticCode(word) + " in this file.",
+                            "Write " + diagnosticCode("module:" + std::string(word)) + " or import the declaration.", {{shared->second, "Declaration in this module"}});
+                    if (const auto hidden = module.privateSites.find(symbol); hidden != module.privateSites.end()) {
+                        std::vector<DiagnosticRelated> declarations;
+                        for (auto at : hidden->second) declarations.push_back({at, "Private declaration"});
+                        return fail(entry->range, "type.unknown-name", diagnosticCode(word) + " is private to each file that declares it.", {}, std::move(declarations));
+                    }
                 }
                 return fail(entry->range, "type.unknown-name", "No binding for " + diagnosticCode(word) + " in this context.");
             }
@@ -3553,6 +3570,7 @@ namespace AOO {
                 && (!type.declaration || module != index.graph.files.at(type.declaration->first).module)
             )
                 fail(at, "type.trait-module", "An implementation belongs in the module of the trait or of the type.");
+            if (!specialized) checkImplementationInterface(segment, owner, identity);
             auto& entry = implementations[owner].emplace_back(ImplementedTrait{trait, identity, ref, at});
             const auto& members = traits.at(*result.table[identity].declaration);
             for (auto op : members.operators)
@@ -4100,11 +4118,16 @@ namespace AOO {
         inline ID fallbackMethod(TypedExpression& checked, const SpelledName& name, ID owner) {
             const auto* entries = implementationsFor(owner);
             const ImplementedTrait* selected = nullptr;
+            const ImplementedTrait* hidden = nullptr;
             if (entries) for (const auto& entry : *entries) {
-                if (!traitVisible(name.at.source, entry.identity) || (!entry.forwarded && !implementationEnabled(entry.implementation, owner))) continue;
                 const auto& members = traits.at(*result.table[entry.identity].declaration).names;
                 const auto it = members.find(name.symbol);
                 if (it == members.end() || it->second.kind != "method") continue;
+                if (!traitVisible(name.at.source, entry.identity)) {
+                    hidden = &entry;
+                    continue;
+                }
+                if (!entry.forwarded && !implementationEnabled(entry.implementation, owner)) continue;
                 if (selected) return fail(
                     name.at.source,
                     "type.ambiguous-method",
@@ -4117,7 +4140,38 @@ namespace AOO {
             if (selected) return traitMember(checked, name, owner, selected->identity, true);
             const auto* members = membersOf(owner);
             if (!concreteType(owner) || (members && !members->completeBody)) return deferred;
-            return fail(name.at.source, "type.unknown-member", "This type does not declare the requested member.");
+            if (hidden) {
+                const auto trait = declarationOf(hidden->identity);
+                const auto& scope = index.graph.files.at(name.at.source.file);
+                const auto origin = index.graph.files.at(trait.file).module;
+                const auto traitName = result.table[hidden->identity].name;
+                const auto visibility = typeVisibility(hidden->identity);
+                std::string help;
+                if (visibility != Visibility::Private && scope.module == origin)
+                    help = "Import the trait or call " + diagnosticCode("module:" + traitName + ":" + std::string(interner.text(name.symbol)) + "(value)") + ".";
+                else if (visibility == Visibility::Exported) help = "Import the trait that declares this method.";
+                if (!help.empty())
+                    return fail(name.at.source, "type.unknown-member", "Trait " + diagnosticCode(traitName) + " is outside this file's scope.",
+                        std::move(help), {{typeDeclarationSite(trait), "Trait declared here"}});
+            }
+            return fail(name.at.source, "type.unknown-member", "This type does not declare the requested member.", privateTypeHelp(owner));
+        }
+
+        inline std::string privateTypeHelp(ID owner) const {
+            if (result.table[owner].form != TypeForm::Nominal || typeVisibility(owner) != Visibility::Private) return {};
+            const auto ref = declarationOf(owner);
+            const auto& syntax = syntaxOf(ref);
+            const auto* record = std::get_if<TypeDecl>(&syntax);
+            const auto* enumeration = std::get_if<EnumDecl>(&syntax);
+            const auto name = record ? record->name : enumeration ? enumeration->name : std::nullopt;
+            if (!name) return {};
+            const auto& module = index.graph.modules[index.graph.files.at(ref.file).module.index];
+            const auto found = module.names.find(name->symbol);
+            if (found == module.names.end()) return {};
+            const auto* other = std::get_if<DeclarationRef>(&found->second);
+            if (!other || syntaxOf(*other).index() != syntax.index()) return {};
+            return "If this is a block of the module's " + diagnosticCode(interner.text(name->symbol))
+                + ", give it the same visibility as that type.";
         }
 
         inline bool includesTrait(ID alias, ID trait) const {
@@ -4129,15 +4183,14 @@ namespace AOO {
         inline bool traitVisible(SourceRange at, ID trait) {
             const auto& scope = index.graph.files.at(at.file);
             const auto declaration = declarationOf(trait);
-            if (scope.module == index.graph.files.at(declaration.file).module) return true;
             const auto namesTrait = [&](const auto& entry) {
                 const auto* ref = std::get_if<DeclarationRef>(&entry.second);
                 if (!ref) return false;
-                if (*ref == declaration) return true;
+                if (ref->file == declaration.file && ref->declaration == declaration.declaration) return true;
                 const auto* alias = std::get_if<AliasDecl>(&syntaxOf(*ref));
                 return alias && alias->trait && includesTrait(declarationType(*ref), trait);
             };
-            if (std::ranges::any_of(scope.imports, namesTrait) || std::ranges::any_of(index.graph.modules[scope.module.index].names, namesTrait)) return true;
+            if (std::ranges::any_of(scope.imports, namesTrait) || std::ranges::any_of(scope.names, namesTrait)) return true;
             const auto found = localTraits.find(at.file);
             return found != localTraits.end()
                 && std::ranges::any_of(
@@ -10273,6 +10326,250 @@ namespace AOO {
             }
         }
 
+        inline Visibility typeVisibility(ID type) const {
+            const auto& shape = result.table[type];
+            if ((shape.form == TypeForm::Nominal || shape.form == TypeForm::Trait) && shape.declaration) {
+                const auto declaration = declarationOf(type);
+                if (!index.cImports.translatedFiles.contains(declaration.file))
+                    return index.graph.visibilityOf(declaration);
+            }
+            return Visibility::Exported;
+        }
+
+        inline ID leastVisibleType(ID type, std::map<ID, ID>& visited) {
+            const auto [memo, fresh] = visited.emplace(type, type);
+            if (!fresh || typeVisibility(type) == Visibility::Private) return memo->second;
+            const auto& shape = result.table[type];
+            if (shape.form == TypeForm::AliasDeclaration) {
+                const auto ref = declarationOf(type);
+                const auto& alias = std::get<AliasDecl>(syntaxOf(ref));
+                auto& definition = typeAlias(ref, *alias.parameters);
+                if (definition.parameters) {
+                    const auto at = ast(ref.file).types[alias.target.index].source;
+                    return memo->second = leastVisibleType(aliasTarget(ref, alias, definition, definition.parameters->parameters, at), visited);
+                }
+            }
+            auto least = type;
+            auto check = [&](ID part) {
+                const auto candidate = leastVisibleType(part, visited);
+                if (typeVisibility(candidate) < typeVisibility(least)) least = candidate;
+            };
+            for (auto part : shape.parts) check(part);
+            for (auto capture : shape.captures) check(capture);
+            return memo->second = least;
+        }
+
+        static inline std::string_view visibilityName(Visibility visibility) {
+            switch (visibility) {
+                case Visibility::Private: return "private";
+                case Visibility::Public: return "public";
+                case Visibility::Exported: return "exported";
+            }
+            return {};
+        }
+
+        std::set<SourceRange> reportedInterfaces;
+
+        inline SourceRange typeDeclarationSite(DeclarationRef ref) const {
+            const auto& node = ast(ref.file).decls[ref.declaration.index];
+            return std::visit([&](const auto& decl) -> SourceRange {
+                if constexpr (requires { decl.name; }) {
+                    if (decl.name) return decl.name->at.source;
+                }
+                return node.source;
+            }, node.syntax);
+        }
+
+        inline void interfaceType(Visibility visibility, ID type, SourceRange at, std::string_view owner = "This declaration") {
+            std::map<ID, ID> visited;
+            const auto least = leastVisibleType(type, visited);
+            const auto level = typeVisibility(least);
+            if (level >= visibility) return;
+            const auto declaration = declarationOf(least);
+            const auto& uses = names.at(at.file).uses;
+            if (const auto use = std::ranges::find_if(uses, [&](const NameUse& use) {
+                const auto* ref = identityOf(use.target);
+                return at.begin <= use.range.begin && use.range.end <= at.end && ref && *ref == declaration;
+            }); use != uses.end()) at = use->range;
+            if (!reportedInterfaces.insert(at).second) return;
+            const auto name = result.table[least].name;
+            fail(at, "type.interface-visibility", std::string(owner) + " is " + std::string(visibilityName(visibility))
+                + ", but " + diagnosticCode(name) + " is " + std::string(visibilityName(level)) + ".",
+                "Increase the visibility of " + diagnosticCode(name) + " or lower the visibility of the declaration.",
+                {{typeDeclarationSite(declaration), "Type or trait declared here"}});
+        }
+
+        inline void writtenInterfaceType(FileID file, Visibility visibility, std::optional<TypeID> written, bool pack = false) {
+            if (!written) return;
+            const auto previous = std::exchange(readingPackPattern, pack);
+            const auto resolved = type(file, *written);
+            readingPackPattern = previous;
+            interfaceType(visibility, resolved, ast(file).types[written->index].source);
+        }
+
+        inline void interfaceParameters(FileID file, Visibility visibility, const std::optional<ComptimeParameterList>& parameters) {
+            if (!parameters) return;
+            for (const auto& parameter : parameters->items) {
+                writtenInterfaceType(file, visibility, parameter.constraint);
+                if (!parameter.category) continue;
+                const auto category = interner.text(*parameter.category);
+                if (category != "type" && category != "enum" && category != "trait") continue;
+                for (const auto& operand : parameter.defaults) {
+                    const auto at = std::visit([&](auto id) {
+                        if constexpr (std::is_same_v<decltype(id), TypeID>) return ast(file).types[id.index].source;
+                        else return ast(file).exprs[id.index].source;
+                    }, operand);
+                    interfaceType(visibility, category == "trait" ? traitOperand(file, operand) : typeArgument(file, operand), at);
+                }
+            }
+        }
+
+        inline void memberInterfaces(FileID file, Visibility visibility, const std::vector<DeclID>& members, bool defaultPublic) {
+            bool section = defaultPublic;
+            for (auto id : members) {
+                bool shared = section;
+                if (const auto* wrapper = std::get_if<MemberDecl>(&ast(file).decls[id.index].syntax)) {
+                    if (wrapper->visibility) shared = interner.text(*wrapper->visibility) == "public";
+                    id = wrapper->declaration;
+                }
+                const auto& syntax = ast(file).decls[id.index].syntax;
+                if (const auto* specifier = std::get_if<VisibilityDecl>(&syntax)) {
+                    section = specifier->visibility && interner.text(*specifier->visibility) == "public";
+                }
+                else if (shared || std::holds_alternative<OperatorDecl>(syntax)) checkInterface({file, id}, visibility);
+            }
+        }
+
+        inline void checkInterface(DeclarationRef ref, Visibility visibility) {
+            if (visibility == Visibility::Private || index.cImports.translatedFiles.contains(ref.file)) return;
+            const auto file = ref.file;
+            const auto& syntax = syntaxOf(ref);
+            if (const auto* fn = std::get_if<FunctionDecl>(&syntax)) {
+                interfaceParameters(file, visibility, fn->comptimeParameters);
+                writtenInterfaceType(file, visibility, fn->result);
+                for (const auto& param : fn->parameters.items) writtenInterfaceType(file, visibility, param.type, param.pack);
+            }
+            else if (const auto* op = std::get_if<OperatorDecl>(&syntax)) {
+                if (op->comptimeParameters) parameterPattern({file, ref.declaration.index}, *op->comptimeParameters);
+                interfaceParameters(file, visibility, op->comptimeParameters);
+                writtenInterfaceType(file, visibility, op->result ? op->result : op->operation.conversion);
+                for (const auto& param : op->parameters.items) writtenInterfaceType(file, visibility, param.type, param.pack);
+            }
+            else if (const auto* vars = std::get_if<VariableDecl>(&syntax)) {
+                for (std::size_t i = 0; i < vars->declarators.size(); ++i) {
+                    const auto& item = vars->declarators[i];
+                    if (item.comptimeParameters) parameterPattern({file, ref.declaration.index}, *item.comptimeParameters);
+                    interfaceParameters(file, visibility, item.comptimeParameters);
+                    const auto written = type(file, vars->type);
+                    if (result.table.valueType(written) == inferred && item.name) {
+                        if (!item.comptimeParameters) interfaceType(visibility, declarationType({file, ref.declaration, i}), item.name->at.source);
+                        else checkInferredConstantInterface({file, ref.declaration, i}, item, visibility);
+                    }
+                    else writtenInterfaceType(file, visibility, vars->type);
+                }
+            }
+            else if (const auto* field = std::get_if<FieldDecl>(&syntax)) {
+                writtenInterfaceType(file, visibility, field->type);
+            }
+            else if (const auto* field = std::get_if<FieldRequirementDecl>(&syntax)) {
+                writtenInterfaceType(file, visibility, field->type);
+            }
+            else if (const auto* alias = std::get_if<AliasDecl>(&syntax)) {
+                interfaceParameters(file, visibility, alias->parameters);
+                if (alias->parameters && !alias->trait) {
+                    auto& definition = typeAlias(ref, *alias->parameters);
+                    if (definition.parameters) {
+                        const auto at = ast(file).types[alias->target.index].source;
+                        interfaceType(visibility, aliasTarget(ref, *alias, definition, definition.parameters->parameters, at), at);
+                    }
+                }
+                else if (alias->parameters) writtenInterfaceType(file, visibility, alias->target);
+                else interfaceType(visibility, declarationType(ref), ast(file).types[alias->target.index].source);
+            }
+            else if (const auto* record = std::get_if<TypeDecl>(&syntax)) {
+                interfaceParameters(file, visibility, record->parameters);
+                memberInterfaces(file, visibility, record->body.members, false);
+            }
+            else if (const auto* enumeration = std::get_if<EnumDecl>(&syntax)) {
+                interfaceParameters(file, visibility, enumeration->parameters);
+                writtenInterfaceType(file, visibility, enumeration->trait);
+                writtenInterfaceType(file, visibility, enumeration->tagType);
+                for (const auto& item : enumeration->body.variants)
+                    if (const auto* variant = std::get_if<Variant>(&item)) writtenInterfaceType(file, visibility, variant->payload);
+                memberInterfaces(file, visibility, enumeration->body.members, true);
+            }
+            else if (const auto* trait = std::get_if<TraitDecl>(&syntax)) {
+                interfaceParameters(file, visibility, trait->parameters);
+                memberInterfaces(file, visibility, trait->body.members, true);
+            }
+        }
+
+        inline void checkInferredConstantInterface(DeclarationRef ref, const Declarator& item, Visibility visibility) {
+            const auto at = item.name->at.source;
+            // Infer the definition's type with symbolic comptime parameters. The
+            // caller's actual arguments never participate in this interface check.
+            auto diagnostic = checkingTrial([&](TypeChecker& trial) -> std::optional<Diagnostic> {
+                trial.constantSlot = ref.declarator;
+                const auto inferredType = trial.constantExpression(ref.file, item.initializer, fixedType(inferred));
+                const auto before = trial.result.diagnostics.size();
+                trial.interfaceType(visibility, inferredType, at);
+                if (trial.result.diagnostics.size() == before) return {};
+                return trial.result.diagnostics.back();
+            });
+            if (diagnostic && reportedInterfaces.insert(at).second) fail(std::move(*diagnostic));
+        }
+
+        inline void checkGenericImplementationInterface(DeclarationRef ref, ID owner) {
+            if (typeVisibility(owner) == Visibility::Private) return;
+            const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(ref));
+            if (impl.trait.empty() || !impl.trait.back().name) return;
+            const auto& segment = impl.trait.back();
+            const auto& uses = names.at(ref.file).uses;
+            const auto use = std::ranges::find(uses, segment.name->at.source, &NameUse::range);
+            if (use == uses.end()) return;
+            const auto* trait = identityOf(use->target);
+            if (!trait) return;
+            const auto& syntax = syntaxOf(*trait);
+            if (!std::holds_alternative<TraitDecl>(syntax) && !std::holds_alternative<AliasDecl>(syntax)) return;
+            const auto identity = segment.arguments ? traitApplication(ref.file, *trait, *segment.arguments) : declarationType(*trait);
+            checkImplementationInterface(segment, owner, identity);
+        }
+
+        inline void checkInterfaces() {
+            for (const auto& [site, visibility] : index.graph.visibility)
+                checkInterface({site.first, DeclID{site.second}}, visibility);
+            for (const auto& [site, members] : index.members) {
+                if (!typeParameters.contains(site)) continue;
+                const DeclarationRef type{site.first, DeclID{site.second}};
+                const auto& syntax = syntaxOf(type);
+                const auto* record = std::get_if<TypeDecl>(&syntax);
+                const auto& name = record ? record->name : std::get<EnumDecl>(syntax).name;
+                if (!name) continue;
+                const auto owner = nominal(type, *name);
+                for (auto impl : members.implementations) checkGenericImplementationInterface(impl, owner);
+                if (auto found = genericImplementations.find(site); found != genericImplementations.end())
+                    for (auto impl : found->second) checkGenericImplementationInterface(impl, owner);
+            }
+            for (const auto& [site, refs] : aliasedImplementations)
+                for (const auto& impl : refs) checkGenericImplementationInterface(impl.implementation, impl.pattern.signature);
+        }
+
+        inline void checkImplementationInterface(const PathSegment& segment, ID owner, ID identity) {
+            const auto visibility = std::min(typeVisibility(owner), typeVisibility(identity));
+            if (visibility == Visibility::Private) return;
+            const auto& parts = result.table[identity].parts;
+            for (std::size_t i = 0; i < parts.size(); ++i) {
+                auto at = segment.name->at.source;
+                if (segment.arguments) {
+                    const auto& arguments = segment.arguments->items;
+                    at = i < arguments.size()
+                        ? std::visit([](const auto& item) { return item.at.source; }, arguments[i])
+                        : segment.arguments->at.source;
+                }
+                interfaceType(visibility, parts[i], at, "This trait implementation's interface");
+            }
+        }
+
         inline void declaration(FileID file, DeclID id, bool body) {
             const auto& syntax = ast(file).decls[id.index].syntax;
             const DeclarationRef ref{file, id};
@@ -10288,6 +10585,7 @@ namespace AOO {
                 }
                 declaration(file, exported->declaration, body);
             }
+            else if (const auto* visibility = std::get_if<TopLevelVisibilityDecl>(&syntax)) declaration(file, visibility->declaration, body);
             else if (const auto* member = std::get_if<MemberDecl>(&syntax)) declaration(file, member->declaration, body);
             else if (const auto* alias = std::get_if<AliasDecl>(&syntax)) {
                 if (alias->parameters && !alias->trait) {

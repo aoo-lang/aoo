@@ -103,7 +103,8 @@ The productions below are context-free, but some tokens can only be classified, 
 10. A `...` alone in a body is a [hole](program.md#holes). In parameter declarations it follows the complete kind or type. In an initializer, `...` separated from `=` by trivia introduces a spread. A binary operator touching a leading `...` introduces a fold, even if the operator also has a unary form. A leading `...` followed immediately by `(` or a label starts a delimited list expansion. The short list form is available only outside all other expansion patterns, and its first token cannot be `(`, a label or a prefix operator. See [Expansion](compile-time.md#expansion).
 11. A prefix `in` has no left operand, and a trait query `Trait in Type` has one ([Iteration](statements.md#iteration), [Operator precedence](expressions.md#operator-precedence)).
 12. `:=` in a parameter declaration or after the parameter name of a named argument is a delimiter, and elsewhere it's the transfer operator ([Operator precedence](expressions.md#operator-precedence)).
-13. Some token sequences are both a type expression and a value expression, such as `a:b`, `a<b>`, `a[n]`, `a(b)` and `(a)`. Where both can be written, which is an operand of `==`, `!=` and a trait query and a comptime argument ([Type expressions](types.md#type-expressions)), the parser reads them once, and the declarations that the names refer to decide which one they are ([Type expressions](types.md#type-expressions)).
+13. A `module` directly followed by `:` begins a path to a declaration of the file's own module ([Paths](program.md#paths)), and any other `module` begins a module declaration or belongs to an import.
+14. Some token sequences are both a type expression and a value expression, such as `a:b`, `a<b>`, `a[n]`, `a(b)` and `(a)`. Where both can be written, which is an operand of `==`, `!=` and a trait query and a comptime argument ([Type expressions](types.md#type-expressions)), the parser reads them once, and the declarations that the names refer to decide which one they are ([Type expressions](types.md#type-expressions)).
 
 ## Program structure
 
@@ -114,7 +115,7 @@ ModulePath      = IDENT ( · ":" · IDENT )* ;
 
 TopLevelItem    = ImportDecl
                 | ReExport
-                | "export"? Declaration
+                | ( "export" | Visibility )? Declaration
                 | "export" C_ROOT FunctionDecl
                 | TraitImpl ;
 Declaration     = TypeDecl
@@ -126,7 +127,7 @@ Declaration     = TypeDecl
                 | VariableDecl ;                        (* global variables and parametric constants *)
 ```
 
-See [Modules](program.md#modules), [Top-level declarations](program.md#top-level-declarations), [Exports](program.md#exports) and [Exporting functions to C](c-interop.md#exporting-functions-to-c).
+See [Modules](program.md#modules), [Top-level declarations](program.md#top-level-declarations), [Visibility of top-level declarations](program.md#visibility-of-top-level-declarations), [Exports](program.md#exports) and [Exporting functions to C](c-interop.md#exporting-functions-to-c).
 
 ### Imports and re-exports
 
@@ -197,7 +198,7 @@ TraitAlias      = "trait" IDENT ComptimeParams? "=" TraitExpr ";" ;
 
 TraitImpl       = "trait" TraitRef "in" Type DeclCondition? ImplBody ;
 InlineTraitImpl = "trait" TraitRef DeclCondition? ImplBody ;
-TraitRef        = IDENT ( · ComptimeArgs )? ( · ":" · IDENT ( · ComptimeArgs )? )* ;
+TraitRef        = ( IDENT | ModuleItem ) ( · ComptimeArgs )? ( · ":" · IDENT ( · ComptimeArgs )? )* ;
 ImplBody        = "{" ( "..." | ( FunctionDecl | OperatorDecl )* ) "}" ;
 ```
 
@@ -270,7 +271,8 @@ TypeAtom        = TypePathRoot ( · ComptimeArgs )?
                 | "type" "(" Expr ")"
                 | "(" Type ")"
                 | ClosureType ;
-TypePathRoot    = IDENT | C_ROOT ;
+TypePathRoot    = IDENT | ModuleItem | C_ROOT ;
+ModuleItem      = "module" · ":" · IDENT ;           (* a declaration of the file's own module *)
 PathPart        = IDENT | "type" | "enum" | "trait" ;
 ClosureType     = "[" List(Type)? "]" ClosureReturn · "(" List(CallableParam)? ")" ;
 ClosureReturn   = TypeAtom ReturnConstruct* ;           (* every TypeConstruct except · "(" ... ")" *)
@@ -434,7 +436,7 @@ PrimaryExpr     = INT | FLOAT | STRING | CHAR | ValueFold
                 | InitList
                 | LambdaHead Block
                 | MatchExpr ;
-PathRoot        = IDENT | C_ROOT | HASH_IDENT ;
+PathRoot        = IDENT | ModuleItem | C_ROOT | HASH_IDENT ;
 
 Argument        = ( IDENT ":=" )? ( IfLevel | "auto" )
                 | ValueExpansion

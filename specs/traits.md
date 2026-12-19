@@ -72,7 +72,28 @@ Either form can have a condition, as in `trait Clone if Clone in T { ... }`, and
 
 An out-of-line implementation for a parametric type declares the comptime parameters of the type where the type is named, as in `trait Clone in Vec<type T> if Clone in T { ... }`, which implements `Clone` for every `Vec<T>` that meets the condition. The parameters can be used in the condition and in the body. A comptime parameter written as the whole type, as in `trait Show in type T if Display in T { ... }`, would implement the trait for every type that meets the condition, and is a compile error. In the same way, the comptime arguments of the trait can't be comptime parameters declared by the implementation, as in `trait Into<type U> in Celsius { ... }`, which would implement every instantiation of `Into` at once and is a compile error. They can use the parameters declared for the type, as in `trait Into<T> in Wrapper<type T> { ... }`, which implements one instantiation of `Into` for each `Wrapper<T>`.
 
-An out-of-line implementation must be written in the module that declares the trait or in the module that declares the type. Writing it in any other module is a compile error, so that two modules can't both implement the same trait for the same type. An implementation isn't exported: it can be used wherever both the trait and the type are visible ([Exports](program.md#exports)).
+An out-of-line implementation must be written in the module that declares the trait or in the module that declares the type. Writing it in any other module is a compile error. A type has at most one implementation of a trait in the whole program, so a second one is a compile error, whether the two are inline or out of line and whichever files they're in.
+
+An implementation has no visibility, and `private`, `public` and `export` can't be written before it. It holds in the whole program, also in code where the trait or the type can't be named. The visibility of the trait and of the type only limits which code can name them ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)). So generic code in another module uses the implementations of a private type that it's instantiated with, and `Trait in T` has the same value wherever it's written. An implementation that only a part of the program should use is written for a trait or a type that only this part can name.
+
+The comptime arguments of the trait can't be less visible than both the declaration of the trait and the type that implements it are. If the trait `Into` and the type `Line` are exported, `trait Into<Node> in Line { ... }` with a private type `Node` is a compile error, because `line.into()` in another file would give a value of `Node` ([Types in the interface of a declaration](program.md#types-in-the-interface-of-a-declaration)). If `Line` is private too, the implementation is valid. A conversion that only one file needs is written as a private function instead.
+
+```aoo
+module app;
+
+import std:fmt:Display;
+
+type Point {...} // Private to this file.
+trait Display in Point {...} // OK: `print` in `std:io` uses it for a `Point`, although `std:io` can't name `Point`.
+
+trait Debug {...} // Private to this file.
+export type Line {...}
+trait Debug in Line {...} // OK: Other files can't name `Debug`, so they can't call its methods.
+
+export trait Into<type T> {...}
+trait Into<Point> in Line {...} // Error: `Point` is private, but `Into` and `Line` are exported.
+trait Into<Line> in Point {...} // OK: `Point` is private, so only this file can name the implementing type.
+```
 
 A `!` at the outermost level of a type doesn't affect which traits the type implements, because it only says whether a value can be modified ([Postfix type constructs](types.md#postfix-type-constructs)). `u8!` implements exactly the traits that `u8` implements, through the same implementations, and `type(self)` in them is `u8`. An implementation is therefore written for the type without this `!`, and `trait Show in u8! { ... }` is a compile error.
 
@@ -203,7 +224,7 @@ void pages(Page page, Page* pointer) {
 }
 ```
 
-Calling the method from an instance like `instance.method()` will try to call the type's method if it exists. Otherwise, it looks for the method among the traits implemented for the type that are names in scope where the call is written ([Scopes](program.md#scopes)): the traits declared in the module, the traits imported by name, and the trait aliases in scope, which stand for their traits ([Trait aliases](#trait-aliases)). A trait that can only be reached through a path, such as `m:Trait` after `import module m;`, isn't one of them ([Imports](program.md#imports)), so an implementation added in another module never changes what such a call means in a file that doesn't import that trait. The traits are found by the name of the method alone, not by its parameters, because there's no overloading ([Function declarations](functions.md#function-declarations)). If exactly one of them has a method with that name, the call will try to call that method. If more than one has, it's an ambiguity error, which is resolved by naming the trait, as in `Trait:method(instance)` or `(Trait in instance).method()`. If none has, it's a compile error.
+Calling the method from an instance like `instance.method()` will try to call the type's method if it exists. Otherwise, it looks for the method among the traits implemented for the type that are names in scope where the call is written ([Scopes](program.md#scopes)): the traits declared in the file, the traits imported by name, and the trait aliases in scope, which stand for their traits ([Trait aliases](#trait-aliases)). A trait that can only be reached through a path, such as `m:Trait` after `import module m;` or `module:Trait` for a trait in another file of the module, isn't one of them ([Imports](program.md#imports), [Paths](program.md#paths)), so an implementation added elsewhere never changes what such a call means in a file where that trait isn't a name in scope. The traits are found by the name of the method alone, not by its parameters, because there's no overloading ([Function declarations](functions.md#function-declarations)). If exactly one of them has a method with that name, the call will try to call that method. If more than one has, it's an ambiguity error, which is resolved by naming the trait, as in `Trait:method(instance)` or `(Trait in instance).method()`. If none has, it's a compile error.
 
 These rules also apply to operator overloads, which are just special methods with symbolic names ([Operator overloading](expressions.md#operator-overloading)). When an operator is written in an expression, a built-in operator that can take the operands counts as the type's own, so a trait never changes what a built-in operator does, and each form of a binary operator is looked up separately. For [comparisons](expressions.md#comparison-operators), lookup on the right operand uses the same operator for equality and the opposite operator for ordering. For example, `a < b` looks for `op<` on the type of `a` and `op>` on the type of `b`. The condition operator `op if` can't be declared in a trait ([Condition operator](expressions.md#condition-operator)).
 
@@ -259,7 +280,7 @@ Unions and intersections of types and traits are written with `|` and `&` respec
 
 A trait alias is declared with `trait Name = TraitExpression;`, optionally with comptime parameters, as in `trait OneOf<type... Ts> = ...|(Ts);`. A trait expression is made of traits and types combined with `|` and `&` ([Unions and intersections](#unions-and-intersections)), folds of packs ([Parameter packs](compile-time.md#parameter-packs)) and grouping parentheses, as in `trait PrimitiveNumbers = u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64 | f32 | f64;`.
 
-A trait alias is another name for the trait it stands for, like a type alias for a type ([Type aliases](types.md#type-aliases)). It can be declared at the top level of a file, where it's visible in the whole module, or as a statement in a block, where it's visible from the end of its declaration statement to the end of the block, and it can use the comptime parameters of the enclosing declarations. It can't be declared in the body of a type or a trait.
+A trait alias is another name for the trait it stands for, like a type alias for a type ([Type aliases](types.md#type-aliases)). It can be declared at the top level of a file, where its visibility is that of any top-level declaration ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)), or as a statement in a block, where it's visible from the end of its declaration statement to the end of the block, and it can use the comptime parameters of the enclosing declarations. It can't be declared in the body of a type or a trait.
 
 ## Trait pointers
 

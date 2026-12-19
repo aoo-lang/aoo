@@ -491,6 +491,11 @@
       "properties": {"recovery": {"$ref": "#/$defs/ErrorSyntax"}},
       "required": ["recovery"]
     },
+    "TopLevelVisibilityDecl": {
+      "type": "object",
+      "properties": {"visibility": {"oneOf": [{"$ref": "#/$defs/Symbol"}, {"type": "null"}]}, "declaration": {"$ref": "#/$defs/DeclID"}},
+      "required": ["visibility", "declaration"]
+    },
     "ExportDecl": {
       "type": "object",
       "properties": {"cLinkage": {"type": "boolean"}, "declaration": {"$ref": "#/$defs/DeclID"}},
@@ -1029,6 +1034,11 @@
         {
           "type": "object",
           "properties": {"kind": {"const": "ExportDecl"}, "fields": {"$ref": "#/$defs/ExportDecl"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "TopLevelVisibilityDecl"}, "fields": {"$ref": "#/$defs/TopLevelVisibilityDecl"}},
           "required": ["kind", "fields"]
         },
         {

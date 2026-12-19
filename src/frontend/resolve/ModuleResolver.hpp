@@ -27,11 +27,12 @@ namespace AOO {
             graph.modules.emplace_back();
             for (const auto& input : inputs) registerFile(input);
             invalidExports.resize(graph.modules.size());
-            for (const auto& input : inputs) {
-                for (const auto id : input.ast.declarations) collect(input, id, false);
-            }
+            published.resize(graph.modules.size());
+            for (const auto& input : inputs)
+                for (const auto id : input.ast.declarations) collect(input, id, Visibility::Private);
             propagateExports();
             for (const auto& rule : rules) if (rule.reexport) bind(rule);
+            checkPublishedNames();
             for (const auto& rule : rules) if (!rule.reexport) bind(rule);
             DeclarationBlocks{graph, interner, byFile}.check();
             return std::move(graph);
@@ -51,6 +52,12 @@ namespace AOO {
             std::optional<std::size_t> itemSite;
         };
 
+        struct PublishedName {
+            ModuleBinding binding;
+            SourceRange at;
+            bool reexport;
+        };
+
         std::span<const ProgramFile> inputs;
         const Interner& interner;
         const CImports* headers;
@@ -58,6 +65,7 @@ namespace AOO {
         std::map<FileID, const ProgramFile*> byFile;
         std::vector<Rule> rules;
         std::vector<std::set<Symbol, SymbolOrder>> invalidExports;
+        std::vector<SymbolTable<std::vector<PublishedName>>> published;
         std::vector<std::vector<std::size_t>> reexports;
         std::optional<FileID> rootFile;
 
@@ -104,17 +112,20 @@ namespace AOO {
                 }
                 id = child;
             }
-            graph.files.emplace(ast.file, FileScope{id, {}, {}, {}, {}});
+            graph.files.emplace(ast.file, FileScope{{}, id});
         }
 
-        inline void collect(const ProgramFile& input, DeclID id, bool exported) {
+        inline void collect(const ProgramFile& input, DeclID id, Visibility visibility) {
             const auto& ast = input.ast;
             const auto& node = ast.decls[id.index];
             const auto current = graph.files.at(ast.file).module;
-            auto& module = graph.modules[current.index];
             const DeclarationRef ref{ast.file, id};
             if (const auto* wrapper = std::get_if<ExportDecl>(&node.syntax)) {
-                collect(input, wrapper->declaration, true);
+                collect(input, wrapper->declaration, Visibility::Exported);
+            }
+            else if (const auto* wrapper = std::get_if<TopLevelVisibilityDecl>(&node.syntax)) {
+                const bool shared = wrapper->visibility && interner.text(*wrapper->visibility) == "public";
+                collect(input, wrapper->declaration, shared ? Visibility::Public : Visibility::Private);
             }
             else if (const auto* use = std::get_if<ImportDecl>(&node.syntax)) {
                 if (!node.errors.empty() || input.hasError(node.source)) return;
@@ -122,45 +133,116 @@ namespace AOO {
                 else addRule(id, *use, use->root, use->alias, nullptr, node.source);
             }
             else if (std::holds_alternative<TraitImplementationDecl>(node.syntax)) {
-                module.implementations.push_back(ref);
+                graph.modules[current.index].implementations.push_back(ref);
             }
             else if (const auto* variables = std::get_if<VariableDecl>(&node.syntax)) {
-                for (std::size_t i = 0; i < variables->declarators.size(); ++i) {
-                    declare(module, variables->declarators[i].name, {ast.file, id, i}, exported);
-                }
+                for (std::size_t i = 0; i < variables->declarators.size(); ++i)
+                    declare(variables->declarators[i].name, {ast.file, id, i}, visibility);
             }
             else std::visit(
                 [&](const auto& decl) {
-                    if constexpr (requires { decl.name; }) declare(module, decl.name, ref, exported);
+                    if constexpr (requires { decl.name; }) declare(decl.name, ref, visibility);
                 },
                 node.syntax
             );
         }
 
-        inline void declare(Module& module, const std::optional<SpelledName>& name, DeclarationRef ref, bool exported) {
+        inline const DeclSyntax& syntaxOf(DeclarationRef ref) const {
+            return byFile.at(ref.file)->ast.decls[ref.declaration.index].syntax;
+        }
+
+        static inline bool declarationBlock(const DeclSyntax& syntax) {
+            return std::holds_alternative<TypeDecl>(syntax) || std::holds_alternative<EnumDecl>(syntax);
+        }
+
+        static inline void bindName(TopLevelNames& table, Symbol key, ModuleBinding binding, SourceRange at) {
+            if (table.names.emplace(key, binding).second) table.nameSites.emplace(key, at);
+        }
+
+        inline void declare(const std::optional<SpelledName>& name, DeclarationRef ref, Visibility visibility) {
             if (!name) return;
-            if (byFile.at(ref.file)->hasError(name->at.source)) {
-                if (exported) invalidExports[graph.files.at(ref.file).module.index].insert(name->symbol);
+            const auto at = name->at.source;
+            auto& scope = graph.files.at(ref.file);
+            auto& module = graph.modules[scope.module.index];
+            const auto key = name->symbol;
+            if (byFile.at(ref.file)->hasError(at)) {
+                if (visibility == Visibility::Exported) invalidExports[scope.module.index].insert(key);
                 return;
             }
-            const Symbol key = name->symbol;
-            const auto& syntax = byFile.at(ref.file)->ast.decls[ref.declaration.index].syntax;
-            const bool mergeable = std::holds_alternative<TypeDecl>(syntax) || std::holds_alternative<EnumDecl>(syntax);
-            const auto [it, added] = module.names.emplace(key, ref);
-            if (added) module.nameSites.emplace(key, name->at.source);
-            if (!added) {
-                const auto prior = std::get<DeclarationRef>(it->second);
-                const auto& first = byFile.at(prior.file)->ast.decls[prior.declaration.index].syntax;
-                if (!mergeable || first.index() != syntax.index()) {
-                    error(name->at.source, "resolve.duplicate-name", "Duplicate top-level declaration of " + diagnosticCode(spelling(key)) + ".");
+            graph.visibility.emplace(DeclarationSite{ref.file, ref.declaration.index}, visibility);
+            const auto& syntax = syntaxOf(ref);
+            const bool block = declarationBlock(syntax);
+            auto identity = ref;
+            if (const auto local = scope.names.find(key); local != scope.names.end()) {
+                const auto prior = std::get<DeclarationRef>(local->second);
+                if (!block || syntaxOf(prior).index() != syntax.index()) {
+                    error(at, "resolve.duplicate-name", "Duplicate top-level declaration of " + diagnosticCode(spelling(key)) + ".",
+                        {{scope.nameSites.at(key), "Previous declaration"}});
                     return;
                 }
-                if (exported != module.exports.contains(key)) {
-                    error(name->at.source, "resolve.block-export", "All declaration blocks must agree on `export`.");
+                if (graph.visibilityOf(prior) != visibility) {
+                    error(at, "resolve.block-export", "All declaration blocks must have the same visibility.",
+                        {{scope.nameSites.at(key), "Previous declaration block"}});
+                    visibility = graph.visibilityOf(prior);
+                }
+                identity = prior;
+            }
+            else if (block && visibility != Visibility::Private) {
+                for (const auto& entry : published[scope.module.index][key]) {
+                    const auto prior = std::get<DeclarationRef>(entry.binding);
+                    if (syntaxOf(prior).index() == syntax.index() && graph.visibilityOf(prior) == visibility) {
+                        identity = prior;
+                        break;
+                    }
                 }
             }
-            else if (exported) module.exports[key].push_back(ref);
-            if (mergeable) module.blocks[key].push_back(ref);
+            if (block) {
+                graph.blocks[{identity.file, identity.declaration.index}].push_back(ref);
+                graph.blockOwners.emplace(DeclarationSite{ref.file, ref.declaration.index}, identity);
+            }
+            bindName(scope, key, identity, at);
+            if (visibility == Visibility::Private) {
+                module.privateSites[key].push_back(at);
+                return;
+            }
+            bindName(module, key, identity, at);
+            published[scope.module.index][key].push_back({identity, at, false});
+            if (visibility == Visibility::Exported) {
+                auto& entries = module.exports[key];
+                if (std::ranges::find(entries, ModuleBinding{identity}) == entries.end()) entries.push_back(identity);
+            }
+        }
+
+        inline void checkPublishedNames() {
+            for (std::size_t i = 0; i < published.size(); ++i) {
+                auto& module = graph.modules[i];
+                for (const auto& [name, entries] : published[i]) {
+                    std::set<std::pair<FileID, std::size_t>> reported;
+                    for (const auto& entry : entries) {
+                        const auto prior = std::ranges::find_if(entries, [&](const PublishedName& other) {
+                            return entry.binding != other.binding
+                                && (entry.at.file != other.at.file || (!entry.reexport && !other.reexport) || (entry.reexport && (!other.reexport || other.at.begin <= entry.at.begin)));
+                        });
+                        if (prior == entries.end()) continue;
+                        module.conflictingNames.insert(name);
+                        if (!entry.reexport && !prior->reexport) {
+                            const auto left = std::get<DeclarationRef>(entry.binding);
+                            const auto right = std::get<DeclarationRef>(prior->binding);
+                            const auto& syntax = syntaxOf(left);
+                            if (declarationBlock(syntax) && syntax.index() == syntaxOf(right).index()) {
+                                error(entry.at, "resolve.block-export", "All declaration blocks must have the same visibility.",
+                                    {{prior->at, "Conflicting declaration block"}});
+                            }
+                            else error(entry.at, "resolve.duplicate-name", "Duplicate module declaration of " + diagnosticCode(spelling(name)) + ".",
+                                {{prior->at, "Conflicting declaration"}});
+                        }
+                        else if (reported.emplace(entry.at.file, entry.at.begin).second) {
+                            error(entry.at, "resolve.duplicate-export", "Two different bindings for " + diagnosticCode(spelling(name)) + ".",
+                                {{prior->at, "Conflicting declaration"}});
+                        }
+                    }
+                }
+            }
         }
 
         inline void branch(DeclID id, const ImportDecl& use, const ImportBranch& part, std::vector<SpelledName> path) {
@@ -355,22 +437,38 @@ namespace AOO {
             auto& scope = graph.files.at(rule.file);
             auto& owner = graph.modules[scope.module.index];
             const auto& target = graph.modules[rule.target.index];
+            const bool sameModule = scope.module == rule.target;
+            const bool wildcard = rule.selection == Selection::Items || rule.selection == Selection::Modules;
             const auto insert = [&](Symbol name, ModuleBinding binding) {
                 const Symbol key = rule.alias.value_or(name);
-                if (!rule.reexport && owner.names.contains(key)) {
-                    error(rule.at, "resolve.import-conflict", "Import " + diagnosticCode(spelling(key)) + " conflicts with a top-level declaration.");
+                const auto local = scope.names.find(key);
+                if (rule.reexport) {
+                    auto& entries = published[scope.module.index][key];
+                    if (local != scope.names.end() && local->second != binding) {
+                        const auto prior = scope.nameSites.at(key);
+                        if (!std::ranges::any_of(entries, [&](const PublishedName& entry) { return entry.at == prior; }))
+                            error(rule.at, "resolve.duplicate-export", "Two different bindings for " + diagnosticCode(spelling(key)) + ".",
+                                {{prior, "Conflicting declaration"}});
+                    }
+                    entries.push_back({binding, rule.at, true});
+                    bindName(scope, key, binding, rule.at);
+                    bindName(owner, key, binding, rule.at);
                     return;
                 }
-                auto& names = rule.reexport ? owner.names : scope.imports;
-                const auto [it, added] = names.emplace(key, binding);
-                if (added) (rule.reexport ? owner.nameSites : scope.importSites).emplace(key, rule.at);
-                if (!added && it->second != binding) {
-                    error(
-                        rule.at,
-                        rule.reexport ? "resolve.duplicate-export" : "resolve.import-conflict",
-                        "Two different bindings for " + diagnosticCode(spelling(key)) + "."
-                    );
+                if (local != scope.names.end()) {
+                    if (wildcard && local->second == binding) return;
+                    error(rule.at, "resolve.import-conflict", "Import " + diagnosticCode(spelling(key)) + " conflicts with a top-level declaration.",
+                        {{scope.nameSites.at(key), "Top-level declaration"}});
+                    return;
                 }
+                const auto [it, added] = scope.imports.emplace(key, binding);
+                if (added) scope.importSites.emplace(key, rule.at);
+                else if (it->second != binding)
+                    error(rule.at, "resolve.import-conflict", "Two different bindings for " + diagnosticCode(spelling(key)) + ".");
+            };
+            const auto item = [&](Symbol name, const ModuleBinding& binding) {
+                if (rule.itemSite) scope.uses.at(*rule.itemSite).target = binding;
+                insert(name, binding);
             };
             switch (rule.selection) {
                 case Selection::CItem: insert(*rule.name, *scope.uses.at(*rule.itemSite).target); break;
@@ -379,18 +477,39 @@ namespace AOO {
                     for (const auto& [name, child] : target.children) insert(name, child);
                     break;
                 case Selection::Items:
-                    for (const auto& [name, entries] : target.exports) {
-                        if (rule.reexport || entries.size() == 1)
+                    if (!rule.reexport && sameModule) {
+                        for (const auto& [name, binding] : target.names) {
+                            if (target.conflictingNames.contains(name)) scope.invalidImports.insert(name);
+                            else insert(name, binding);
+                        }
+                    }
+                    else for (const auto& [name, entries] : target.exports) {
+                        if (rule.reexport || (entries.size() == 1 && !target.conflictingNames.contains(name))) {
                             for (const auto& entry : entries) insert(name, entry);
+                        }
+                        else scope.invalidImports.insert(name);
                     }
                     break;
                 case Selection::Item: {
                     const Symbol name = *rule.name;
                     const auto found = target.exports.find(name);
-                    if (found != target.exports.end()) {
+                    if (rule.reexport && found != target.exports.end()) {
                         if (found->second.size() == 1) scope.uses.at(*rule.itemSite).target = found->second.front();
-                        if (rule.reexport || found->second.size() == 1)
-                            for (const auto& entry : found->second) insert(name, entry);
+                        for (const auto& entry : found->second) insert(name, entry);
+                        break;
+                    }
+                    if (!rule.reexport && target.conflictingNames.contains(name) && (sameModule || found != target.exports.end())) {
+                        scope.invalidImports.insert(rule.alias.value_or(name));
+                        break;
+                    }
+                    if (!rule.reexport && sameModule) {
+                        if (const auto local = target.names.find(name); local != target.names.end()) {
+                            item(name, local->second);
+                            break;
+                        }
+                    }
+                    else if (found != target.exports.end()) {
+                        item(name, found->second.front());
                         break;
                     }
                     if (!rule.reexport) scope.invalidImports.insert(rule.alias.value_or(name));
@@ -398,6 +517,16 @@ namespace AOO {
                     const auto route = rule.reexport ? cycle(rule) : std::string{};
                     if (!route.empty()) {
                         error(rule.at, "resolve.reexport-cycle", "No declaration of " + diagnosticCode(spelling(name)) + " in re-export cycle " + route + ".");
+                    }
+                    else if (target.names.contains(name)) {
+                        error(rule.at, "resolve.missing-export", diagnosticCode(spelling(name)) + " is public and can only be used in module "
+                            + diagnosticCode(moduleName(rule.target)) + ". Use `export` to make it visible to other modules.",
+                            {{target.nameSites.at(name), "Public declaration"}});
+                    }
+                    else if (const auto hidden = target.privateSites.find(name); hidden != target.privateSites.end()) {
+                        std::vector<DiagnosticRelated> declarations;
+                        for (auto at : hidden->second) declarations.push_back({at, "Private declaration"});
+                        error(rule.at, "resolve.missing-export", diagnosticCode(spelling(name)) + " is private to each file that declares it.", std::move(declarations));
                     }
                     else error(rule.at, "resolve.missing-export", "Module " + diagnosticCode(moduleName(rule.target)) + " does not export " + diagnosticCode(spelling(name)) + ".");
                     break;

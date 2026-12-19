@@ -1,8 +1,9 @@
 module std:fmt;
 
+import std:fmt:Display;
 import std:io:ByteSink;
 
-/// A byte destination for formatting through [`std:fmt:Display`]*.
+/// A byte destination for formatting through [`Display`]*.
 export type Formatter {
     ByteSink!* sink;
 

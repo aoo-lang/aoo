@@ -173,7 +173,8 @@ void f() { m:stats:missing; }
     check(positions == [(2, 14), (3, 14)], "ambiguity must point at the conflicting segment")
 
     src = "module app; import module app as m; void f() { m:secret:value; }"
-    names(executable, src, app, secret, errors=("resolve.ambiguous-path",))
+    file = names(executable, src, app, secret)[0]
+    check(kinds(file, "value") == ["VariableDecl"], "another file's private name conflicted with a submodule")
     src = ("import module app; import app:stats as counter; import module app:stats as flags; "
            "void f() { counter:get(); flags:get(); app:secret:value; }")
     file = names(executable, src, app, stats, secret)[0]
@@ -184,7 +185,7 @@ void f() { m:stats:missing; }
     child = write(root, "child.aoo", "module linked:stats; export type Tag = u16;")
     names(executable, "import module linked; type Bad = linked:stats:Tag;", app, linked, child,
           errors=("resolve.ambiguous-path",))
-    names(executable, "module linked; import module linked as m; type stats = u8; "
+    names(executable, "module linked; import module linked as m; public type stats = u8; "
           "enum E as m:stats:Tag { X } enum E as u8 {}", child, errors=("resolve.ambiguous-path",))
 
 
@@ -216,11 +217,12 @@ def check_design(executable: Path, root: Path) -> None:
     for file in sorted(PROGRAM.glob("*.aoo")):
         inputs = [file]
         group = file.stem.partition("-")[0]
-        if group in {"paths", "re_exports"}:
+        if group in {"paths", "re_exports", "top_level_visibility"}:
             inputs.extend(p for p in sorted(PROGRAM.glob(f"{group}-*.aoo")) if p != file)
         result = run(executable, "--emit", "mir", *inputs, "--no-std", STD, fixtures)
+        families = ("resolve.", "parse.", "type.", "own.") if group == "top_level_visibility" else ("resolve.", "parse.")
         errors = {line for path, line, _, _, _, code in diagnostics(result)
-                  if Path(path) == file and code.startswith(("resolve.", "parse.")) and code != "parse.hole"}
+                  if Path(path) == file and code.startswith(families) and code != "parse.hole"}
         seen: set[str] = set()
         for number, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
             if "// Error" in line:

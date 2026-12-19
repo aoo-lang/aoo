@@ -1,5 +1,6 @@
 module std:io;
 
+import std:io:ByteSink;
 import "C":{aoo_stdout, aoo_stderr, fwrite};
 
 type Stream {

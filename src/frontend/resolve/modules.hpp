@@ -36,6 +36,8 @@ namespace AOO {
         inline bool operator==(const CKeywordType&) const = default;
     };
 
+    using DeclarationSite = std::pair<FileID, std::size_t>;
+
     using ModuleBinding = std::variant<DeclarationRef, ModuleID, CDeclaration, CKeywordType>;
 
     inline ModuleBinding cImportBinding(ModuleID module, Symbol name, const Interner& interner) {
@@ -68,26 +70,30 @@ namespace AOO {
 
     enum struct ModulePathError { Missing, Ambiguous, ConflictingExports };
 
-    struct Module {
+    struct TopLevelNames {
+        SymbolTable<ModuleBinding> names;
+        SymbolTable<SourceRange> nameSites;
+    };
+
+    struct Module : TopLevelNames {
         std::optional<ModuleID> parent;
         std::optional<Symbol> name;
         SymbolTable<ModuleID> children;
-        SymbolTable<ModuleBinding> names;
-        SymbolTable<SourceRange> nameSites;
         SymbolTable<std::vector<ModuleBinding>> exports;
-        SymbolTable<std::vector<DeclarationRef>> blocks;
+        SymbolTable<std::vector<SourceRange>> privateSites;
+        std::set<Symbol, SymbolOrder> conflictingNames;
         std::vector<DeclarationRef> implementations;
 
-        inline std::variant<ModuleBinding, ModulePathError> lookupPathStep(Symbol key, bool sameModule) const {
+        inline std::variant<ModuleBinding, ModulePathError> lookupPathStep(Symbol key, bool sameModule, bool declarationOnly = false) const {
             const auto exported = exports.find(key);
-            if (exported != exports.end() && exported->second.size() > 1) return ModulePathError::ConflictingExports;
+            if ((sameModule || exported != exports.end()) && conflictingNames.contains(key)) return ModulePathError::ConflictingExports;
             const auto child = children.find(key);
             const auto item = names.find(key);
             if (item != names.end() && (sameModule || exported != exports.end())) {
-                if (child != children.end()) return ModulePathError::Ambiguous;
+                if (!declarationOnly && child != children.end()) return ModulePathError::Ambiguous;
                 return item->second;
             }
-            if (child != children.end()) return ModuleBinding{child->second};
+            if (!declarationOnly && child != children.end()) return ModuleBinding{child->second};
             return ModulePathError::Missing;
         }
     };
@@ -98,7 +104,7 @@ namespace AOO {
         std::optional<ModuleBinding> target;
     };
 
-    struct FileScope {
+    struct FileScope : TopLevelNames {
         ModuleID module;
         SymbolTable<ModuleBinding> imports;
         SymbolTable<SourceRange> importSites;
@@ -109,7 +115,20 @@ namespace AOO {
     struct ModuleGraph {
         std::vector<Module> modules;
         std::map<FileID, FileScope> files;
+        std::map<DeclarationSite, std::vector<DeclarationRef>> blocks;
+        std::map<DeclarationSite, DeclarationRef> blockOwners;
+        std::map<DeclarationSite, Visibility> visibility;
         std::vector<Diagnostic> diagnostics;
+
+        inline DeclarationRef blockOwner(DeclarationRef ref) const {
+            const auto found = blockOwners.find({ref.file, ref.declaration.index});
+            return found == blockOwners.end() ? ref : found->second;
+        }
+
+        inline Visibility visibilityOf(DeclarationRef ref) const {
+            const auto found = visibility.find({ref.file, ref.declaration.index});
+            return found == visibility.end() ? Visibility::Private : found->second;
+        }
     };
 
     struct CExternal {
@@ -155,6 +174,7 @@ namespace AOO {
     struct ProgramFile {
         AST ast;
         std::vector<SourceRange> syntaxErrors;
+        std::string_view path{};
 
         inline bool hasError(SourceRange at) const {
             return std::ranges::any_of(

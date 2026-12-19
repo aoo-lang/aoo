@@ -1,0 +1,60 @@
+module math;
+
+i32 helper() => 1; // OK: Used only in this file.
+private i32 hidden() => helper(); // OK: The same visibility as without a keyword.
+public i32 shared() => 10; // OK: The other files of `math` can use it too.
+export i32 first() => helper() + shared() + hidden(); // OK
+
+type Node { // OK: `top_level_visibility-2.aoo` declares another `Node`.
+    public u8 value;
+}
+
+private type Node { // OK: Another block of the same private type.
+    public u8 get(self) => self.value;
+}
+
+public type Pair {
+    public i32 a;
+    public i32 b;
+}
+
+type Pair {} // Error: All declaration blocks of `Pair` must have the same visibility, and the first one is public.
+
+public trait Sized {
+    u64 size(self);
+}
+
+public trait Scaled {
+    u64 scaled(self);
+}
+
+trait Named {
+    u64 name(self);
+}
+
+trait Sized in Pair { u64 size(self) => 2; } // OK
+trait Scaled in Pair { u64 scaled(self) => 3; } // OK
+trait Named in Pair { u64 name(self) => 1; } // OK
+public trait Named in Node { u64 name(self) => 1; } // Error: A trait implementation has no visibility.
+
+public u64! counter = 0; // OK
+public u8 twice = 1; // Error: `top_level_visibility-3.aoo` declares another public `twice`.
+u64 limit = 1; // OK
+public type Number = i32; // OK
+public trait Small = u8 | u16; // OK
+public bool isSmall<type T> = T:type:size <= 2; // OK: A parametric constant.
+public enum Color { Red, Green } // OK
+
+export public i32 both() => 0; // Error: `export` already includes what `public` gives.
+public export i32 reversed() => 0; // Error: Only one of `private`, `public` and `export` can be written.
+export private i32 neither() => 0; // Error: Only one of `private`, `public` and `export` can be written.
+public import std:io:print; // Error: An import has no visibility.
+public std:io:println; // Error: A re-export is written with `export`.
+
+void useNode(Node node) {
+    node.get(); // OK
+    module:shared(); // OK: The same declaration as `shared`.
+    module:helper(); // Error: `module:` only reaches public and exported declarations.
+}
+
+public: // Error: There are no visibility sections at the top level.

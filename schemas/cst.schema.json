@@ -71,6 +71,7 @@
                   "EnumDecl",
                   "Error",
                   "Export",
+                  "TopLevelVisibility",
                   "ExprStmt",
                   "ExpressionBody",
                   "FailureSection",

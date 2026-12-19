@@ -83,7 +83,7 @@ void captureNames(u64 base) {
         u64 offset = v; // Error: `offset` is already a capture of the lambda.
         return offset;
     };
-    auto capped = [] u64 (u64 limit) => limit; // Error: `limit` is a top-level declaration of the module.
+    auto capped = [] u64 (u64 limit) => limit; // Error: `limit` is a top-level declaration of the file.
 }
 
 []usize(usize) addSize<type T>() {

@@ -45,6 +45,7 @@ namespace AOO {
         EnumDecl,
         Error,
         Export,
+        TopLevelVisibility,
         ExprStmt,
         ExpressionBody,
         FailureSection,
@@ -174,6 +175,7 @@ namespace AOO {
             case CSTKind::EnumDecl: return "EnumDecl";
             case CSTKind::Error: return "Error";
             case CSTKind::Export: return "Export";
+            case CSTKind::TopLevelVisibility: return "TopLevelVisibility";
             case CSTKind::ExprStmt: return "ExprStmt";
             case CSTKind::ExpressionBody: return "ExpressionBody";
             case CSTKind::FailureSection: return "FailureSection";

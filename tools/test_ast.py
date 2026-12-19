@@ -27,6 +27,7 @@ CST_ORIGINS = {
     "Decl": {
         "ErrorDecl": {"Error", "Missing"},
         "ExportDecl": {"Export"},
+        "TopLevelVisibilityDecl": {"TopLevelVisibility"},
         "ImportDecl": {"ImportDecl", "ReExport"},
         "FunctionDecl": {"FunctionDecl"},
         "OperatorDecl": {"OperatorDecl"},

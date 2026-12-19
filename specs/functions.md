@@ -14,7 +14,7 @@ The function type of a function that takes two `i32`s and returns a `bool` is wr
 
 Function overloading is not supported. Function overloading refers to the ability to declare multiple functions that all possible declaration paths to them are the same, with the same name, but with different comptime or runtime parameters, alongside with optional different return types.
 
-Functions in trait implementations and in type bodies, as well as in different trait implementations for the same type, can have the same name and signature without conflict. They have at least one different declaration path to them, such as `Type:f` and `(Trait in Type):f` ([Method resolution](traits.md#method-resolution), [Trait queries](traits.md#trait-queries)), so they are not considered as overloads.
+Functions in trait implementations and in type bodies, as well as in different trait implementations for the same type, can have the same name and signature without conflict. They have at least one different declaration path to them, such as `Type:f` and `(Trait in Type):f` ([Method resolution](traits.md#method-resolution), [Trait queries](traits.md#trait-queries)), so they are not considered as overloads. Private functions with the same name in different files of a module aren't overloads either, because no file sees more than one of them ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)).
 
 ## View parameters
 

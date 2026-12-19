@@ -1,6 +1,6 @@
 module std:container;
 
-import std:{Clone, fmt:Display, io:ByteSink};
+import std:{Clone, container:Array, fmt:Display, io:ByteSink};
 
 bool is_bytes<type U> =
     if (U:type:is_array) U:type:ElementType == u8

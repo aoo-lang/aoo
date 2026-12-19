@@ -1,5 +1,6 @@
 module std:fmt;
 
+import std:fmt:Formatter;
 import std:io:ByteSink;
 
 /// A value that can write its display text to a byte sink.

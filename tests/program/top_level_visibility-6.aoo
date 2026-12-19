@@ -1,0 +1,64 @@
+module math;
+
+import other:Shown;
+
+type Secret { // OK: Private to this file.
+    public u8 value = 0;
+    public u8 sum(self, Secret other) => self.value + other.value; // OK: A public member of a private type is no more visible than the type.
+}
+
+trait Guarded {
+    u8 guard(self);
+}
+
+public type Visible {
+    public u8 value = 0;
+}
+
+type Plain = Visible; // OK: A private alias.
+
+Secret secretValue {}; // OK
+Secret* localSecret() => &secretValue; // OK: A private function can mention a private type.
+
+public Secret* leakReturn() => &secretValue; // Error: `Secret` is private, but `leakReturn` is public.
+export void leakParameter(Secret secret) {} // Error: `Secret` is private, but `leakParameter` is exported.
+export void leakLevel(Visible visible) {} // Error: `Visible` is public, but `leakLevel` is exported.
+public void viaAlias(Plain plain) {} // OK: `Plain` is the public type `Visible`.
+public Secret(u8) leakCallable(~Secret(u8) make) => make; // Error: `Secret` is private, but `leakCallable` is public.
+public void leakRequirement<Guarded T>(T value) {} // Error: The trait `Guarded` is private, but `leakRequirement` is public.
+public u8 leakDefault<type T := Secret>() => 0; // Error: The default type `Secret` is private, but `leakDefault` is public.
+public u8 hiddenUse() => localSecret()->value; // OK: The body isn't part of the interface.
+public bool conditioned<type T>(T value) if !(Guarded in T) => true; // OK: Neither is the condition.
+
+public auto leakGlobal = Secret {}; // Error: The type is inferred, but `Secret` is still private.
+public type LeakAlias = Secret; // Error: `Secret` is private, but `LeakAlias` is public.
+public trait LeakTraits = Guarded | u8; // Error: `Guarded` is private, but `LeakTraits` is public.
+
+public type Holder {
+    Secret inner = Secret {}; // OK: The field is private.
+    public Secret open = Secret {}; // Error: A public field of a public type can't have a private type.
+    public Secret* get(self) => &self.inner; // Error: A public member function of a public type can't return a private type.
+    private Secret* peek(self) => &self.inner; // OK
+    public u8 read(self) => self.inner.value; // OK
+}
+
+public enum Choice {
+    Empty,
+    Full(Secret), // Error: `Secret` is private, but the payloads of `Choice` are public.
+}
+
+public trait Producer {
+    Secret produce(self); // Error: `Secret` is private, but the member functions of `Producer` are public.
+}
+
+export trait Convert<type T> {
+    T convert(self);
+}
+
+export type Source {}
+
+trait Convert<Secret> in Source { Secret convert(self) => {}; } // Error: `Secret` is private, but `Convert` and `Source` are exported.
+trait Convert<u8> in Source { u8 convert(self) => 1; } // OK
+trait Convert<Source> in Secret { Source convert(self) => {}; } // OK: The implementing type is private.
+trait Shown in Secret { u8 shown(self) => self.value; } // OK
+trait Guarded in Source { u8 guard(self) => 1; } // OK: The trait is private.

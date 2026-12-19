@@ -1,6 +1,6 @@
 module app:callbacks;
 
-type Point {
+export type Point {
 public:
     f64 x;
     f64 y;

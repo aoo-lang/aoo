@@ -1,5 +1,6 @@
 module std:fmt;
 
+import std:fmt:Display;
 import std:io:ByteSink;
 
 void writeUnsigned<ByteSink S>(S! out, u64 value) {

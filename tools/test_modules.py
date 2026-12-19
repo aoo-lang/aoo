@@ -153,10 +153,10 @@ def check_imports(executable: Path, root: Path) -> None:
         ("import module pkg:*; u8 leaf = 0;", "resolve.import-conflict"),
         ("import pkg:*; u8 data = 0;", "resolve.import-conflict"),
         ('import "C":sys:strlen;', "resolve.c-path"),
-        ("module api; import pkg:data;", "resolve.import-conflict"),
     )
     for source, code in cases:
         expect(executable, [*common, source], ("<literal-code>", 1, code))
+    expect(executable, [*common, "module api; import pkg:data;"])
     expect(executable, [*common, "import pkg:*; u8 value = 1; import module pkg:leaf as mod;"])
     expect(executable, [*common, "import module pkg:**; u8 pkg = 0;"])
     expect(executable, [*common, "import module pkg:*; u8 deep = 0;"])
@@ -197,10 +197,101 @@ def check_reexports(executable: Path, root: Path) -> None:
            ("<literal-code>", 1, "resolve.missing-export"))
 
 
+def check_visibility(executable: Path, root: Path) -> None:
+    lib = write(root, "visibility.aoo", """module visibility;
+public i32 shared() => 11;
+private i32 hidden() => 9;
+export i32 joined() => module:shared() + hidden();
+public type Pair {}
+""")
+    peer = write(root, "peer_visibility.aoo", """module visibility;
+import visibility:*;
+i32 use() { return module:shared() + shared(); }
+module:Pair pair() => {};
+i32 hidden() => 5;
+""")
+    other = write(root, "other_visibility.aoo", """module other;
+import module visibility as lib;
+void use() { lib:shared(); }
+""")
+    child = write(root, "child_visibility.aoo", "module visibility:shared; export i32 member() => 3;")
+    result = run(executable, "--emit", "mir", lib, peer, child)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+    expect(executable, [lib, other], (other.name, 3, "resolve.path-item"))
+    expect(executable, [lib, "--literal-code", "module visibility; import visibility:joined; "
+                        "export i32 joined() => 1;"],
+           (lib.name, 4, "resolve.duplicate-name"), ("<literal-code>", 1, "resolve.duplicate-name"))
+    duplicate = write(root, "duplicate_visibility.aoo", "module visibility; export i32 shared() => 0;")
+    consumer = write(root, "consumer_visibility.aoo", "module visibility; i32 use() => module:shared();")
+    for order in ((lib, duplicate), (duplicate, lib)):
+        result = run(executable, "--emit", "mir", *order, consumer)
+        errors = {(Path(path).name, line, column, code) for path, line, column, _, _, code in diagnostics(result)}
+        check(errors == {(lib.name, 2, 12, "resolve.duplicate-name"),
+                         (duplicate.name, 1, 31, "resolve.duplicate-name")}, result.stderr.decode())
+        check(result.stderr.count(b"note: Conflicting declaration at") == 2, result.stderr.decode())
+    first_block = write(root, "visibility_fields_a.aoo", "module visible_fields; public type Node { public i32 x; }")
+    second_block = write(root, "visibility_fields_b.aoo", "module visible_fields; public type Node { public i32 y; }")
+    for order in ((first_block, second_block), (second_block, first_block)):
+        expect(executable, list(order), (second_block.name, 1, "resolve.block-fields"))
+    scope = write(root, "visibility_scope.aoo", """module scopes;
+public type Node {}
+trait Existing { u8 method(self); }
+trait Existing in Node { u8 method(self) => 1; }
+i32 shadowed() => 3;
+i32 check(i32 parameter) {
+    i32 local = 0;
+    Node node {};
+    return local + parameter + shadowed() + node.method() as i32;
+}
+""")
+    additions = write(root, "visibility_additions.aoo", """module scopes;
+public i32 shadowed() => 7;
+public u8 local = 0, parameter = 0;
+public trait New { u8 method(self); }
+trait New in module:Node { u8 method(self) => 2; }
+""")
+    failed_trait = write(root, "hidden_trait.aoo", "module scopes; trait New in module:Node {}")
+    expect(executable, [scope, additions, failed_trait], (failed_trait.name, 1, "resolve.trait-name"))
+    for inputs in ([scope], [scope, additions]):
+        checked = run(executable, "--emit", "mir", *inputs)
+        check(checked.returncode == 0 and not checked.stderr, checked.stderr.decode())
+    expect(executable, [lib, "--literal-code", "module visibility; import visibility:local; public i32 local() => 0;"],
+           ("<literal-code>", 1, "resolve.import-conflict"))
+    expect(executable, [lib, "--literal-code", "module visibility; import visibility:**; public i32 local() => 0;"])
+    expect(executable, [lib, "--literal-code", "module visibility; export visibility:*;"])
+    expect(executable, [lib, "--literal-code", "module visibility; public export \"C\" i32 named() => 0;\n"
+                        "private module invalid;\nprivate:\npublic i32 last() => 3;"],
+           ("<literal-code>", 1, "parse.top-level-visibility"), ("<literal-code>", 2, "parse.top-level-visibility-context"),
+           ("<literal-code>", 3, "parse.top-level-visibility-section"))
+    relay = write(root, "relay_visibility.aoo", "module visibility; export visibility:*;")
+    expect(executable, [lib, relay, "--literal-code", "import visibility:shared;"],
+           ("<literal-code>", 1, "resolve.missing-export"))
+    generic_interface = """module visibility;
+type Secret {}
+public auto key<type T> = Secret {};
+public auto genericKey<type T> = T {};
+auto item = genericKey<Secret>;
+export trait Convert<type T> { T convert(self); }
+public type Outer<type T> {}
+trait Convert<Secret> in Outer<type T> { Secret convert(self) => {}; }
+public type Inner<type T> { trait Convert<Secret> { Secret convert(self) => {}; } }
+trait Alias = Convert<Secret>;
+export type Concrete {}
+trait Alias in Concrete { Secret convert(self) => {}; }
+"""
+    checked = run(executable, "--emit", "mir", "--literal-code", generic_interface)
+    errors = [(line, code) for _, line, _, _, _, code in diagnostics(checked)]
+    check(sorted(errors) == [(3, "type.interface-visibility"), (8, "type.interface-visibility"),
+                             (9, "type.interface-visibility"), (12, "type.interface-visibility")], checked.stderr.decode())
+    global_failure = run(executable, "--emit", "mir", "--literal-code",
+                         "module invalid; i32 f() => 2; i32! input = 1; i32 value = f() + input;")
+    check(any(row[-1] == "type.global-initializer" for row in diagnostics(global_failure)), global_failure.stderr.decode())
+
+
 def check_aliases(executable: Path, root: Path) -> None:
     lib = write(root, "alias_library.aoo",
                 "module alias_library; usize padding = 1; export type Bytes<usize N> = u8[N + padding]; "
-                "type Box<type T> { public T value; } export type Both = Box;")
+                "export type Box<type T> { public T value; } export type Both = Box;")
     api = write(root, "alias_api.aoo", "module alias_api; export alias_library:{Bytes, Both};")
     user = write(root, "alias_user.aoo",
                  "import alias_api:Bytes as Data; import module alias_api as lib; usize padding = 2; "
@@ -212,20 +303,23 @@ def check_aliases(executable: Path, root: Path) -> None:
 
 
 def check_blocks(executable: Path, root: Path) -> None:
-    first = write(root, "first.aoo", "module app; export type T { u8 x; } enum E as u8 { X } "
-                  "type Tag = u8; trait One {} trait Two {} enum F for One { X } u8 taken = 1;")
-    second = write(root, "second.aoo", "module app; export type T {} enum E as Tag {} enum F for One {}")
+    first = write(root, "first.aoo", "module app; export type T { u8 x; } public enum E as u8 { X } "
+                  "public type Tag = u8; public trait One {} public trait Two {} public enum F for One { X } public u8 taken = 1;")
+    second = write(root, "second.aoo", "module app; import app:{Tag, One}; export type T {} public enum E as Tag {} public enum F for One {}")
     for order in ((first, second), (second, first)):
         expect(executable, list(order))
-    source = ("module app;\ntype T [u8 y;]\nenum E as u16 { Y }\nenum F for Two {}\n"
-              "enum Empty {}\nu8 taken = 0;\nvoid f() {} void f(u8 x) {}")
+    source = ("module app;\nexport type T [u8 y;]\npublic enum E as u16 { Y }\npublic enum F for module:Two {}\n"
+              "enum Empty {}\npublic u8 taken = 0;\nvoid f() {} void f(u8 x) {}")
     expect(executable, [first, "--literal-code", source],
-           (first.name, 1, "resolve.block-export"), (first.name, 1, "resolve.block-layout"),
-           (first.name, 1, "resolve.block-fields"), (first.name, 1, "resolve.enum-header"),
-           (first.name, 1, "resolve.block-variants"), (first.name, 1, "resolve.enum-header"),
-           ("<literal-code>", 5, "resolve.empty-enum"), (first.name, 1, "resolve.duplicate-name"),
+           ("<literal-code>", 2, "resolve.block-layout"), ("<literal-code>", 2, "resolve.block-fields"),
+           ("<literal-code>", 3, "resolve.enum-header"), ("<literal-code>", 3, "resolve.block-variants"),
+           ("<literal-code>", 4, "resolve.enum-header"), ("<literal-code>", 5, "resolve.empty-enum"),
+           ("<literal-code>", 6, "resolve.duplicate-name"), (first.name, 1, "resolve.duplicate-name"),
            ("<literal-code>", 7, "resolve.duplicate-name"))
-    expect(executable, [first, "--literal-code", "module app; enum E {}"], (first.name, 1, "resolve.enum-header"))
+    expect(executable, [first, "--literal-code", "module app; public enum E {}"], ("<literal-code>", 1, "resolve.enum-header"))
+    expect(executable, [first, "--literal-code", "module app; type T {} enum E { Local }"])
+    expect(executable, [first, "--literal-code", "module app; public type T {}"],
+           (first.name, 1, "resolve.block-export"), ("<literal-code>", 1, "resolve.block-export"))
     expect(executable, ["--literal-code", "enum E {...} enum E {}"], ("<literal-code>", 1, "parse.hole"))
     old = "trait Named {} enum Sign for Named as u8 { Plus, Minus } i32 next() => 1;"
     result = run(executable, "--emit", "mir", "--literal-code", old)
@@ -237,9 +331,9 @@ def check_blocks(executable: Path, root: Path) -> None:
     expect(executable, ["--literal-code", "trait A {} trait B {} trait C {} "
                         "enum E for A & B { X } enum E for A & C {}"], ("<literal-code>", 1, "resolve.enum-header"))
     traits = write(root, "traits.aoo", "module origin; export trait Show {} export type Tag = u8;")
-    peer = write(root, "peer.aoo", "module app; import origin:Show as Visible; enum E as u8 for Visible { X }")
+    peer = write(root, "peer.aoo", "module app; import origin:Show as Visible; public enum E as u8 for Visible { X }")
     expect(executable, [traits, peer, "--literal-code",
-                        "module app; import module origin as lib; enum E as lib:Tag for lib:Show {}"])
+                        "module app; import module origin as lib; public enum E as lib:Tag for lib:Show {}"])
     expect(executable, ["--literal-code", "void active() if false {} void active() {}"],
            ("<literal-code>", 1, "resolve.duplicate-name"))
 
@@ -256,6 +350,7 @@ def main() -> None:
         check_imports(executable, root)
         check_reexports(executable, root)
         check_blocks(executable, root)
+        check_visibility(executable, root)
         check_aliases(executable, root)
     print("Module inputs, imports, re-exports and declaration blocks passed.")
 

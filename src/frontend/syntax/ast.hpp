@@ -740,6 +740,19 @@ namespace AOO {
         }
     };
 
+    enum struct Visibility { Private, Public, Exported };
+
+    struct TopLevelVisibilityDecl {
+        static inline constexpr std::string_view kind = "TopLevelVisibilityDecl";
+        std::optional<Symbol> visibility;
+        DeclID declaration;
+        template<typename Visitor>
+        inline void visitFields(Visitor&& visit) const {
+            visit("visibility", visibility);
+            visit("declaration", declaration);
+        }
+    };
+
     struct ExportDecl {
         static inline constexpr std::string_view kind = "ExportDecl";
         bool cLinkage;
@@ -1670,6 +1683,7 @@ namespace AOO {
     using DeclSyntax = std::variant<
         ErrorDecl,
         ExportDecl,
+        TopLevelVisibilityDecl,
         ImportDecl,
         FunctionDecl,
         OperatorDecl,

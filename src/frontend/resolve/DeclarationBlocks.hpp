@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -19,12 +20,16 @@ namespace AOO {
         const std::map<FileID, const ProgramFile*>& files;
 
         inline void check() {
-            for (const auto& module : graph.modules) {
-                for (const auto& [name, blocks] : module.blocks) {
-                    const auto& first = declaration(blocks.front());
-                    if (const auto* type = std::get_if<TypeDecl>(&first)) checkType(blocks, *type);
-                    else checkEnum(blocks, std::get<EnumDecl>(first));
-                }
+            for (const auto& [site, blocks] : graph.blocks) {
+                auto ordered = blocks;
+                std::ranges::sort(ordered, {}, [&](DeclarationRef ref) {
+                    const auto& file = *files.at(ref.file);
+                    const auto offset = file.ast.decls[ref.declaration.index].source.begin;
+                    return std::tuple{file.path.starts_with('<'), file.path, offset, ref.file};
+                });
+                const auto& first = declaration(ordered.front());
+                if (const auto* type = std::get_if<TypeDecl>(&first)) checkType(ordered, *type);
+                else checkEnum(ordered, std::get<EnumDecl>(first));
             }
         }
 
@@ -79,9 +84,9 @@ namespace AOO {
                 const Symbol key = named->name->symbol;
                 if (detail::isPrimitiveTypeName(interner.text(key))) return HeaderType{interner.text(key)};
                 const auto& scope = graph.files.at(file);
-                const auto& module = graph.modules[scope.module.index];
-                if (const auto it = scope.imports.find(key); it != scope.imports.end()) binding = it->second;
-                else if (const auto local = module.names.find(key); local != module.names.end()) binding = local->second;
+                if (interner.text(key) == "module") binding = scope.module;
+                else if (const auto it = scope.imports.find(key); it != scope.imports.end()) binding = it->second;
+                else if (const auto local = scope.names.find(key); local != scope.names.end()) binding = local->second;
             }
             else if (const auto* path = std::get_if<PathType>(&syntax)) {
                 if (!path->segment.name || path->segment.arguments) return {};
@@ -90,7 +95,9 @@ namespace AOO {
                 const auto* parent = std::get_if<ModuleID>(&std::get<ModuleBinding>(base->front()));
                 if (!parent) return {};
                 const auto& module = graph.modules[parent->index];
-                const auto step = module.lookupPathStep(path->segment.name->symbol, *parent == graph.files.at(file).module);
+                const auto* root = std::get_if<NamedType>(&files.at(file)->ast.types[path->base.index].syntax);
+                const bool current = root && root->name && interner.text(root->name->symbol) == "module";
+                const auto step = module.lookupPathStep(path->segment.name->symbol, *parent == graph.files.at(file).module, current);
                 if (const auto* found = std::get_if<ModuleBinding>(&step)) binding = *found;
             }
             if (!binding) return {};

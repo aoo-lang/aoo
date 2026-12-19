@@ -1,0 +1,17 @@
+module math;
+
+i32 third() => helper(); // Error: `helper` is private to each of the two files that declare it.
+i32 fourth() => shared(); // Error: `shared` isn't a name in scope here. Write `module:shared()` or import it.
+i32 fifth() => module:shared(); // OK
+public u8 twice = 2; // Error: `top_level_visibility-1.aoo` declares another public `twice`.
+
+type Pair { // OK: Without `public`, this is a private type and not a block of the public `Pair`.
+    public u8 only;
+}
+
+bool different = Pair == module:Pair; // false
+i32 sixth() => second() + first(); // OK: An import can be written below the code that uses it.
+
+import math:second; // OK
+import math:first; // OK
+import module:shared; // Error: `module:` can't be written in an import. Write `import math:shared`.
