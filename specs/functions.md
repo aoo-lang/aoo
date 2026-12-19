@@ -120,6 +120,8 @@ The receiver must be the first parameter, and a function has at most one receive
 
 `instance.method(args)` passes `instance` as the receiver. A member function can also be called through its path, as in `Type:method(instance, args)`, `(Trait in Type):method(instance, args)` or `Trait:method(instance, args)`, which passes the first argument as the receiver ([Method resolution](traits.md#method-resolution)). Calling a static member function with `instance.method()` is a compile error; `instance:method()` calls it through the type of `instance` without evaluating `instance` ([Paths](program.md#paths)).
 
+A method reached through `.` or `->` must be the target of a call, possibly inside [grouping parentheses](expressions.md#grouping-parentheses). In `(instance.method)(args)`, the call still supplies `instance` as the receiver. Neither `instance.method` nor `(instance.method)` creates a closure that captures `instance`. To use the method as a value, name it through its path and pass the receiver as the first argument ([Parameter lists of callable types](types.md#parameter-lists-of-callable-types)). A field of a callable type already holds a value and can be read like any other field. Only grouping parentheses keep the use as a call target: in `(if (ready) c.add else c.reset)(1)`, the branches of the value `if` must be values, so it's a compile error. A receiver can be `self`, `self!` or `~self`, and copying the object, pointing to it or moving it would each suit only some methods, so a method is never given an implicit capture. A lambda states the capture instead, as in `[Counter!* p = &c!] void (u64 n) => p->add(n)` ([Lambdas and captures](#lambdas-and-captures)).
+
 A member is never named by its name alone, not even in a member function of its own type, because fields and member functions aren't names in any scope ([Scopes](program.md#scopes)). A field and a member function with a receiver are reached through a value, as in `self.value` and `self.add(1)`, and a static member function through the path of its type, as in `Counter:zero()`, or through a value of the type, as in `self:zero()`, which names the member function of `type(self)` without evaluating `self` ([Paths](program.md#paths)). In a parametric type, `self:zero()` names the member function of the current instantiation without writing the comptime arguments again.
 
 ```aoo
@@ -140,6 +142,12 @@ type Counter {
 void count() {
     Counter! c = Counter:zero(); // OK
     c.add(2); // OK
+    ((c.add))(2); // OK: The receiver is still `c`.
+    auto a = c.add; // Error: The method isn't called.
+    auto b = (c.add); // Error: Grouping doesn't bind the receiver.
+    auto add = Counter:add; // OK: The type is `[]void(Counter!, u64)`.
+    add(c!, 3); // OK: The caller supplies the receiver.
+    auto bump = [Counter!* p = &c!] void (u64 n) => p->add(n); // OK: The capture is written out.
     Counter:add(c!, 3); // OK: `c` is the receiver.
     c.zero(); // Error: `zero` has no receiver.
     Counter d = c:zero(); // OK: `c` isn't evaluated.

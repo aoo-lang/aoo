@@ -81,6 +81,12 @@ A trait query has a left operand, which tells it apart from a prefix `in`. It ha
 
 In parameter declarations and named argument lists, `:=` is a delimiter ([Default values](functions.md#default-values), [Named arguments](functions.md#named-arguments)), which isn't a value operator and has no precedence. Elsewhere it's the transfer operator ([Transfers](ownership.md#transfers)).
 
+### Grouping parentheses
+
+Grouping parentheses make `(expr)` a single operand. Once the grouping of the operations is fixed, any number of grouping parentheses around an expression preserve its meaning. The enclosed expression has the same expected type and the same use in the surrounding construct. A place remains a place, and a prvalue remains a prvalue. Grouping alone never copies or moves a value.
+
+In particular, `(f)(x)` calls `f` just as `f(x)` does. Grouping the target of a call preserves its receiver, comptime arguments and any named or default arguments the call allows. For example, `(p.id<i32>)(3)` and `p.id<i32>(3)` call the same method on `p` ([Methods and receivers](functions.md#methods-and-receivers)), and `(max)(a, b)` deduces the comptime arguments of `max` from its arguments just as `max(a, b)` does ([Comptime parameters](compile-time.md#comptime-parameters)). The opening `(` of the call must still touch its operand, so `(f) (x)` is a compile error.
+
 ### Postfix operators
 
 The `(` of a call and the `[` of indexing or slicing directly follow the end of their operand, with no trivia between them, like the postfix `!` and `??`. So `f (x)` isn't a call and is a compile error, and a `[` that follows trivia after a type begins a positional initializer list, as in `u8[4] [1, 2, 3, 4]` ([Value construction](#value-construction)), so `items [0]` is a compile error unless `items` is a type. The postfix `++` and `--` directly follow their operand as well. Trivia is allowed before `.` and `->`, so a chain of member accesses can be split across lines.
