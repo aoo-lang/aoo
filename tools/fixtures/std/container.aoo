@@ -16,6 +16,6 @@ export type Array<type T> {
     public usize len(self) => 0;
     T[0] storage;
     T[] op[..](self, usize..usize range) => self.storage[..];
-    T*~>void op in(self) { return; }
-    T!*~>void op in!(self!) { return; }
+    T*~>void op in(self) { for usize i in 0..0 { yield &self.storage[i]; } }
+    T!*~>void op in!(self!) { for usize i in 0..0 { yield &self.storage[i]!; } }
 }

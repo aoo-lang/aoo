@@ -93,12 +93,12 @@ The productions below are context-free, but some tokens can only be classified, 
 
 1. A `*` directly after `...` is a fold operator. Otherwise a `*` token is classified as `PTR_STAR`, the pointer type constructor, `DEREF_STAR`, the prefix dereference operator, or `MUL_STAR`, binary multiplication, by the procedure of [The `*` token](expressions.md#the--token). In a type expression, a `*` used to construct a pointer is `PTR_STAR`. After `op`, every operator is the name of an operator function ([Operator overloading](expressions.md#operator-overloading)).
 2. Skip the fold operator directly after `...` when matching angle brackets. A `<` directly after a name is classified as `ARGS_LT`, which begins a comptime argument list, or as the relational `<`, by the procedure of [The `<` token](expressions.md#the--token-1). In a type expression that isn't part of a value expression, a `<` after a name is always `ARGS_LT`. The `>` that matches an `ARGS_LT` is `ARGS_GT`, and a `>>` or `>>=` token is split where its first `>` is an `ARGS_GT` ([Operators and punctuation](lexical.md#operators-and-punctuation)). The name of an operator function counts as a name here, and a `<<` after `op` is split into the name `<` and an `ARGS_LT` unless the next token is `(` or `<`.
-3. Where both a declaration and an expression can begin, such as at the start of a statement or in the head of an `if`, the tokens are a declaration if they begin with a complete type expression followed by a declaration name, and an expression otherwise ([Grouping and disambiguation](types.md#grouping-and-disambiguation), [Unwrapping declarations](statements.md#unwrapping-declarations)).
+3. Where both a declaration and an expression can begin, such as at the start of a statement or in the head of an `if` or a `for`, the tokens are a declaration if they begin with a complete type expression followed by a declaration name, and an expression otherwise ([Grouping and disambiguation](types.md#grouping-and-disambiguation), [Unwrapping declarations](statements.md#unwrapping-declarations)).
 4. A `{` where a block can be written always begins a block, and a `{` where only an expression can be written always begins an initializer list ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)). A head that is directly followed by a block, such as the head of `if ready {`, ends at the `{` of the block, so a `{` at its top level never begins the initializer list of a value construction.
 5. The `(` of a call and the `[` of indexing directly follow their operand, and a `[` after trivia that follows a type begins a positional initializer list ([Postfix operators](expressions.md#postfix-operators)).
 6. In an expression, a `[` whose matching `]` is followed by a token that can begin a type begins a lambda, and any other `[` begins an initializer list ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)).
 7. The parameter list of a closure type and of a lambda is the first `(` after the return type, so a return type that is a function type is written in grouping parentheses ([Closure type construct](types.md#closure-type-construct), [Lambdas and captures](functions.md#lambdas-and-captures)). Of a conversion operator, as in `op T(~self)`, the last parenthesized list before the body is the parameter list.
-8. When `if` is directly followed by `(`, the matching `)` ends the condition ([`if`](statements.md#if)). After `op`, `if` is the name of the condition operator, and the `(` after it begins its parameter list ([Condition operator](expressions.md#condition-operator)).
+8. When `if` or `for` is directly followed by `(`, the matching `)` ends the condition or the head ([`if`](statements.md#if), [Loops](statements.md#loops)). After `op`, `if` is the name of the condition operator, and the `(` after it begins its parameter list ([Condition operator](expressions.md#condition-operator)).
 9. The `else` branch of a value `if` and the expression body of a lambda extend as far to the right as possible ([`if`](statements.md#if), [Converting closure values to function values](types.md#converting-closure-values-to-function-values)).
 10. A `...` alone in a body is a [hole](program.md#holes). In parameter declarations it follows the complete kind or type. In an initializer, `...` separated from `=` by trivia introduces a spread. A binary operator touching a leading `...` introduces a fold, even if the operator also has a unary form. A leading `...` followed immediately by `(` or a label starts a delimited list expansion. The short list form is available only outside all other expansion patterns, and its first token cannot be `(`, a label or a prefix operator. See [Expansion](compile-time.md#expansion).
 11. A prefix `in` has no left operand, and a trait query `Trait in Type` has one ([Iteration](statements.md#iteration), [Operator precedence](expressions.md#operator-precedence)).
@@ -336,19 +336,21 @@ An `else` belongs to the nearest `if` without one. A statement that contains `ex
 
 ```
 ForStatement    = ( LABEL · ":" )? "for" ForRest ;
-ForRest         = "(" ForInit? ";" Expr ";" Expr? ")" Statement
-                | ForInHead Block
-                | "(" ForInHead ")" Statement
-                | AnonymousRange Block
-                | "(" AnonymousRange ")" Statement
+ForRest         = "(" ForHead ")" Statement
+                | ForHead Block                         (* the head doesn't begin with "(" *)
                 | Block ;
+ForHead         = ForInit? ";" Expr ";" Expr?
+                | ForInHead
+                | AnonymousRange
+                | IfHead ;
 ForInit         = Type Declarator ( "," Declarator )*
                 | Expr ;
-ForInHead       = ( Type | "type" | "trait" | "enum" ) IDENT "in" InLevel ;
+ForInHead       = ( Type | "type" | "trait" | "enum" ) IDENT "in" InLevel
+                | "void" "in" InLevel ;
 AnonymousRange  = OrExpr ( ".." | "..=" ) OrExpr ;
 ```
 
-The parenthesized forms are told apart by the `;` of the C-style form. See [Loops](statements.md#loops), [Iteration](statements.md#iteration) and [Iterating a pack](compile-time.md#iterating-a-pack).
+The forms of a head are told apart by its shape, in this order: a first part followed by `;` is the C-style form, a declaration name or `void` followed by `in` is the iterator-based form, a range expression with both bounds is an anonymous range, and anything else is the head of a condition loop, which is a declaration head or a condition, as in an `if`. A binary `in` at the top level of a head is never a trait query. See [Loops](statements.md#loops), [Iteration](statements.md#iteration) and [Iterating a pack](compile-time.md#iterating-a-pack).
 
 ### Unwrapping with `else`
 

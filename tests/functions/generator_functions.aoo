@@ -8,6 +8,8 @@ type Bag<type T> {
         }
     }
 
+    T*~>void op in(self) {...}
+
     public void clear(self!) {...}
 }
 
@@ -200,7 +202,7 @@ void~>void ticks(~u32 count) {
 }
 
 void~>void wrongTick() {
-    yield 1; // Error: The yield type is `void`, so `yield` takes no value.
+    yield 1; // Error: The yield type is `void`, so a value given to `yield` must be a `void` expression.
 }
 
 u32~>void missingValue() {
@@ -228,4 +230,31 @@ void sourceYields() {
     auto notTaken = maybe<false>(); // OK: The `yield` counts although its branch isn't taken.
     auto noValues = each(); // OK: The `yield` counts although the pack is empty.
     auto direct = either<true>();
+}
+
+void work() {}
+
+void~>void steps() {
+    yield work(); // OK: `work()` is a `void` expression, evaluated before the iterator is suspended.
+    return work(); // OK: The iterator returns `void`.
+}
+
+T~>void once<type T>(~T value) {
+    yield value; // OK: For `T` = `void`, `value` is a `void` expression.
+}
+
+void onceVoid() {
+    for void in once(work()) {} // OK: `T` is `void`.
+}
+
+type Label {
+    public usize length;
+
+    ~self {}
+}
+
+Label makeLabel() {...}
+
+usize~>void lengths() {
+    yield makeLabel().length; // OK: The `Label` is destroyed before the iterator is suspended.
 }

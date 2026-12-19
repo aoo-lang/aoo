@@ -180,7 +180,7 @@ u32 hash(u8[] bytes) {
 
 ## Conditions
 
-A condition is the condition of an `if` ([`if`](statements.md#if)), the condition of a C-style `for` loop ([Loops](statements.md#loops)), the condition of a declaration, such as a conditional `dup` declaration or a conditional trait implementation ([Conditional declarations](compile-time.md#conditional-declarations)), an operand of `&&` or `||`, or the operand of a logical prefix `!`, which is a prefix `!` that isn't a bitwise complement or an `op!` ([Built-in operators](#built-in-operators)).
+A condition is the condition of an `if` ([`if`](statements.md#if)), the condition of a C-style `for` loop or of a condition loop ([Loops](statements.md#loops)), the condition of a declaration, such as a conditional `dup` declaration or a conditional trait implementation ([Conditional declarations](compile-time.md#conditional-declarations)), an operand of `&&` or `||`, or the operand of a logical prefix `!`, which is a prefix `!` that isn't a bitwise complement or an `op!` ([Built-in operators](#built-in-operators)).
 
 A condition is a value whose type has the condition operator `op if`. `bool` has a built-in `op if` that returns the value itself, and nullable pointers ([Nullable pointers](types.md#nullable-pointers)), nullable closure values ([Nullable closure types](types.md#nullable-closure-types)) and trait implementation objects ([Trait queries](traits.md#trait-queries)) have built-in ones too.
 

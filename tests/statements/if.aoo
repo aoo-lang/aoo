@@ -115,6 +115,6 @@ void notUnwrappable(bool ready, Node*? start) {
     if (u8 count = next()) {} // Error: `u8` has no success and failure variants.
     if (!(auto node = start)) {} // Error: A declaration head isn't a condition.
     if ((auto node = start) && ready) {} // Error: A declaration head isn't a condition.
-    for (; auto node = start; ) {} // Error: A declaration can only be the head of an `if`.
+    for (; auto node = start; ) {} // Error: A declaration can't be the condition of a C-style loop.
     if (auto node = start else return) {} // Error: The initializer of a declaration head can't be `expr else handler`.
 }

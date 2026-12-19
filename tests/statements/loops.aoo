@@ -9,11 +9,11 @@ void loops() {
 
     for (u8! i = 0; i < a; i++) a;
 
-    for u8! i = 0; i < a; i++ { // Error: A C-style loop needs parentheses around `u8! i = 0; i < a; i++`.
+    for u8! i = 0; i < a; i++ { // OK: The parentheses of a C-style loop can be left out.
         a;
     }
 
-    for u8! i = 0; i < a; i++ a; // Error: A C-style loop needs parentheses around `u8! i = 0; i < a; i++`.
+    for u8! i = 0; i < a; i++ a; // Error: Expected `{`. Without parentheses, the body must be a block.
 
     for (auto i in 0..a) {
         a;
@@ -272,4 +272,99 @@ void pointerItems(u32*[2] pointers) {
     for auto p in pointers {
         u32 n = *p; // OK: Only the pointer to the element is dereferenced, so `p` is a `u32*`.
     }
+}
+
+u32![] getSlice() {...}
+u32[4] makeArray() {...}
+
+type Span {
+    u32!* data;
+    usize count;
+
+    u32!*~>void op in(self) {...}
+}
+
+Span makeSpan() {...}
+ReadOnlyBag makeTable() {...}
+
+type Handle {
+    u32* data;
+
+    u32*~>void op in(~self) {...} // Error: An iteration operator takes `self` or `self!`, never `~self`.
+}
+
+void copiedIterables(u32![] slice) {
+    (u32..u32)! range = 0..10;
+    auto numbers = in range; // OK: The built-in `op in` of a range takes `~self`, so the iterator owns a copy.
+    range.end = 20; // OK: `numbers` still produces `0` to `9`.
+    auto items = in getSlice(); // OK: The iterator owns a copy of the slice.
+    auto stored = in makeArray(); // Error: The iterator keeps the address of a temporary that is destroyed at the end of the statement.
+    for auto! x in slice[0..2] { x += 1; } // OK: A slice `u32![]` yields `u32!*` from `op in`.
+    for auto! x in getSlice() { x += 1; } // OK: A slice declares no `op in!`, so the prvalue calls `op in`.
+    for auto! x in makeSpan() { x += 1; } // OK: `Span` declares no `op in!`, and its `op in` yields `u32!*`.
+    for auto! x in makeTable() {} // Error: `ReadOnlyBag` declares no `op in!`, and its `op in` yields `u32*`.
+    u32![]! local = slice;
+    for auto x in local! {} // Error: A slice declares no `op in!`.
+}
+
+u32 countAll<type T>(~(T~>void) source) {
+    u32! count = 0;
+    for auto x in source { // OK: For `T` = `void`, `x` is a variable of type `void`.
+        count += 1;
+    }
+    return count;
+}
+
+void voidLoops(Bag<u32>! bag) {
+    for void in ticks() {} // OK: Runs the body once for each `yield`.
+    for void in values() {} // OK: Each `u32` is destroyed at the end of its iteration.
+    for void in bag {} // OK: Calls `op in`.
+    for void in forward(ticks()) {} // OK: `T` is `void`.
+    u32 n = countAll(ticks()); // OK: `T` is `void` through a comptime parameter.
+    for void! in ticks() {} // Error: `void` binds nothing, so it can't be written with `!`.
+    for void v in ticks() {} // Error: A loop variable can't be declared with the type `void`.
+}
+
+type Node {
+public:
+    Node*? next;
+    u32 value;
+}
+
+enum Job {
+    Run(u32),
+else:
+    Idle,
+}
+
+Job nextJob() {...}
+
+trait Shape {}
+
+void conditionLoops(u32 n, Node*? head) {
+    u32! i = 0;
+    for i < n { i++; } // OK: A condition loop.
+    for (i > 0) i--; // OK: With parentheses, the body can be a single statement.
+    for i < n i++; // Error: Expected `{`.
+    for (i) < n {} // Error: The parentheses after `for` enclose the whole head. Write `for i < n`.
+    for ; i < n; i++ {} // OK: `init` is left out.
+    for u32! j = 0; j < n; {} // OK: `post` is left out.
+    for Node! m = Node {next = void, value = 0}; m.value < 3; m.value++ {} // Error: The head ends at the `{` of the value construction. Use parentheses around the head.
+    for (Node! m = Node {next = void, value = 0}; m.value < 3; m.value++) {} // OK
+    Node*?! cursor = head;
+    for auto node = cursor { // OK: Unwraps `cursor` before every iteration.
+        cursor = node->next;
+    }
+    for (auto node = cursor) cursor = node->next; // OK
+    for auto job = nextJob() { // OK: Ends when `nextJob()` gives `Idle`.
+        u32 id = job;
+    }
+    for u32 k = n {} // Error: A declaration head unwraps its initializer, and `u32` can't be unwrapped.
+    for (u32! j = 0; auto node = cursor; j++) {} // Error: A declaration can't be the condition of a C-style loop.
+    for i < n && (auto node = cursor) {} // Error: A declaration head can't be part of a condition.
+}
+
+void traitConditions<type T>(bool ready) {
+    for ready && (Shape in T) { break; } // OK: The trait query is in grouping parentheses.
+    for Shape in T {} // Error: A top-level `in` is never a trait query, so `Shape` is a loop variable without a type.
 }

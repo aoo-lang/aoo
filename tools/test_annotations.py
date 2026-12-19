@@ -31,14 +31,15 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
-    "functions/generator_functions.aoo": {13: {32, 41, 49, 57, 66, 76, 86, 92, 97, 98, 106, 113, 124, 135, 147, 150, 161, 193, 203, 207, 219}},
+    "functions/generator_functions.aoo": {13: {34, 43, 51, 59, 68, 78, 88, 94, 99, 100, 108, 115, 126, 137, 149, 152, 163, 195, 205, 209, 221, 247}},
     "program/standard_library-2.aoo": {13: {7}},
     "program/standard_library-3.aoo": {13: {14}},
     "reflection/enum_items.aoo": {14: {12, 14, 18}},
     "reflection/reflection_handles.aoo": {14: {25, 41, 42, 47, 58, 59, 60, 63, 77, 124, 125}},
     "reflection/reflection_items.aoo": {14: {22, 23, 24, 25, 26}},
     "reflection/type_items.aoo": {14: {23, 27, 29, 41, 59, 84, 109, 110, 111, 123, 129, 130, 137}},
-    "statements/loops.aoo": {13: {123, 127, 132, 147, 149, 150, 173, 186, 244, 246, 250, 253, 256, 258, 261, 267}},
+    "statements/loops.aoo": {13: {12, 123, 127, 132, 147, 149, 150, 173, 186, 244, 246, 250, 253, 256, 258, 261, 267, 305, 307, 319, 320, 321, 322, 324, 325,
+                                  346, 347, 348, 349, 350, 351, 352, 353, 355, 358, 359, 362, 363, 364, 368, 369}},
     "types/enums.aoo": {14: {262}},
     "types/noreturn_type.aoo": {13: {40, 46}},
 }
@@ -152,7 +153,10 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "statements/break_and_continue.aoo": {"parse.": {36}, "resolve.": {19, 43}},
     "statements/destructuring.aoo": {"parse.": {35, 59, 60}, "resolve.": {33}, "own.": {20, 27, 32, 44, 48, 53}},
     "statements/if.aoo": {"parse.": {11, 34, 49, 116, 117, 118, 119}, "own.": {109}},
-    "statements/loops.aoo": {"parse.": {12, 16, 28, 40, 44, 58, 62, 80, 192}, "own.": {67, 70, 78, 82, 148, 152, 158, 164, 181, 187, 201, 244, 253}},
+    "statements/loops.aoo": {
+        "parse.": {16, 28, 40, 44, 58, 62, 80, 192, 293, 324, 348, 349, 352, 363, 364, 369},
+        "own.": {67, 70, 78, 82, 148, 152, 158, 164, 181, 187, 201, 244, 253, 301},
+    },
     "statements/match.aoo": {"parse.": {114, 121, 321}, "parse.match-only-else": {373, 376}, "resolve.": {177, 181}, "own.": {125, 132, 136, 152, 205, 212, 217, 223, 246, 255, 268, 276}},
     "statements/return.aoo": {"own.": {26, 30}},
     "statements/unwrapping_with_else.aoo": {"parse.": {121, 125, 127, 130}, "parse.unwrap-initializer": {157}, "parse.match-only-else": {145, 171}, "type.unwrap-block-value": {169, 190, 194}, "own.": {117}},
