@@ -8,6 +8,7 @@
     "function": {"type": "string"},
     "complete": {"type": "boolean"},
     "result": {"type": "string"},
+    "generatorReturn": {"type": "string"},
     "locals": {
       "type": "array",
       "items": {
@@ -84,6 +85,7 @@
             "end": {"type": "integer"},
             "op": {"type": "string"},
             "layoutType": {"type": "string"},
+            "inlineFrame": {"type": "boolean"},
             "inputs": {"type": "array", "items": {"$ref": "#/$defs/operand"}},
             "target": {"$ref": "#/$defs/target"},
             "instance": {"type": "integer"},
@@ -130,7 +132,9 @@
         {
           "type": "object",
           "properties": {
-            "kind": {"enum": ["jump", "branch", "switch", "check", "return", "panic", "unreachable", "yield"]},
+            "kind": {"enum": ["jump", "branch", "switch", "check", "return", "panic", "unreachable", "yield", "generator-start"]},
+            "suspendedLocals": {"type": "array", "items": {"type": "integer"}},
+            "iteratorReturn": {"$ref": "#/$defs/place"},
             "begin": {"type": "integer"},
             "end": {"type": "integer"},
             "op": {"type": "string"},
@@ -147,6 +151,7 @@
           "type": "object",
           "properties": {
             "kind": {"const": "call"},
+            "inlineFrame": {"type": "boolean"},
             "signature": {"type": "string"},
             "begin": {"type": "integer"},
             "end": {"type": "integer"},

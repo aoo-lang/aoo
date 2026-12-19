@@ -816,11 +816,15 @@ namespace AOO::detail {
                 const auto at = fallback(owner);
                 return {origin(at), {}, {}, std::get<ExprID>(errorNode(at, ASTCategory::Expr)), {}};
             }
-            Parts parts(*this, *head);
+            return lowerConditionHead(*head);
+        }
+
+        inline ConditionHead lowerConditionHead(NodeID head) {
+            Parts parts(*this, head);
             auto type = optionalType(parts);
             auto name = parts.name();
             auto condition = needExpr(parts);
-            return {origin(*head), name, type, condition, recovery(parts, ASTCategory::Expr)};
+            return {origin(head), name, type, condition, recovery(parts, ASTCategory::Expr)};
         }
 
         inline MatchBody matchBody(NodeID id) {
@@ -1039,6 +1043,9 @@ namespace AOO::detail {
                     auto value = needExpr(parts);
                     return IteratorFor{origin(id), type, category, name, value, recovery(parts, ASTCategory::Expr)};
                 }
+                case K::IfHead:
+                case K::UnwrapHead:
+                    return lowerConditionHead(id);
                 default: {
                     const auto value = needExpr(parts);
                     return RangeFor{origin(id), value, recovery(parts, ASTCategory::Expr)};
@@ -1091,7 +1098,7 @@ namespace AOO::detail {
                     std::optional<ForHead> head;
                     bool parenthesized = false;
                     if (const auto node = parts.find([&](NodeID child) {
-                        return among(category(child), {K::CStyleForHead, K::IteratorForHead, K::RangeForHead});
+                        return among(category(child), {K::CStyleForHead, K::IteratorForHead, K::RangeForHead, K::IfHead, K::UnwrapHead});
                     })) {
                         Parts headParts(*this, *node);
                         parenthesized = headParts.has("(");

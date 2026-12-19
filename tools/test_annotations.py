@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from test_frontend import diagnostics, run
-from test_resolve import ROOT, STD, module_fixtures
+from test_resolve import ROOT, module_fixtures, standard_fixtures
 
 TESTS = ROOT / "tests"
 WAITING: dict[str, set[int]] = {}
@@ -31,17 +31,36 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
-    "functions/generator_functions.aoo": {13: {34, 43, 51, 59, 68, 78, 88, 94, 99, 100, 108, 115, 126, 137, 149, 152, 163, 195, 205, 209, 221, 247}},
-    "program/standard_library-2.aoo": {13: {7}},
-    "program/standard_library-3.aoo": {13: {14}},
     "reflection/enum_items.aoo": {14: {12, 14, 18}},
     "reflection/reflection_handles.aoo": {14: {25, 41, 42, 47, 58, 59, 60, 63, 77, 124, 125}},
     "reflection/reflection_items.aoo": {14: {22, 23, 24, 25, 26}},
     "reflection/type_items.aoo": {14: {23, 27, 29, 41, 59, 84, 109, 110, 111, 123, 129, 130, 137}},
-    "statements/loops.aoo": {13: {12, 123, 127, 132, 147, 149, 150, 173, 186, 244, 246, 250, 253, 256, 258, 261, 267, 305, 307, 319, 320, 321, 322, 324, 325,
-                                  346, 347, 348, 349, 350, 351, 352, 353, 355, 358, 359, 362, 363, 364, 368, 369}},
     "types/enums.aoo": {14: {262}},
-    "types/noreturn_type.aoo": {13: {40, 46}},
+}
+# Generator/iteration diagnostics are checked as exact sets to catch errors on nearby positive cases
+# and extra errors after recovering from a malformed loop head. Holes are filtered below.
+ROUND_13_DIAGNOSTICS: dict[str, dict[int, set[str]]] = {
+    "functions/generator_functions.aoo": {
+        34: {"type.generator-parameter"}, 43: {"type.generator-parameter"}, 51: {"type.generator-parameter"},
+        59: {"type.generator-parameter"}, 68: {"type.generator-parameter"}, 78: {"type.return-path"},
+        88: {"type.mismatch"}, 94: {"type.literal-type"}, 99: {"type.yield-context"}, 100: {"own.pointer-escape"},
+        108: {"type.yield-context"}, 126: {"own.pointer-escape"}, 137: {"own.pointer-escape"}, 149: {"own.loop-overlap"},
+        152: {"own.pointer-escape"}, 163: {"own.missing-void-marker"}, 195: {"own.pointer-escape"},
+        205: {"type.literal-type"}, 209: {"type.yield-value"}, 221: {"type.mismatch"},
+    },
+    "program/standard_library-2.aoo": {7: {"type.iterator-step-missing"}},
+    "program/standard_library-3.aoo": {14: {"type.iterator-step-shape"}},
+    "statements/loops.aoo": {
+        123: {"type.iteration-result"}, 127: {"type.iteration-result"}, 132: {"type.iteration-result"},
+        147: {"own.loop-grant"}, 149: {"type.iterable"}, 150: {"type.iteration-type"}, 173: {"type.mismatch"},
+        186: {"type.prvalue-marker"}, 244: {"own.immutable"}, 246: {"type.iteration-type"}, 250: {"type.iteration-type"},
+        253: {"own.pointer-escape"}, 258: {"type.iteration-type"}, 305: {"own.loop-grant"}, 307: {"type.iterable"},
+        324: {"parse.loop-discard-mutability"}, 325: {"type.iteration-type"}, 348: {"parse.expected-token"},
+        349: {"parse.for-head-parentheses"}, 352: {"parse.for-head-construction"}, 362: {"type.unwrap"},
+        363: {"parse.for-condition-declaration"}, 364: {"parse.expected-token", "parse.unexpected-token"},
+        369: {"parse.loop-binding-type"},
+    },
+    "types/noreturn_type.aoo": {40: {"type.return-path"}},
 }
 # An unlisted Error in the checking core must be diagnosed by the type checker.
 FAMILIES: dict[str, dict[str, set[int]]] = {
@@ -203,7 +222,7 @@ def inputs_for(file: Path) -> list[Path]:
 
 
 def line_codes(executable: Path, file: Path, fixtures: Path) -> dict[int, set[str]]:
-    result = run(executable, "--emit", "mir", *inputs_for(file), "--no-std", STD, fixtures)
+    result = run(executable, "--emit", "mir", *inputs_for(file), "--no-std", *standard_fixtures(file), fixtures)
     codes: dict[int, set[str]] = defaultdict(set)
     for path, first, _, last, _, code in diagnostics(result):
         if Path(path) == file:
@@ -277,19 +296,28 @@ def check_annotations(executable: Path, fixtures: Path) -> list[str]:
             else:
                 actual = codes[number] - {"parse.hole"}
                 checked += 1
-            if "// Error" in line_text:
+            if expected_round_13 := ROUND_13_DIAGNOSTICS.get(key, {}).get(number):
+                if "// Error" not in line_text or actual != expected_round_13:
+                    failures.append(f"{key}:{number}: expected {sorted(expected_round_13)}, got {sorted(actual)}")
+            elif "// Error" in line_text:
                 families = tuple(prefix for prefix, lines in FAMILIES.get(key, {}).items() if number in lines) or ("type.",)
                 if not any(code.startswith(families) for code in actual):
                     failures.append(f"{key}:{number}: expected {' or '.join(families)}, got {sorted(actual)}")
             elif actual:
                 failures.append(f"{key}:{number}: unexpected {sorted(actual)}")
+        if key in ROUND_13_DIAGNOSTICS or key in {"program/standard_library-1.aoo", "types/iterator_types.aoo"}:
+            locations = annotations | {primary for primary, _ in MISPLACED.get(key, {}).values()}
+            collateral = {number: actual - {"parse.hole"} for number, actual in codes.items()
+                          if number not in locations and actual - {"parse.hole"}}
+            if collateral:
+                failures.append(f"{key}: unexpected unmarked diagnostics {collateral}")
         if key in {"functions/lambdas_and_captures.aoo", "types/callable_types.aoo"} or key.startswith("program/top_level_visibility-"):
             unmarked = {number: actual for number, actual in codes.items() if number not in annotations and actual}
             expected: dict[int, set[str]] = {117: {"parse.hole"}} if key == "types/callable_types.aoo" else {}
             if unmarked != expected:
                 failures.append(f"{key}: expected unmarked diagnostics {expected}, got {unmarked}")
         for lines in [*DEFERRED.get(key, {}).values(), *FAMILIES.get(key, {}).values(), WAITING.get(key, set()),
-                      set(CONFLICTS.get(key, {})), set(MISPLACED.get(key, {}))]:
+                      set(CONFLICTS.get(key, {})), set(MISPLACED.get(key, {})), set(ROUND_13_DIAGNOSTICS.get(key, {}))]:
             if extra := lines - annotations:
                 failures.append(f"{key}: stale annotation entries {sorted(extra)}")
     print(f"{checked} checked, {misplaced} checked at their source token, {supplemented} checked with the missing import, "

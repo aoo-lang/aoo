@@ -17,6 +17,7 @@
 
 #include "ArgumentDistribution.hpp"
 #include "GenericBodyChecks.hpp"
+#include "syntax/generators.hpp"
 #include "GenericFunction.hpp"
 #include "InstantiationLimits.hpp"
 #include "IntegerCoverage.hpp"
@@ -457,6 +458,7 @@ namespace AOO {
 
         ID returnType = deferred;
         ID returnPattern = deferred;
+        std::optional<Expected> yielding{};
         bool wrapping = false;
         enum struct ControlKind { Loop, Statement, Value, PayloadlessHandler };
         struct ControlFrame {
@@ -1237,7 +1239,7 @@ namespace AOO {
                     if (!parts.empty()) {
                         if (op->operation.spelling && interner.text(*op->operation.spelling) == "if" && parts.front() != result.table.primitive("bool"))
                             fail(op->operation.at.source, "type.condition-result", "`op if` must return `bool`.");
-                        if (op->comptimeParameters) validateIndex({file, instance.declaration}, *instance.owner, instance.signature);
+                        if (op->comptimeParameters || op->condition) validateIndex({file, instance.declaration}, *instance.owner, instance.signature);
                         if (op->body) callableBody(file, *op, parts);
                     }
                 }
@@ -3880,11 +3882,13 @@ namespace AOO {
             for (auto& [id, stmt] : instance.statements) {
                 stmt.type = runtimeType(stmt.type);
                 if (stmt.iterator) stmt.iterator = runtimeType(*stmt.iterator);
+                for (auto& part : stmt.itemConversions) part.target = runtimeType(part.target);
             }
             for (auto& [id, expr] : instance.expressions) {
                 expr.type = runtimeType(expr.type);
                 expr.expected = runtimeType(expr.expected);
                 if (expr.layoutType) expr.layoutType = runtimeType(*expr.layoutType);
+                if (expr.unwrapBindingPayload) expr.unwrapBindingPayload = runtimeType(*expr.unwrapBindingPayload);
                 if (expr.traitOwner) expr.traitOwner = runtimeType(*expr.traitOwner);
                 if (expr.trait) expr.trait = runtimeType(*expr.trait);
                 if (expr.pathOwner) expr.pathOwner = runtimeType(*expr.pathOwner);
@@ -3905,6 +3909,7 @@ namespace AOO {
                 };
                 bindOperator(expr.target, expr.instance);
                 bindOperator(expr.equalityOperator, expr.equalityInstance);
+                bindOperator(expr.iterationOperator, expr.iterationInstance);
             }
         }
 
@@ -4332,10 +4337,37 @@ namespace AOO {
             return members ? findOperator(members->operators, name, count, receiver, conversion) : std::nullopt;
         }
 
+        inline void validateIteration(DeclarationRef ref, ID owner, ID signature, bool mut) {
+            const auto& op = operatorDecl(ref);
+            const auto at = op.operation.at.source;
+            const auto& params = op.parameters.items;
+            if (params.size() != 1 || !params.front().receiver || params.front().transfer || params.front().mutableReceiver != mut)
+                fail(at, "type.iteration-receiver", "An iteration operator takes only the corresponding view receiver.");
+            const auto iter = result.table[signature].parts.front();
+            const auto item = iterationElement(iter, true);
+            if (item == error || (mut && result.table[item].form != TypeForm::Mutable)) {
+                fail(at, "type.iteration-result", mut ? "A mutable iteration operator must yield a non-nullable pointer with a mutable pointee."
+                    : "An iteration operator must yield a non-nullable pointer.");
+                return;
+            }
+            if (!mut) return;
+            if (const auto read = ownOperator(owner, "in")) {
+                const auto sig = operatorSignature(*read, owner);
+                if (sig.index <= inferred.index) return;
+                const auto other = iterationElement(result.table[sig].parts.front(), true);
+                if (other != error && result.table.valueType(other) != result.table.valueType(item))
+                    fail(at, "type.iteration-result", "The two iteration operators must yield pointers to the same element type.");
+            }
+        }
+
         inline void validateIndex(DeclarationRef ref, ID owner, ID sig) {
             const auto& op = operatorDecl(ref);
             if (!op.operation.spelling || sig.index <= inferred.index) return;
             const auto name = interner.text(*op.operation.spelling);
+            if (name == "in" || name == "in!") {
+                validateIteration(ref, owner, sig, name == "in!");
+                return;
+            }
             const bool slice = name == "[..]" || name == "[..]!";
             if (!slice && name != "[]" && name != "[]!") return;
             const bool mut = name.ends_with('!');
@@ -4514,17 +4546,20 @@ namespace AOO {
         ) {
             const auto ref = *match.ref;
             const auto& op = operatorDecl(ref);
+            const auto spelling = op.operation.spelling ? interner.text(*op.operation.spelling) : std::string_view{};
+            const bool iteration = spelling == "in" || spelling == "in!";
             if (!op.comptimeParameters) {
                 if (explicitArgs) return fail(explicitArgs->at.source, "type.argument-count", "This operator has no compile-time parameters.");
-                const auto spelling = op.operation.spelling ? interner.text(*op.operation.spelling) : std::string_view{};
-                if (op.condition && (spelling == "==" || spelling == "<" || spelling == ">")
+                if (op.condition && (iteration || spelling == "==" || spelling == "<" || spelling == ">")
                     && result.table[owner].form != TypeForm::TraitSelf && concreteType(owner)) {
                     const auto sig = traitSignature(ref, owner, match.trait);
                     if (sig.index <= inferred.index) return sig;
                     const auto at = ast(file).exprs[id.index].source;
                     const auto concrete = runtimeType(owner);
                     const std::vector args{concrete};
-                    if (!permitsComparisonOperator(ref, concrete, args, at, probe)) return error;
+                    const bool enabled = iteration ? permits(ref, op.condition, {}, {}, args, concrete, at)
+                        : permitsComparisonOperator(ref, concrete, args, at, probe);
+                    if (!enabled) return error;
                     if (match.trait) {
                         const auto* impl = implementation(concrete, runtimeType(*match.trait));
                         if (!impl) return fail(at, "type.trait-missing", "This type does not implement the requested trait.");
@@ -4578,6 +4613,7 @@ namespace AOO {
                 const auto* impl = implementation(concrete, runtimeType(*match.trait));
                 if (!impl) return fail(at, "type.trait-missing", "This type does not implement the requested trait.");
                 const auto definition = impl->forwarded ? ref : implementingOperator(ref, concrete, *impl).value_or(ref);
+                if (iteration && !permits(definition, operatorDecl(definition).condition, {}, op.comptimeParameters, types, concrete, at)) return error;
                 if (!permitsComparisonOperator(definition, concrete, types, at, probe)) return error;
                 const auto target = traitMethod(concrete, *impl, ref, at, types);
                 if (!target) return error;
@@ -4585,6 +4621,7 @@ namespace AOO {
                 match.instance = target->instance;
             }
             else {
+                if (iteration && !permits(ref, op.condition, {}, op.comptimeParameters, types, concrete, at)) return error;
                 if (!permitsComparisonOperator(ref, concrete, types, at, probe)) return error;
                 types.insert(types.begin(), concrete);
                 match.instance = functionInstance(at, ref, types, runtimeType(signature), concrete);
@@ -6532,43 +6569,168 @@ namespace AOO {
             return unsupported();
         }
 
-        inline ID iteratorType(FileID file, ExprID operand, ID source, bool mutableItem) {
+        inline ID iteratorStep(SourceRange at, ID yielded, ID returned) {
+            const auto* module = &index.graph.modules.front();
+            for (auto name : {"std", "iterator"}) {
+                const auto symbol = interner.find(name);
+                if (!symbol) { module = nullptr; break; }
+                const auto child = module->children.find(*symbol);
+                if (child == module->children.end()) { module = nullptr; break; }
+                module = &index.graph.modules[child->second.index];
+            }
+            const auto name = interner.find("Step");
+            if (!module || !name)
+                return fail(at, "type.iterator-step-missing", "Resuming this iterator requires std:iterator:Step.");
+            const auto binding = module->lookupPathStep(*name, false, true);
+            const auto* item = std::get_if<ModuleBinding>(&binding);
+            const auto* ref = item ? std::get_if<DeclarationRef>(item) : nullptr;
+            if (!ref)
+                return fail(at, "type.iterator-step-missing", "Resuming this iterator requires std:iterator:Step.");
+            const auto malformed = [&] {
+                return fail(at, "type.iterator-step-shape", "std:iterator:Step must declare type parameters and the variants Yielded(Y) and Returned(R), in that order, with Returned as a failure variant.");
+            };
+            const auto* decl = std::get_if<EnumDecl>(&syntaxOf(*ref));
+            if (!decl || !decl->name || !decl->parameters || decl->parameters->items.size() != 2 || decl->condition) return malformed();
+            const auto& params = *decl->parameters;
+            for (const auto& param : params.items)
+                if (!param.category || interner.text(*param.category) != "type" || param.pack || param.constraint) return malformed();
+            const auto* members = membersOf(nominal(*ref, *decl->name));
+            if (!members || !members->completeBody || enumTag(*members) == result.table.primitive("void")) return malformed();
+            const Site key{ref->file, ref->declaration.index};
+            collectParameters(key, params, typeParameters);
+            const auto generic = typeParameters.find(key);
+            if (generic == typeParameters.end() || generic->second.parameters.size() != 2) return malformed();
+            const auto& variants = decl->body.variants;
+            if (variants.size() != 3 || !std::holds_alternative<FailureSection>(variants[1])) return malformed();
+            for (std::size_t i = 0; i < 2; ++i) {
+                const auto* variant = std::get_if<Variant>(&variants[i * 2]);
+                if (!variant || !variant->name || !variant->payload
+                    || interner.text(variant->name->symbol) != (i == 0 ? "Yielded" : "Returned")
+                    || type(ref->file, *variant->payload) != generic->second.parameters[i]) return malformed();
+            }
+            auto shape = result.table[nominal(*ref, *decl->name)];
+            shape.parts = {yielded, returned};
+            const auto id = internType(std::move(shape), at);
+            instantiationSites.try_emplace(id, at);
+            return permittedType(id, at) ? id : error;
+        }
+
+        inline ID iterationSignature(FileID file, ExprID operand, OperatorMatch& match, ID owner) {
+            const auto& op = operatorDecl(*match.ref);
+            if (!checkingDefinitions || concreteType(owner) || result.table[owner].form == TypeForm::TraitSelf)
+                return selectOperator(file, operand, match, owner, 0);
+            if (match.trait || op.condition || op.comptimeParameters || !op.result) return deferred;
+            return specializeType(owner, memberSignature(*match.ref, *op.result, op.parameters, owner));
+        }
+
+        inline ID iteratorType(FileID file, ExprID operand, ID source, bool mutableItem, ID expected = deferred) {
             const auto& shape = result.table[source];
             if (shape.form == TypeForm::Iterator || source == error || source == deferred || shape.name == "^") return source;
+            const auto at = ast(file).exprs[operand.index].source;
             if (shape.form == TypeForm::TraitImplementation)
-                return fail(ast(file).exprs[operand.index].source, "type.operator-operand", "A trait implementation object cannot be an iteration operand.");
+                return fail(at, "type.operator-operand", "A trait implementation object cannot be an iteration operand.");
+            const auto* post = std::get_if<PostfixExpr>(&ast(file).exprs[ungroup(file, operand).index].syntax);
+            const bool grant = post && interner.text(post->operation) == "!";
+            const bool mutableTemporary = mutableItem && category(file, operand) == ValueCategory::Prvalue;
+            if (shape.form == TypeForm::Slice && grant)
+                return fail(at, "type.iterable", "A slice has no mutable iteration operator.");
             if (shape.form != TypeForm::Range && shape.form != TypeForm::InclusiveRange && shape.form != TypeForm::Array && shape.form != TypeForm::Slice) {
-                const auto* post = std::get_if<PostfixExpr>(&ast(file).exprs[ungroup(file, operand).index].syntax);
-                const bool mut = (post && interner.text(post->operation) == "!") || (mutableItem && category(file, operand) == ValueCategory::Prvalue);
-                const auto match = lookupOperator(ast(file).exprs[operand.index].source, source, mut ? "in!" : "in", 1, 0);
-                if (match.ambiguous) return fail(ast(file).exprs[operand.index].source, "type.ambiguous-operator", "More than one visible trait supplies this iteration operator.");
-                if (match.ref && operatorDecl(*match.ref).result) {
-                    record(file, operand).iterationOperator = match.ref;
-                    const auto& sig = result.table[operatorSignature(*match.ref, source)];
-                    if (!sig.parts.empty()) return sig.parts.front();
-                    return specializeType(source, type(match.ref->file, *operatorDecl(*match.ref).result));
+                auto match = lookupOperator(at, source, grant || mutableTemporary ? "in!" : "in", 1, 0);
+                if (mutableTemporary && !grant && !match.ambiguous) {
+                    const auto fits = match.ref && (expected.index <= inferred.index || checkingTrial([&](TypeChecker& trial) {
+                        auto candidate = match;
+                        const auto signature = trial.iterationSignature(file, operand, candidate, source);
+                        const auto& sig = trial.result.table[signature];
+                        return !sig.parts.empty() && trial.result.table.accepts(expected, sig.parts.front(), false);
+                    }));
+                    if (!fits) match = lookupOperator(at, source, "in", 1, 0);
                 }
-            }
-            if (
-                shape.form != TypeForm::Range
-                && shape.form != TypeForm::InclusiveRange
-                && shape.form != TypeForm::Array
-                && shape.form != TypeForm::Slice
-            ) {
-                if (shape.form == TypeForm::Nominal || shape.form == TypeForm::Parameter) return deferred;
-                return fail(ast(file).exprs[operand.index].source, "type.iterable", "This value does not provide an iterator.");
+                if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this iteration operator.");
+                if (match.ref && operatorDecl(*match.ref).result) {
+                    const auto signature = iterationSignature(file, operand, match, source);
+                    auto& checked = record(file, operand);
+                    checked.iterationOperator = match.ref;
+                    checked.iterationInstance = match.instance;
+                    if (signature.index <= inferred.index) return signature;
+                    return result.table[signature].parts.front();
+                }
+                if (shape.form == TypeForm::Parameter) return deferred;
+                if (const auto* members = membersOf(source); members && !members->completeBody) return deferred;
+                return fail(at, "type.iterable", grant ? "This value does not provide a mutable iteration operator." : "This value does not provide an iteration operator.");
             }
             auto element = shape.parts.front();
-            const auto* marker = std::get_if<PostfixExpr>(&ast(file).exprs[ungroup(file, operand).index].syntax);
-            if (
-                shape.form != TypeForm::Slice
-                && (
-                    (marker && interner.text(marker->operation) == "!")
-                    || (mutableItem && category(file, operand) == ValueCategory::Prvalue)
-                )
-            ) element = result.table.wrap(TypeForm::Mutable, element);
+            if (shape.form != TypeForm::Slice && (grant || mutableTemporary))
+                element = result.table.wrap(TypeForm::Mutable, element);
             const auto pointer = result.table.wrap(TypeForm::Pointer, element);
             return result.table.intern({TypeForm::Iterator, {}, {pointer, result.table.primitive("void")}});
+        }
+
+        inline ID iterationElement(ID iter, bool view) const {
+            if (result.table[iter].form != TypeForm::Iterator) return error;
+            const auto yielded = result.table[iter].parts.front();
+            if (!view) return yielded;
+            const auto& pointer = result.table[yielded];
+            return pointer.form == TypeForm::Pointer ? pointer.parts.front() : error;
+        }
+
+        inline void loopBinding(FileID file, StmtID id, const IteratorFor& head, ID source, ID iter, ID binding, bool mut) {
+            auto& checked = statementRecord(file, id);
+            checked.iterator = iter;
+            const bool view = result.table[source].form != TypeForm::Iterator;
+            checked.iterationView = view;
+            if (!head.name) return;
+            if (iter == error || iter == deferred || result.table[iter].name == "^") {
+                bind(head.name, fixedType(iter == error ? error : deferred));
+                return;
+            }
+            const auto element = iterationElement(iter, view);
+            const auto actual = result.table.valueType(element);
+            const auto want = result.table.valueType(binding);
+            auto pattern = expressionPattern(file, head.iterable);
+            if (const auto op = record(file, head.iterable).iterationOperator) {
+                if (const auto& returns = operatorDecl(*op).result) pattern = specializeType(pattern, type(op->file, *returns));
+            }
+            if (view && result.table[pattern].form != TypeForm::Iterator) {
+                if (result.table[pattern].form == TypeForm::Range || result.table[pattern].form == TypeForm::InclusiveRange
+                    || result.table[pattern].form == TypeForm::Array || result.table[pattern].form == TypeForm::Slice)
+                    pattern = result.table[pattern].parts.front();
+                else pattern = actual;
+            } else if (result.table[pattern].form == TypeForm::Iterator) {
+                pattern = iterationElement(pattern, view);
+            } else pattern = actual;
+            pattern = result.table.valueType(pattern);
+            const auto badBinding = [&](std::string_view code, std::string_view message) {
+                fail(head.at.source, std::string(code), std::string(message));
+                bind(head.name, fixedType(error));
+            };
+            if (element == error) {
+                bind(head.name, fixedType(error));
+                return;
+            }
+            if (head.type && result.table[want].name == "void"
+                && !dependsOnParameter(ast(file).types[head.type->index].source)) {
+                badBinding("type.iteration-type", "A loop binding cannot be declared with the type void.");
+                return;
+            }
+            if (result.table[actual].name == "void" && result.table[pattern].name == "void") {
+                badBinding("type.iteration-type", "This iterator produces no value to bind. Use for void in iterable.");
+                return;
+            }
+            if (view && mut && result.table[element].form != TypeForm::Mutable) {
+                badBinding("own.loop-grant", "The iterable must grant access to mutable elements.");
+                return;
+            }
+            if (!result.table.accepts(want, actual, view)) {
+                badBinding("type.iteration-type", view ? "The loop binding must match the element type."
+                    : "The yielded value does not convert to the declared loop binding type.");
+                return;
+            }
+            const bool inferredBinding = want == inferred || want == deferred;
+            if (!inferredBinding) {
+                checked.itemConversions = implicitConversions(actual, want);
+                pattern = writtenPattern(file, *head.type, binding);
+            }
+            bind(head.name, bindingType({inferredBinding ? actual : want, pattern}, mut));
         }
 
         inline ID functionValue(FileID file, ExprID id, ID type, ExpressionUse context) {
@@ -6974,15 +7136,24 @@ namespace AOO {
                     for (auto value : param.defaults) checkDefault(file, value, parameter);
                 }
                 const auto saved = std::exchange(wrapping, false);
-                const auto savedReturn = std::exchange(returnType, parts.front());
+                const auto* block = std::get_if<StmtID>(&lambda->body);
+                const auto output = block ? generatorType(file, *block, {parts.front(), patterns.front()}, lambda->parameters)
+                    : GeneratorType{{parts.front(), patterns.front()}, {}};
+                const auto savedYield = std::exchange(yielding, output.yielded);
+                const auto savedReturn = std::exchange(returnType, output.returned.type);
                 auto savedControls = std::exchange(controls, {});
                 const auto outerOperandExits = operandExits.size();
-                const auto savedPattern = std::exchange(returnPattern, patterns.front());
+                const auto savedPattern = std::exchange(returnPattern, output.returned.pattern);
                 auto* savedDefault = std::exchange(evaluatingDefault, nullptr);
                 const auto outerReturn = std::exchange(mayReturn, false);
                 const auto outerReachable = std::exchange(reachable, true);
-                if (const auto* block = std::get_if<StmtID>(&lambda->body)) statement(file, *block, parts.front());
-                else expression(file, std::get<ExprID>(lambda->body), {returnType, returnPattern});
+                if (block) {
+                    const auto at = ast(file).stmts[block->index].source;
+                    const auto fallsThrough = statement(file, *block, returnType);
+                    if (fallsThrough && returnType.index > inferred.index && result.table[returnType].name != "void" && !index.files.at(file)->hasError(at))
+                        fail(closing(at), "type.return-path", "The end of this function is reachable without a return value.");
+                } else expression(file, std::get<ExprID>(lambda->body), {returnType, returnPattern});
+                yielding = savedYield;
                 operandExits.resize(outerOperandExits);
                 mayReturn = outerReturn;
                 reachable = outerReachable;
@@ -7010,7 +7181,7 @@ namespace AOO {
                 const bool mutableItem = wanted.form == TypeForm::Iterator
                     && result.table[wanted.parts.front()].form == TypeForm::Pointer
                     && result.table[result.table[wanted.parts.front()].parts.front()].form == TypeForm::Mutable;
-                return iteratorType(file, iteration->operand, expression(file, iteration->operand), mutableItem);
+                return iteratorType(file, iteration->operand, expression(file, iteration->operand), mutableItem, expected);
             }
             if (const auto* folded = std::get_if<FoldExpr>(&syntax))
                 return valueFold(file, id, *folded, targetType, context);
@@ -9759,7 +9930,9 @@ namespace AOO {
             const auto& shape = result.table[callee];
             if (shape.form == TypeForm::Iterator) {
                 if (!call.arguments.items.empty()) return fail(call.arguments.at.source, "type.argument-count", "An iterator is resumed without arguments.");
-                return result.table[shape.parts.back()].name == "^" ? shape.parts.front() : deferred;
+                record(file, id).builtin = "iterator-resume";
+                return result.table[shape.parts.back()].name == "^" ? shape.parts.front()
+                    : iteratorStep(ast(file).exprs[id.index].source, shape.parts.front(), shape.parts.back());
             }
             if (shape.name == "^") return callee;
             if (shape.form != TypeForm::Function && shape.form != TypeForm::Closure)
@@ -10094,6 +10267,7 @@ namespace AOO {
                 fail(head.at.source, "type.unwrap-binding", "This success variant has no payload to bind.");
             }
             else if (!result.table.accepts(want, success.type, false)) fail(head.at.source, "type.unwrap-binding", "The success value does not match the declared binding type.");
+            record(file, head.condition).unwrapBindingPayload = success.type;
             const auto binding = want == inferred ? success : Expected{declared, writtenPattern(file, *head.type, declared)};
             bind(head.name, bindingType(binding, writtenMutableType(file, *head.type)));
         }
@@ -10213,6 +10387,17 @@ namespace AOO {
                 statementRecord(file, id).target = checkExit(file, node.source, next->label, {}, true);
                 return false;
             }
+            else if (const auto* suspend = std::get_if<YieldStmt>(&syntax)) {
+                if (!yielding) {
+                    fail(node.source, "type.yield-context", "A yield statement is only valid in a generator function.");
+                    if (suspend->value) expression(file, *suspend->value);
+                } else if (suspend->value) {
+                    const auto value = expression(file, *suspend->value, *yielding);
+                    return result.table[value].name != "^";
+                } else if (yielding->type.index > inferred.index && result.table[yielding->type].name != "void") {
+                    fail(node.source, "type.yield-value", "A yield value of type " + diagnosticCode(result.table.spelling(yielding->type)) + " is required.");
+                }
+            }
             else if (const auto* ret = std::get_if<ReturnStmt>(&syntax)) {
                 if (operatorOperandRange) operandExits.emplace_back();
                 if (result.table[returns].name == "^") {
@@ -10290,49 +10475,34 @@ namespace AOO {
                         reachable = entry && enters;
                         if (c->step) expression(file, *c->step);
                     }
+                    else if (const auto* head = std::get_if<ConditionHead>(&*loop->head)) {
+                        conditionHead(file, *head);
+                        const auto value = record(file, head->condition).type;
+                        const auto bits = !head->type && result.table[value].name == "bool"
+                            ? record(file, head->condition).constantBits : std::nullopt;
+                        enters = result.table[value].name != "^";
+                        if (enters && bits == false) warnDiscarded(file, loop->body, false);
+                        canFinish = enters && bits != true;
+                        enters &= bits != false;
+                    }
                     else if (const auto* iterator = std::get_if<IteratorFor>(&*loop->head)) {
                         const bool mut = iterator->type && writtenMutableType(file, *iterator->type);
-                        if (const auto* range = std::get_if<RangeExpr>(&ast(file).exprs[iterator->iterable.index].syntax)) {
-                            const auto binding = iterator->type ? type(file, *iterator->type) : deferred;
-                            const auto item = result.table.valueType(binding);
-                            if (item == inferred && range->first && range->last && literals(file).matches(*range->first) && literals(file).matches(*range->last))
+                        const auto binding = iterator->type ? type(file, *iterator->type) : inferred;
+                        const auto bound = result.table.valueType(binding);
+                        const auto iterable = ungroup(file, iterator->iterable);
+                        const auto* range = std::get_if<RangeExpr>(&ast(file).exprs[iterable.index].syntax);
+                        ID source = deferred;
+                        if (range && range->first && range->last) {
+                            const auto hint = bound != inferred ? bound : deferred;
+                            if (iterator->name && hint == deferred && literals(file).matches(*range->first) && literals(file).matches(*range->last))
                                 fail(node.source, "type.iteration-type", "Give the loop variable a type to determine the range bounds.");
-                            const auto value = rangeType(file, *range, item == inferred ? deferred : item);
-                            finish(file, iterator->iterable, value, deferred, false);
-                            if (value != error && value != deferred) {
-                                statementRecord(file, id).iterator = iteratorType(file, iterator->iterable, value, mut);
-                                const auto element = result.table[value].parts.front();
-                                const auto pattern = iterator->type && item != inferred ? writtenPattern(file, *iterator->type, binding) : element;
-                                bind(iterator->name, bindingType({element, pattern}, mut));
-                            }
-                        }
-                        else {
-                            const auto source = expression(file, iterator->iterable);
-                            const auto binding = iterator->type ? type(file, *iterator->type) : inferred;
-                            const auto iter = iteratorType(file, iterator->iterable, source, mut);
-                            const auto& shape = result.table[iter];
-                            if (shape.form == TypeForm::Iterator) {
-                                statementRecord(file, id).iterator = iter;
-                                const auto& pointer = result.table[shape.parts.front()];
-                                if (pointer.form == TypeForm::Pointer) {
-                                    const auto item = result.table.valueType(pointer.parts.front());
-                                    const auto declared = result.table.valueType(binding);
-                                    if (declared != inferred && declared != item) fail(node.source, "type.iteration-type", "The loop binding must match the element type.");
-                                    if (mut && result.table[pointer.parts.front()].form != TypeForm::Mutable)
-                                        fail(iterator->at.source, "own.loop-grant", "The iterable must grant access to mutable elements.");
-                                    auto pattern = expressionPattern(file, iterator->iterable);
-                                    if (const auto op = record(file, iterator->iterable).iterationOperator) {
-                                        const auto& returns = operatorDecl(*op).result;
-                                        if (returns) pattern = specializeType(pattern, type(op->file, *returns));
-                                    }
-                                    if (result.table[pattern].form == TypeForm::Iterator) pattern = elementPattern(pattern);
-                                    const auto element = declared == inferred ? elementPattern(pattern) : writtenPattern(file, *iterator->type, binding);
-                                    bind(iterator->name, bindingType({item, element}, mut));
-                                }
-                                canFinish = result.table[shape.parts.back()].name != "^";
-                            }
-                            else if (shape.name == "^") enters = canFinish = false;
-                        }
+                            const auto form = range->inclusive ? TypeForm::InclusiveRange : TypeForm::Range;
+                            source = expression(file, iterator->iterable, fixedType(hint == deferred ? deferred : result.table.wrap(form, hint)));
+                        } else source = expression(file, iterator->iterable);
+                        const auto iter = iteratorType(file, iterator->iterable, source, mut);
+                        loopBinding(file, id, *iterator, source, iter, binding, mut);
+                        if (result.table[iter].form == TypeForm::Iterator) canFinish = result.table[result.table[iter].parts.back()].name != "^";
+                        else if (result.table[iter].name == "^") enters = canFinish = false;
                     }
                     else if (const auto* range = std::get_if<RangeFor>(&*loop->head)) {
                         const auto source = expression(file, range->range);
@@ -10472,24 +10642,24 @@ namespace AOO {
             }
         }
 
-        inline bool containsYield(FileID file, SourceRange body) const {
-            const auto inside = [](SourceRange outer, SourceRange inner) {
-                return outer.begin <= inner.begin && inner.end <= outer.end;
-            };
-            const auto& tree = ast(file);
-            return std::ranges::any_of(
-                tree.stmts,
-                [&](const auto& stmt) {
-                    return std::holds_alternative<YieldStmt>(stmt.syntax)
-                        && inside(body, stmt.source)
-                        && !std::ranges::any_of(
-                            tree.exprs,
-                            [&](const auto& expr) {
-                                return std::holds_alternative<LambdaExpr>(expr.syntax) && inside(body, expr.source) && inside(expr.source, stmt.source);
-                            }
-                        );
-                }
-            );
+        struct GeneratorType {
+            Expected returned;
+            std::optional<Expected> yielded;
+        };
+
+        inline void generatorParameters(const Parameters& parameters) {
+            for (const auto& parameter : parameters.items)
+                if (!parameter.receiver && !parameter.transfer)
+                    fail(parameter.at.source, "type.generator-parameter", "A generator parameter must use a void contract.");
+        }
+
+        inline GeneratorType generatorType(FileID file, StmtID body, Expected output, const Parameters& parameters) {
+            const auto& iter = result.table[output.type];
+            if (iter.form != TypeForm::Iterator || !hasSourceYield(ast(file), body)) return {output, {}};
+            generatorParameters(parameters);
+            const auto& pattern = result.table[output.pattern];
+            const auto& parts = pattern.form == TypeForm::Iterator ? pattern.parts : iter.parts;
+            return {{iter.parts.back(), parts.back()}, Expected{iter.parts.front(), parts.front()}};
         }
 
         inline void functionBody(FileID file, const FunctionDecl& fn, ID callable, bool entryPoint = false) {
@@ -10552,20 +10722,22 @@ namespace AOO {
                 for (auto value : param.defaults) checkDefault(file, value, {binding, pattern});
             }
             if (fn.body) {
-                if (result.table[parts.front()].form == TypeForm::Iterator && containsYield(file, ast(file).stmts[fn.body->index].source)) return;
-                const auto savedReturn = std::exchange(returnType, parts.front());
-                const auto savedPattern = std::exchange(returnPattern, output ? writtenPattern(file, *output, returnType) : returnType);
+                const auto pattern = output ? writtenPattern(file, *output, parts.front()) : parts.front();
+                const auto generator = generatorType(file, *fn.body, {parts.front(), pattern}, fn.parameters);
+                const auto savedYield = std::exchange(yielding, generator.yielded);
+                const auto savedReturn = std::exchange(returnType, generator.returned.type);
+                const auto savedPattern = std::exchange(returnPattern, generator.returned.pattern);
                 auto savedControls = std::exchange(controls, {});
                 const auto entry = std::exchange(reachable, true);
                 const auto at = ast(file).stmts[fn.body->index].source;
                 const auto outerReturn = std::exchange(mayReturn, false);
                 const auto before = result.diagnostics.size();
-                const bool fallsThrough = statement(file, *fn.body, parts.front());
+                const bool fallsThrough = statement(file, *fn.body, returnType);
                 const auto& resultType = result.table[returnType];
-                if (fallsThrough && resultType.name != "void" && !index.files.at(file)->hasError(at))
+                if (fallsThrough && returnType.index > inferred.index && resultType.name != "void" && !index.files.at(file)->hasError(at))
                     fail(closing(at), "type.return-path", "The end of this function is reachable without a return value.");
                 if constexpr (std::is_same_v<Callable, FunctionDecl>) {
-                    if (!fallsThrough && !mayReturn && fn.name && !current && !validatingDefault()
+                    if (!yielding && !fallsThrough && !mayReturn && fn.name && !current && !validatingDefault()
                         && returnType.index > inferred.index && resultType.name != "^"
                         && !entryPoint
                         && !index.files.at(file)->hasError(at)
@@ -10578,6 +10750,7 @@ namespace AOO {
                 controls = std::move(savedControls);
                 returnType = savedReturn;
                 returnPattern = savedPattern;
+                yielding = savedYield;
             }
         }
 
@@ -10949,6 +11122,11 @@ namespace AOO {
                         fail(at, "type.entry-result", "The entry point must return `i32`.");
                 }
                 if (body && type(file, fn->result) == inferred) fail(ast(file).types[fn->result.index].source, "type.return-type", "Write the return type of a named function.");
+                if (body && fn->body && (fn->comptimeParameters || runtimePacks(fn->parameters))) {
+                    const auto returns = type(file, fn->result);
+                    if (result.table[returns].form == TypeForm::Iterator && hasSourceYield(ast(file), *fn->body))
+                        generatorParameters(fn->parameters);
+                }
                 if (index.cImports.external(ref) || !body || fn->comptimeParameters || runtimePacks(fn->parameters) || (callable == deferred && type(file, fn->result) == deferred)) return;
                 if (!permits(ref, fn->condition, fn->name, {}, {}, {}, fn->condition ? fn->condition->at.source : ast(file).decls[id.index].source)) {
                     if (fn->body) markBranch(ast(file).stmts[fn->body->index].source, false);

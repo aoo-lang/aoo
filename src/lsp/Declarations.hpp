@@ -469,8 +469,10 @@ namespace AOO::LSP {
             for (const auto& node : ast.stmts) {
                 if (const auto* loop = std::get_if<ForStmt>(&node.syntax)) {
                     label(loop->label);
-                    if (loop->head)
+                    if (loop->head) {
                         if (const auto* head = std::get_if<IteratorFor>(&*loop->head)) variable(ast, head->name, head->type, true);
+                        if (const auto* head = std::get_if<ConditionHead>(&*loop->head)) variable(ast, head->name, head->type);
+                    }
                 }
                 else if (const auto* branch = std::get_if<IfStmt>(&node.syntax)) {
                     label(branch->label);

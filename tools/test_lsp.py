@@ -1038,7 +1038,7 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
                     role = "field initializer"
                 elif prefix.startswith("    usize count"):
                     role = "field default"
-                elif prefix.strip() == "self.storage":
+                elif re.fullmatch(r"\s*\w+(?:\.\w+)*\s*", prefix.rsplit("{", 1)[-1]):
                     role = "assignment"
                 elif prefix.startswith("export type "):
                     role = "type alias"

@@ -54,6 +54,14 @@ public:
     T[] op[..](self, usize..usize range) => self.storage[..self.count][range];
     T![] op[..]!(self!, usize..usize range) => self.storage[..self.count][range];
 
+    T*~>void op in(self) {
+        for usize i in 0..self.count { yield &self.storage[i]; }
+    }
+
+    T!*~>void op in!(self!) {
+        for usize i in 0..self.count { yield self.storage.ptr() + i; }
+    }
+
     /// Takes ownership of one more element.
     void push(self!, ~T value) {
         self.reserve(1);

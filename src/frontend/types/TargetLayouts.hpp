@@ -66,7 +66,7 @@ namespace AOO {
                 }
                 case TypeForm::Slice:
                 case TypeForm::Function: return {16, 8, {0, 8}};
-                case TypeForm::Iterator: return {32, 8, {0, 8, 16, 24}};
+                case TypeForm::Iterator: return {8, 8};
                 case TypeForm::Range:
                 case TypeForm::InclusiveRange: {
                     Layout r;

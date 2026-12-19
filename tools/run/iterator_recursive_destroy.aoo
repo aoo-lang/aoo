@@ -1,0 +1,13 @@
+void destroy((u8~>void)!* slot) { ~*slot; }
+
+u8~>void generator(~(u8~>void)!* iteratorSlot) {
+    destroy(iteratorSlot);
+    yield 1;
+}
+
+i32 main() {
+    (u8~>void)! it = ([] u8~>void () { yield 0; })();
+    it = generator(&it!);
+    it();
+    return 0;
+}

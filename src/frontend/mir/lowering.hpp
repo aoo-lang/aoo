@@ -10,6 +10,7 @@
 #include "analysis.hpp"
 #include "mir.hpp"
 #include "resolve/NameIndex.hpp"
+#include "syntax/generators.hpp"
 
 namespace AOO::MIR {
     struct Lowerer {
@@ -60,6 +61,7 @@ namespace AOO::MIR {
         std::vector<Control> controls;
         Place resultSlot{};
         std::optional<std::size_t> expressionScope{};
+        std::optional<ExprID> inlineIterator{};
         inline const TypedExpression& info(ExprID id) const {
             if (instance) {
                 if (const auto* expanded = currentExpansion()) {
@@ -149,6 +151,11 @@ namespace AOO::MIR {
                 }
         }
         inline void pop(SourceRange at) { cleanup(scopes.size() - 1, at); scopes.pop_back(); }
+        inline void suspend(Exit exit) {
+            for (const auto& scope : scopes)
+                exit.suspendedLocals.insert(exit.suspendedLocals.end(), scope.begin(), scope.end());
+            end(std::move(exit));
+        }
         inline Operand take(const Place& p) const {
             return {p, p.type.index > TypeTable::inferred.index && !implicitDup(p.type) ? Access::Move : Access::Read};
         }
@@ -276,7 +283,8 @@ namespace AOO::MIR {
             SemanticTypeID type,
             SourceRange at,
             std::vector<Operand> operands,
-            std::optional<std::size_t> specialized = {}
+            std::optional<std::size_t> specialized = {},
+            bool inlineFrame = false
         ) {
             const auto& op = std::get<OperatorDecl>(index.files.at(ref.file)->ast.decls[ref.declaration.index].syntax);
             const auto receiver = op.parameters.items.front().receiver ? 0u : 1u;
@@ -292,11 +300,30 @@ namespace AOO::MIR {
             type = types.table[signature].parts.front();
             auto output = temp(type, at);
             const auto next = block();
-            end({ExitKind::Call, at, {next}, std::move(operands), "operator", output, signature, ref, specialized});
+            Exit exit{ExitKind::Call, at, {next}, std::move(operands), "operator", output, signature, ref, specialized};
+            exit.inlineFrame = inlineFrame;
+            end(std::move(exit));
             current = next;
-            if (types.table[type].form == TypeForm::Iterator || types.table[type].form == TypeForm::Slice)
+            if (!op.parameters.items[receiver].transfer && (types.table[type].form == TypeForm::Iterator || types.table[type].form == TypeForm::Slice))
                 emit({InstructionKind::Observe, output, at, "frame-address", {{base}}});
             return output;
+        }
+
+        inline Place builtinIterator(SemanticTypeID type, Place source, SourceRange at, bool inlineFrame) {
+            auto iterator = temp(type, at);
+            Instruction creation{InstructionKind::Assign, iterator, at, "iterator", {{source}}};
+            creation.inlineFrame = inlineFrame;
+            emit(std::move(creation));
+            return iterator;
+        }
+
+        inline Place iteratorArgument(ExprID id, bool frame) {
+            auto direct = id;
+            while (const auto* group = std::get_if<GroupExpr>(&ast.exprs[direct.index].syntax)) direct = group->expression;
+            const auto saved = std::exchange(inlineIterator, frame ? std::optional{direct} : std::nullopt);
+            auto p = expression(id);
+            inlineIterator = saved;
+            return p;
         }
 
         inline Place condition(ExprID id) {
@@ -635,8 +662,9 @@ namespace AOO::MIR {
             if (const auto* i = std::get_if<IterationExpr>(&s)) {
                 auto p = expression(i->operand);
                 if (types.table[types.table.valueType(p.type)].form == TypeForm::Iterator) return value(type, "move", at, {take(p)});
-                if (auto target = info(i->operand).iterationOperator) return operatorCall(*target, type, at, {{p}});
-                return value(type, "iterator", at, {{p}});
+                if (auto target = info(i->operand).iterationOperator)
+                    return operatorCall(*target, type, at, {{p}}, info(i->operand).iterationInstance, inlineIterator == id);
+                return builtinIterator(type, p, at, inlineIterator == id);
             }
             if (const auto* c = std::get_if<ConstructionExpr>(&s)) return aggregate(c->initializer, type);
             if (std::holds_alternative<InitializerExpr>(s)) return aggregate(id, type);
@@ -865,6 +893,15 @@ namespace AOO::MIR {
             if (t.builtin == "condition" && !call.arguments.items.empty() && call.arguments.items.front().value)
                 return value(t.type, "condition", at, {{expression(*call.arguments.items.front().value)}});
             const auto& sig = types.table[callee.type];
+            if (sig.form == TypeForm::Iterator) {
+                auto p = expression(calleeID);
+                emit({InstructionKind::Observe, p, at, "resume"});
+                auto result = temp(t.type, at);
+                const auto next = block();
+                end({ExitKind::Call, at, {next}, {{p, Access::Address}}, "iterator-resume", result, callee.type});
+                current = next;
+                return result;
+            }
             const bool callable = sig.form == TypeForm::Function || sig.form == TypeForm::Closure;
             const auto* declaration = t.target ? &index.files.at(t.target->file)->ast.decls[t.target->declaration.index].syntax : nullptr;
             const auto* target = declaration ? std::get_if<FunctionDecl>(declaration) : nullptr;
@@ -900,8 +937,8 @@ namespace AOO::MIR {
             }
             else if (!variant && !cCall && !direct && !qualifiedOperator) {
                 auto p = expression(calleeID);
-                if (!t.target && types.table[types.table.valueType(t.type)].form == TypeForm::Iterator) frameSource = p;
-                if (sig.form == TypeForm::Iterator) emit({InstructionKind::Observe, p, at, "resume"});
+                if (!t.target && types.table[types.table.valueType(t.type)].form == TypeForm::Iterator
+                    && (sig.form == TypeForm::Function || !sig.captures.empty())) frameSource = p;
                 if (sig.captures.empty()) {
                     if (sig.form == TypeForm::Function) hold(p, region, "callee", at);
                     args.push_back({snapshot(p, at)});
@@ -939,7 +976,7 @@ namespace AOO::MIR {
                     while (const auto* group = std::get_if<GroupExpr>(&ast.exprs[operand.index].syntax)) operand = group->expression;
                     operand = std::get<PrefixExpr>(ast.exprs[operand.index].syntax).operand;
                 }
-                auto p = expression(operand);
+                auto p = iteratorArgument(operand, callable && !consume && !partialSlot);
                 const bool acceptsMove = consume && (info(argument).category != ValueCategory::Place || implicitDup(p.type));
                 const bool mutableView = callable && slot + 1 < sig.parts.size() && types.table[sig.parts[slot + 1]].form == TypeForm::Mutable && !consume;
                 const bool place = info(operand).category == ValueCategory::Place || (!fn.locals[p.local].temporary && !consumeMarker);
@@ -1027,6 +1064,7 @@ namespace AOO::MIR {
                 indirect ? std::nullopt : t.instance
             });
             fn.blocks[current].exit->dispatchSlot = t.dispatchSlot;
+            fn.blocks[current].exit->inlineFrame = inlineIterator == id && (direct || bound || qualifiedOperator) && !t.dispatchSlot;
             if (!never) {
                 current = edges.front();
                 if (frameSource) emit({InstructionKind::Observe, result, at, "frame-address", {{*frameSource}}});
@@ -1045,6 +1083,23 @@ namespace AOO::MIR {
                 else emit({InstructionKind::Observe, p, at});
             }
         }
+        inline void bindUnwrapped(const ConditionHead& head, Place tagged) {
+            auto binding = declare(*head.name, scopes.size() - 1, true);
+            const auto at = head.at.source;
+            const auto payload = info(head.condition).unwrapBindingPayload.value_or(binding.type);
+            if (payload.index <= TypeTable::inferred.index || binding.type.index <= TypeTable::inferred.index
+                || !types.table.accepts(binding.type, payload, false)) {
+                fn.complete = false;
+                assign(binding, "unit", at);
+                return;
+            }
+            if (types.table.valueType(binding.type) == payload) assign(binding, "success", at, {take(tagged)});
+            else {
+                auto item = value(payload, "success", at, {take(tagged)});
+                assign(binding, "copy", at, {take(item)});
+            }
+        }
+
         template<typename ID>
         inline Place conditional(ID id, const ConditionHead& head, BodySyntax yesBody, std::optional<BodySyntax> noBody) {
             const auto at = head.at.source;
@@ -1071,10 +1126,7 @@ namespace AOO::MIR {
             controls.push_back({{id}, done, {}, scopes.size(), result});
             current = yes;
             scopes.emplace_back();
-            if (head.name) {
-                auto p = declare(*head.name, scopes.size() - 1, true);
-                assign(p, "success", at, {take(test)});
-            }
+            if (head.name) bindUnwrapped(head, test);
             body(yesBody, result, scopes.size() - 2);
             pop(at);
             jump(done, at);
@@ -1141,19 +1193,19 @@ namespace AOO::MIR {
             return result;
         }
         inline Place returnValue(ExprID id) {
-            return types.table[fn.result].name == "void" ? expression(id) : consumed(id);
+            return types.table[fn.bodyResult()].name == "void" ? expression(id) : consumed(id);
         }
         inline void finishReturn(std::optional<Place> p, SourceRange at) {
             // An illegal ordinary return in a ^ body has already been diagnosed.
             // Never manufacture an assignment to a result slot with no values.
-            if (types.table[fn.result].name == "^") {
+            if (types.table[fn.bodyResult()].name == "^") {
                 if (open()) end({ExitKind::Unreachable, at});
                 return;
             }
-            if (p && types.table[fn.result].name != "void") assign(resultSlot, "copy", at, {take(*p)});
+            if (p && types.table[fn.bodyResult()].name != "void") assign(resultSlot, "copy", at, {take(*p)});
             cleanup(0, at);
             Exit exit{ExitKind::Return, at};
-            if (p && types.table[fn.result].name != "void") exit.inputs.push_back({resultSlot, Access::Move});
+            if (p && types.table[fn.bodyResult()].name != "void") exit.inputs.push_back({resultSlot, Access::Move});
             end(std::move(exit));
         }
         inline void leave(std::optional<ControlTarget> target, bool continuing, std::optional<Place> value, SourceRange at) {
@@ -1195,7 +1247,7 @@ namespace AOO::MIR {
                 std::optional<Place> v;
                 if (u.handler.value) v = expression(*u.handler.value);
                 if (op == "return") {
-                    if (!v && types.table[fn.result].name != "void") v = value(fn.result, "propagate-failure", at, {take(src)});
+                    if (!v && types.table[fn.bodyResult()].name != "void") v = value(fn.bodyResult(), "propagate-failure", at, {take(src)});
                     finishReturn(v, at);
                 } else if (op == "break" || op == "continue") leave(t.exit, op == "continue", v, at);
             }
@@ -1285,6 +1337,10 @@ namespace AOO::MIR {
             const auto* c = f.head ? std::get_if<CStyleFor>(&*f.head) : nullptr;
             const auto* it = f.head ? std::get_if<IteratorFor>(&*f.head) : nullptr;
             const auto* r = f.head ? std::get_if<RangeFor>(&*f.head) : nullptr;
+            const auto* conditionHead = f.head ? std::get_if<ConditionHead>(&*f.head) : nullptr;
+            const auto conditionExpr = c ? std::optional{c->condition}
+                : conditionHead ? std::optional{conditionHead->condition} : std::nullopt;
+            const auto* unwrap = conditionHead && conditionHead->name ? conditionHead : nullptr;
             std::optional<Place> iterator;
             if (c && c->initializer) {
                 scopes.emplace_back();
@@ -1295,14 +1351,31 @@ namespace AOO::MIR {
             if (it || r) {
                 const auto iterable = it ? it->iterable : r->range;
                 if (marker(iterable, "~")) error(at, "own.loop-void", "A loop cannot consume its iterable.");
-                auto src = expression(iterable);
                 const auto* s = statementInfo(id);
+                if (s && s->iterator == TypeTable::error) {
+                    fn.complete = false;
+                    pop(at);
+                    end({ExitKind::Unreachable, at});
+                    return;
+                }
+                auto src = iteratorArgument(iterable, true);
+                if (!open()) { pop(at); return; }
                 const auto iteratorType = s && s->iterator ? *s->iterator : src.type;
+                if (types.table[iteratorType].form != TypeForm::Iterator) {
+                    fn.complete = false;
+                    pop(at);
+                    end({ExitKind::Unreachable, at});
+                    return;
+                }
                 const auto target = info(iterable).iterationOperator;
-                iterator = target ? operatorCall(*target, iteratorType, at, {{src}}) : value(iteratorType, "iterator", at, {{src}});
+                const bool direct = types.table[types.table.valueType(src.type)].form == TypeForm::Iterator;
+                if (direct) emit({InstructionKind::Observe, src, at, "resume"});
+                iterator = direct ? src : target ? operatorCall(*target, iteratorType, at, {{src}}, info(iterable).iterationInstance, true)
+                    : builtinIterator(iteratorType, src, at, true);
                 if (!fn.locals[src.local].temporary || fn.locals[src.local].global || indirect(src)) {
-                    Instruction loan{InstructionKind::Observe, src, at, marker(iterable, "!") || types.table[types.table.valueType(src.type)].form == TypeForm::Iterator ? "loop-mut" : "loop"};
-                    loan.region = iterator->local;
+                    auto region = value(primitive("void"), "unit", at);
+                    Instruction loan{InstructionKind::Observe, src, at, marker(iterable, "!") || direct ? "loop-mut" : "loop"};
+                    loan.region = region.local;
                     emit(std::move(loan));
                 }
             }
@@ -1310,28 +1383,61 @@ namespace AOO::MIR {
             jump(head, at);
             current = head;
             std::optional<Place> nextItem;
-            if (c) {
+            std::optional<Place> unwrapped;
+            const auto loopDepth = scopes.size();
+            if (conditionExpr) {
+                const auto expr = *conditionExpr;
                 scopes.emplace_back();
-                auto p = condition(c->condition);
-                auto yes = block(), no = block();
-                branch(p, yes, no, at, info(c->condition).constantBits);
-                current = yes; cleanup(scopes.size() - 1, at); jump(bodyBlock, at);
-                current = no; pop(at); jump(done, at);
-            } else if (iterator) {
-                const auto item = it && it->name ? binding(it->name->at.source) : nullptr;
-                if (item) {
-                    nextItem = temp(item->type, at);
-                    fn.locals[nextItem->local].owned = false;
+                const auto no = block();
+                if (unwrap) {
+                    const auto exprAt = ast.exprs[expr.index].source;
+                    unwrapped = snapshot(consumed(expr), exprAt, true);
+                    end({ExitKind::Switch, at, {bodyBlock, no}, {{*unwrapped}}, "unwrap", {}, {}, {}, {}, {"success", "failure"}});
+                    current = no;
+                    cleanup(loopDepth, at);
+                    jump(done, at);
+                } else {
+                    auto p = condition(expr);
+                    const auto yes = block();
+                    branch(p, yes, no, at, info(expr).constantBits);
+                    current = yes; cleanup(loopDepth, at); jump(bodyBlock, at);
+                    current = no; pop(at); jump(done, at);
                 }
-                end({ExitKind::Switch, at, {bodyBlock, done}, {{*iterator}}, "iterator-next", nextItem, {}, {}, {}, {"yield", "return"}});
+            } else if (iterator) {
+                scopes.emplace_back();
+                const auto& parts = types.table[types.table.valueType(iterator->type)].parts;
+                const auto yielded = parts.front(), returned = parts.back();
+                if (types.table[yielded].name != "void" || (it && it->name)) nextItem = temp(yielded, at);
+                Exit next{ExitKind::Switch, at, {bodyBlock, done}, {{*iterator, Access::Address}}, "iterator-next", nextItem, {}, {}, {}, {"yield", "finished"}};
+                if (types.table[returned].name != "void" && types.table[returned].name != "^") {
+                    const auto discard = block();
+                    next.iteratorReturn = local(returned, {}, at, true, true, scopes.size());
+                    next.edges.push_back(discard);
+                    next.labels.push_back("return");
+                    const auto resume = current;
+                    current = discard;
+                    emit({InstructionKind::Destroy, *next.iteratorReturn, at, "remaining"});
+                    emit({InstructionKind::Dead, *next.iteratorReturn, at});
+                    jump(done, at);
+                    current = resume;
+                }
+                end(std::move(next));
             } else jump(bodyBlock, at);
-            controls.push_back({{id}, done, step, scopes.size(), {}});
+            controls.push_back({{id}, done, step, loopDepth, {}});
             current = bodyBlock;
-            scopes.emplace_back();
+            if (unwrap) bindUnwrapped(*unwrap, *unwrapped);
+            else if (!iterator) scopes.emplace_back();
             if (it && it->name && nextItem) {
-                auto p = declare(*it->name, scopes.size() - 1, false);
-                fn.locals[p.local].iterationView = true;
-                assign(p, "iteration-binding", it->at.source, {{*nextItem}});
+                const auto* checked = statementInfo(id);
+                const bool view = checked && checked->iterationView;
+                auto p = declare(*it->name, scopes.size() - 1, !view);
+                fn.locals[p.local].iterationView = view;
+                if (view && types.table[nextItem->type].form == TypeForm::Pointer)
+                    assign(p, "iteration-binding", it->at.source, {{dereference(*nextItem, at)}});
+                else if (p.type != TypeTable::error) {
+                    const auto converted = checked ? convert(*nextItem, at, checked->itemConversions) : *nextItem;
+                    assign(p, "copy", it->at.source, {take(converted)});
+                }
             }
             statement(f.body);
             pop(at);
@@ -1374,6 +1480,7 @@ namespace AOO::MIR {
             Lowerer tail(index, names, types, resolved, fn.source, fn.instance, {checkedArithmetic, recordImplicitCopies}, program);
             tail.fn.locals = fn.locals;
             tail.fn.result = fn.result;
+            tail.fn.generatorReturn = fn.generatorReturn;
             tail.fn.destructorSelf = fn.destructorSelf;
             tail.resultSlot = resultSlot;
             tail.locals = locals;
@@ -1425,11 +1532,30 @@ namespace AOO::MIR {
                 const auto* stmt = statementInfo(id);
                 leave(stmt ? stmt->target : std::nullopt, std::holds_alternative<ContinueStmt>(s), p, at);
             } else if (const auto* y = std::get_if<YieldStmt>(&s)) {
-                const auto next = block();
+                if (!fn.generatorReturn) {
+                    if (y->value) expression(*y->value);
+                    pop(at);
+                    return;
+                }
+                const auto yielded = types.table[fn.result].parts.front();
                 std::vector<Operand> args;
-                if (y->value) args.push_back(take(consumed(*y->value)));
-                end({ExitKind::Yield, at, {next}, std::move(args)});
+                if (y->value) {
+                    auto p = types.table[yielded].name == "void" ? expression(*y->value) : consumed(*y->value);
+                    if (types.table[yielded].name != "void" && open()) {
+                        auto output = local(yielded, "$yield", at, true, true, scopes.size());
+                        assign(output, "capture-value", at, {take(p)});
+                        args.push_back({output, Access::Move});
+                    }
+                }
+                pop(at);
+                if (!open()) return;
+                const auto next = block(), destroyed = block();
+                suspend({ExitKind::Yield, at, {next, destroyed}, std::move(args)});
+                current = destroyed;
+                cleanup(0, at);
+                end({ExitKind::Return, at, {}, {}, "generator-drop"});
                 current = next;
+                return;
             } else fn.complete = false;
             pop(at);
         }
@@ -1577,7 +1703,10 @@ namespace AOO::MIR {
             fn.signature = signature;
             if (params && !types.table[signature].parts.empty()) fn.result = types.table[signature].parts.front();
             fn.complete = fn.result.index > TypeTable::inferred.index;
-            resultSlot = local(fn.result, "$return", node.source, true, true, scopes.size());
+            if (types.table[fn.result].form == TypeForm::Iterator)
+                if (const auto* stmt = std::get_if<StmtID>(&b); stmt && hasSourceYield(ast, *stmt))
+                    fn.generatorReturn = types.table[fn.result].parts.back();
+            if (!fn.generatorReturn) resultSlot = local(fn.result, "$return", node.source, true, true, scopes.size());
             if (lambda) for (const auto& c : std::get<LambdaExpr>(ast.exprs[lambda->index].syntax).captures.items) if (c.name) {
                 auto p = declare(*c.name, 0, false);
                 assign(p, "capture", c.at.source);
@@ -1606,10 +1735,19 @@ namespace AOO::MIR {
                 fn.destructorSelf = receiver.local;
                 assign(receiver, "parameter", destructor->receiver->at.source);
             }
+            if (fn.generatorReturn) {
+                const auto next = block(), destroyed = block();
+                suspend({ExitKind::GeneratorStart, node.source, {next, destroyed}});
+                current = destroyed;
+                cleanup(0, node.source);
+                end({ExitKind::Return, node.source, {}, {}, "generator-drop"});
+                current = next;
+                resultSlot = local(fn.bodyResult(), "$return", node.source, true, true, scopes.size());
+            }
             if (const auto* s = std::get_if<StmtID>(&b)) statement(*s);
             else finishReturn(returnValue(std::get<ExprID>(b)), ast.exprs[std::get<ExprID>(b).index].source);
             if (open()) {
-                if (types.table[fn.result].name == "void") finishReturn({}, node.source);
+                if (types.table[fn.bodyResult()].name == "void") finishReturn({}, node.source);
                 else end({ExitKind::Unreachable, node.source});
             }
             return std::move(fn);

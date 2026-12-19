@@ -1,0 +1,107 @@
+import std:iterator:Step;
+
+u64! trace = 0;
+
+type Event {
+    public u64 id;
+    ~self { trace = trace * 10u64 + self.id; }
+}
+
+Event event(u64 id) => {id = id};
+
+u32~>Event sequence(~Event parameter) {
+    Event outer = event(2);
+    for u32 counter in 0..1 {
+        Event inner = event(3);
+        yield event(4).id as u32;
+        return event(5);
+    }
+    return event(6);
+}
+
+Event~>void produced() {
+    yield event(7);
+    yield event(8);
+}
+
+u32~>void nested() {
+    for Event item in produced() {
+        Event inner = event(9);
+        yield 1;
+    }
+}
+
+type Pair {
+    Event left, right;
+
+    public Pair make() => {left = event(1), right = event(1)};
+
+    public u32~>void parts(self) {
+        Pair item = {left = event(2), right = event(3)};
+        Event moved = item.left;
+        yield 1;
+    }
+}
+
+enum Payload { Present(Event), Absent }
+
+u32~>void held() {
+    match Payload:Present(event(6)) {
+        Present(value) {
+            Event local = event(7);
+            yield 1;
+        }
+        else {}
+    };
+}
+
+type Empty {
+    ~self { trace = trace * 10u64 + 8u64; }
+}
+
+Empty~>void empties() { yield Empty {}; }
+
+i32 main() {
+    { auto unstarted = sequence(event(1)); }
+    if trace != 1u64 { return 1; }
+    trace = 0;
+    {
+        auto suspended = sequence(event(1));
+        if (auto result = suspended()) { if result != 4u32 { return 2; } } else { return 3; }
+        if trace != 4u64 { return 4; }
+        auto moved = suspended;
+    }
+    if trace != 4321u64 { return 5; }
+    trace = 0;
+    for auto value in sequence(event(1)) { if value != 4u32 { return 6; } }
+    if trace != 43215u64 { return 7; }
+    trace = 0;
+    {
+        auto finished = sequence(event(1));
+        finished();
+        finished();
+        if trace != 43215u64 { return 8; }
+        for void in finished { return 9; }
+    }
+    if trace != 43215u64 { return 10; }
+    trace = 0;
+    for void in produced() {
+        if trace == 0u64 { continue; }
+        break;
+    }
+    if trace != 78u64 { return 11; }
+    trace = 0;
+    for auto n in nested() { break; }
+    if trace != 97u64 { return 12; }
+    trace = 0;
+    for void in held() { break; }
+    if trace != 76u64 { return 13; }
+    trace = 0;
+    Pair pair = Pair:make();
+    for void in pair.parts() { break; }
+    if trace != 23u64 { return 14; }
+    trace = 0;
+    for void in empties() {}
+    if trace != 8u64 { return 15; }
+    return 42;
+}

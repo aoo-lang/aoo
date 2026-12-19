@@ -744,6 +744,11 @@ namespace AOO {
             } else walkPackOperand(head.iterable, true);
             bind(head.name, head.category ? "comptime-parameter" : "loop-variable");
         }
+        inline void walk(const ConditionHead& head) {
+            walk(head.type);
+            walk(head.condition);
+            bind(head.name, "unwrap");
+        }
         inline void walk(const CStyleFor& head) {
             if (head.initializer) {
                 if (const auto* id = std::get_if<DeclID>(&*head.initializer)) localDeclaration(*id);

@@ -43,13 +43,14 @@ namespace AOO::detail {
             parameterList(ReceiverPosition::None);
         }
 
-        inline void ifHead(bool parenthesized) {
+        inline void ifHead(bool parenthesized, bool inLoop = false) {
             const auto start = mark();
             if (beginsDeclaration()) {
                 typeExpression();
                 declarationName();
                 expect("=");
-                expression(!parenthesized);
+                if (inLoop) loopCondition(!parenthesized);
+                else expression(!parenthesized);
                 finish(start, CSTKind::UnwrapHead);
                 return;
             }
@@ -1086,16 +1087,16 @@ namespace AOO::detail {
             finish(start, CSTKind::DeclCondition);
         }
 
-        inline void declarator_afterName(bool allowUnwrap) {
+        inline void declarator_afterName(bool allowUnwrap, bool beforeBlock = false) {
             if (eat("=")) {
                 const auto start = mark();
-                ifLevel();
+                ifLevel(beforeBlock);
                 if (allowUnwrap && at("else")) unwrap(start);
             }
             else if (eat(":=")) {
-                expression();
+                expression(beforeBlock);
             }
-            else if (at("{")) {
+            else if (!beforeBlock && at("{")) {
                 initializer();
             }
             else {
@@ -1104,7 +1105,7 @@ namespace AOO::detail {
             }
         }
 
-        inline bool declaratorList_afterName(Mark start, bool allowUnwrap, bool topLevel = false, bool completeComptimeParameters = true) {
+        inline bool declaratorList_afterName(Mark start, bool allowUnwrap, bool topLevel = false, bool completeComptimeParameters = true, bool beforeBlock = false) {
             for (;;) {
                 bool complete = completeComptimeParameters;
                 if (!completeComptimeParameters) {
@@ -1112,7 +1113,7 @@ namespace AOO::detail {
                 } else if (topLevel) {
                     complete = recoverDeepTail(RecoveryEnd::Declarator, [&] { declarator_afterName(allowUnwrap); });
                 } else {
-                    declarator_afterName(allowUnwrap);
+                    declarator_afterName(allowUnwrap, beforeBlock);
                 }
                 finish(start, CSTKind::Declarator);
                 if (!eat(",")) return complete || at(";");
@@ -1122,13 +1123,13 @@ namespace AOO::detail {
             }
         }
 
-        inline void variableDecl(bool allowUnwrap, bool semicolon = true) {
+        inline void variableDecl(bool allowUnwrap, bool semicolon = true, bool beforeBlock = false) {
             const auto start = mark();
             typeExpression();
             const auto name = mark();
             declarationName();
             if (at("<") && adjacent()) comptimeParameters();
-            declaratorList_afterName(name, allowUnwrap);
+            declaratorList_afterName(name, allowUnwrap, false, true, beforeBlock);
             if (semicolon) expect(";");
             finish(start, CSTKind::VariableDecl);
         }
@@ -1334,50 +1335,45 @@ namespace AOO::detail {
             nesting.finish(CSTKind::IfStmt);
         }
 
-        inline bool cStyleHeader() const {
-            std::size_t depth = 0;
-            for (std::size_t i = 0; kind(i) != TokenKind::End; ++i) {
-                if (kind(i) != TokenKind::Punctuation) continue;
-                const auto token = text(i);
-                if (depth == 0 && (token == ")" || token == "}")) return false;
-                if (depth == 0 && token == ";") return true;
-                if (token == "(" || token == "[" || token == "{") ++depth;
-                else if (depth != 0 && (token == ")" || token == "]" || token == "}")) --depth;
-            }
-            return false;
+        inline void forInitializer(bool beforeBlock) {
+            if (at(";")) return;
+            if (beginsDeclaration()) variableDecl(false, false, beforeBlock);
+            else loopCondition(beforeBlock);
         }
 
         inline bool beginsForBinding() {
-            if ((at("type") || at("trait") || at("enum")) && kind(1) == TokenKind::Identifier) return true;
-            return beginsDeclaration();
-        }
-
-        inline bool beginsCStyleFor_unparenthesized() {
             return lookAhead([&] {
-                const auto count = diagnosticCount();
-                typeExpression();
-                if (kind() != TokenKind::Identifier || diagnosticCount() != count) return false;
+                if (at("~")) bump();
+                if (!eat("type") && !eat("trait") && !eat("enum")) typeExpression();
+                if (kind() != TokenKind::Identifier) return false;
                 bump();
-                return at("=") || at(":=");
+                return at("in") || (at("!") && text(1) == "in");
             });
         }
 
-        inline void iteratorForHead(bool beforeBlock) {
+        inline void iteratorForHead(bool beforeBlock, bool typed) {
             if (at("~")) {
                 error("parse.loop-binding-transfer", "A loop variable cannot be declared with a transfer marker.");
                 bump();
             }
-            if (kind() == TokenKind::Identifier && text(1) == "in") {
+            if (at("void") && (text(1) == "in" || (text(1) == "!" && text(2) == "in"))) {
+                bump();
+                if (at("!")) {
+                    error("parse.loop-discard-mutability", "A discarded loop value cannot be declared mutable.");
+                    bump();
+                }
+            } else if (!typed) {
                 error("parse.loop-binding-type", "An iterator loop binding needs a type.");
                 missing("type");
-            }
-            else if (!eat("type") && !eat("trait") && !eat("enum")) {
-                typeExpression();
-            }
-            declarationName();
-            if (at("!") && text(1) == "in") {
-                error("parse.loop-binding-mutability", "Write mutability on the type of a loop variable.");
-                bump();
+                if (kind() == TokenKind::Identifier && text(1) == "in") declarationName();
+                else loopCondition(beforeBlock);
+            } else {
+                if (!eat("type") && !eat("trait") && !eat("enum")) typeExpression();
+                declarationName();
+                if (at("!") && text(1) == "in") {
+                    error("parse.loop-binding-mutability", "Write mutability on the type of a loop variable.");
+                    bump();
+                }
             }
             expect("in");
             inLevel(beforeBlock);
@@ -1385,6 +1381,7 @@ namespace AOO::detail {
 
         inline void forStatement(std::size_t start) {
             auto nesting = nest(start);
+            const auto keyword = currentRange();
             bump();
             if (at("{")) {
                 block();
@@ -1393,38 +1390,79 @@ namespace AOO::detail {
             }
             const auto head = mark();
             const bool parenthesized = eat("(");
-            const bool cStyle = parenthesized ? cStyleHeader() : beginsCStyleFor_unparenthesized();
-            if (cStyle) {
-                if (!parenthesized) {
-                    error("parse.for-parentheses", "A C-style loop needs parentheses around its header.");
-                    missing("(");
-                }
-                if (!at(";")) {
-                    if (beginsDeclaration()) variableDecl(false, false);
-                    else expression();
+            const bool beforeBlock = !parenthesized;
+            const bool cStyle = lookAhead([&] { forInitializer(beforeBlock); return at(";"); });
+            const bool construction = !parenthesized && !cStyle
+                && lookAhead([&] { forInitializer(true); return at("{"); })
+                && lookAhead([&] {
+                    const auto diagnostics = diagnosticCount();
+                    forInitializer(false);
+                    if (!eat(";") || diagnosticCount() != diagnostics) return false;
+                    loopCondition(true);
+                    return at(";") && diagnosticCount() == diagnostics;
+                });
+            bool continued = false;
+            if (cStyle || construction) {
+                if (construction) error("parse.for-head-construction", "Parenthesize a loop head that contains a braced value construction.", keyword);
+                forInitializer(beforeBlock && !construction);
+                if (!parenthesized && lookAhead([&] { return eat(";") && beginsDeclaration(); })) {
+                    error("parse.expected-token", "Expected a loop condition and a block.");
+                    bump();
+                    missing("condition");
+                    finish(head, CSTKind::CStyleForHead);
+                    const auto body = mark();
+                    missing("{");
+                    finish(body, CSTKind::Block);
+                    nesting.finish(CSTKind::ForStmt);
+                    return;
                 }
                 expect(";");
-                expression();
+                if (beginsDeclaration()) {
+                    const auto invalid = mark();
+                    error("parse.for-condition-declaration", "A C-style loop condition must be an expression.");
+                    typeExpression();
+                    bump();
+                    expect("=");
+                    loopCondition(beforeBlock);
+                    finish(invalid, CSTKind::Error);
+                } else loopCondition(beforeBlock);
                 expect(";");
-                if (!at(")") && !(at("{") && !parenthesized)) expression(!parenthesized);
+                if (!(parenthesized ? at(")") : at("{"))) expression(beforeBlock);
                 finish(head, CSTKind::CStyleForHead);
-            }
-            else if (beginsForBinding() || (kind() == TokenKind::Identifier && text(1) == "in") || at("~")) {
-                iteratorForHead(!parenthesized);
-                finish(head, CSTKind::IteratorForHead);
-            }
-            else {
-                anonymousRange(!parenthesized);
-                finish(head, CSTKind::RangeForHead);
+            } else {
+                const bool typed = beginsForBinding();
+                const bool iterator = typed || lookAhead([&] {
+                    if (at("~")) bump();
+                    loopCondition(beforeBlock);
+                    return at("in");
+                });
+                if (iterator) {
+                    iteratorForHead(beforeBlock, typed);
+                    finish(head, CSTKind::IteratorForHead);
+                } else if (beginsDeclaration()) {
+                    ifHead(parenthesized, true);
+                } else {
+                    const auto value = mark();
+                    const auto range = loopCondition(beforeBlock);
+                    static constexpr std::string_view continuing[] = {"<", ">", "<=", ">=", "==", "!=", "&&", "||", "..", "..=", "in"};
+                    continued = parenthesized && at(")") && std::ranges::find(continuing, text(1)) != std::end(continuing);
+                    if (continued) {
+                        error("parse.for-head-parentheses", "The closing parenthesis ends the loop head. Group the complete head.");
+                        finish(value, CSTKind::Error);
+                    }
+                    finish(head, range && !continued ? CSTKind::RangeForHead : CSTKind::IfHead);
+                }
             }
             if (parenthesized) {
                 expect(")");
-                controlledStatement();
-            }
-            else if (cStyle && !at("{")) {
-                statement(false);
-            }
-            else {
+                if (continued) {
+                    const auto invalid = mark();
+                    bump();
+                    loopCondition(true);
+                    finish(invalid, CSTKind::Error);
+                    block();
+                } else controlledStatement();
+            } else {
                 block();
             }
             nesting.finish(CSTKind::ForStmt);

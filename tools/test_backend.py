@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 from stage_schema import Validator, records
 from test_frontend import RunnerOptions, check, diagnostic_messages
+from test_mir import functions as mir_functions
 
 
 CASES = Path(__file__).resolve().parent / "run"
@@ -448,12 +449,17 @@ def container_panics(compiler: Path, cwd: Path) -> int:
     return 2 * len(cases)
 
 
-def callable_runs(compiler: Path, cwd: Path) -> int:
+def allocation_shim(cwd: Path) -> tuple[Path, Path]:
     header = CASES / "callable_allocator.h"
     obj = cwd / "callable_allocator.obj"
     build = subprocess.run(["cl", "/nologo", "/c", "/TC", "/Zl", "/Oi-", str(CASES / "callable_allocator.c"), f"/Fo{obj}"],
                            cwd=cwd, capture_output=True, check=False)
     check(build.returncode == 0, (build.stdout + build.stderr).decode(errors="replace"))
+    return header, obj
+
+
+def callable_runs(compiler: Path, cwd: Path, allocator: tuple[Path, Path]) -> int:
+    header, obj = allocator
     cases: list[tuple[str, list[Path]]] = [
         ("callable_values", []),
         ("callable_sharing", []),
@@ -584,6 +590,59 @@ def pack_and_format_errors(compiler: Path, cwd: Path) -> None:
         check(result.returncode == 1 and all(part in result.stderr for part in expected), f"{source}: {result.stderr!r}")
 
 
+def iterator_runs(compiler: Path, cwd: Path, allocator: tuple[Path, Path]) -> int:
+    ordinary: tuple[tuple[str, tuple[str | Path, ...]], ...] = (
+        ("generators", ()),
+        ("iterator_lifetimes", ()),
+        ("iterator_lifetimes", ("--no-std", CASES.parent / "fixtures" / "std" / "iterator.aoo")),
+        ("builtin_iterators", ()),
+        ("condition_loop_heads", ()),
+        ("iterator_allocations", allocator),
+        ("iterator_without_step", ("--no-std",)),
+    )
+    panics: tuple[tuple[str, tuple[str | Path, ...], str, str], ...] = (
+        ("iterator_finished", (), "resuming a finished iterator", "iterator();"),
+        ("iterator_recursive_resume", (), "resuming a running iterator", "(*iteratorSlot)();"),
+        ("iterator_recursive_destroy", (), "destroying a running iterator", "~*slot;"),
+        ("iterator_allocation_failure", allocator, "iterator frame allocation failed", "u8~>void generator()"),
+    )
+    image = cwd / "iterator.exe"
+    dump = cwd / "iterator.jsonl"
+    for flags in ((), ("-O2", "--no-wrappable-checks")):
+        for name, inputs in ordinary:
+            source = CASES / f"{name}.aoo"
+            compile_ok(compiler, cwd, source, *inputs, *flags, "--emit", f"mir={dump}", "--emit", f"exe={image}")
+            bodies = mir_functions(dump.read_bytes())
+            check(bodies and all(row["complete"] for row in bodies), f"{name}: incomplete MIR")
+            for row in bodies:
+                if "generatorReturn" not in row:
+                    continue
+                block = row["blocks"][0]
+                check(block["exit"]["kind"] == "generator-start", f"{name}: missing generator entry")
+                check(len(block["exit"]["edges"]) == 2, f"{name}: missing unstarted cleanup")
+                for block in row["blocks"]:
+                    exit = block["exit"]
+                    if exit["kind"] == "yield":
+                        suspended = exit.get("suspendedLocals", [])
+                        check(len(exit["edges"]) == 2 and all(row["locals"][i]["name"] != "$yield" for i in suspended),
+                              f"{name}: incorrect suspension or cleanup metadata")
+            result = invoke(image, cwd=cwd)
+            check(result.returncode == 42 and result.stdout == result.stderr == b"", f"{name} {flags}: {result}")
+
+        for name, inputs, reason, marker in panics:
+            source = CASES / f"{name}.aoo"
+            compile_ok(compiler, cwd, source, *inputs, *flags, "-o", image)
+            text = source.read_text(encoding="utf-8")
+            start = text.index(marker)
+            line = text.count("\n", 0, start) + 1
+            column = start - text.rfind("\n", 0, start)
+            expected = f"panic: {reason}\nat {source}:{line}:{column}\n".encode()
+            result = invoke(image, cwd=cwd)
+            check(result.returncode == 3 and not result.stdout and result.stderr.replace(b"\r\n", b"\n") == expected,
+                  f"{name} {flags}: {result}, expected {expected!r}")
+    return 2 * (len(ordinary) + len(panics))
+
+
 def visibility_runs(compiler: Path, cwd: Path) -> int:
     helper = cwd / "visibility_generic.aoo"
     left = cwd / "visibility_left.aoo"
@@ -646,7 +705,9 @@ def main() -> int:
         no_std_runs = no_std_if_runs(compiler, cwd)
         c_runs = c_interop(compiler, cwd)
         c_exports_and_std(compiler, cwd)
-        callables = callable_runs(compiler, cwd)
+        allocator = allocation_shim(cwd)
+        callables = callable_runs(compiler, cwd, allocator)
+        iterators = iterator_runs(compiler, cwd, allocator)
         container_runs = container_panics(compiler, cwd)
         pack_and_format_errors(compiler, cwd)
         formatting_runs = pack_and_format_runs(compiler, cwd)
@@ -682,7 +743,7 @@ def main() -> int:
         for name in ("division", "bounds", "slice_bounds", "div_overflow"):
             run_case(compiler, cwd, name, PANICS[name], "--no-wrappable-checks", "-O2")
     native_runs = (len(EXITS) + len(optimized) + len(PANICS) + 22 + c_runs + container_runs
-                   + conversion_runs + callables + no_std_runs + formatting_runs + private_runs)
+                   + conversion_runs + callables + iterators + no_std_runs + formatting_runs + private_runs)
     print(f"Passed {native_runs} native runs and CLI output checks.")
     return 0
 

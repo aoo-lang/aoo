@@ -1287,7 +1287,7 @@ namespace AOO::LSP {
             addDefinitions(at, Kind::Operator, target);
         }
 
-        inline Navigation::Hover iterationHover(SourceRange at, ExprID operand, const IterationFact& fact, bool loop, bool symbolic) {
+        inline Navigation::Hover iterationHover(SourceRange at, ExprID operand, const IterationFact& fact, bool loop, bool discard, bool symbolic) {
             if (fact.pack) return {at, "in", "Expands the parameter pack and runs the loop body once for each element."};
             const auto& table = symbolic ? session.genericDefinitions->types.table : session.types.table;
             const auto spell = [&](SemanticTypeID type) { return symbolic ? details.symbolicArgument(type) : hover.spelling(type); };
@@ -1314,8 +1314,9 @@ namespace AOO::LSP {
             const auto input = spell(owner);
             if (input.empty()) return {at};
             if (shape.form == TypeForm::Iterator)
-                return {at, "in " + input + " → " + input, loop ? "Resumes the iterator and binds each yielded value to the loop variable."
-                    : "Returns the iterator itself."};
+                return {at, "in " + input + " → " + input, !loop ? "Returns the iterator itself."
+                    : discard ? "Resumes the iterator and discards each yielded value."
+                    : "Resumes the iterator and binds each yielded value to the loop variable."};
             const bool slice = shape.form == TypeForm::Slice;
             if (!slice && shape.form != TypeForm::Array && shape.form != TypeForm::Range && shape.form != TypeForm::InclusiveRange) return {at};
             const auto& iterator = table[fact.iterator];
@@ -1325,17 +1326,19 @@ namespace AOO::LSP {
             const auto& yielded = table[iterator.parts.front()];
             // A slice can yield mutable pointers through its ordinary read-only receiver.
             const bool mut = !slice && yielded.form == TypeForm::Pointer && table[yielded.parts.front()].form == TypeForm::Mutable;
-            return {at, output + " " + input + (mut ? ":op in!(self!)" : ":op in(self)"), "Built-in operator."};
+            const bool valueReceiver = slice || shape.form == TypeForm::Range || shape.form == TypeForm::InclusiveRange;
+            const auto receiver = valueReceiver ? "~self" : mut ? "self!" : "self";
+            return {at, output + " " + input + (mut ? ":op in!(" : ":op in(") + receiver + ")", "Built-in operator."};
         }
 
-        inline void iterationKeyword(std::size_t begin, ExprID operand, bool loop = false) {
+        inline void iterationKeyword(std::size_t begin, ExprID operand, bool loop = false, bool discard = false) {
             const auto token = details.token(begin, ast.exprs[operand.index].source.begin, "in");
             if (!token) return;
             if (const auto found = iterations.find(operand.index); found != iterations.end()) {
                 const auto& facts = found->second;
                 const auto fixed = [&](const std::optional<IterationFact>& fact, bool symbolic) {
                     if (!fact) return false;
-                    auto value = iterationHover(*token, operand, *fact, loop, symbolic);
+                    auto value = iterationHover(*token, operand, *fact, loop, discard, symbolic);
                     if (value.code.empty()) return false;
                     if (fact->operand && fact->operand->iterationOperator) {
                         Target target;
@@ -1348,7 +1351,7 @@ namespace AOO::LSP {
                 if (fixed(facts.file, false) || fixed(facts.declared, true)) return;
                 ObservedHover candidates;
                 for (const auto& [instance, fact] : facts.instances) {
-                    auto value = iterationHover(*token, operand, fact, loop, false);
+                    auto value = iterationHover(*token, operand, fact, loop, discard, false);
                     if (value.code.empty()) continue;
                     const auto target = fact.operand ? fact.operand->iterationOperator : std::nullopt;
                     candidates.add(instance, std::move(value.code), std::move(value.documentation), Kind::Keyword, target);
@@ -1419,8 +1422,10 @@ namespace AOO::LSP {
                     conditionKeyword(node.source, branch->head.condition);
                 if (const auto* loop = std::get_if<ForStmt>(&node.syntax); loop && loop->head) {
                     if (const auto* head = std::get_if<CStyleFor>(&*loop->head)) conditionKeyword(node.source, head->condition, "for");
+                    if (const auto* head = std::get_if<ConditionHead>(&*loop->head); head && !head->type)
+                        conditionKeyword(node.source, head->condition, "for");
                     if (const auto* head = std::get_if<IteratorFor>(&*loop->head))
-                        iterationKeyword(head->name ? head->name->at.source.end : head->at.source.begin, head->iterable, true);
+                        iterationKeyword(head->name ? head->name->at.source.end : head->at.source.begin, head->iterable, true, !head->name);
                 }
             }
             for (const auto& node : ast.decls) {

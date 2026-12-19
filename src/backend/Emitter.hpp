@@ -41,11 +41,37 @@ namespace AOO::Backend {
         std::vector<llvm::BasicBlock*> blocks;
         std::vector<V*> slots;
         std::map<MIR::LocalID, V*> liveFlags;
-        std::map<MIR::LocalID, ID> iterationSources;
         std::map<MIR::LocalID, std::pair<bool, bool>> rangeEnds;
         std::size_t parameter = 0;
         std::size_t capture = 0;
         SourceRange site{};
+
+        // All iterator frames have these fields first, including built-in iterators.
+        static constexpr std::uint64_t resumeOffset = 0, destroyOffset = 8, stateOffset = 16, heapOffset = 20;
+        static constexpr std::uint64_t frameHeaderSize = 24;
+        static constexpr std::uint32_t running = UINT32_MAX, finished = UINT32_MAX - 1;
+        static constexpr std::uint8_t alreadyFinished = 0, yielded = 1, returned = 2;
+
+        struct GeneratorEntries {
+            llvm::Function* initialize;
+            llvm::Function* resume;
+            llvm::Function* destroy;
+        };
+        struct FramePlan {
+            std::uint64_t size = frameHeaderSize;
+            unsigned alignment = 8;
+            std::map<MIR::LocalID, std::pair<std::uint64_t, std::uint64_t>> locals;
+            std::map<MIR::LocalID, std::uint64_t> live;
+            std::map<MIR::LocalID, std::uint64_t> inlineFrames;
+        };
+        std::map<std::size_t, GeneratorEntries> generators;
+        std::map<std::size_t, FramePlan> framePlans;
+        std::map<ID, llvm::Function*> builtinResumes;
+        std::map<MIR::LocalID, ID> inlineBuiltins;
+        std::vector<std::set<MIR::LocalID>> generatorResidents;
+        llvm::Function* builtinDestroy{};
+        std::size_t bodyIndex{};
+        V* generatorFrame{};
 
         [[noreturn]] inline void fail(std::string message) const {
             const auto& f = sources.file(site.file);
@@ -80,7 +106,7 @@ namespace AOO::Backend {
             else if (t.form == TypeForm::Pointer || t.form == TypeForm::Nullable || (t.form == TypeForm::Closure && t.captures.empty())) result = ir.getPtrTy();
             else if (t.form == TypeForm::Slice) result = llvm::StructType::get(ir.getPtrTy(), ir.getInt64Ty());
             else if (t.form == TypeForm::Function) result = llvm::StructType::get(ir.getPtrTy(), ir.getPtrTy());
-            else if (t.form == TypeForm::Iterator) result = llvm::StructType::get(ir.getPtrTy(), ir.getInt64Ty(), ir.getInt64Ty(), ir.getInt64Ty());
+            else if (t.form == TypeForm::Iterator) result = ir.getPtrTy();
             else if (t.form == TypeForm::Range || t.form == TypeForm::InclusiveRange) result = llvm::StructType::get(type(t.parts.front()), type(t.parts.front()));
             else if (t.form == TypeForm::Array && t.length)
                 result = *t.length ? llvm::ArrayType::get(type(t.parts.front()), *t.length) : bytes(0);
@@ -820,7 +846,7 @@ namespace AOO::Backend {
         inline llvm::BasicBlock* block(const char* name) { return llvm::BasicBlock::Create(mod.getContext(), name, function); }
         using DropParts = decltype(MIR::Instruction::destructionParts);
         inline bool needsDrop(ID id) const {
-            if (shape(id).form == TypeForm::Function) return true;
+            if (shape(id).form == TypeForm::Function || shape(id).form == TypeForm::Iterator) return true;
             if (shape(id).form == TypeForm::Array) return shape(id).length != 0 && needsDrop(shape(id).parts.front());
             if (shape(id).form == TypeForm::Closure) return std::ranges::any_of(shape(id).captures, [&](ID capture) { return needsDrop(capture); });
             auto it = mir.records.find(types.valueType(id));
@@ -919,6 +945,13 @@ namespace AOO::Backend {
         }
         inline void drop(ID id, V* addr, bool live, const DropParts& parts, bool fieldsOnly = false, bool retain = false) {
             if ((!live && parts.empty()) || !needsDrop(id)) return;
+            if (shape(id).form == TypeForm::Iterator) {
+                auto* frame = read(ir.getPtrTy(), addr);
+                checkRunning(frame, "destroying a running iterator");
+                auto* destroy = read(ir.getPtrTy(), offset(frame, destroyOffset));
+                ir.CreateCall(destroySignature(), destroy, {frame});
+                return;
+            }
             if (shape(id).form == TypeForm::Function) {
                 changeFunctionReferences(id, addr, retain);
                 return;
@@ -1003,7 +1036,9 @@ namespace AOO::Backend {
             }
         }
         inline void instruction(const MIR::Instruction& ins) {
-            if (ins.kind == MIR::InstructionKind::Destroy && needsDrop(ins.place.type)) {
+            if (ins.kind == MIR::InstructionKind::Destroy && needsDrop(ins.place.type)
+                && (!ins.place.path.empty() || !inlineBuiltins.contains(ins.place.local))) {
+                site = ins.at;
                 llvm::BasicBlock* done{};
                 if (ins.ifLive) {
                     auto active = block("drop.live");
@@ -1095,7 +1130,6 @@ namespace AOO::Backend {
             else if (op == "copy" || op == "read" || op == "move" || op == "capture-value" || op == "as" || op == "widen" || op == "removeMutability" || op == "nullable" || op == "??" || op == "dup") {
                 const auto& p = args.at(0).place;
                 if (rangeEnds.contains(p.local)) rangeEnds[dst.local] = rangeEnds.at(p.local);
-                if (iterationSources.contains(p.local)) iterationSources[dst.local] = iterationSources.at(p.local);
                 if (op == "dup") drop(p.type, address(p), true, {}, false, true);
                 v = cast(load(p), p.type, id);
             }
@@ -1170,22 +1204,7 @@ namespace AOO::Backend {
                 }
                 v = load(args[0].place);
             }
-            else if (op == "iterator") {
-                const auto& p = args.at(0).place;
-                auto form = shape(p.type).form;
-                iterationSources[dst.local] = p.type;
-                v = llvm::Constant::getNullValue(T);
-                if (form == TypeForm::Range || form == TypeForm::InclusiveRange) {
-                    auto range = load(p);
-                    bool sign = signedType(shape(p.type).parts.front());
-                    v = ir.CreateInsertValue(v, ir.CreateIntCast(ir.CreateExtractValue(range, 0), ir.getInt64Ty(), sign), 1);
-                    v = ir.CreateInsertValue(v, ir.CreateIntCast(ir.CreateExtractValue(range, 1), ir.getInt64Ty(), sign), 2);
-                }
-                else {
-                    v = ir.CreateInsertValue(v, data(p), 0);
-                    v = ir.CreateInsertValue(v, length(p), 2);
-                }
-            }
+            else if (op == "iterator") v = createBuiltinIterator(ins);
             else if (op.starts_with("symbol.") && ins.target) {
                 if (cABI.hasFunction(*ins.target)) v = cABI.functionAddress(*ins.target);
                 else if (auto it = targets.find(key(*ins.target, ins.instance)); it != targets.end()) v = closureAddress(it->second);
@@ -1195,28 +1214,200 @@ namespace AOO::Backend {
             if (!v || v->getType() != T) fail("inconsistent MIR result for " + op);
             write(v, address(dst));
         }
-        inline void iteratorNext(const MIR::Exit& e) {
-            auto p = e.inputs.at(0).place;
-            auto it = load(p);
-            const auto& src = shape(iterationSources.at(p.local));
-            bool range = src.form == TypeForm::Range || src.form == TypeForm::InclusiveRange;
-            bool sign = range && signedType(src.parts.front());
-            auto index = ir.CreateExtractValue(it, 1);
-            auto limit = ir.CreateExtractValue(it, 2);
-            V* inside = sign ? ir.CreateICmpSLT(index, limit) : ir.CreateICmpULT(index, limit);
-            if (src.form == TypeForm::InclusiveRange)
-                inside = ir.CreateAnd(sign ? ir.CreateICmpSLE(index, limit) : ir.CreateICmpULE(index, limit), ir.CreateIsNull(ir.CreateExtractValue(it, 3)));
-            auto yield = llvm::BasicBlock::Create(mod.getContext(), "iterator.yield", function);
-            ir.CreateCondBr(inside, yield, blocks.at(e.edges.at(1)));
-            ir.SetInsertPoint(yield);
-            if (e.result) {
-                if (range) write(ir.CreateIntCast(index, type(e.result->type), sign), address(*e.result));
-                else write(element(ir.CreateExtractValue(it, 0), src.parts.front(), index), slots.at(e.result->local));
+        inline llvm::FunctionType* resumeSignature() {
+            return llvm::FunctionType::get(ir.getInt8Ty(), {ir.getPtrTy(), ir.getPtrTy(), ir.getPtrTy(), ir.getInt1Ty()}, false);
+        }
+        inline llvm::FunctionType* destroySignature() {
+            return llvm::FunctionType::get(ir.getVoidTy(), {ir.getPtrTy()}, false);
+        }
+        inline V* nullPointer() { return llvm::ConstantPointerNull::get(ir.getPtrTy()); }
+        inline V* state(V* frame) { return read(ir.getInt32Ty(), offset(frame, stateOffset)); }
+        inline void setState(V* frame, std::uint32_t next) { write(ir.getInt32(next), offset(frame, stateOffset)); }
+        inline void guard(V* forbidden, const char* message) {
+            auto* failure = block("iterator.panic");
+            auto* ready = block("iterator.ready");
+            ir.CreateCondBr(forbidden, failure, ready);
+            ir.SetInsertPoint(failure);
+            abortAt(message);
+            ir.SetInsertPoint(ready);
+        }
+        inline void checkRunning(V* frame, const char* message) {
+            guard(ir.CreateICmpEQ(state(frame), ir.getInt32(running)), message);
+        }
+        inline V* heapFrame(std::uint64_t size) {
+            const auto malloc = mod.getOrInsertFunction("malloc", llvm::FunctionType::get(ir.getPtrTy(), {ir.getInt64Ty()}, false));
+            auto* frame = ir.CreateCall(malloc, {ir.getInt64(size)});
+            guard(ir.CreateIsNull(frame), "iterator frame allocation failed");
+            return frame;
+        }
+        inline void releaseFrame(V* frame) {
+            auto* heap = block("iterator.free");
+            auto* done = block("iterator.released");
+            ir.CreateCondBr(read(ir.getInt1Ty(), offset(frame, heapOffset)), heap, done);
+            ir.SetInsertPoint(heap);
+            const auto free = mod.getOrInsertFunction("free", destroySignature());
+            ir.CreateCall(free, {frame});
+            ir.CreateBr(done);
+            ir.SetInsertPoint(done);
+        }
+        inline void frameHeader(V* frame, llvm::Function* resume, llvm::Function* destroy, bool heap) {
+            write(resume, offset(frame, resumeOffset));
+            write(destroy, offset(frame, destroyOffset));
+            setState(frame, 0);
+            write(ir.getInt1(heap), offset(frame, heapOffset));
+        }
+        inline V* stackSlot(T* object, unsigned alignment) {
+            llvm::IRBuilder<> entry(function->getEntryBlock().begin());
+            auto* slot = entry.CreateAlloca(object);
+            slot->setAlignment(llvm::Align(alignment));
+            return slot;
+        }
+        inline V* frameStorage(MIR::LocalID destination, std::uint64_t size, unsigned alignment) {
+            if (!generatorFrame || !generatorResidents[bodyIndex].contains(destination)) return stackSlot(bytes(size), alignment);
+            const auto& frames = framePlan(bodyIndex).inlineFrames;
+            const auto found = frames.find(destination);
+            return found == frames.end() ? nullptr : offset(generatorFrame, found->second);
+        }
+
+        static constexpr std::uint64_t builtinData = frameHeaderSize, builtinIndex = 32,
+            builtinLimit = 40, builtinLast = 48, builtinItem = 56, builtinSize = 64;
+
+        inline llvm::Function* builtinResume(ID id) {
+            if (auto found = builtinResumes.find(id); found != builtinResumes.end()) return found->second;
+            llvm::IRBuilderBase::InsertPointGuard keep(ir);
+            auto* resume = llvm::Function::Create(resumeSignature(), llvm::GlobalValue::InternalLinkage, "aoo.iterator.builtin.resume", mod);
+            builtinResumes.emplace(id, resume);
+            auto* saved = std::exchange(function, resume);
+            auto* frame = resume->getArg(0);
+            ir.SetInsertPoint(block("entry"));
+            auto* exhausted = block("exhausted");
+            advanceBuiltin(id, frame, resume->getArg(1), exhausted);
+            ir.CreateRet(ir.getInt8(yielded));
+            ir.SetInsertPoint(exhausted);
+            setState(frame, finished);
+            ir.CreateRet(ir.getInt8(returned));
+            function = saved;
+            return resume;
+        }
+
+        inline void advanceBuiltin(ID id, V* frame, V* output, llvm::BasicBlock* exhausted) {
+            const auto& source = shape(id);
+            const bool range = source.form == TypeForm::Range || source.form == TypeForm::InclusiveRange;
+            const bool inclusive = source.form == TypeForm::InclusiveRange;
+            const bool sign = range && signedType(source.parts.front());
+            auto* index = read(ir.getInt64Ty(), offset(frame, builtinIndex));
+            auto* limit = read(ir.getInt64Ty(), offset(frame, builtinLimit));
+            auto* inside = inclusive
+                ? ir.CreateAnd(ir.CreateNot(read(ir.getInt1Ty(), offset(frame, builtinLast))),
+                    sign ? ir.CreateICmpSLE(index, limit) : ir.CreateICmpULE(index, limit))
+                : sign ? ir.CreateICmpSLT(index, limit) : ir.CreateICmpULT(index, limit);
+            auto* next = block("next");
+            ir.CreateCondBr(inside, next, exhausted);
+            ir.SetInsertPoint(next);
+            V* item{};
+            if (range) {
+                item = offset(frame, builtinItem);
+                write(ir.CreateIntCast(index, type(source.parts.front()), sign), item);
+            } else {
+                item = element(read(ir.getPtrTy(), offset(frame, builtinData)), source.parts.front(), index);
             }
-            it = ir.CreateInsertValue(it, ir.CreateAdd(index, ir.getInt64(1)), 1);
-            if (src.form == TypeForm::InclusiveRange) it = ir.CreateInsertValue(it, ir.CreateZExt(ir.CreateICmpEQ(index, limit), ir.getInt64Ty()), 3);
-            write(it, address(p));
-            ir.CreateBr(blocks.at(e.edges.at(0)));
+            write(item, output);
+            write(ir.CreateAdd(index, ir.getInt64(1)), offset(frame, builtinIndex));
+            if (inclusive) write(ir.CreateICmpEQ(index, limit), offset(frame, builtinLast));
+        }
+
+        inline llvm::Function* builtinDestructor() {
+            if (builtinDestroy) return builtinDestroy;
+            llvm::IRBuilderBase::InsertPointGuard keep(ir);
+            builtinDestroy = llvm::Function::Create(destroySignature(), llvm::GlobalValue::InternalLinkage, "aoo.iterator.builtin.destroy", mod);
+            auto* saved = std::exchange(function, builtinDestroy);
+            ir.SetInsertPoint(block("entry"));
+            releaseFrame(builtinDestroy->getArg(0));
+            ir.CreateRetVoid();
+            function = saved;
+            return builtinDestroy;
+        }
+
+        inline V* createBuiltinIterator(const MIR::Instruction& ins) {
+            const auto& p = ins.inputs.front().place;
+            const auto id = types.valueType(p.type);
+            auto* frame = ins.inlineFrame ? frameStorage(ins.place.local, builtinSize, 8) : nullptr;
+            const bool heap = frame == nullptr;
+            if (heap) frame = heapFrame(builtinSize);
+            frameHeader(frame, builtinResume(id), builtinDestructor(), heap);
+            const auto form = shape(id).form;
+            if (form == TypeForm::Range || form == TypeForm::InclusiveRange) {
+                auto* value = load(p);
+                const bool sign = signedType(shape(id).parts.front());
+                write(ir.CreateIntCast(ir.CreateExtractValue(value, 0), ir.getInt64Ty(), sign), offset(frame, builtinIndex));
+                write(ir.CreateIntCast(ir.CreateExtractValue(value, 1), ir.getInt64Ty(), sign), offset(frame, builtinLimit));
+                write(ir.getFalse(), offset(frame, builtinLast));
+            } else {
+                write(data(p), offset(frame, builtinData));
+                write(ir.getInt64(0), offset(frame, builtinIndex));
+                write(length(p), offset(frame, builtinLimit));
+            }
+            return frame;
+        }
+
+        inline V* resumeFrame(V* frame, V* output, V* result, bool direct) {
+            checkRunning(frame, "resuming a running iterator");
+            auto* exhausted = ir.CreateICmpEQ(state(frame), ir.getInt32(finished));
+            if (direct) {
+                guard(exhausted, "resuming a finished iterator");
+                auto* resume = read(ir.getPtrTy(), offset(frame, resumeOffset));
+                return ir.CreateCall(resumeSignature(), resume, {frame, output, result, ir.getFalse()});
+            }
+            auto* begin = ir.GetInsertBlock();
+            auto* active = block("iterator.next");
+            auto* done = block("iterator.status");
+            ir.CreateCondBr(exhausted, done, active);
+            ir.SetInsertPoint(active);
+            auto* resume = read(ir.getPtrTy(), offset(frame, resumeOffset));
+            auto* status = ir.CreateCall(resumeSignature(), resume, {frame, output, result, ir.getFalse()});
+            ir.CreateBr(done);
+            ir.SetInsertPoint(done);
+            auto* merged = ir.CreatePHI(ir.getInt8Ty(), 2);
+            merged->addIncoming(ir.getInt8(alreadyFinished), begin);
+            merged->addIncoming(status, active);
+            return merged;
+        }
+
+        inline void iteratorNext(const MIR::Exit& e) {
+            const auto& iterator = e.inputs.front().place;
+            if (const auto builtin = inlineBuiltins.find(iterator.local); builtin != inlineBuiltins.end() && iterator.path.empty()) {
+                advanceBuiltin(builtin->second, load(iterator), address(*e.result), blocks.at(e.edges[1]));
+                ir.CreateBr(blocks.at(e.edges[0]));
+                return;
+            }
+            auto* storage = e.iteratorReturn ? address(*e.iteratorReturn) : nullPointer();
+            auto* status = resumeFrame(load(iterator), e.result ? address(*e.result) : nullPointer(), storage, false);
+            if (e.iteratorReturn) {
+                auto* dispatch = ir.CreateSwitch(status, blocks.at(e.edges[1]), 2);
+                dispatch->addCase(ir.getInt8(yielded), blocks.at(e.edges[0]));
+                dispatch->addCase(ir.getInt8(returned), blocks.at(e.edges[2]));
+            } else ir.CreateCondBr(ir.CreateICmpEQ(status, ir.getInt8(yielded)), blocks.at(e.edges[0]), blocks.at(e.edges[1]));
+        }
+
+        inline void iteratorResume(const MIR::Exit& e) {
+            const auto& iterator = e.inputs.front().place;
+            const auto& signature = shape(iterator.type);
+            const auto& destination = *e.result;
+            auto* frame = load(iterator);
+            auto* target = address(destination);
+            if (shape(signature.parts.back()).name == "^") {
+                resumeFrame(frame, target, nullPointer(), true);
+            } else {
+                const auto& step = mir.records.at(types.valueType(destination.type));
+                write(llvm::Constant::getNullValue(type(destination.type)), target);
+                auto* payload = offset(target, layout.get(destination.type).offsets[1]);
+                auto* status = resumeFrame(frame, payload, payload, true);
+                auto* tag = type(*step.tag);
+                auto* discriminant = ir.CreateSelect(ir.CreateICmpEQ(status, ir.getInt8(yielded)),
+                    bits(tag, step.variants[0].tag), bits(tag, step.variants[1].tag));
+                write(discriminant, target);
+            }
+            ir.CreateBr(blocks.at(e.edges.front()));
         }
         inline void dispatch(const MIR::Exit& e) {
             if (e.operation == "iterator-next") {
@@ -1288,6 +1479,7 @@ namespace AOO::Backend {
             ir.CreateBr(fallback);
         }
         inline void call(const MIR::Exit& e) {
+            if (e.operation == "iterator-resume") { iteratorResume(e); return; }
             auto result = e.result->type;
             V* value{};
             if (e.operation == "c-call" || e.operation == "c-variadic") {
@@ -1313,14 +1505,27 @@ namespace AOO::Backend {
             }
             else {
                 llvm::Function* direct{};
+                std::optional<std::size_t> callee;
                 if (e.target) {
                     auto it = targets.find(key(*e.target, e.instance));
-                    if (it != targets.end()) direct = reference(it->second);
+                    if (it != targets.end()) {
+                        direct = reference(it->second);
+                        callee = it->second;
+                    }
                 }
                 const auto skip = e.operation == "invoke" ? 1u : 0u;
                 std::vector<V*> args;
                 for (std::size_t i = skip; i < e.inputs.size(); ++i) args.push_back(address(e.inputs[i].place));
-                if (direct) value = ir.CreateCall(direct, args);
+                if (direct) {
+                    if (e.inlineFrame && callee && mir.functions[*callee].generatorReturn) {
+                        const auto& plan = framePlan(*callee);
+                        if (auto* storage = frameStorage(e.result->local, plan.size, plan.alignment)) {
+                            direct = generatorEntries(*callee).initialize;
+                            args.push_back(storage);
+                        }
+                    }
+                    value = ir.CreateCall(direct, args);
+                }
                 else if (skip) {
                     const auto& callee = e.inputs[0].place;
                     auto sig = types.valueType(callee.type);
@@ -1376,7 +1581,12 @@ namespace AOO::Backend {
                 case MIR::ExitKind::Switch: dispatch(e); break;
                 case MIR::ExitKind::Call: call(e); break;
                 case MIR::ExitKind::Return:
-                    if (unit(body->result)) ir.CreateRetVoid();
+                    if (generatorFrame) {
+                        if (!e.inputs.empty()) write(load(e.inputs[0].place), function->getArg(2));
+                        setState(generatorFrame, finished);
+                        ir.CreateRet(ir.getInt8(returned));
+                    }
+                    else if (unit(body->result)) ir.CreateRetVoid();
                     else if (e.inputs.empty()) fail("missing return value");
                     else ir.CreateRet(load(e.inputs[0].place));
                     break;
@@ -1394,7 +1604,13 @@ namespace AOO::Backend {
                     break;
                 }
                 case MIR::ExitKind::Unreachable: ir.CreateUnreachable(); break;
-                default: fail("generator bodies require the generator backend");
+                case MIR::ExitKind::Yield:
+                    if (!e.inputs.empty()) write(load(e.inputs.front().place), function->getArg(1));
+                    setState(generatorFrame, static_cast<std::uint32_t>(e.edges.front()));
+                    ir.CreateRet(ir.getInt8(yielded));
+                    break;
+                case MIR::ExitKind::GeneratorStart:
+                    fail("generator creation entry emitted as a resumption block");
             }
         }
         // MIR calls, function values, constant helpers and implicit destructors all enter here.
@@ -1412,7 +1628,177 @@ namespace AOO::Backend {
             return functions[i] = fn;
         }
 
+        inline std::optional<std::size_t> inlineCallee(const MIR::Exit& exit) const {
+            if (!exit.inlineFrame || !exit.result || !exit.target) return {};
+            const auto target = targets.find(key(*exit.target, exit.instance));
+            if (target == targets.end() || !mir.functions[target->second].generatorReturn) return {};
+            return target->second;
+        }
+
+        inline bool dependsOnFrame(std::size_t start, std::size_t ancestor) const {
+            std::vector<std::size_t> work{start};
+            std::set<std::size_t> seen;
+            while (!work.empty()) {
+                const auto callee = work.back();
+                work.pop_back();
+                if (callee == ancestor) return true;
+                if (!seen.insert(callee).second) continue;
+                for (const auto& block : mir.functions[callee].blocks)
+                    if (const auto child = inlineCallee(*block.exit); child && generatorResidents[callee].contains(block.exit->result->local))
+                        work.push_back(*child);
+            }
+            return false;
+        }
+
+        inline const FramePlan& framePlan(std::size_t index) {
+            if (auto found = framePlans.find(index); found != framePlans.end()) return found->second;
+            const auto& fn = mir.functions[index];
+            FramePlan plan;
+            const auto reserve = [&](std::uint64_t size, unsigned align) {
+                plan.alignment = std::max(plan.alignment, align);
+                auto alignmentPadding = (0 - plan.size) % align;
+                if (alignmentPadding > UINT64_MAX - plan.size || size > UINT64_MAX - (plan.size + alignmentPadding))
+                    fail("iterator frame exceeds the target address space");
+                plan.size += alignmentPadding;
+                const auto at = plan.size;
+                plan.size += size;
+                return at;
+            };
+            const auto& resident = generatorResidents[index];
+            for (auto local : resident) {
+                const auto& memory = layout.get(fn.locals[local].type);
+                const auto slot = reserve(8, 8);
+                plan.locals.emplace(local, std::pair{slot, reserve(memory.size, memory.alignment)});
+            }
+            for (const auto& block : fn.blocks) {
+                for (const auto& op : block.instructions) if (resident.contains(op.place.local)) {
+                    if (op.ifLive && needsDrop(op.place.type) && !plan.live.contains(op.place.local))
+                        plan.live.emplace(op.place.local, reserve(1, 1));
+                    if (op.inlineFrame && op.operation == "iterator")
+                        plan.inlineFrames.emplace(op.place.local, reserve(builtinSize, 8));
+                }
+                if (const auto callee = inlineCallee(*block.exit); callee && resident.contains(block.exit->result->local)
+                    && !dependsOnFrame(*callee, index)) {
+                    const auto& inner = framePlan(*callee);
+                    plan.inlineFrames.emplace(block.exit->result->local, reserve(inner.size, inner.alignment));
+                }
+            }
+            return framePlans.emplace(index, std::move(plan)).first->second;
+        }
+
+        inline GeneratorEntries generatorEntries(std::size_t index) {
+            if (auto found = generators.find(index); found != generators.end()) return found->second;
+            auto* factory = reference(index);
+            const auto stem = factory->getName().str();
+            const GeneratorEntries entries{
+                llvm::Function::Create(signature(mir.functions[index].result, factory->arg_size() + 1),
+                    llvm::GlobalValue::InternalLinkage, stem + ".init", mod),
+                llvm::Function::Create(resumeSignature(), llvm::GlobalValue::InternalLinkage, stem + ".resume", mod),
+                llvm::Function::Create(destroySignature(), llvm::GlobalValue::InternalLinkage, stem + ".destroy", mod)
+            };
+            generators.emplace(index, entries);
+            return entries;
+        }
+
+        inline void frameLocals(V* frame, const FramePlan& plan, bool initialize) {
+            slots.assign(body->locals.size(), nullptr);
+            liveFlags.clear();
+            for (const auto& [id, locations] : plan.locals) {
+                auto* slot = offset(frame, locations.first);
+                if (initialize) write(offset(frame, locations.second), slot);
+                slots[id] = slot;
+            }
+            for (const auto& [id, at] : plan.live) {
+                auto* flag = offset(frame, at);
+                if (initialize) write(ir.getFalse(), flag);
+                liveFlags.emplace(id, flag);
+            }
+            if (initialize) return;
+            for (MIR::LocalID id = 0; id < slots.size(); ++id) if (!slots[id]) {
+                const auto& local = body->locals[id];
+                auto* storage = stackSlot(type(local.type), layout.get(local.type).alignment);
+                slots[id] = stackSlot(ir.getPtrTy(), 8);
+                write(storage, slots[id]);
+            }
+            for (const auto& block : body->blocks) for (const auto& op : block.instructions)
+                if (op.ifLive && needsDrop(op.place.type) && !liveFlags.contains(op.place.local)) {
+                    auto* flag = stackSlot(ir.getInt1Ty(), 1);
+                    write(ir.getFalse(), flag);
+                    liveFlags.emplace(op.place.local, flag);
+                }
+        }
+
+        inline void emitGenerator(std::size_t index) {
+            const auto entries = generatorEntries(index);
+            const auto& plan = framePlan(index);
+            auto* factory = functions[index];
+            function = factory;
+            ir.SetInsertPoint(block("entry"));
+            auto* allocated = heapFrame(plan.size);
+            std::vector<V*> args;
+            for (auto& argument : factory->args()) args.push_back(&argument);
+            args.push_back(allocated);
+            ir.CreateCall(entries.initialize, args);
+            write(ir.getTrue(), offset(allocated, heapOffset));
+            ir.CreateRet(allocated);
+
+            function = entries.initialize;
+            ir.SetInsertPoint(block("entry"));
+            auto* initial = function->getArg(static_cast<unsigned>(function->arg_size() - 1));
+            frameHeader(initial, entries.resume, entries.destroy, false);
+            frameLocals(initial, plan, true);
+            const auto& start = body->blocks.front();
+            for (const auto& op : start.instructions) instruction(op);
+            ir.CreateRet(initial);
+
+            function = entries.destroy;
+            ir.SetInsertPoint(block("entry"));
+            auto* dead = function->getArg(0);
+            auto* cleanup = block("cleanup");
+            auto* release = block("release");
+            ir.CreateCondBr(ir.CreateICmpEQ(state(dead), ir.getInt32(finished)), release, cleanup);
+            ir.SetInsertPoint(cleanup);
+            ir.CreateCall(entries.resume, {dead, nullPointer(), nullPointer(), ir.getTrue()});
+            ir.CreateBr(release);
+            ir.SetInsertPoint(release);
+            releaseFrame(dead);
+            ir.CreateRetVoid();
+
+            function = entries.resume;
+            generatorFrame = function->getArg(0);
+            ir.SetInsertPoint(block("entry"));
+            frameLocals(generatorFrame, plan, false);
+            auto* previous = state(generatorFrame);
+            setState(generatorFrame, running);
+            blocks.push_back(nullptr); // Creation has already executed block zero.
+            for (std::size_t n = 1; n < body->blocks.size(); ++n)
+                blocks.push_back(llvm::BasicBlock::Create(mod.getContext(), "bb" + std::to_string(n), function));
+            auto* invalid = block("invalid.state");
+            auto* dispatch = ir.CreateSwitch(previous, invalid);
+            const auto addState = [&](std::uint32_t state, const MIR::Exit& exit) {
+                auto* select = block("iterator.state");
+                dispatch->addCase(ir.getInt32(state), select);
+                ir.SetInsertPoint(select);
+                ir.CreateCondBr(function->getArg(3), blocks.at(exit.edges[1]), blocks.at(exit.edges[0]));
+            };
+            addState(0, *start.exit);
+            for (const auto& b : body->blocks) if (b.exit->kind == MIR::ExitKind::Yield)
+                addState(static_cast<std::uint32_t>(b.exit->edges.front()), *b.exit);
+            ir.SetInsertPoint(invalid);
+            ir.CreateUnreachable();
+            for (std::size_t n = 1; n < blocks.size(); ++n) {
+                ir.SetInsertPoint(blocks[n]);
+                for (const auto& op : body->blocks[n].instructions) instruction(op);
+                const auto& term = *body->blocks[n].exit;
+                moved(term.inputs);
+                if (term.result) setLive(*term.result, true);
+                if (term.iteratorReturn) setLive(*term.iteratorReturn, true);
+                exit(term);
+            }
+        }
+
         inline void emitBody(std::size_t i) {
+            bodyIndex = i;
             body = &mir.functions[i];
             function = functions[i];
             parameter = body->lambda && !shape(body->signature).captures.empty();
@@ -1421,9 +1807,14 @@ namespace AOO::Backend {
             slots.clear();
             liveFlags.clear();
             rangeEnds.clear();
-            iterationSources.clear();
+            generatorFrame = nullptr;
+            inlineBuiltins.clear();
+            for (const auto& block : body->blocks) for (const auto& op : block.instructions)
+                if (op.inlineFrame && op.operation == "iterator")
+                    inlineBuiltins.emplace(op.place.local, types.valueType(op.inputs.front().place.type));
             site = body->locals.front().at;
             if (!body->complete) fail("MIR for '" + body->name + "' requires a later language phase");
+            if (body->generatorReturn) { emitGenerator(i); return; }
             auto entry = llvm::BasicBlock::Create(mod.getContext(), "entry", function);
             ir.SetInsertPoint(entry);
             for (const auto& b : body->blocks) for (const auto& op : b.instructions)
@@ -1448,6 +1839,7 @@ namespace AOO::Backend {
                 const auto& term = *body->blocks[n].exit;
                 moved(term.inputs);
                 if (term.result) setLive(*term.result, true);
+                if (term.iteratorReturn) setLive(*term.iteratorReturn, true);
                 exit(term);
             }
         }
@@ -1466,8 +1858,11 @@ namespace AOO::Backend {
             llvm::Function* main{};
             bool exportedEntry = false;
             functions.resize(mir.functions.size());
+            generatorResidents.resize(mir.functions.size());
             for (std::size_t i = 0; i < mir.functions.size(); ++i) {
                 const auto& f = mir.functions[i];
+                if (f.generatorReturn) for (const auto& block : f.blocks)
+                    generatorResidents[i].insert(block.exit->suspendedLocals.begin(), block.exit->suspendedLocals.end());
                 if (f.initializer) constants.emplace(std::pair{f.source.file, f.initializer->index}, i);
                 else if (f.lambda) lambdas.emplace(Ref{f.source.file, f.lambda->index, f.instance}, i);
                 else targets.emplace(key(f.source, f.instance), i);

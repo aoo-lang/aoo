@@ -54,6 +54,7 @@ namespace AOO::Debug {
             if (fn.cExport) out << ",\"cExport\":true";
             out << ",\"complete\":" << (fn.complete ? "true" : "false") << ",\"result\":";
             writeJSONString(out, types.spelling(fn.result));
+            if (fn.generatorReturn) { out << ",\"generatorReturn\":"; writeJSONString(out, types.spelling(*fn.generatorReturn)); }
             out << ",\"locals\":[";
             for (std::size_t i = 0; i < fn.locals.size(); ++i) {
                 if (i) out << ',';
@@ -88,22 +89,29 @@ namespace AOO::Debug {
                     operation(ins.operation, ins.at);
                     operands(ins.inputs);
                     target(ins.target);
+                    if (ins.inlineFrame) out << ",\"inlineFrame\":true";
                     if (ins.instance) out << ",\"instance\":" << *ins.instance;
                     if (ins.layoutType) { out << ",\"layoutType\":"; writeJSONString(out, types.spelling(*ins.layoutType)); }
                     if (ins.constant) out << ",\"constant\":{\"file\":" << ins.constant->first << ",\"expr\":" << ins.constant->second.index << '}';
                     out << '}';
                 }
                 const auto& e = *b.exit;
-                static constexpr const char* kinds[]{"jump", "branch", "switch", "call", "check", "return", "panic", "unreachable", "yield"};
+                static constexpr const char* kinds[]{"jump", "branch", "switch", "call", "check", "return", "panic", "unreachable", "yield", "generator-start"};
                 out << "],\"exit\":{\"kind\":\"" << kinds[static_cast<unsigned>(e.kind)] << '"';
                 operation(e.operation, e.at);
                 operands(e.inputs);
                 target(e.target);
                 if (e.kind == MIR::ExitKind::Call) { out << ",\"signature\":"; writeJSONString(out, types.spelling(e.signature)); }
+                if (e.inlineFrame) out << ",\"inlineFrame\":true";
                 if (e.instance) out << ",\"instance\":" << *e.instance;
                 if (e.result) { out << ",\"result\":"; place(*e.result); }
+                if (e.iteratorReturn) { out << ",\"iteratorReturn\":"; place(*e.iteratorReturn); }
                 out << ",\"edges\":[";
                 for (std::size_t j = 0; j < e.edges.size(); ++j) { if (j) out << ','; out << e.edges[j]; }
+                if (e.kind == MIR::ExitKind::GeneratorStart || e.kind == MIR::ExitKind::Yield) {
+                    out << "],\"suspendedLocals\":[";
+                    for (std::size_t j = 0; j < e.suspendedLocals.size(); ++j) { if (j) out << ','; out << e.suspendedLocals[j]; }
+                }
                 out << "],\"labels\":[";
                 for (std::size_t j = 0; j < e.labels.size(); ++j) { if (j) out << ','; writeJSONString(out, e.labels[j]); }
                 out << "]}}";

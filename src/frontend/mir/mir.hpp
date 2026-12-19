@@ -69,8 +69,9 @@ namespace AOO::MIR {
         std::optional<std::pair<FileID, ExprID>> constant{};
         std::optional<std::size_t> region{};
         std::optional<SemanticTypeID> layoutType{};
+        bool inlineFrame = false;
     };
-    enum struct ExitKind { Jump, Branch, Switch, Call, Check, Return, Panic, Unreachable, Yield };
+    enum struct ExitKind { Jump, Branch, Switch, Call, Check, Return, Panic, Unreachable, Yield, GeneratorStart };
     struct Exit {
         ExitKind kind;
         SourceRange at;
@@ -85,6 +86,9 @@ namespace AOO::MIR {
         std::vector<std::string> labels{};
         std::optional<SemanticTypeID> checkedType{};
         std::optional<std::size_t> dispatchSlot{};
+        bool inlineFrame = false;
+        std::vector<LocalID> suspendedLocals{};
+        std::optional<Place> iteratorReturn{};
     };
     struct Block {
         std::vector<Instruction> instructions{};
@@ -104,6 +108,8 @@ namespace AOO::MIR {
         bool cExport = false;
         SemanticTypeID signature{};
         std::optional<LocalID> destructorSelf{};
+        std::optional<SemanticTypeID> generatorReturn{};
+        inline SemanticTypeID bodyResult() const { return generatorReturn.value_or(result); }
     };
     struct Field {
         std::string name;

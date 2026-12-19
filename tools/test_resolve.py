@@ -199,6 +199,12 @@ DEFERRED: dict[str, tuple[str, ...]] = {
 }
 
 
+def standard_fixtures(file: Path) -> list[Path]:
+    if file.parent == ROOT / "tests" / "program" and file.stem.startswith("standard_library-"):
+        return sorted(path for path in STD.glob("*.aoo") if path.name != "iterator.aoo")
+    return [STD]
+
+
 def module_fixtures(root: Path) -> Path:
     fixtures = root / "modules"
     write(fixtures, "flat.aoo", "module geo:flat; export type Point {} export void area() {}")
@@ -219,7 +225,7 @@ def check_design(executable: Path, root: Path) -> None:
         group = file.stem.partition("-")[0]
         if group in {"paths", "re_exports", "top_level_visibility"}:
             inputs.extend(p for p in sorted(PROGRAM.glob(f"{group}-*.aoo")) if p != file)
-        result = run(executable, "--emit", "mir", *inputs, "--no-std", STD, fixtures)
+        result = run(executable, "--emit", "mir", *inputs, "--no-std", *standard_fixtures(file), fixtures)
         families = ("resolve.", "parse.", "type.", "own.") if group == "top_level_visibility" else ("resolve.", "parse.")
         errors = {line for path, line, _, _, _, code in diagnostics(result)
                   if Path(path) == file and code.startswith(families) and code != "parse.hole"}

@@ -1,0 +1,44 @@
+import std:container:{Array, String};
+
+i32 main() {
+    u8! n = 0;
+    for auto! i in 0u8..4 { i += 2; n++; }
+    if n != 4u8 { return 1; }
+    for auto i in 254u8..=255 { n++; }
+    if n != 6u8 { return 2; }
+    (u8..u8)! bounds = 0..3;
+    auto range = in bounds;
+    bounds.end = 5;
+    for auto current in range { n += *current; }
+    if n != 9u8 { return 3; }
+
+    u8[3]! backing = [1, 2, 3];
+    u8![]! slice = backing[..];
+    auto iterator = in slice;
+    slice = backing[..1];
+    for auto p in iterator { *p += 2; }
+    for auto! elem in backing! { elem++; }
+    if backing[0] != 4u8 || backing[2] != 6u8 { return 4; }
+
+    Array<u8>! array = Array<u8>:new();
+    array.push(1);
+    array.push(2);
+    for auto! elem in array! { elem += 5; }
+    if array[0] != 6u8 || array[1] != 7u8 { return 5; }
+    String! text = String:new("ABC");
+    for auto! byte in text! { byte += 0x20; }
+    if text != "abc" { return 6; }
+
+    u8[19] input = [0x41, 0xE2, 0x82, 0xAC, 0xED, 0xA0, 0x80, 0xE2, 0x82, 0x41,
+        0xF4, 0x8F, 0xBF, 0xBF, 0xF4, 0x90, 0x80, 0xE2, 0x82];
+    String unicode = String:new(input[..]);
+    u32[12] expected = [0x41, 0x20AC, 0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD, 0x41, 0x10FFFF,
+        0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD];
+    usize! offset = 0;
+    for auto cp in unicode.codePoints() {
+        if offset >= 12usize || cp != expected[offset] { return 7; }
+        offset++;
+    }
+    if offset != 12usize { return 8; }
+    return 42;
+}

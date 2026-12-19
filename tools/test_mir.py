@@ -11,7 +11,7 @@ from typing import NotRequired, TypedDict, cast
 from stage_schema import records
 from test_annotations import TESTS, inputs_for
 from test_frontend import check, diagnostic_messages, diagnostics, run
-from test_resolve import ROOT, STD, module_fixtures
+from test_resolve import ROOT, module_fixtures, standard_fixtures
 
 
 class Options(argparse.Namespace):
@@ -104,6 +104,7 @@ class Exit(TypedDict):
     begin: int
     edges: list[int]
     inputs: list[Input]
+    suspendedLocals: NotRequired[list[int]]
 
 
 class CallTarget(TypedDict):
@@ -122,6 +123,7 @@ class Function(TypedDict):
     instance: NotRequired[int]
     complete: bool
     result: str
+    generatorReturn: NotRequired[str]
     locals: list[Local]
     blocks: list[Block]
 
@@ -774,7 +776,8 @@ def focused(exe: Path) -> None:
     probe(exe, prefix + view + "void f(~Pair p) { auto {first} = p; auto x = p.first; }", ("own.use-void",))
     probe(exe, prefix + "type Guard { public Box x; ~self {} } void f(~Guard g) { auto {x} = g; }", ("own.destructor-field",))
     probe(exe, prefix + "Box item {n = 2}; type Holder {public Box item;} Holder f() => Holder {item};", ("own.not-owned",))
-    probe(exe, "void f(~u32*~>void numbers) { auto rest = in numbers; numbers(); }", ("own.use-void",))
+    probe(exe, "void f(~u32*~>^ numbers) { auto rest = in numbers; numbers(); }", ("own.use-void",))
+    probe(exe, "u32~>void g() { yield 1; } void f() { auto it = g(); auto k = in it; for void in it {} }", ("own.use-void",))
     probe(exe, "void f(u32[4]! items) { for auto n in items { u32!* p = &n!; } }", ("own.immutable",))
     probe(exe, "type Inner { public u8* p; } type Outer { public Inner inner; } "
           "Outer clean(u8* external) { u8 n = 1; Outer! value {inner = {p = &n}}; value.inner.p = external; return value; }")
@@ -810,7 +813,7 @@ def corpus(exe: Path, fixtures: Path) -> None:
     files = sorted(TESTS.rglob("*.aoo"))
     checked = specializations = complete = 0
     for file in files:
-        args: list[str | Path] = [*inputs_for(file), "--no-std", STD, fixtures]
+        args: list[str | Path] = [*inputs_for(file), "--no-std", *standard_fixtures(file), fixtures]
         ast = run(exe, "--emit", "ast", file)
         tree = cast(Tree, records("ast", ast.stdout)[0])
         typed = run(exe, "--emit", "types", *args)

@@ -539,7 +539,7 @@ namespace AOO {
         }
     };
 
-    using ForHead = std::variant<CStyleFor, IteratorFor, RangeFor>;
+    using ForHead = std::variant<CStyleFor, IteratorFor, ConditionHead, RangeFor>;
 
     struct Arguments {
         ASTOrigin at;

@@ -1501,6 +1501,7 @@ void examples(Bag! bag, u8[2]! array, u8![] slice, Future future) {
     for u8 index in 0..3 {}
     for u8 closedIndex in 0..=3 {}
     for auto n in numbers() { break; }
+    for void in numbers() { break; }
     auto same = in numbers();
     bool exists = Marker in Bag;
 }
@@ -1544,16 +1545,17 @@ void missing(WriteOnly! writable, Twin! readable) {
         ("in storage", ("Element*~>void Generic<Element>:op in(self)", "Element = U"), "", "op in(self) { yield &self.value; }"),
         ("in array;", "u8*~>void u8[2]:op in(self)", "Built-in operator.", ""),
         ("in array!;", "u8!*~>void u8[2]:op in!(self!)", "Built-in operator.", ""),
-        ("in slice;", "u8!*~>void u8![]:op in(self)", "Built-in operator.", ""),
+        ("in slice;", "u8!*~>void u8![]:op in(~self)", "Built-in operator.", ""),
         ("arrayItem in array", "u8*~>void u8[2]:op in(self)", "Built-in operator.", ""),
         ("mutableItem in array!", "u8!*~>void u8[2]:op in!(self!)", "Built-in operator.", ""),
-        ("sliceItem in slice", "u8!*~>void u8![]:op in(self)", "Built-in operator.", ""),
-        ("in view;", "U!*~>void U![]:op in(self)", "Built-in operator.", ""),
-        ("in first..last", "u8*~>void u8..u8:op in(self)", "Built-in operator.", ""),
-        ("in first..=last", "u8*~>void u8..=u8:op in(self)", "Built-in operator.", ""),
-        ("in 0..3", "u8*~>void u8..u8:op in(self)", "Built-in operator.", ""),
-        ("in 0..=3", "u8*~>void u8..=u8:op in(self)", "Built-in operator.", ""),
+        ("sliceItem in slice", "u8!*~>void u8![]:op in(~self)", "Built-in operator.", ""),
+        ("in view;", "U!*~>void U![]:op in(~self)", "Built-in operator.", ""),
+        ("in first..last", "u8*~>void u8..u8:op in(~self)", "Built-in operator.", ""),
+        ("in first..=last", "u8*~>void u8..=u8:op in(~self)", "Built-in operator.", ""),
+        ("in 0..3", "u8*~>void u8..u8:op in(~self)", "Built-in operator.", ""),
+        ("in 0..=3", "u8*~>void u8..=u8:op in(~self)", "Built-in operator.", ""),
         ("n in numbers()", "in u8~>^ → u8~>^", "Resumes the iterator and binds each yielded value to the loop variable.", ""),
+        ("void in numbers()", "in u8~>^ → u8~>^", "Resumes the iterator and discards each yielded value.", ""),
         ("in numbers();", "in u8~>^ → u8~>^", "Returns the iterator itself.", ""),
         ("element in iterator", "in U~>^ → U~>^", "Resumes the iterator and binds each yielded value to the loop variable.", ""),
     )
@@ -1565,7 +1567,18 @@ void missing(WriteOnly! writable, Twin! readable) {
                 client.open(path, code)
             else:
                 client.edit(path, version, code)
-            check(not [issue for issue in client.diagnostics(path, version) if issue["severity"] == 1], code)
+            invalid = (
+                ("op in(self) { yield 1; }", "type.iteration-result"),
+                ("in writable;", "type.iterable"),
+                ("in readable!;", "type.iterable"),
+                ("blocked in writable", "type.iterable"),
+                ("denied in readable!", "type.iterable"),
+                ("element in local", "type.iterable"),
+            )
+            expected_issues = sorted((point(code, code.index(snippet))["line"], kind) for snippet, kind in invalid)
+            issues = [issue for issue in client.diagnostics(path, version) if issue["severity"] == 1]
+            actual_issues = sorted((issue["range"]["start"]["line"], str(issue["code"])) for issue in issues)
+            check(actual_issues == expected_issues, repr(issues))
             for snippet, signature, docs, target in cases:
                 exact(client, path, code, snippet, "in", signature, docs)
                 at = code.index(snippet) + snippet.index("in")
@@ -1595,7 +1608,7 @@ void missing(WriteOnly! writable, Twin! readable) {
             tokens_at = token_map(client, uri, code)
             pos = point(code, loop_at)
             check((pos["line"], pos["character"]) not in tokens_at, "The iteration keyword acquired an operator color")
-            dynamic = []
+            dynamic: list[str] = []
             for ctx in ("in source;", "item in source"):
                 at = code.index(ctx) + ctx.index("in")
                 result = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, at + 1))

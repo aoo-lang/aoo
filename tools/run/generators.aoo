@@ -1,0 +1,136 @@
+import std:iterator:Step;
+
+u32*~>void countdown(~u32 count) {
+    for u32! n = count; n > 0; n-- {
+        u32 current = n;
+        yield &current;
+    }
+}
+
+u8~>u32 values() {
+    yield 2;
+    yield 4;
+    return 8;
+}
+
+u32~>^ naturals() {
+    u32! n = 0;
+    for {
+        yield n;
+        n++;
+    }
+}
+
+T~>void once<type T>(~T item) { yield item; }
+
+T~>void forward<type T>(~(T~>void) items) {
+    for auto item in items { yield item; }
+}
+
+u32~>void plus<type... Ts>(~Ts... items) {
+    for auto value in items { yield value; }
+}
+
+u32~>void optional<bool enabled>() {
+    if enabled { yield 11; }
+}
+
+u32~>u32*? nullable(~u32*? input) {
+    auto pointer = input else return;
+    yield *pointer;
+    return pointer;
+}
+
+void unit() {}
+
+u32 sum(u32*~>void items) {
+    u32! total = 0;
+    for auto item in items { total += *item; }
+    return total;
+}
+
+type Bag {
+    public u32!* data;
+    public usize count;
+    u32*~>void op in(self) {
+        for usize i in 0..self.count { yield self.data + i; }
+    }
+    u32!*~>void op in!(self!) {
+        for usize i in 0..self.count { yield self.data + i; }
+    }
+}
+
+type DifferentReturns {
+    public u32!* data;
+    u32!*~>void op in(self) { yield self.data; }
+    u32!*~>u8 op in!(self!) { yield self.data; return 1; }
+}
+
+type Parameterized {
+    public u32!* data;
+
+    u32*~>void op in<bool twice := false>(self) {
+        yield self.data;
+        if twice { yield self.data; }
+    }
+}
+
+u32 readMutable(u32!*~>void items) {
+    if (auto item = items()) { return *item; }
+    return 0;
+}
+
+i32 main() {
+    if sum(countdown(4)) != 10u32 { return 1; }
+    auto it = values();
+    if (u32 first = it()) { if first != 2u32 { return 2; } } else { return 3; }
+    u32! second = 0;
+    for u32 n in it { second += n; break; }
+    if second != 4u32 { return 4; }
+    match it() {
+        Step:Returned(final) { if final != 8u32 { return 5; } }
+        else { return 6; }
+    };
+    for void in it { return 7; }
+
+    auto endless = naturals();
+    if endless() != 0u32 { return 8; }
+    for auto n in endless { if n != 1u32 { return 9; } break; }
+    if endless() != 2u32 { return 10; }
+
+    u32! total = 0;
+    for void in forward(once(unit())) { total++; }
+    for u32 n in plus(1u8, 5u16, 3u32) { total += n; }
+    for void in plus() { return 11; }
+    if total != 10u32 { return 12; }
+
+    auto! closure = [u32! a = 6] u32~>void () { yield a; a++; };
+    for auto n in closure() { total += n; }
+    for auto n in closure() { total += n; }
+    (u32~>void)() indirect = [u32 a = 5] u32~>void () { yield a; } as (u32~>void)();
+    for u32 n in indirect() { total += n; }
+    if total != 28u32 { return 13; }
+
+    u32[2]! data = [4, 8];
+    Bag! bag = {data = &data[0]!, count = 2};
+    for auto! n in bag! { n += 2; }
+    if data[0] != 6u32 || data[1] != 10u32 { return 14; }
+    auto pointers = in bag;
+    for auto p in pointers { total += *p; }
+    if total != 44u32 { return 15; }
+    if readMutable(in DifferentReturns {data = &data[0]!}) != 6u32 { return 16; }
+
+    Parameterized parameters = {data = &data[0]!};
+    for auto n in parameters { total += n; }
+    for void in optional<false>() { return 17; }
+    for auto n in optional<true>() { total += n; }
+    if total != 61u32 { return 18; }
+    auto missing = nullable(void);
+    match missing() {
+        Step:Returned(pointer) { if pointer { return 19; } }
+        else { return 20; }
+    };
+    u32*? reference = &data[0];
+    for auto n in nullable(reference) { if n != 6u32 { return 21; } }
+    return 42;
+}

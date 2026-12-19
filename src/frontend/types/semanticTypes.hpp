@@ -544,6 +544,8 @@ namespace AOO {
         std::optional<ControlTarget> target{};
         std::optional<std::size_t> packIterations{};
         bool runtimePack = false;
+        bool iterationView = false;
+        std::vector<ImplicitConversion> itemConversions{};
     };
 
     using ExpansionPath = std::vector<std::pair<std::size_t, std::size_t>>;
@@ -575,10 +577,12 @@ namespace AOO {
         std::string_view builtin{};
         std::optional<DeclarationRef> condition{};
         std::optional<std::size_t> conditionInstance{};
+        std::optional<SemanticTypeID> unwrapBindingPayload{};
         std::optional<DeclarationRef> equalityOperator{};
         bool comparisonReversed = false;
         bool equalityReversed = false;
         std::optional<DeclarationRef> iterationOperator{};
+        std::optional<std::size_t> iterationInstance{};
         std::vector<DeclarationRef> failures{};
         std::vector<TypedPattern> patterns{};
         std::optional<ControlTarget> exit{};

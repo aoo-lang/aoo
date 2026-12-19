@@ -227,6 +227,7 @@ namespace AOO::MIR {
             const auto& exit = *b.exit;
             for (const auto& arg : exit.inputs) use(state, arg, exit.at);
             if (exit.result) access(state, *exit.result, exit.at, Access::Read, true);
+            if (exit.iteratorReturn) access(state, *exit.iteratorReturn, exit.at, Access::Read, true);
             return state;
         }
 
@@ -314,6 +315,7 @@ namespace AOO::MIR {
                     collect(arg.place);
                     if (arg.access == Access::Move) wholeLocalWrites &= arg.place.path.empty();
                 }
+                if (b.exit->iteratorReturn) collect(*b.exit->iteratorReturn);
                 wholeLocalWrites &= !b.exit->result || b.exit->result->path.empty();
             }
             // A unique, empty failure sink has no uses, merges or cleanup.
@@ -454,6 +456,12 @@ namespace AOO::MIR {
             for (auto edge : term.edges) if (edge >= fn.blocks.size()) return failure(term.at, "invalid successor.");
             for (const auto& arg : term.inputs) if (!valid(arg.place)) return failure(term.at, "invalid terminator operand.");
             if (term.result && !valid(*term.result)) return failure(term.at, "invalid terminator destination.");
+            if (term.iteratorReturn && (!valid(*term.iteratorReturn) || term.operation != "iterator-next" || term.edges.size() != 3))
+                return failure(term.at, "invalid discarded iterator result.");
+            if (term.operation == "iterator-next" || term.operation == "iterator-resume") {
+                if (term.inputs.size() != 1 || types[types.valueType(term.inputs.front().place.type)].form != TypeForm::Iterator)
+                    return failure(term.at, "invalid iterator operand.");
+            }
             if ((term.kind == ExitKind::Branch || term.kind == ExitKind::Check) && term.edges.size() != 2) return failure(term.at, "missing branch.");
             if (term.kind == ExitKind::Jump && term.edges.size() != 1) return failure(term.at, "invalid jump.");
             if (term.kind == ExitKind::Check && (!fn.blocks[term.edges[1]].exit || fn.blocks[term.edges[1]].exit->kind != ExitKind::Panic)) return failure(term.at, "missing panic edge.");
@@ -461,7 +469,19 @@ namespace AOO::MIR {
             if (term.kind == ExitKind::Return || term.kind == ExitKind::Panic || term.kind == ExitKind::Unreachable) {
                 if (!term.edges.empty()) return failure(term.at, "terminal exit has successors.");
             }
-            if (term.kind == ExitKind::Return && !term.inputs.empty() && !types.accepts(fn.result, term.inputs.front().place.type, true))
+            if (term.kind == ExitKind::GeneratorStart || term.kind == ExitKind::Yield) {
+                std::set<LocalID> frame;
+                for (auto id : term.suspendedLocals)
+                    if (id >= fn.locals.size() || !frame.insert(id).second) return failure(term.at, "invalid suspended local.");
+                if (!fn.generatorReturn || term.edges.size() != 2 || term.result)
+                    return failure(term.at, "invalid generator control flow.");
+                if (term.kind == ExitKind::GeneratorStart && (&b != &fn.blocks.front() || !term.inputs.empty()))
+                    return failure(term.at, "invalid generator entry.");
+                if (term.kind == ExitKind::Yield && (term.inputs.size() > 1
+                    || (!term.inputs.empty() && !types.accepts(types[fn.result].parts.front(), term.inputs.front().place.type, true))))
+                    return failure(term.at, "inconsistent yield type.");
+            }
+            if (term.kind == ExitKind::Return && !term.inputs.empty() && !types.accepts(fn.bodyResult(), term.inputs.front().place.type, true))
                 return failure(term.at, "inconsistent return type.");
             if (term.kind == ExitKind::Call) {
                 if (term.operation == "invoke" && (term.target || term.instance))

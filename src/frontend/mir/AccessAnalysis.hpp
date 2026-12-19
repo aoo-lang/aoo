@@ -165,6 +165,11 @@ namespace AOO::MIR {
                 if (op.operation == "frame-address") {
                     const auto& base = op.inputs.front().place;
                     if (!indirect(base)) state.origins[dst].insert(location(base));
+                    else {
+                        auto sources = referenced(state, base);
+                        sources.erase(location(base));
+                        state.origins[dst].insert(sources.begin(), sources.end());
+                    }
                     return;
                 }
                 const bool move = op.kind == InstructionKind::Void || op.operation == "consume-part";

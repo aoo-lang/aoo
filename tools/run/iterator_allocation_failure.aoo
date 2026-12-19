@@ -1,0 +1,10 @@
+import "C":failCaptureAllocation;
+
+u8~>void generator() { yield 1; }
+
+i32 main() {
+    failCaptureAllocation();
+    auto iterator = generator();
+    for void in iterator {}
+    return 0;
+}

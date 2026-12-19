@@ -12,6 +12,7 @@ export type String {
     public void clear(self!) { self.length = 0; }
 }
 export type Array<type T> {
+    public Array<T> new() => Array<T> {storage = []};
     public void push(self!, T item) {}
     public usize len(self) => 0;
     T[0] storage;

@@ -775,7 +775,11 @@ namespace AOO {
                 auto before = locals;
                 walk(loop->head);
                 const auto* head = loop->head ? std::get_if<CStyleFor>(&*loop->head) : nullptr;
-                const auto condition = !loop->head ? std::optional{true} : head ? knownBool(head->condition) : std::nullopt;
+                const auto* conditionHead = loop->head ? std::get_if<ConditionHead>(&*loop->head) : nullptr;
+                const auto condition = !loop->head ? std::optional{true}
+                    : head ? knownBool(head->condition)
+                    : conditionHead && !conditionHead->type ? knownBool(conditionHead->condition)
+                    : std::nullopt;
                 const bool entry = reachable;
                 if (entry && condition == false) {
                     if (auto warning = unreachableBranch(tree, loop->body, false)) diagnostics.push_back(std::move(*warning));

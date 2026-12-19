@@ -49,8 +49,10 @@ namespace AOO::detail {
             parseRange({true}, BitXor, false);
         }
 
-        inline void anonymousRange(bool beforeBlock = false) {
-            parseRange({beforeBlock}, LogicalOr, true);
+        inline bool loopCondition(bool beforeBlock) {
+            const auto shape = parseExpression(Assignment, {.beforeBlock = beforeBlock, .beforeLoopIn = true});
+            value(shape);
+            return shape.boundedRange;
         }
 
         inline void declarationConditionExpression() {
@@ -123,12 +125,14 @@ namespace AOO::detail {
             bool beforeBlock = false;
             bool comptime = false;
             bool beforeDeclarationBody = false;
+            bool beforeLoopIn = false;
         };
 
         struct Shape {
             bool canBeType = false;
             bool typeOnly = false;
             bool range = false;
+            bool boundedRange = false;
         };
 
         enum struct ImplementationArguments { None, Trait, Target };
@@ -742,7 +746,7 @@ namespace AOO::detail {
             if (oneOf(text(), {"..", "..="})) {
                 error("parse.chained-operator", "Range operators cannot be chained without grouping.");
             }
-            return {(!hasLeft || left.canBeType) && (!hasRight || right.canBeType), left.typeOnly || right.typeOnly, true};
+            return {(!hasLeft || left.canBeType) && (!hasRight || right.canBeType), left.typeOnly || right.typeOnly, true, hasLeft && hasRight};
         }
 
         inline Shape parseExpression(Precedence minimum, Context context) {
@@ -784,7 +788,7 @@ namespace AOO::detail {
             for (;;) {
                 const auto op = text();
                 const auto level = precedence(op);
-                if (level < minimum || level == Range) return left;
+                if (level < minimum || level == Range || (context.beforeLoopIn && op == "in")) return left;
                 if (op == "*" && (adjacent() || adjacent(1))) {
                     if (adjacent()) return left;
                     auto nesting = nest(start);

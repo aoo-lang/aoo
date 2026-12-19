@@ -704,7 +704,7 @@
       "required": ["label", "parenthesized", "head", "thenBranch", "otherwise"]
     },
     "ForHead": {
-      "anyOf": [{"$ref": "#/$defs/CStyleFor"}, {"$ref": "#/$defs/IteratorFor"}, {"$ref": "#/$defs/RangeFor"}]
+      "anyOf": [{"$ref": "#/$defs/CStyleFor"}, {"$ref": "#/$defs/IteratorFor"}, {"$ref": "#/$defs/ConditionHead"}, {"$ref": "#/$defs/RangeFor"}]
     },
     "ForStmt": {
       "type": "object",
