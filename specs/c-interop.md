@@ -47,11 +47,13 @@ The alignment of each primitive type on a target is the alignment that the C com
 
 The C keyword types are also available as type aliases through `"C"`, with the words of the name joined by `_`: `"C":char`, `"C":signed_char`, `"C":unsigned_char`, `"C":short`, `"C":unsigned_short`, `"C":int`, `"C":unsigned_int`, `"C":long`, `"C":unsigned_long`, `"C":long_long` and `"C":unsigned_long_long`. They're imported like other C declarations, as in `import "C":{int, unsigned_long};`, after which `int` and `unsigned_long` name them. A type alias is the same type as its original type, so `"C":long` is `i64` on a target where `long` is 64 bits wide and `i32` on one where it's 32 bits wide, and code that names it compiles on both.
 
+> Note: This chapter writes translated types such as `[]"C":int(~void*?)` with these aliases, because the type that an alias stands for depends on the target. This is only a notation and isn't valid code, which imports the alias and names it as `int`.
+
 ### Pointers
 
 Every pointer is translated to a nullable pointer at every level, because C doesn't say which pointers can be null ([Nullable pointers](types.md#nullable-pointers)). A pointee is mutable unless it's `const`. So `char*` is `u8!*?`, `const char*` is `u8*?`, `char**` is `u8!*?!*?` and `char* const*` is `u8!*?*?`. A `const` on the pointer itself, as in `char* const p`, has no translation, because the mutability of a binding isn't part of a type ([Mutability](ownership.md#mutability)). `void*` and `const void*` are both `void*?`, because `void*` doesn't record the mutability of its pointee ([Pointer types](types.md#pointer-types)).
 
-An array parameter, as in `int values[]`, is a pointer, as in C. A pointer to a function is translated to a nullable C-compatible closure type, as in `[]i32(~void*?, ~void*?)?` for `int (*)(const void*, const void*)` ([C-compatible closure types](#c-compatible-closure-types)).
+An array parameter, as in `int values[]`, is a pointer, as in C. A pointer to a function is translated to a nullable C-compatible closure type, as in `[]"C":int(~void*?, ~void*?)?` for `int (*)(const void*, const void*)` ([C-compatible closure types](#c-compatible-closure-types)).
 
 ### Structs
 
@@ -65,7 +67,7 @@ An anonymous struct or union member, as in `struct { int kind; union { int i; fl
 
 ### Unions
 
-A union is translated to an enum without a tag ([Enums without a tag](types.md#enums-without-a-tag)) with one variant for each member, in order, whose payload is the type of the member. So `union Value { int i; float f; };` is `enum union_Value as void { i(i32), f(f32) }`, and `value.f` reads the member `f`. Its default value as a field has all bytes zero, as does `union_Value {}`.
+A union is translated to an enum without a tag ([Enums without a tag](types.md#enums-without-a-tag)) with one variant for each member, in order, whose payload is the type of the member. So `union Value { int i; float f; };` is `enum union_Value as void { i("C":int), f(f32) }`, and `value.f` reads the member `f`. Its default value as a field has all bytes zero, as does `union_Value {}`.
 
 ### Enums
 
@@ -113,10 +115,10 @@ A variadic C function, such as `int printf(const char* format, ...)`, takes extr
 A variadic C function can't be used as a value, because a closure type can't express its extra arguments.
 
 ```aoo
-import "C":{strlen, strtol, getenv, qsort, printf};
+import "C":{int, strlen, strtol, getenv, qsort, printf};
 
-i32 compare(~void*? a, ~void*? b) {...}
-i32 compareViews(void*? a, void*? b) {...}
+int compare(~void*? a, ~void*? b) {...}
+int compareViews(void*? a, void*? b) {...}
 
 void calls(u8[] text, i32![] numbers, f32 ratio) {
     strlen(text.ptr()); // OK: `u8*` matches `u8*?`.
