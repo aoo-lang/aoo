@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
+from check_runner import CheckRunner, add_jobs, isolated, task
 from test_frontend import RunnerOptions
 
 from lsp_checks.client import Message, frames, Client, server, units, compare
@@ -31,38 +31,48 @@ from lsp_checks.workspace import (
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
-    compiler = parser.parse_args(namespace=RunnerOptions()).executable.resolve()
-    with TemporaryDirectory(dir=compiler.parent) as directory:
-        root = Path(directory)
-        subcommand(compiler, root)
-        performance_logs(compiler, root)
-        scheduled_programs(compiler, root)
-        shared_program_inputs(compiler, root)
-        moved_program_inputs(compiler, root)
-        structural_inputs(compiler, root)
-        structural_header_events(compiler, root)
-        unreported_source_move(compiler, root)
-        concurrent_collection(compiler, root)
-        watched_inputs(compiler, root)
-        cached_header_dependencies(compiler, root)
-        shared_header_cache(compiler, root)
-        named_argument_fixes(compiler, root)
-        label_separator_fixes(compiler, root)
-        single_file(compiler, root)
-        type_depth(compiler, root)
-        instantiation_limits(compiler, root)
-        nesting_recovery(compiler, root)
-        standard_library(compiler)
-        multiple_files(compiler, root)
-        c_headers(compiler, root)
-        structured_diagnostics(compiler, root)
-        unreachable(compiler, root)
-        generic_bodies(compiler, root)
-        type_alias_recovery(compiler, root)
-        header_case(compiler, root)
-        document_structure(compiler, root)
-        symbol_highlights(compiler, root)
-        highlight_roles(compiler, root)
+    add_jobs(parser)
+    options = parser.parse_args(namespace=RunnerOptions())
+    compiler = options.executable.resolve()
+    checks = CheckRunner(options.jobs)
+    tasks = [
+        isolated(subcommand, compiler),
+        isolated(performance_logs, compiler),
+        isolated(scheduled_programs, compiler),
+        isolated(shared_program_inputs, compiler),
+        isolated(moved_program_inputs, compiler),
+        isolated(structural_inputs, compiler),
+        isolated(structural_header_events, compiler),
+        isolated(unreported_source_move, compiler),
+        isolated(concurrent_collection, compiler),
+        isolated(watched_inputs, compiler),
+        isolated(cached_header_dependencies, compiler),
+        isolated(shared_header_cache, compiler),
+        isolated(named_argument_fixes, compiler),
+        isolated(label_separator_fixes, compiler),
+        isolated(single_file, compiler),
+        isolated(type_depth, compiler),
+        isolated(instantiation_limits, compiler),
+        isolated(nesting_recovery, compiler),
+        task(standard_library, compiler),
+        isolated(multiple_files, compiler),
+        isolated(c_headers, compiler),
+        isolated(structured_diagnostics, compiler),
+        isolated(unreachable, compiler),
+        isolated(generic_bodies, compiler),
+        isolated(type_alias_recovery, compiler),
+        isolated(header_case, compiler),
+        isolated(document_structure, compiler),
+        isolated(symbol_highlights, compiler),
+        isolated(highlight_roles, compiler),
+    ]
+    if options.jobs == 1:
+        checks.run(tasks)
+    else:
+        serial = {"performance_logs", "scheduled_programs", "concurrent_collection", "watched_inputs", "instantiation_limits"}
+        checks.run(check for check in tasks if check[0] not in serial)
+        checks.run((check for check in tasks if check[0] in serial), sequential=True)
+    checks.finish()
     print("passed stdio lifecycle, CLI parity, standard library, UTF-16, edits, program selection, "
           "disk changes and Clang headers")
 

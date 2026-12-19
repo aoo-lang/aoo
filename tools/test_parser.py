@@ -10,6 +10,7 @@ from pathlib import Path
 import tempfile
 from typing import TYPE_CHECKING
 
+from check_runner import CheckRunner, add_jobs, task
 from stage_schema import is_array, is_object, records
 from test_frontend import (
     DEFERRED,
@@ -55,6 +56,7 @@ class Tree:
 
 class Options(argparse.Namespace):
     executable: Path
+    jobs: int
     probes_only: bool
     details: bool
 
@@ -663,22 +665,28 @@ def check_corpus(executable: Path, details: bool) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
+    add_jobs(parser)
     parser.add_argument("--probes-only", action="store_true", help="Skip corpus traversal.")
     parser.add_argument("--details", action="store_true", help="Print corpus diagnostics.")
     options = parser.parse_args(namespace=Options())
     executable = options.executable.resolve()
     if not executable.is_file():
         parser.error(f"executable not found: {executable}")
+    checks = CheckRunner(options.jobs)
+    tasks = [
+        task(check_precedence, executable),
+        task(check_cli, executable),
+        task(check_disambiguation, executable),
+        task(check_prior_deferrals, executable),
+        task(check_module_imports_and_enum_members, executable),
+        task(check_revised_syntax, executable),
+        task(check_nesting_recovery, executable),
+    ]
+    if not options.probes_only:
+        tasks.append(task(check_corpus, executable, options.details))
     try:
-        check_precedence(executable)
-        check_cli(executable)
-        check_disambiguation(executable)
-        check_prior_deferrals(executable)
-        check_module_imports_and_enum_members(executable)
-        check_revised_syntax(executable)
-        check_nesting_recovery(executable)
-        if not options.probes_only:
-            check_corpus(executable, options.details)
+        checks.run(tasks)
+        checks.finish()
     except (OSError, ValueError) as error:
         print(f"FAIL parser checks: {error}")
         return 1

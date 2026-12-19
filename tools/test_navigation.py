@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
+from check_runner import CheckRunner, add_jobs, isolated, task
 from test_frontend import RunnerOptions
 from lsp_checks.client import Client, Message, server, units
 
@@ -115,81 +115,85 @@ from navigation_checks.types import (
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
-    compiler = parser.parse_args(namespace=RunnerOptions()).executable.resolve()
-    repository(compiler)
-    with TemporaryDirectory(dir=compiler.parent) as directory:
-        root = Path(directory)
-        edits(compiler, root)
-        members(compiler, root)
-        grouped_call_hovers(compiler, root)
-        trait_path_calls(compiler, root)
-        boundaries(compiler, root)
-        patterns_and_fields(compiler, root)
-        reflection(compiler, root)
-        generic_patterns(compiler, root)
-        shared_bindings(compiler, root)
-        requirements(compiler, root)
-        incomplete_types(compiler, root)
-        programs(compiler, root)
-        top_level_visibility(compiler, root)
-        headers(compiler, root)
-        builtin_types(compiler, root)
-        field_defaults(compiler, root)
-        type_constructor_hovers(compiler, root)
-        keyword_roles(compiler, root)
-        documentation(compiler, root)
-        documentation_program(compiler, root)
-        standard_documentation(compiler, root)
-        documentation_lists(compiler, root)
-        operator_paths(compiler, root)
-        destructors(compiler, root)
-        declarations(compiler, root)
-        instantiations(compiler, root)
-        operators(compiler, root)
-        operator_name_hovers(compiler, root)
-        iteration_hovers(compiler, root)
-        prefix_operator_hovers(compiler, root)
-        comparison_operators(compiler, root)
-        angle_brackets(compiler, root)
-        colors(compiler, root)
-        expression_hovers(compiler, root)
-        literal_ranges(compiler, root)
-        comptime_value_hovers(compiler, root)
-        receiver_hovers(compiler, root)
-        literal_contexts(compiler, root)
-        generic_contexts(compiler, root)
-        pack_colors(compiler, root)
-        pack_hovers(compiler, root)
-        control_labels(compiler, root)
-        expansion_labels(compiler, root)
-        comptime_mutability(compiler, root)
-        type_aliases(compiler, root)
-        alias_hover_relationships(compiler, root)
-        closure_captures(compiler, root)
-        dependent_members(compiler, root)
-        uninstantiated_trait_methods(compiler, root)
-        symbolic_generic_hovers(compiler, root)
-        standard_forwarded_packs(compiler, root)
-        observed_member_targets(compiler, root)
-        mixed_instance_operators(compiler, root)
-        instance_hover_budget(compiler, root)
-        computed_packs(compiler, root)
-        trait_path_and_float_instances(compiler, root)
-        string_contexts(compiler, root)
-        storage_grants(compiler, root)
-        generic_subscripts(compiler, root)
-        container_contexts(compiler)
-        c_signatures(compiler, root)
-        hover_sections(compiler, root)
-        generic_reexport_hover(compiler, root)
-        sticky_hover_bindings(compiler, root)
-        inlay_hints(compiler, root)
-        generic_inlay_hints(compiler, root)
-        branch_inlay_hints(compiler, root)
-        invariant_generic_hints(compiler, root)
-        partial_instance_hints(compiler, root)
-        inlay_refresh(compiler, root)
-        standard_inlay_hints(compiler)
+    add_jobs(parser)
+    options = parser.parse_args(namespace=RunnerOptions())
+    compiler = options.executable.resolve()
+    checks = CheckRunner(options.jobs)
+    checks.run([
+        task(repository, compiler),
+        isolated(edits, compiler),
+        isolated(members, compiler),
+        isolated(grouped_call_hovers, compiler),
+        isolated(trait_path_calls, compiler),
+        isolated(boundaries, compiler),
+        isolated(patterns_and_fields, compiler),
+        isolated(reflection, compiler),
+        isolated(generic_patterns, compiler),
+        isolated(shared_bindings, compiler),
+        isolated(requirements, compiler),
+        isolated(incomplete_types, compiler),
+        isolated(programs, compiler),
+        isolated(top_level_visibility, compiler),
+        isolated(headers, compiler),
+        isolated(builtin_types, compiler),
+        isolated(field_defaults, compiler),
+        isolated(type_constructor_hovers, compiler),
+        isolated(keyword_roles, compiler),
+        isolated(documentation, compiler),
+        isolated(documentation_program, compiler),
+        isolated(standard_documentation, compiler),
+        isolated(documentation_lists, compiler),
+        isolated(operator_paths, compiler),
+        isolated(destructors, compiler),
+        isolated(declarations, compiler),
+        isolated(instantiations, compiler),
+        isolated(operators, compiler),
+        isolated(operator_name_hovers, compiler),
+        isolated(iteration_hovers, compiler),
+        isolated(prefix_operator_hovers, compiler),
+        isolated(comparison_operators, compiler),
+        isolated(angle_brackets, compiler),
+        isolated(colors, compiler),
+        isolated(expression_hovers, compiler),
+        isolated(literal_ranges, compiler),
+        isolated(comptime_value_hovers, compiler),
+        isolated(receiver_hovers, compiler),
+        isolated(literal_contexts, compiler),
+        isolated(generic_contexts, compiler),
+        isolated(pack_colors, compiler),
+        isolated(pack_hovers, compiler),
+        isolated(control_labels, compiler),
+        isolated(expansion_labels, compiler),
+        isolated(comptime_mutability, compiler),
+        isolated(type_aliases, compiler),
+        isolated(alias_hover_relationships, compiler),
+        isolated(closure_captures, compiler),
+        isolated(dependent_members, compiler),
+        isolated(uninstantiated_trait_methods, compiler),
+        isolated(symbolic_generic_hovers, compiler),
+        isolated(standard_forwarded_packs, compiler),
+        isolated(observed_member_targets, compiler),
+        isolated(mixed_instance_operators, compiler),
+        isolated(instance_hover_budget, compiler),
+        isolated(computed_packs, compiler),
+        isolated(trait_path_and_float_instances, compiler),
+        isolated(string_contexts, compiler),
+        isolated(storage_grants, compiler),
+        isolated(generic_subscripts, compiler),
+        task(container_contexts, compiler),
+        isolated(c_signatures, compiler),
+        isolated(hover_sections, compiler),
+        isolated(generic_reexport_hover, compiler),
+        isolated(sticky_hover_bindings, compiler),
+        isolated(inlay_hints, compiler),
+        isolated(generic_inlay_hints, compiler),
+        isolated(branch_inlay_hints, compiler),
+        isolated(invariant_generic_hints, compiler),
+        isolated(partial_instance_hints, compiler),
+        isolated(inlay_refresh, compiler),
+        task(standard_inlay_hints, compiler),
+    ])
+    checks.finish()
     print("passed definitions, semantic tokens, Markdown and plaintext hover, documentation, instances and operators")
 
 

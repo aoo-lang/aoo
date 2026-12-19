@@ -4,14 +4,15 @@ import argparse
 import os
 import shutil
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
+from check_runner import CheckRunner, add_jobs, isolated, task
 from stage_schema import records
 from test_frontend import check, diagnostics, run
 
 
 class Options(argparse.Namespace):
     executable: Path
+    jobs: int
 
 
 def write(directory: Path, name: str, source: str) -> Path:
@@ -341,17 +342,21 @@ def check_blocks(executable: Path, root: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
-    executable = parser.parse_args(namespace=Options()).executable.resolve()
-    with TemporaryDirectory(dir=executable.parent) as temporary:
-        root = Path(temporary)
-        check_inputs(executable, root)
-        check_standard_inputs(executable, root / "installed")
-        check_split_standard_library(executable, root / "split")
-        check_imports(executable, root)
-        check_reexports(executable, root)
-        check_blocks(executable, root)
-        check_visibility(executable, root)
-        check_aliases(executable, root)
+    add_jobs(parser)
+    options = parser.parse_args(namespace=Options())
+    executable = options.executable.resolve()
+    checks = CheckRunner(options.jobs)
+    checks.run([
+        isolated(check_inputs, executable),
+        isolated(check_standard_inputs, executable, subdir="installed"),
+        isolated(check_split_standard_library, executable, subdir="split"),
+        isolated(check_imports, executable),
+        isolated(check_reexports, executable),
+        isolated(check_blocks, executable),
+        isolated(check_visibility, executable),
+        isolated(check_aliases, executable),
+    ])
+    checks.finish()
     print("Module inputs, imports, re-exports and declaration blocks passed.")
 
 

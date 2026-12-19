@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import random
 import subprocess
 from tempfile import TemporaryDirectory
 
+import check_process
+from check_runner import CheckRunner, add_jobs, task
 from test_frontend import ROOT, RunnerOptions
 
 
@@ -35,7 +36,7 @@ def check_file(compiler: Path, path: Path) -> int:
             scratch.write_bytes(code.encode("utf-8"))
             description = f"{path.relative_to(ROOT)} {edit}"
             try:
-                result = subprocess.run(
+                result = check_process.run(
                     [compiler, "--emit", "mir", scratch], cwd=directory, timeout=20,
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False,
                 )
@@ -53,19 +54,19 @@ def check_file(compiler: Path, path: Path) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
-    compiler = parser.parse_args(namespace=RunnerOptions()).executable.resolve()
+    add_jobs(parser)
+    options = parser.parse_args(namespace=RunnerOptions())
+    compiler = options.executable.resolve()
     inputs = [path for root in ("examples", "tools/run", "tests") for path in sorted((ROOT / root).rglob("*.aoo"))]
 
-    def run(path: Path) -> int:
-        return check_file(compiler, path)
-
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        counts = pool.map(run, inputs)
-        total = 0
-        for i, count in enumerate(counts, 1):
-            total += count
-            if i % 20 == 0:
-                print(f"checked {total} edits across {i} files", flush=True)
+    checks = CheckRunner(options.jobs)
+    tasks = (task(check_file, compiler, path, label=path.relative_to(ROOT).as_posix()) for path in inputs)
+    total = 0
+    for i, count in enumerate(checks.iterate(tasks), 1):
+        total += count
+        if i % 20 == 0:
+            print(f"checked {total} edits across {i} files", flush=True)
+    checks.finish()
     print(f"passed {total} truncations and deletions across {len(inputs)} files with seeds {SEEDS}")
 
 

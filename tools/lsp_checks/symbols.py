@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 from pathlib import Path
 from typing import Any, cast
 
+import check_process
 from test_frontend import ROOT, check
 
 from .client import Message, Client, server, units
@@ -71,7 +71,7 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
     code.extend(('// ignored = => +=', 'c"ignored = => +="', 'f"ignored = => += {1+2}"'))
     text = "\r\n".join(code)
     path.write_bytes(text.encode())
-    emitted = subprocess.run([compiler, "--no-std", "--emit", "token", path],
+    emitted = check_process.run([compiler, "--no-std", "--emit", "token", path],
                              capture_output=True, check=False, timeout=20)
     check(emitted.stdout, repr(emitted.stderr))
     def position(offset: int, source: bytes) -> Message:
@@ -219,7 +219,7 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
             document = {"uri": container.as_uri()}
             ranges = client.request("textDocument/foldingRange", textDocument=document)
             check(all({"startLine": begin, "endLine": end} in ranges for begin, end in folds), repr(ranges))
-            emitted = subprocess.run([compiler, "--no-std", "--emit", "token", container],
+            emitted = check_process.run([compiler, "--no-std", "--emit", "token", container],
                                      capture_output=True, check=True, timeout=20)
             lexed = from_lexer(emitted.stdout, original)
             opens = [item["range"]["start"] for item in lexed["["]]

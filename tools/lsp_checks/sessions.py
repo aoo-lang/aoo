@@ -1,8 +1,7 @@
 from __future__ import annotations
-
 from pathlib import Path
-import subprocess
 
+import check_process
 from test_frontend import ROOT, check
 
 from .client import Message, server, units, compare
@@ -13,10 +12,10 @@ def subcommand(compiler: Path, root: Path) -> None:
     folder.mkdir()
     (folder / "main.aoo").write_bytes(b"i32 main() => 42;")
     for args in (["./lsp", "--emit", "types"], ["--emit", "types", "lsp"]):
-        output = subprocess.run([compiler, *args, "--no-std"], cwd=root, capture_output=True, timeout=10, check=True)
+        output = check_process.run([compiler, *args, "--no-std"], cwd=root, capture_output=True, timeout=10, check=True)
         check(b"main.aoo" in output.stdout and not output.stderr, repr(output))
     for option in ("-h", "--help"):
-        result = subprocess.run([compiler, "lsp", option], cwd=root, capture_output=True, timeout=10, check=True)
+        result = check_process.run([compiler, "lsp", option], cwd=root, capture_output=True, timeout=10, check=True)
         help_text = result.stdout.decode()
         check(not result.stderr and help_text.splitlines()[0] == "Usage: aoo lsp [--stdio]", repr(result))
         check("OPTIONS:" in help_text and "-h, --help" in help_text and "for editors" in help_text, help_text)
@@ -25,7 +24,7 @@ def subcommand(compiler: Path, root: Path) -> None:
     with server(compiler, root, stdio=True) as client:
         check(client.capabilities["documentHighlightProvider"], repr(client.capabilities))
     for args in (["--emit", "types"], ["--stdio", "--stdio"], ["--help", "--stdio"]):
-        invalid = subprocess.run([compiler, "lsp", *args], cwd=root, capture_output=True, timeout=10, check=False)
+        invalid = check_process.run([compiler, "lsp", *args], cwd=root, capture_output=True, timeout=10, check=False)
         check(invalid.returncode == 1 and not invalid.stdout
               and invalid.stderr.splitlines() == [b"Usage: aoo lsp [--stdio]"], repr(invalid))
 
@@ -38,7 +37,7 @@ def single_file(compiler: Path, root: Path) -> None:
     with server(compiler, root) as client:
         client.channel.write(b"Content-Length: 1\r\n\r\n{")
         client.channel.flush()
-        malformed = client.inbox.get(timeout=10)
+        malformed = check_process.receive(client.inbox, 10)
         check(not isinstance(malformed, Exception) and malformed["error"]["code"] == -32700, repr(malformed))
         client.open(path, code)
         items = client.diagnostics(path)
@@ -77,7 +76,7 @@ def standard_library(compiler: Path) -> None:
     for name, module in (("io/print.aoo", "std:io"), ("mem.aoo", "std:mem"), ("std.aoo", "std")):
         relative = Path("std") / name
         path = ROOT / relative
-        result = subprocess.run([compiler, "--emit", "types", relative], cwd=ROOT, capture_output=True, timeout=20)
+        result = check_process.run([compiler, "--emit", "types", relative], cwd=ROOT, capture_output=True, timeout=20)
         check(result.returncode == 0 and result.stdout and not result.stderr, f"{path}: {result.stderr.decode()}")
         with server(compiler, ROOT) as client:
             client.open(path, path.read_text("utf-8"))

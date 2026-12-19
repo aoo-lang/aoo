@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable, Iterator
 import os
 from pathlib import Path
 import re
 import struct
 import subprocess
-from tempfile import TemporaryDirectory
 
+import check_process
+from check_runner import CheckRunner, add_jobs, isolated, task
 from stage_schema import Validator, records
 from test_frontend import RunnerOptions, check, diagnostic_messages
 from test_mir import functions as mir_functions
@@ -49,7 +51,7 @@ PANICS = {
 
 
 def invoke(exe: Path, *args: str | Path, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run([exe, *args], capture_output=True, cwd=cwd, env=env, timeout=60, check=False)
+    return check_process.run([exe, *args], capture_output=True, cwd=cwd, env=env, timeout=60, check=False)
 
 
 # Some run cases intentionally test compile-time assertions and discarded code.
@@ -186,7 +188,7 @@ def stage_outputs(compiler: Path, cwd: Path) -> None:
     image = cwd / "reachability.exe"
     check(invoke(image, cwd=cwd).returncode == 42, "default executable path or indirect call failed")
     obj = cwd / "reachability.obj"
-    symbols = subprocess.check_output(["dumpbin", "/nologo", "/symbols", obj], cwd=cwd)
+    symbols = check_process.run(["dumpbin", "/nologo", "/symbols", obj], cwd=cwd, stdout=subprocess.PIPE, check=True).stdout
     sections = re.findall(rb"\b(SECT[0-9A-F]+)\s+notype\s+\(\)\s+\w+\s+\|\s+(?:main|aoo\.[\d.]+\.(?:main|invoke|callback|globalOnly))\s*$",
                           symbols, re.MULTILINE)
     check(len(sections) == len(set(sections)) == 5, f"expected five distinct function sections: {sections!r}")
@@ -276,7 +278,7 @@ def c_interop(compiler: Path, cwd: Path) -> int:
     for command in (["cl", "/nologo", "/c", "/TC", "/DWITH_ANSWER", str(fixtures / "answer.c"), f"/Fo{obj}"],
                     ["lib", "/nologo", f"/OUT:{lib}", str(obj)],
                     ["cl", "/nologo", "/LD", "/DDATA_EXPORTS", f"/Tc{fixtures / 'dll_data.h'}", "/link", "/OUT:data.dll", "/IMPLIB:data.lib"]):
-        build = subprocess.run(command, cwd=cwd, capture_output=True, check=False)
+        build = check_process.run(command, cwd=cwd, capture_output=True, check=False)
         check(build.returncode == 0, (build.stdout + build.stderr).decode(errors="replace"))
     # Resolve a nested include through -I. A directory input alone has no C headers.
     header = cwd / "public.h"
@@ -307,7 +309,7 @@ def c_exports_and_std(compiler: Path, cwd: Path) -> None:
     for flags in ((), ("-O2",)):
         compile_ok(compiler, cwd, "--no-std", CASES / "c_callbacks.aoo", fixtures / "callbacks.h",
                    *flags, "--emit", f"obj={library}")
-        link = subprocess.run(["cl", "/nologo", str(fixtures / "callbacks.c"), f"/Fo{cwd / 'host.obj'}",
+        link = check_process.run(["cl", "/nologo", str(fixtures / "callbacks.c"), f"/Fo{cwd / 'host.obj'}",
                                str(library), f"/Fe{image}"], cwd=cwd, capture_output=True, check=False)
         check(link.returncode == 0, (link.stdout + link.stderr).decode(errors="replace"))
         host = invoke(image, cwd=cwd)
@@ -452,7 +454,7 @@ def container_panics(compiler: Path, cwd: Path) -> int:
 def allocation_shim(cwd: Path) -> tuple[Path, Path]:
     header = CASES / "callable_allocator.h"
     obj = cwd / "callable_allocator.obj"
-    build = subprocess.run(["cl", "/nologo", "/c", "/TC", "/Zl", "/Oi-", str(CASES / "callable_allocator.c"), f"/Fo{obj}"],
+    build = check_process.run(["cl", "/nologo", "/c", "/TC", "/Zl", "/Oi-", str(CASES / "callable_allocator.c"), f"/Fo{obj}"],
                            cwd=cwd, capture_output=True, check=False)
     check(build.returncode == 0, (build.stdout + build.stderr).decode(errors="replace"))
     return header, obj
@@ -693,57 +695,70 @@ i32 main() {
     return 4
 
 
+def allocator_runs(compiler: Path, cwd: Path) -> int:
+    allocator = allocation_shim(cwd)
+    return callable_runs(compiler, cwd, allocator) + iterator_runs(compiler, cwd, allocator)
+
+
+def trait_order(compiler: Path, cwd: Path) -> None:
+    client = CASES / "trait_order_client.aoo"
+    library = CASES / "trait_order_library.aoo"
+    for inputs in ((client, library), (library, client)):
+        for flags in ((), ("-O2",)):
+            image = cwd / "order.exe"
+            compile_ok(compiler, cwd, *inputs, *flags, "-o", image)
+            program = invoke(image, cwd=cwd)
+            check(program.returncode == 6 and not program.stdout and not program.stderr,
+                  f"trait constraints {inputs} {flags}: {program}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
-    compiler = parser.parse_args(namespace=RunnerOptions()).executable.resolve()
-    with TemporaryDirectory(dir=compiler.parent) as temp:
-        cwd = Path(temp)
-        schema_errors()
-        outputs(compiler, cwd)
-        stage_outputs(compiler, cwd)
-        no_std_runs = no_std_if_runs(compiler, cwd)
-        c_runs = c_interop(compiler, cwd)
-        c_exports_and_std(compiler, cwd)
-        allocator = allocation_shim(cwd)
-        callables = callable_runs(compiler, cwd, allocator)
-        iterators = iterator_runs(compiler, cwd, allocator)
-        container_runs = container_panics(compiler, cwd)
-        pack_and_format_errors(compiler, cwd)
-        formatting_runs = pack_and_format_runs(compiler, cwd)
-        private_runs = visibility_runs(compiler, cwd)
-        conversion_runs = shorthand_conversions(compiler, cwd) + branch_conversions(compiler, cwd)
-        for name, expected in EXITS.items():
-            run_case(compiler, cwd, name, expected)
-        optimized = ("floating", "destruction", "transfers", "operator_resolution", "comparison_operators", "comptime_values", "parametric_members", "unwrap_blocks",
-                     "static_initializers", "aggregate_parameters", "parametric_constants", "dependent_array_lengths", "comptime_conditions",
-                     "lambda_comptime", "call_results", "callable_defaults", "trait_methods", "trait_path_calls", "trait_forwarding", "trait_generic",
-                     "trait_dispatch", "trait_slices", "trait_self", "trait_query_order", "trait_private",
-                     "trait_dependent", "trait_conversions", "trait_parameters", "trait_linked",
-                     "trait_default_arguments", "trait_declaration_order", "trait_member_paths", "trait_default_queries",
-                     "trait_value_arguments", "trait_generic_operators", "trait_function_constants", "trait_self_constraints",
-                     "operator_candidates", "operator_paths", "container_array", "container_string",
-                     "container_clone", "container_ownership", "container_trait", "untagged_generic", "enum_variant_context",
-                     "variant_prvalues", "parametric_destructuring", "trait_mutability", "comptime_mutability", "type_aliases")
-        for name in optimized:
-            run_case(compiler, cwd, name, EXITS[name], "-O2")
-        client = CASES / "trait_order_client.aoo"
-        library = CASES / "trait_order_library.aoo"
-        for inputs in ((client, library), (library, client)):
-            for flags in ((), ("-O2",)):
-                image = cwd / "order.exe"
-                compile_ok(compiler, cwd, *inputs, *flags, "-o", image)
-                program = invoke(image, cwd=cwd)
-                check(program.returncode == 6 and not program.stdout and not program.stderr,
-                      f"trait constraints {inputs} {flags}: {program}")
-        for name, panic in PANICS.items():
-            run_case(compiler, cwd, name, panic)
-        run_case(compiler, cwd, "wrapping", 1, "--no-wrappable-checks", "-O2")
-        run_case(compiler, cwd, "shift", 4, "--no-wrappable-checks")
+    add_jobs(parser)
+    options = parser.parse_args(namespace=RunnerOptions())
+    compiler = options.executable.resolve()
+    optimized = ("floating", "destruction", "transfers", "operator_resolution", "comparison_operators", "comptime_values", "parametric_members", "unwrap_blocks",
+                 "static_initializers", "aggregate_parameters", "parametric_constants", "dependent_array_lengths", "comptime_conditions",
+                 "lambda_comptime", "call_results", "callable_defaults", "trait_methods", "trait_path_calls", "trait_forwarding", "trait_generic",
+                 "trait_dispatch", "trait_slices", "trait_self", "trait_query_order", "trait_private",
+                 "trait_dependent", "trait_conversions", "trait_parameters", "trait_linked",
+                 "trait_default_arguments", "trait_declaration_order", "trait_member_paths", "trait_default_queries",
+                 "trait_value_arguments", "trait_generic_operators", "trait_function_constants", "trait_self_constraints",
+                 "operator_candidates", "operator_paths", "container_array", "container_string",
+                 "container_clone", "container_ownership", "container_trait", "untagged_generic", "enum_variant_context",
+                 "variant_prvalues", "parametric_destructuring", "trait_mutability", "comptime_mutability", "type_aliases")
+
+    def native(name: str, expected: int | tuple[str, str], *flags: str) -> tuple[str, Callable[[], None]]:
+        return isolated(run_case, compiler, name, expected, *flags, label=" ".join((name, *flags)))
+
+    def backend_checks() -> Iterator[tuple[str, Callable[[], int | None]]]:
+        yield task(schema_errors)
+        yield isolated(outputs, compiler)
+        yield isolated(stage_outputs, compiler)
+        yield isolated(no_std_if_runs, compiler)
+        yield isolated(c_interop, compiler)
+        yield isolated(c_exports_and_std, compiler)
+        yield isolated(allocator_runs, compiler)
+        yield isolated(container_panics, compiler)
+        yield isolated(pack_and_format_errors, compiler)
+        yield isolated(pack_and_format_runs, compiler)
+        yield isolated(visibility_runs, compiler)
+        yield isolated(shorthand_conversions, compiler)
+        yield isolated(branch_conversions, compiler)
+        yield from (native(name, expected) for name, expected in EXITS.items())
+        yield from (native(name, EXITS[name], "-O2") for name in optimized)
+        yield isolated(trait_order, compiler)
+        yield from (native(name, panic) for name, panic in PANICS.items())
+        yield native("wrapping", 1, "--no-wrappable-checks", "-O2")
+        yield native("shift", 4, "--no-wrappable-checks")
         for name in ("division", "bounds", "slice_bounds", "div_overflow"):
-            run_case(compiler, cwd, name, PANICS[name], "--no-wrappable-checks", "-O2")
-    native_runs = (len(EXITS) + len(optimized) + len(PANICS) + 22 + c_runs + container_runs
-                   + conversion_runs + callables + iterators + no_std_runs + formatting_runs + private_runs)
+            yield native(name, PANICS[name], "--no-wrappable-checks", "-O2")
+
+    checks = CheckRunner(options.jobs)
+    native_runs = sum(result for result in checks.iterate(backend_checks()) if result is not None)
+    checks.finish()
+    native_runs += len(EXITS) + len(optimized) + len(PANICS) + 22
     print(f"Passed {native_runs} native runs and CLI output checks.")
     return 0
 

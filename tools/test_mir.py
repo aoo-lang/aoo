@@ -8,6 +8,7 @@ from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from typing import NotRequired, TypedDict, cast
 
+from check_runner import CheckRunner, add_jobs, isolated, task
 from stage_schema import records
 from test_annotations import TESTS, inputs_for
 from test_frontend import check, diagnostic_messages, diagnostics, run
@@ -17,6 +18,7 @@ from test_resolve import ROOT, module_fixtures, standard_fixtures
 
 class Options(argparse.Namespace):
     executable: Path
+    jobs: int
 
 
 class Reference(TypedDict):
@@ -843,30 +845,25 @@ def focused(exe: Path) -> None:
     probe(exe, "void hole() {...}", ("parse.hole",))
 
 
-def corpus(exe: Path, fixtures: Path) -> None:
-    files = sorted(TESTS.rglob("*.aoo"))
-    checked = specializations = complete = 0
-    for file in files:
-        args: list[str | Path] = [*inputs_for(file), "--no-std", *standard_fixtures(file), fixtures]
-        ast = run(exe, "--emit", "ast", file)
-        tree = cast(Tree, records("ast", ast.stdout)[0])
-        typed = run(exe, "--emit", "types", *args)
-        sem = next(d for d in (cast(Types, row) for row in records("types", typed.stdout)) if Path(d["file"]) == file)
-        mir = run(exe, "--emit", "mir", *args)
-        check(mir.returncode in {0, 1} and b"[mir." not in mir.stderr, f"{file}: {mir.stderr.decode()}")
-        rows = [f for f in functions(mir.stdout) if Path(f["file"]) == file]
-        bodies = {s["index"] for s in sem["statements"]}
-        expected = {i for i, node in enumerate(tree["decls"]) if node["kind"] in {"FunctionDecl", "OperatorDecl", "DestructorDecl"}
-                    and (body := node["fields"].get("body")) and body["index"] in bodies}
-        actual = {f["decl"] for f in rows if "instance" not in f and "lambda" not in f and "initializer" not in f}
-        check(actual == expected, f"{file}: missing or extra checked bodies {expected ^ actual}")
-        instances = {i["id"] for i in sem["instances"] if i["statements"]}
-        emitted = {f["instance"] for f in rows if "instance" in f and "lambda" not in f}
-        check(instances == emitted, f"{file}: missing or extra instantiations {instances ^ emitted}")
-        checked += len(expected)
-        specializations += len(instances)
-        complete += sum(f["complete"] for f in rows)
-    print(f"{len(files)} files, {checked} checked bodies, {specializations} concrete instances, {complete} complete MIR bodies.")
+def corpus_file(exe: Path, root: Path, file: Path) -> tuple[int, int, int]:
+    fixtures = module_fixtures(root)
+    args: list[str | Path] = [*inputs_for(file), "--no-std", *standard_fixtures(file), fixtures]
+    ast = run(exe, "--emit", "ast", file)
+    tree = cast(Tree, records("ast", ast.stdout)[0])
+    typed = run(exe, "--emit", "types", *args)
+    sem = next(d for d in (cast(Types, row) for row in records("types", typed.stdout)) if Path(d["file"]) == file)
+    mir = run(exe, "--emit", "mir", *args)
+    check(mir.returncode in {0, 1} and b"[mir." not in mir.stderr, f"{file}: {mir.stderr.decode()}")
+    rows = [f for f in functions(mir.stdout) if Path(f["file"]) == file]
+    bodies = {s["index"] for s in sem["statements"]}
+    expected = {i for i, node in enumerate(tree["decls"]) if node["kind"] in {"FunctionDecl", "OperatorDecl", "DestructorDecl"}
+                and (body := node["fields"].get("body")) and body["index"] in bodies}
+    actual = {f["decl"] for f in rows if "instance" not in f and "lambda" not in f and "initializer" not in f}
+    check(actual == expected, f"{file}: missing or extra checked bodies {expected ^ actual}")
+    instances = {i["id"] for i in sem["instances"] if i["statements"]}
+    emitted = {f["instance"] for f in rows if "instance" in f and "lambda" not in f}
+    check(instances == emitted, f"{file}: missing or extra instantiations {instances ^ emitted}")
+    return len(expected), len(instances), sum(f["complete"] for f in rows)
 
 
 def callable_values(exe: Path) -> None:
@@ -900,21 +897,29 @@ def callable_values(exe: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
+    add_jobs(parser)
     options = parser.parse_args(namespace=Options())
     exe = options.executable.resolve()
-    grouped_call_mir(exe)
-    statement_if(exe)
-    self_assignments(exe)
-    partial_void_contracts(exe)
-    initialization_pages(exe)
-    comptime_mutability(exe)
-    callable_values(exe)
-    packed_callables(exe)
-    pack_access_overlap(exe)
-    comparisons(exe)
-    focused(exe)
-    with TemporaryDirectory(dir=exe.parent) as root:
-        corpus(exe, module_fixtures(Path(root)))
+    checks = CheckRunner(options.jobs)
+    checks.run([
+        task(grouped_call_mir, exe),
+        task(statement_if, exe),
+        task(self_assignments, exe),
+        task(partial_void_contracts, exe),
+        task(initialization_pages, exe),
+        task(comptime_mutability, exe),
+        task(callable_values, exe),
+        task(packed_callables, exe),
+        task(pack_access_overlap, exe),
+        task(comparisons, exe),
+        task(focused, exe),
+    ])
+    files = sorted(TESTS.rglob("*.aoo"))
+    results = checks.run(isolated(corpus_file, exe, file, label=file.relative_to(TESTS).as_posix())
+                         for file in files)
+    checks.finish()
+    checked, specializations, complete = map(sum, zip(*results, strict=True))
+    print(f"{len(files)} files, {checked} checked bodies, {specializations} concrete instances, {complete} complete MIR bodies.")
     print("MIR control flow, validation and initialization probes passed.")
 
 

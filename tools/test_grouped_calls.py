@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 
+from check_runner import CheckRunner, add_jobs, task
 from stage_schema import records
 from test_frontend import check, diagnostic_messages, run
 
@@ -118,10 +119,20 @@ def grouped_call_mir(executable: Path) -> None:
             check(result.stdout, f"no IR for {source}")
 
 
-if __name__ == "__main__":
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
-    compiler = parser.parse_args().executable.resolve()
-    grouped_call_types(compiler)
-    grouped_call_mir(compiler)
+    add_jobs(parser)
+    options = parser.parse_args()
+    compiler = options.executable.resolve()
+    checks = CheckRunner(options.jobs)
+    checks.run([
+        task(grouped_call_types, compiler),
+        task(grouped_call_mir, compiler),
+    ])
+    checks.finish()
     print("Grouped call typing, MIR and diagnostics passed.")
+
+
+if __name__ == "__main__":
+    main()

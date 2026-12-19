@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from typing import TYPE_CHECKING
 
+from check_runner import CheckRunner, add_jobs, task
 from stage_schema import is_array, is_object, records
 from test_frontend import ROOT, check, diagnostics, run
 from test_parser import Tree, array_field, int_field, object_fields, read_trees, string_field
@@ -151,6 +152,7 @@ class FileAST:
 
 class Options(argparse.Namespace):
     executable: Path
+    jobs: int
     probes_only: bool
 
 
@@ -593,15 +595,6 @@ def check_cli(executable: Path) -> None:
               "dump-to AST can overwrite its own input")
 
 
-def check_probes(executable: Path) -> None:
-    check_declarations(executable)
-    check_expression_forms(executable)
-    check_type_or_value(executable)
-    check_scope_shapes(executable)
-    check_destructuring_and_ranges(executable)
-    check_cli(executable)
-
-
 def check_corpus(executable: Path) -> None:
     paths = sorted(ROOT.glob("tests/**/*.aoo"))
     check(bool(paths), "design inputs are missing")
@@ -616,15 +609,26 @@ def check_corpus(executable: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path, help="Path to the built aoo executable.")
+    add_jobs(parser)
     parser.add_argument("--probes-only", action="store_true", help="Only run the focused AST and CLI probes.")
     options = parser.parse_args(namespace=Options())
     executable = options.executable.resolve()
     if not executable.is_file():
         parser.error(f"executable not found: {executable}")
+    checks = CheckRunner(options.jobs)
+    tasks = [
+        task(check_declarations, executable),
+        task(check_expression_forms, executable),
+        task(check_type_or_value, executable),
+        task(check_scope_shapes, executable),
+        task(check_destructuring_and_ranges, executable),
+        task(check_cli, executable),
+    ]
+    if not options.probes_only:
+        tasks.append(task(check_corpus, executable))
     try:
-        check_probes(executable)
-        if not options.probes_only:
-            check_corpus(executable)
+        checks.run(tasks)
+        checks.finish()
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"FAIL AST checks: {error}")
         return 1

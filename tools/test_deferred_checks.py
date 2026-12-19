@@ -1,12 +1,14 @@
 """Check that concrete type errors are diagnosed before lowering."""
 
 import argparse
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from check_runner import CheckRunner, add_jobs, task
 from test_frontend import check, diagnostics, run
 
 
-def check_deferred_checks(executable: Path) -> None:
+def deferred_checks(executable: Path) -> Iterator[tuple[str, Callable[[], None]]]:
     box = "type Box<type T> { public T value; }"
     point = "type Point { public i32 x; }"
     enum = "enum Choice<type T> { Empty, Value(T) }"
@@ -51,11 +53,6 @@ def check_deferred_checks(executable: Path) -> None:
         (main("S s {}; s.id<i32>();", method), ("type.argument-count",)),
         (main("S s {}; S* p = &s; auto f = p->id<i32>;", method), ("type.bound-method-value",)),
     )
-    for code, expected in rejected:
-        result = run(executable, "--no-std", "--emit", "types", "--literal-code", code)
-        actual = tuple(item[-1] for item in diagnostics(result))
-        check(result.returncode == 1 and actual == expected, f"{code}\n{result.stderr.decode()}")
-
     accepted = (
         main(initial + "if x {return 7;}", "type Box<type T> { public T value; bool op if(self) => true; }"),
         main(initial + "i32 value = x as i32;", "type Box<type T> { public T value; op i32(~self) => 3; }"),
@@ -75,13 +72,34 @@ def check_deferred_checks(executable: Path) -> None:
         main("Defaults first {}; Alias second {}; Pack third {};", "type Defaults<usize N := 1, usize M := N> {} "
              "type Alias = Defaults; type Pack<type... Ts> {}"),
     )
-    for code in accepted:
-        result = run(executable, "--no-std", "--emit", "ir", "--literal-code", code)
-        check(result.returncode == 0 and not result.stderr, f"{code}\n{result.stderr.decode()}")
+    for number, (code, expected) in enumerate(rejected, 1):
+        yield task(check_rejected, executable, code, expected, label=f"rejected[{number}]")
+    for number, code in enumerate(accepted, 1):
+        yield task(check_accepted, executable, code, label=f"accepted[{number}]")
+
+
+def check_rejected(executable: Path, code: str, expected: tuple[str, ...]) -> None:
+    result = run(executable, "--no-std", "--emit", "types", "--literal-code", code)
+    actual = tuple(item[-1] for item in diagnostics(result))
+    check(result.returncode == 1 and actual == expected, f"{code}\n{result.stderr.decode()}")
+
+
+def check_accepted(executable: Path, code: str) -> None:
+    result = run(executable, "--no-std", "--emit", "ir", "--literal-code", code)
+    check(result.returncode == 0 and not result.stderr, f"{code}\n{result.stderr.decode()}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    add_jobs(parser)
+    options = parser.parse_args()
+    compiler = options.executable.resolve()
+    checks = CheckRunner(options.jobs)
+    checks.run(deferred_checks(compiler))
+    checks.finish()
+    print("Concrete type and callable diagnostics passed.")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("executable", type=Path)
-    check_deferred_checks(parser.parse_args().executable.resolve())
-    print("Concrete type and callable diagnostics passed.")
+    main()

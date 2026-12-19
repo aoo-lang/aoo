@@ -2,9 +2,9 @@
 
 import argparse
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import NotRequired, TypedDict, cast
 
+from check_runner import CheckRunner, add_jobs, isolated, task
 from stage_schema import records
 from test_frontend import check, diagnostics, run
 from test_modules import write
@@ -16,6 +16,7 @@ STD = ROOT / "tools" / "fixtures" / "std"
 
 class Options(argparse.Namespace):
     executable: Path
+    jobs: int
 
 
 class Binding(TypedDict):
@@ -271,14 +272,18 @@ def check_c_headers(executable: Path, root: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
-    executable = parser.parse_args(namespace=Options()).executable.resolve()
-    with TemporaryDirectory(dir=executable.parent) as temporary:
-        root = Path(temporary)
-        check_scopes(executable)
-        check_c_headers(executable, root)
-        check_paths(executable, root)
-        check_ambiguous_paths(executable, root)
-        check_design(executable, root)
+    add_jobs(parser)
+    options = parser.parse_args(namespace=Options())
+    executable = options.executable.resolve()
+    checks = CheckRunner(options.jobs)
+    checks.run([
+        task(check_scopes, executable),
+        isolated(check_c_headers, executable),
+        isolated(check_paths, executable),
+        isolated(check_ambiguous_paths, executable),
+        isolated(check_design, executable),
+    ])
+    checks.finish()
     print("Name resolution and dump probes passed.")
 
 

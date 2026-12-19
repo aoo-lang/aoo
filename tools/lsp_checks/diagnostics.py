@@ -1,8 +1,7 @@
 from __future__ import annotations
-
 from pathlib import Path
-import subprocess
 
+import check_process
 from test_frontend import check
 
 from .client import Message, server, units, compare
@@ -167,7 +166,7 @@ def structured_diagnostics(compiler: Path, root: Path) -> None:
         items = client.diagnostics(app, 5)
         check(len(items) == 1 and items[0]["message"].endswith("\nhelp: Use `0o` for an octal literal."), repr(items))
 
-    result = subprocess.run([compiler, "--emit", "types", app, *flags], capture_output=True, timeout=20)
+    result = check_process.run([compiler, "--emit", "types", app, *flags], capture_output=True, timeout=20)
     text = result.stderr.decode()
     check(result.returncode == 1 and f"note: C declaration at {header}:1:" in text and "1 | " + declaration in text
           and f"note: Instantiated here at {app}:3:" in text and "3 | " + caller in text, text)

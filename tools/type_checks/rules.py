@@ -1,13 +1,15 @@
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import cast
 
+from check_runner import task
 from stage_schema import records
 from test_frontend import check, diagnostic_messages, diagnostics, run, ROOT
 
 from .dump import Dump
 
 
-def check_cases(executable: Path) -> None:
+def type_cases(executable: Path) -> Iterator[tuple[str, Callable[[], None]]]:
     twice = "usize twice(usize n) => n * 2; "
     conditional = twice + "type Cond<type T> if T == u8 { public usize a = twice(2); }"
     cases: list[tuple[str, str | None, str]] = [
@@ -276,13 +278,17 @@ def check_cases(executable: Path) -> None:
         ("type Box<usize N> {} void f() { Box<N := 1, N := 2> b {}; }", "type.duplicate-argument", "N := 2"),
         ("type Box<type T> { Box<T> make(~T x) => {}; } void f() { Box:make(1u8); }", "type.private-field", "make(1u8)"),
     ]
-    for source, code, marker in cases:
-        result = run(executable, "--emit", "types", "--literal-code", source)
-        actual = [(c, d) for _, _, c, _, _, d in diagnostics(result)]
-        expected = [] if code is None else [(source.index(marker) + 1, code)]
-        check(actual == expected and result.returncode == int(code is not None),
-              f"{source}: expected {expected}, got {result.stderr.decode()}")
-        check(bool(records("types", result.stdout)), "type analysis produced no file record")
+    for number, (source, code, marker) in enumerate(cases, 1):
+        yield task(check_case, executable, source, code, marker, label=f"check_cases[{number}]")
+
+
+def check_case(executable: Path, source: str, code: str | None, marker: str) -> None:
+    result = run(executable, "--emit", "types", "--literal-code", source)
+    actual = [(c, d) for _, _, c, _, _, d in diagnostics(result)]
+    expected = [] if code is None else [(source.index(marker) + 1, code)]
+    check(actual == expected and result.returncode == int(code is not None),
+          f"{source}: expected {expected}, got {result.stderr.decode()}")
+    check(bool(records("types", result.stdout)), "type analysis produced no file record")
 
 
 def check_audited_examples(executable: Path) -> None:

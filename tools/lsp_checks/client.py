@@ -9,6 +9,7 @@ from queue import Queue
 from threading import Thread
 from typing import Any, BinaryIO
 
+import check_process
 from test_frontend import check, diagnostic_messages
 
 
@@ -56,7 +57,7 @@ class Client:
         self.channel.flush()
 
     def receive(self) -> Message:
-        message = self.inbox.get(timeout=self.timeout)
+        message = check_process.receive(self.inbox, self.timeout)
         if isinstance(message, Exception):
             raise message
         check(message.get("jsonrpc") == "2.0" and "error" not in message, repr(message))
@@ -107,7 +108,7 @@ def server(compiler: Path, root: Path, programs: list[Message] | None = None, *,
            capabilities: Message | None = None, stdio: bool = False,
            log: Path | None = None) -> Generator[Client, None, None]:
     command = [compiler, "lsp", "--stdio"] if stdio else [compiler, "lsp"]
-    with (log.open("wb") if log else nullcontext(subprocess.PIPE)) as stderr, subprocess.Popen(
+    with (log.open("wb") if log else nullcontext(subprocess.PIPE)) as stderr, check_process.popen(
         command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr
     ) as process:
         try:
@@ -120,7 +121,7 @@ def server(compiler: Path, root: Path, programs: list[Message] | None = None, *,
             yield client
             check(client.request("shutdown") is None, "missing shutdown response")
             client.send("exit", {})
-            check(process.wait(timeout=10) == 0, f"exit {process.returncode}")
+            check(check_process.wait_for_exit(process, 10) == 0, f"exit {process.returncode}")
         finally:
             if process.poll() is None:
                 process.kill()
@@ -135,7 +136,7 @@ def units(text: str) -> int:
 
 
 def compare(compiler: Path, path: Path, actual: list[Message], *args: str, allow_other_files: bool = False) -> None:
-    result = subprocess.run([compiler, "--emit", "mir", path, *args], capture_output=True, timeout=20, check=False)
+    result = check_process.run([compiler, "--emit", "mir", path, *args], capture_output=True, timeout=20, check=False)
     lines = path.read_text("utf-8-sig").split("\n")
     expected: list[tuple[object, ...]] = []
     issues = diagnostic_messages(result)

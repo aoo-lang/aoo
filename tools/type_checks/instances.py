@@ -2,6 +2,7 @@ import subprocess
 from pathlib import Path
 from typing import cast
 
+import check_process
 from instantiation_cases import (
     COUNT,
     COUNTER,
@@ -81,7 +82,7 @@ def check_instantiation_limits(executable: Path) -> None:
 
     def verify(source: str, expected: str | None, *depths: int, stress: bool = False) -> str:
         flags = [part for depth in depths for part in (option, str(depth))]
-        result = subprocess.run([executable, "--no-std", "--emit", "types", "--literal-code", source, *flags],
+        result = check_process.run([executable, "--no-std", "--emit", "types", "--literal-code", source, *flags],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=240 if stress else 20)
         codes = [d[-1] for d in diagnostics(result)]
         message = result.stderr.decode()

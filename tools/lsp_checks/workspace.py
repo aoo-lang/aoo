@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import check_process
 from test_frontend import check
 
 from .client import Message, Client, server
@@ -73,7 +74,7 @@ def performance_logs(compiler: Path, root: Path) -> None:
     settings = {"programs": [{"name": "log-sample", "arguments": [path.name]},
                              {"name": "inactive", "arguments": ["unrelated.aoo"]}], "logLevel": "info"}
     log = root / "server.stderr"
-    with log.open("wb") as stderr, subprocess.Popen(
+    with log.open("wb") as stderr, check_process.popen(
         [compiler, "lsp"], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr
     ) as process:
         try:
@@ -108,11 +109,11 @@ def performance_logs(compiler: Path, root: Path) -> None:
             check(client.request("textDocument/hover", **hover), "error hover has no result")
             client.channel.write(b"Content-Length: 1\r\n\r\n[")
             client.channel.flush()
-            rejected = client.inbox.get(timeout=client.timeout)
+            rejected = check_process.receive(client.inbox, client.timeout)
             check(isinstance(rejected, dict) and rejected.get("error", {}).get("code") == -32700, repr(rejected))
             check(client.request("shutdown") is None, "missing shutdown response")
             client.send("exit", {})
-            check(process.wait(timeout=10) == 0, f"exit {process.returncode}")
+            check(check_process.wait_for_exit(process, 10) == 0, f"exit {process.returncode}")
         finally:
             if process.poll() is None:
                 process.kill()
@@ -158,7 +159,7 @@ def scheduled_programs(compiler: Path, root: Path) -> None:
         client.send("textDocument/hover", at(path), "newest")
         answers: dict[int | str, Message] = {}
         while len(answers) != 4:
-            packet = client.inbox.get(timeout=client.timeout)
+            packet = check_process.receive(client.inbox, client.timeout)
             if isinstance(packet, Exception):
                 raise packet
             if "id" not in packet:

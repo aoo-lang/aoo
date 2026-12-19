@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 from typing import TYPE_CHECKING, TypedDict
 
+import check_process
+from check_runner import CheckRunner, add_jobs, task
 from stage_schema import records
 
 if TYPE_CHECKING:
@@ -32,6 +34,7 @@ class Token(TypedDict):
 
 class RunnerOptions(argparse.Namespace):
     executable: Path
+    jobs: int
     fixture: list[str] | None
     skip_probes: bool
 
@@ -132,7 +135,7 @@ def check(condition: object, message: str) -> None:
 
 def run(executable: Path, *arguments: str | Path, shipped_std: bool = False) -> subprocess.CompletedProcess[bytes]:
     flags = [] if shipped_std or "--no-std" in arguments else ["--no-std"]
-    return subprocess.run(
+    return check_process.run(
         [str(executable), *flags, *map(str, arguments)], capture_output=True, timeout=20, check=False
     )
 
@@ -570,6 +573,7 @@ def check_probes(executable: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path, help="Path to the built aoo executable")
+    add_jobs(parser)
     parser.add_argument("--fixture", action="append", help="Lexical fixture filename or path. Repeat to select multiple.")
     parser.add_argument("--skip-probes", action="store_true", help="Only run the selected design fixtures.")
     options = parser.parse_args(namespace=RunnerOptions())
@@ -581,25 +585,38 @@ def main() -> int:
         if options.fixture else sorted(FIXTURES.glob("*.aoo"))
     )
     names = ", ".join(path.name for path in fixtures)
-    total = [0, 0, 0]
-    failed = False
-    for path in fixtures:
-        try:
-            counts = check_fixture(executable, path)
-            print(f"{path.name}: {counts[0]} OK, {counts[1]} lexical errors, {counts[2]} deferred")
-            for i, count in enumerate(counts):
-                total[i] += count
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            print(f"FAIL {path.name}: {error}")
-            failed = True
+    def fixture(path: Path) -> tuple[int, int, int]:
+        counts = check_fixture(executable, path)
+        print(f"{path.name}: {counts[0]} OK, {counts[1]} lexical errors, {counts[2]} deferred")
+        return counts
+
+    def probes() -> None:
+        check_probes(executable)
+        print("Focused CLI and token probes passed")
+
+    tasks = [task(fixture, path, label=path.name) for path in fixtures]
     if not options.skip_probes:
-        try:
-            check_probes(executable)
-            print("Focused CLI and token probes passed")
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            print(f"FAIL focused probes: {error}")
-            failed = True
+        tasks.append(("focused probes", probes))
+    checks = CheckRunner(options.jobs)
+    failed = False
+    if options.jobs == 1:
+        counts = []
+        for name, function in tasks:
+            try:
+                counts.append(function())
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                print(f"FAIL {name}: {error}")
+                failed = True
+    else:
+        counts = checks.run(tasks)
+
+    total = [0, 0, 0]
+    for result in counts:
+        if result is not None:
+            for i, count in enumerate(result):
+                total[i] += count
     print(f"Verified {total[0]} OK, {total[1]} lexical errors, {total[2]} deferred across {names}")
+    checks.finish()
     return int(failed)
 
 

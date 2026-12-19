@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections import defaultdict
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
+from check_runner import CheckRunner, add_jobs, isolated
 from test_frontend import diagnostics, run
 from test_resolve import ROOT, module_fixtures, standard_fixtures
 
@@ -210,6 +211,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
 
 class Options(argparse.Namespace):
     executable: Path
+    jobs: int
 
 
 def inputs_for(file: Path) -> list[Path]:
@@ -232,113 +234,125 @@ def line_codes(executable: Path, file: Path, fixtures: Path) -> dict[int, set[st
     return codes
 
 
-def check_annotations(executable: Path, fixtures: Path) -> list[str]:
+def check_annotations(executable: Path, root: Path, file: Path) -> tuple[list[str], tuple[int, ...]]:
+    fixtures = module_fixtures(root)
+    # The cross-module trait examples import these declarations without defining their modules.
+    (fixtures / "vault.aoo").write_text("module vault; export type Vault { private u64 secret; }", encoding="utf-8")
+    (fixtures / "geometry.aoo").write_text("module geometry; export type Point {}", encoding="utf-8")
+    (fixtures / "io.aoo").write_text("module io; export trait Show {}", encoding="utf-8")
     failures: list[str] = []
     checked = deferred = waiting = misplaced = conflicts = supplemented = typed_calls = 0
-    for file in sorted(TESTS.rglob("*.aoo")):
-        key = file.relative_to(TESTS).as_posix()
-        codes = line_codes(executable, file, fixtures)
-        if key == "statements/unwrapping_with_else.aoo":
-            for number in (63, 64):
-                if codes[number]:
-                    failures.append(f"{key}:{number}: unexpected error in formatted construction: {sorted(codes[number])}")
-        # The design uses String without importing it. Preserve the original line numbers
-        # and separately compile those expectations with the missing import supplied.
-        imported: dict[int, set[str]] = {}
-        if key == "statements/destructuring.aoo":
-            with_import = fixtures.parent / file.name
-            with_import.write_text(file.read_text(encoding="utf-8") + "\nimport std:container:String;", encoding="utf-8")
-            imported = line_codes(executable, with_import, fixtures)
-        typed_call: dict[int, set[str]] = {}
-        if key == "compile-time/compile_time_if.aoo":
-            # The example expects T=u8, but its unsuffixed 5 cannot deduce T.
-            if "type.deduction-missing" not in codes[45]:
-                failures.append(f"{key}:45: expected the unsuffixed argument to require a type")
-            with_type = fixtures.parent / file.name
-            with_type.write_text(file.read_text(encoding="utf-8").replace("mixed(5, true)", "mixed(5u8, true)"), encoding="utf-8")
-            typed_call = line_codes(executable, with_type, fixtures)
-        # Instantiate the isolated address pattern even though the surrounding
-        # declaration intentionally contains several independent parser errors.
-        if key == "compile-time/list_expansion.aoo":
-            lines = file.read_text(encoding="utf-8").splitlines()
-            address = fixtures.parent / "expanded_parameter_address.aoo"
-            address.write_text("\n".join([lines[0], *[""] * 4, lines[5], *[""] * 10, lines[16], "}",
-                                           "void exercise() { patterns(1); }"]), encoding="utf-8")
-            codes[17].update(line_codes(executable, address, fixtures).get(17, set()))
-        annotations: set[int] = set()
-        for number, line_text in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
-            if "// Error" not in line_text and "// OK" not in line_text:
-                continue
-            annotations.add(number)
-            if location := MISPLACED.get(key, {}).get(number):
-                primary, code = location
-                if code not in codes[primary] or "// Error" not in line_text:
-                    failures.append(f"{key}:{number}: expected {code} on line {primary}")
-                misplaced += 1
-                continue
-            if conflict := CONFLICTS.get(key, {}).get(number):
-                if codes[number] != conflict or "// OK" not in line_text:
-                    failures.append(f"{key}:{number}: expected design disagreement {sorted(conflict)}, got {sorted(codes[number])}")
-                conflicts += 1
-                continue
-            if number in WAITING.get(key, set()):
-                waiting += 1
-                continue
-            if any(number in lines for lines in DEFERRED.get(key, {}).values()):
-                deferred += 1
-                continue
-            if key == "statements/destructuring.aoo" and number in {20, 27, 32, 48, 53, 67}:
-                actual = imported.get(number, set())
-                supplemented += 1
-            elif key == "compile-time/compile_time_if.aoo" and number == 37:
-                actual = typed_call.get(number, set())
-                typed_calls += 1
-            else:
-                actual = codes[number] - {"parse.hole"}
-                checked += 1
-            if expected_round_13 := ROUND_13_DIAGNOSTICS.get(key, {}).get(number):
-                if "// Error" not in line_text or actual != expected_round_13:
-                    failures.append(f"{key}:{number}: expected {sorted(expected_round_13)}, got {sorted(actual)}")
-            elif "// Error" in line_text:
-                families = tuple(prefix for prefix, lines in FAMILIES.get(key, {}).items() if number in lines) or ("type.",)
-                if not any(code.startswith(families) for code in actual):
-                    failures.append(f"{key}:{number}: expected {' or '.join(families)}, got {sorted(actual)}")
-            elif actual:
-                failures.append(f"{key}:{number}: unexpected {sorted(actual)}")
-        if key in ROUND_13_DIAGNOSTICS or key in {"program/standard_library-1.aoo", "types/iterator_types.aoo"}:
-            locations = annotations | {primary for primary, _ in MISPLACED.get(key, {}).values()}
-            collateral = {number: actual - {"parse.hole"} for number, actual in codes.items()
-                          if number not in locations and actual - {"parse.hole"}}
-            if collateral:
-                failures.append(f"{key}: unexpected unmarked diagnostics {collateral}")
-        if key in {"functions/lambdas_and_captures.aoo", "types/callable_types.aoo"} or key.startswith("program/top_level_visibility-"):
-            unmarked = {number: actual for number, actual in codes.items() if number not in annotations and actual}
-            expected: dict[int, set[str]] = {117: {"parse.hole"}} if key == "types/callable_types.aoo" else {}
-            if unmarked != expected:
-                failures.append(f"{key}: expected unmarked diagnostics {expected}, got {unmarked}")
-        for lines in [*DEFERRED.get(key, {}).values(), *FAMILIES.get(key, {}).values(), WAITING.get(key, set()),
-                      set(CONFLICTS.get(key, {})), set(MISPLACED.get(key, {})), set(ROUND_13_DIAGNOSTICS.get(key, {}))]:
-            if extra := lines - annotations:
-                failures.append(f"{key}: stale annotation entries {sorted(extra)}")
-    print(f"{checked} checked, {misplaced} checked at their source token, {supplemented} checked with the missing import, "
-          f"{typed_calls} checked with a typed argument, {deferred} deferred, {waiting} waiting on design, {conflicts} conflicting OK markers")
-    return failures
+    key = file.relative_to(TESTS).as_posix()
+    codes = line_codes(executable, file, fixtures)
+    if key == "statements/unwrapping_with_else.aoo":
+        for number in (63, 64):
+            if codes[number]:
+                failures.append(f"{key}:{number}: unexpected error in formatted construction: {sorted(codes[number])}")
+    # The design uses String without importing it. Preserve the original line numbers
+    # and separately compile those expectations with the missing import supplied.
+    imported: dict[int, set[str]] = {}
+    if key == "statements/destructuring.aoo":
+        with_import = fixtures.parent / file.name
+        with_import.write_text(file.read_text(encoding="utf-8") + "\nimport std:container:String;", encoding="utf-8")
+        imported = line_codes(executable, with_import, fixtures)
+    typed_call: dict[int, set[str]] = {}
+    if key == "compile-time/compile_time_if.aoo":
+        # The example expects T=u8, but its unsuffixed 5 cannot deduce T.
+        if "type.deduction-missing" not in codes[45]:
+            failures.append(f"{key}:45: expected the unsuffixed argument to require a type")
+        with_type = fixtures.parent / file.name
+        with_type.write_text(file.read_text(encoding="utf-8").replace("mixed(5, true)", "mixed(5u8, true)"), encoding="utf-8")
+        typed_call = line_codes(executable, with_type, fixtures)
+    # Instantiate the isolated address pattern even though the surrounding
+    # declaration intentionally contains several independent parser errors.
+    if key == "compile-time/list_expansion.aoo":
+        lines = file.read_text(encoding="utf-8").splitlines()
+        address = fixtures.parent / "expanded_parameter_address.aoo"
+        address.write_text("\n".join([lines[0], *[""] * 4, lines[5], *[""] * 10, lines[16], "}",
+                                       "void exercise() { patterns(1); }"]), encoding="utf-8")
+        codes[17].update(line_codes(executable, address, fixtures).get(17, set()))
+    annotations: set[int] = set()
+    for number, line_text in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
+        if "// Error" not in line_text and "// OK" not in line_text:
+            continue
+        annotations.add(number)
+        if location := MISPLACED.get(key, {}).get(number):
+            primary, code = location
+            if code not in codes[primary] or "// Error" not in line_text:
+                failures.append(f"{key}:{number}: expected {code} on line {primary}")
+            misplaced += 1
+            continue
+        if conflict := CONFLICTS.get(key, {}).get(number):
+            if codes[number] != conflict or "// OK" not in line_text:
+                failures.append(f"{key}:{number}: expected design disagreement {sorted(conflict)}, got {sorted(codes[number])}")
+            conflicts += 1
+            continue
+        if number in WAITING.get(key, set()):
+            waiting += 1
+            continue
+        if any(number in lines for lines in DEFERRED.get(key, {}).values()):
+            deferred += 1
+            continue
+        if key == "statements/destructuring.aoo" and number in {20, 27, 32, 48, 53, 67}:
+            actual = imported.get(number, set())
+            supplemented += 1
+        elif key == "compile-time/compile_time_if.aoo" and number == 37:
+            actual = typed_call.get(number, set())
+            typed_calls += 1
+        else:
+            actual = codes[number] - {"parse.hole"}
+            checked += 1
+        if expected_round_13 := ROUND_13_DIAGNOSTICS.get(key, {}).get(number):
+            if "// Error" not in line_text or actual != expected_round_13:
+                failures.append(f"{key}:{number}: expected {sorted(expected_round_13)}, got {sorted(actual)}")
+        elif "// Error" in line_text:
+            families = tuple(prefix for prefix, lines in FAMILIES.get(key, {}).items() if number in lines) or ("type.",)
+            if not any(code.startswith(families) for code in actual):
+                failures.append(f"{key}:{number}: expected {' or '.join(families)}, got {sorted(actual)}")
+        elif actual:
+            failures.append(f"{key}:{number}: unexpected {sorted(actual)}")
+    if key in ROUND_13_DIAGNOSTICS or key in {"program/standard_library-1.aoo", "types/iterator_types.aoo"}:
+        locations = annotations | {primary for primary, _ in MISPLACED.get(key, {}).values()}
+        collateral = {number: actual - {"parse.hole"} for number, actual in codes.items()
+                      if number not in locations and actual - {"parse.hole"}}
+        if collateral:
+            failures.append(f"{key}: unexpected unmarked diagnostics {collateral}")
+    if key in {"functions/lambdas_and_captures.aoo", "types/callable_types.aoo"} or key.startswith("program/top_level_visibility-"):
+        unmarked = {number: actual for number, actual in codes.items() if number not in annotations and actual}
+        expected: dict[int, set[str]] = {117: {"parse.hole"}} if key == "types/callable_types.aoo" else {}
+        if unmarked != expected:
+            failures.append(f"{key}: expected unmarked diagnostics {expected}, got {unmarked}")
+    for lines in [*DEFERRED.get(key, {}).values(), *FAMILIES.get(key, {}).values(), WAITING.get(key, set()),
+                  set(CONFLICTS.get(key, {})), set(MISPLACED.get(key, {})), set(ROUND_13_DIAGNOSTICS.get(key, {}))]:
+        if extra := lines - annotations:
+            failures.append(f"{key}: stale annotation entries {sorted(extra)}")
+    return failures, (checked, deferred, waiting, misplaced, conflicts, supplemented, typed_calls)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
+    add_jobs(parser)
     options = parser.parse_args(namespace=Options())
     executable = options.executable.resolve()
-    with TemporaryDirectory(dir=executable.parent) as temporary:
-        fixtures = module_fixtures(Path(temporary))
-        # The cross-module trait examples import these declarations without defining their modules.
-        (fixtures / "vault.aoo").write_text("module vault; export type Vault { private u64 secret; }", encoding="utf-8")
-        (fixtures / "geometry.aoo").write_text("module geometry; export type Point {}", encoding="utf-8")
-        (fixtures / "io.aoo").write_text("module io; export trait Show {}", encoding="utf-8")
-        failures = check_annotations(executable, fixtures)
+
+    files = sorted(TESTS.rglob("*.aoo"))
+    checks = CheckRunner(options.jobs)
+    cases = (isolated(check_annotations, executable, file, label=file.relative_to(TESTS).as_posix())
+             for file in files)
+    results = checks.run(cases)
+    counts = zip(*(counts for _, counts in results)) if results else [(0,)] * 7
+    checked, deferred, waiting, misplaced, conflicts, supplemented, typed_calls = map(sum, counts)
+    print(f"{checked} checked, {misplaced} checked at their source token, {supplemented} checked with the missing import, "
+          f"{typed_calls} checked with a typed argument, {deferred} deferred, {waiting} waiting on design, {conflicts} conflicting OK markers")
+    failures = [failure for messages, _ in results for failure in messages]
     if failures:
-        raise SystemExit("\n".join(failures))
+        sys.stdout.flush()
+        for failure in failures:
+            print(failure, file=sys.stderr)
+    checks.finish()
+    if failures:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
