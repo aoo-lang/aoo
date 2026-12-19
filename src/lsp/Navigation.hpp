@@ -73,6 +73,7 @@ namespace AOO::LSP {
             SourceRange range;
             SymbolKind kind;
             std::optional<SourceLocations::Location> definition{};
+            std::vector<SourceLocations::Location> definitions{};
         };
 
         struct Highlight {
@@ -119,16 +120,36 @@ namespace AOO::LSP {
             HighlightGroup group;
         };
         std::vector<SymbolSite> symbolSites{};
-        struct ComparisonSite {
+        struct ReferenceSite {
             SourceRange range;
             std::vector<SourceRange> targets;
+            bool topLevel = false;
         };
-        std::map<std::size_t, ComparisonSite> comparisonSites{};
-        std::map<SourceRange, std::set<SourceRange>> comparisonReferences{};
+        std::map<std::size_t, ReferenceSite> referenceSites{};
+        std::map<std::size_t, ReferenceSite> referenceBindings{};
+        std::map<SourceRange, std::set<SourceRange>> referencesByDefinition{};
         std::map<std::size_t, std::size_t> folds{};
         // Syntax colors can span several tokens or sit directly after a name.
         // Neither changes which declaration the caret selects.
         std::map<std::size_t, Highlight> highlights{};
+
+        inline const ReferenceSite* referenceSite(const json::Object* where) const {
+            const auto offset = byteOffset(source, where);
+            if (!offset || source.lineIndex(*offset) != static_cast<std::size_t>(*where->getInteger("line"))) return nullptr;
+            const bool boundary = *offset == source.bytes().size()
+                || std::string_view(" \t\r\n(){},;:").contains(source.bytes()[*offset]);
+            const auto find = [&](const auto& sites) -> const ReferenceSite* {
+                const auto it = sites.upper_bound(*offset);
+                if (it == sites.begin()) return nullptr;
+                const auto& site = std::prev(it)->second;
+                if (*offset < site.range.end || (*offset == site.range.end && boundary)) return &site;
+                return nullptr;
+            };
+            const auto* semantic = find(referenceSites);
+            const auto* binding = find(referenceBindings);
+            if (!semantic || (binding && binding->range.begin > semantic->range.begin)) return binding;
+            return semantic;
+        }
 
         inline json::Value query(llvm::StringRef method, const json::Object& params, bool definitionLinks) const {
             if (method == "textDocument/semanticTokens/full") return semanticTokens();
@@ -152,13 +173,19 @@ namespace AOO::LSP {
             const bool starts = right != tokens.end() && right->begin == *offset;
             const bool startsName = starts && right->name;
             if (method == "textDocument/documentHighlight") {
-                const auto comparison = comparisonSites.upper_bound(*offset);
-                if (comparison != comparisonSites.begin()) {
-                    const auto& site = std::prev(comparison)->second;
-                    if (*offset < site.range.end || (*offset == site.range.end && !starts)) {
+                const bool separator = starts && left && (left->name || left->kind == TokenKind::Keyword)
+                    && right->kind == TokenKind::Punctuation && std::string_view("(){},;:").contains(source.bytes()[*offset]);
+                const bool atBoundary = separator || *offset == source.bytes().size()
+                    || std::string_view(" \t\r\n").contains(source.bytes()[*offset]);
+                const auto after = std::ranges::upper_bound(symbolSites, *offset, {}, &SourceRange::begin);
+                const bool startsSymbol = after != symbolSites.begin() && std::prev(after)->begin == *offset;
+                const auto reference = referenceSites.upper_bound(*offset);
+                if (reference != referenceSites.begin()) {
+                    const auto& site = std::prev(reference)->second;
+                    if (*offset < site.range.end || (*offset == site.range.end && atBoundary && (!site.topLevel || !startsSymbol))) {
                         std::set<SourceRange> matches;
                         for (const auto& target : site.targets) {
-                            const auto& references = comparisonReferences.at(target);
+                            const auto& references = referencesByDefinition.at(target);
                             matches.insert(references.begin(), references.end());
                         }
                         json::Array result;
@@ -167,16 +194,11 @@ namespace AOO::LSP {
                         return result;
                     }
                 }
-                const auto after = std::ranges::upper_bound(symbolSites, *offset, {}, &SourceRange::begin);
                 if (after != symbolSites.begin()) {
                     const auto& at = *std::prev(after);
                     // At print|() the editor still selects print. A participating
                     // operator on the right already wins the symbol-site lookup.
-                    const bool separator = starts && left && (left->name || left->kind == TokenKind::Keyword)
-                        && right->kind == TokenKind::Punctuation && std::string_view("(){},;:").contains(source.bytes()[*offset]);
-                    const bool boundary = *offset == at.end && (separator || *offset == source.bytes().size()
-                        || std::string_view(" \t\r\n").contains(source.bytes()[*offset]));
-                    if (*offset < at.end || boundary) {
+                    if (*offset < at.end || (*offset == at.end && atBoundary)) {
                         json::Array result;
                         for (const auto& match : symbols.at(at.group))
                             result.push_back(json::Object{{"range", range(source, match.begin, match.end)}, {"kind", 1}});
@@ -203,17 +225,24 @@ namespace AOO::LSP {
                 const auto& item = std::prev(it)->second;
                 const bool name = item.kind != SymbolKind::Operator || source.bytes().substr(item.range.begin).starts_with("op");
                 if (*offset < item.range.end || (*offset == item.range.end && name && !startsName)) {
-                    if (!item.definition) return nullptr;
+                    if (!item.definition && item.definitions.empty()) return nullptr;
+                    auto location = [](const SourceLocations::Location& value) {
+                        return json::Object{{"uri", value.uri}, {"range", json::Object(value.range)}};
+                    };
                     // At the '+' in a+b the editor's word can be 'a'. Supply
                     // the exact source range for the definition underline.
-                    if (definitionLinks)
-                        return json::Array{json::Object{
+                    auto link = [&](const SourceLocations::Location& value) {
+                        return json::Object{
                             {"originSelectionRange", range(source, item.range.begin, item.range.end)},
-                            {"targetUri", item.definition->uri},
-                            {"targetRange", json::Object(item.definition->range)},
-                            {"targetSelectionRange", json::Object(item.definition->range)}
-                        }};
-                    return json::Object{{"uri", item.definition->uri}, {"range", json::Object(item.definition->range)}};
+                            {"targetUri", value.uri}, {"targetRange", json::Object(value.range)},
+                            {"targetSelectionRange", json::Object(value.range)}
+                        };
+                    };
+                    if (item.definitions.empty()) return definitionLinks ? json::Value(json::Array{link(*item.definition)}) : json::Value(location(*item.definition));
+                    json::Array matches;
+                    for (const auto& value : item.definitions) matches.push_back(definitionLinks ? link(value) : location(value));
+                    if (!definitionLinks && matches.size() == 1) return std::move(matches.front());
+                    return matches;
                 }
             }
             return nullptr;
@@ -234,7 +263,7 @@ namespace AOO::LSP {
 
         inline json::Value hover(const Hover& value) const {
             const auto& [at, code, documentation, prototype, details, expression] = value;
-            if (code.empty() && expression.empty()) return nullptr;
+            if (code.empty() && expression.empty() && details.empty() && documentation.empty()) return nullptr;
             json::Array blocks;
             std::string text;
             auto fenced = [](std::string_view block, std::string_view language) {

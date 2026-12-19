@@ -11,6 +11,23 @@
 #include "Declarations.hpp"
 
 namespace AOO::LSP {
+    struct HoverDisplayLimits {
+        std::size_t instanceGroups = 5; // Groups per hover
+        std::size_t instanceLines = 12;  // Logical lines, including blank lines
+        std::size_t instanceCharacters = 1000; // Unicode scalar values, including newlines
+        std::size_t conditionValueCharacters = 80; // Per condition operand
+        std::size_t packElements = 8; // Per pack preview
+
+        constexpr bool fits(std::size_t groups, std::size_t lines, std::size_t characters) const {
+            return groups <= instanceGroups && lines <= instanceLines && characters <= instanceCharacters;
+        }
+    };
+
+    inline constexpr HoverDisplayLimits hoverDisplayLimits{};
+    static_assert(HoverDisplayLimits{1, 2, 8}.fits(1, 2, 8));
+    static_assert(!HoverDisplayLimits{1, 2, 8}.fits(2, 2, 8) && !HoverDisplayLimits{1, 2, 8}.fits(1, 3, 8)
+        && !HoverDisplayLimits{1, 2, 8}.fits(1, 2, 9));
+
     struct HoverBuilder {
         using Entry = Declarations::Entry;
         using Site = Declarations::Site;
@@ -31,9 +48,11 @@ namespace AOO::LSP {
         struct Call {
             const FunctionInstance* callee;
             const FunctionInstance* caller;
+            const std::vector<ValueSpelling>* spellings = nullptr;
         };
 
         std::map<Site, std::vector<Fact>> bindings;
+        std::map<Site, std::vector<Fact>> aliasSignatureFacts;
 
         using Binding = Declarations::ImportBinding;
         std::map<std::size_t, Binding> visibleBindings;
@@ -90,44 +109,55 @@ namespace AOO::LSP {
             for (const auto& instance : session.types.instances) {
                 collect(instance.declarations, &instance);
                 for (const auto& [path, expansion] : instance.expansions) collect(expansion.declarations, &instance);
+                const auto file = instance.source.file;
+                const auto* entry = declarations.find(DeclarationRef{file, instance.declaration});
+                if (!entry || !entry->runtime) continue;
+                const auto& signature = session.types.table[instance.signature];
+                if (signature.form != TypeForm::Closure && signature.form != TypeForm::Function) continue;
+                const auto noteAlias = [&](const AliasApplication& alias, Fact fact) {
+                    aliasSignatureFacts[{alias.name.file, alias.name.begin}].push_back(fact);
+                };
+                if (entry->result) resolve(nullptr, file, *entry->result, {signature.parts.front(), &instance}, noteAlias);
+                const auto& params = entry->runtime->items;
+                if (signature.parts.size() != params.size() + 1) continue;
+                for (std::size_t i = 0; i < params.size(); ++i)
+                    if (params[i].type && !params[i].pack) resolve(nullptr, file, *params[i].type, {signature.parts[i + 1], &instance}, noteAlias);
             }
         }
 
-        inline bool complete(ID id) const {
+        inline bool complete(ID id, const TypeTable& table, bool symbolic = false) const {
             if (id.index <= TypeTable::inferred.index) return false;
-            if (session.types.table.abbreviated(id)) return true;
-            const auto& type = session.types.table[id];
-            if (type.form == TypeForm::Parameter || type.form == TypeForm::ValueParameter) return false;
+            if (table.abbreviated(id)) return !symbolic;
+            const auto& type = table[id];
+            if (type.form == TypeForm::Parameter || type.form == TypeForm::ValueParameter) return symbolic;
             if (type.form == TypeForm::Array && !type.length && !type.lengthParameter) return false;
-            if (type.lengthParameter && !complete(*type.lengthParameter)) return false;
+            if (type.lengthParameter && !complete(*type.lengthParameter, table, symbolic)) return false;
             for (auto part : type.parts)
-                if (!complete(part)) return false;
+                if (!complete(part, table, symbolic)) return false;
             for (auto capture : type.captures)
-                if (!complete(capture)) return false;
+                if (!complete(capture, table, symbolic)) return false;
             for (const auto& [end, element] : type.elements.runs)
-                if (!complete(element)) return false;
+                if (!complete(element, table, symbolic)) return false;
             return true;
         }
 
-        inline std::string spelling(ID id) const {
-            const auto& table = session.types.table;
-            if (table.abbreviated(id)) return table.spelling(id);
-            if (!complete(id)) return {};
+        inline bool complete(ID id) const { return complete(id, session.types.table); }
+
+        inline std::string spelling(ID id, const TypeTable& table, bool symbolic, const ValueSpelling* source = nullptr) const {
+            if (table.abbreviated(id)) return symbolic ? std::string{} : table.spelling(id);
+            if (!complete(id, table, symbolic)) return {};
             const auto& type = table[id];
-            auto text = table.spelling(id);
-            if (type.form == TypeForm::ValueArgument && type.bits) {
-                const auto& name = table[type.parts.front()].name;
-                if ((name.starts_with('u') || name.starts_with('i')) && text.ends_with(name)) text.resize(text.size() - name.size());
-            }
+            const auto name = type.form == TypeForm::ValueArgument && type.bits ? std::string_view(table[type.parts.front()].name) : std::string_view{};
+            auto text = table.spelling(id, name.starts_with('u') || name.starts_with('i'), source);
             // Strip the module prefix only when the unqualified name in this
             // document denotes that type. C translation units have private names.
             auto shorten = [&](auto&& self, ID part) -> void {
+                if (table.abbreviated(part)) return;
                 const auto& shape = table[part];
                 if ((shape.form == TypeForm::Nominal || shape.form == TypeForm::Trait) && shape.declaration && shape.name.contains(':')) {
                     const auto [file, decl] = *shape.declaration;
                     const auto shortName = shape.name.substr(shape.name.rfind(':') + 1);
                     const auto& scope = session.graph.files.at(result.source.id());
-                    const auto& module = session.graph.modules[scope.module.index];
                     const auto visible = [&](const auto& items) {
                         auto symbol = session.names.find(shortName);
                         if (!symbol) return false;
@@ -145,37 +175,17 @@ namespace AOO::LSP {
             return text;
         }
 
-        inline std::string packElement(ID id) const {
-            const auto& table = session.types.table;
-            const auto& value = table[id];
-            if (value.form != TypeForm::ValueArgument) return spelling(id);
-            const auto& type = table[value.parts.front()];
-            if (type.form != TypeForm::Array || !type.length || *type.length > 60 || value.elements.size() != *type.length || type.parts.front() == TypeTable::deferred
-                || table[type.parts.front()].name != "u8") return spelling(id);
-            static constexpr std::string_view hex = "0123456789abcdef";
-            std::string quoted = "\"";
-            for (std::size_t i = 0; i < *type.length; ++i) {
-                const auto& unit = table[value.elements.at(i)];
-                if (!unit.bits || *unit.bits > 255) return spelling(id);
-                const auto byte = static_cast<unsigned char>(*unit.bits);
-                if (byte == '"' || byte == '\\') quoted += '\\';
-                if (byte >= ' ' && byte <= '~') quoted += static_cast<char>(byte);
-                else {
-                    quoted += "\\x";
-                    quoted += hex[byte >> 4];
-                    quoted += hex[byte & 15];
-                }
-            }
-            return quoted + '"';
+        inline std::string spelling(ID id, const ValueSpelling* source = nullptr) const {
+            return spelling(id, session.types.table, false, source);
         }
 
-        inline std::string argumentSpelling(ID id) const {
+        inline std::string argumentSpelling(ID id, const ValueSpelling* source = nullptr) const {
             const auto& arg = session.types.table[id];
-            if (arg.form != TypeForm::Pack) return spelling(id);
-            constexpr std::size_t maxElements = 8;
+            if (arg.form != TypeForm::Pack) return spelling(id, source);
+            const auto maxElements = hoverDisplayLimits.packElements;
             std::string text = "(pack";
             for (std::size_t i = 0; i < std::min(arg.parts.size(), maxElements); ++i) {
-                const auto element = packElement(arg.parts[i]);
+                const auto element = spelling(arg.parts[i], source && i < source->elements.size() ? &source->elements[i] : nullptr);
                 if (element.empty()) return {};
                 text += i == 0 ? " " : ", ";
                 text += element;
@@ -210,16 +220,96 @@ namespace AOO::LSP {
             return value;
         }
 
-        inline Arguments arguments(const FunctionInstance& instance, const Entry* called = nullptr) const {
+        static inline std::size_t characters(std::string_view text) {
+            std::size_t count = 0;
+            for (std::size_t offset = 0; offset < text.size(); ++count)
+                offset += decodeUTF8(text, offset).width;
+            return count;
+        }
+
+        inline std::string conditionValue(ID id, const HoverDisplayLimits& limits) const {
+            const auto& table = session.types.table;
+            const auto& value = table[id];
+            const auto fit = [&](const std::string& text) { return characters(text) <= limits.conditionValueCharacters; };
+            if (value.form == TypeForm::Pack) {
+                std::string text = "(pack";
+                std::size_t count = 0;
+                for (auto part : value.parts) {
+                    if (count >= limits.packElements) break;
+                    auto element = conditionValue(part, limits);
+                    if (element.empty()) break;
+                    auto next = (count ? ", " : " ") + element;
+                    if (!fit(text + next + (count + 1 < value.parts.size() ? ", ...)" : ")"))) break;
+                    text += next;
+                    ++count;
+                }
+                if (count < value.parts.size()) {
+                    const auto last = conditionValue(value.parts.back(), limits);
+                    // Keep the tail available to distinguish packs with a shared prefix.
+                    if (limits.packElements && !last.empty()) {
+                        std::string prefix = "(pack";
+                        auto ending = " ..., " + last + ")";
+                        if (fit(prefix + ending)) {
+                            for (std::size_t i = 0; i + 1 < limits.packElements && i + 1 < value.parts.size(); ++i) {
+                                const auto item = conditionValue(value.parts[i], limits);
+                                const auto next = (i ? ", " : " ") + item;
+                                auto tail = ", ..., " + last + ")";
+                                if (item.empty() || !fit(prefix + next + tail)) break;
+                                prefix += next;
+                                ending = std::move(tail);
+                            }
+                            return prefix + ending;
+                        }
+                    }
+                    text += count ? ", ..." : " ...";
+                }
+                return fit(text + ")") ? text + ")" : "";
+            }
+            std::string text;
+            // Estimate the expanded size before rendering an aggregate. Keep its
+            // type and edge values when the full value cannot fit.
+            if (table.displaySizes[id.index] <= limits.conditionValueCharacters) {
+                text = spelling(id);
+                if (!text.empty() && fit(text)) return text;
+            }
+            if (value.form == TypeForm::ValueArgument && !value.parts.empty()
+                && table[value.parts.front()].form == TypeForm::Array) {
+                const auto type = spelling(value.parts.front());
+                if (!value.elements.runs.empty()) {
+                    const auto first = conditionValue(value.elements.runs.front().second, limits);
+                    const auto last = conditionValue(value.elements.runs.back().second, limits);
+                    auto preview = type + " [" + first + ", ..., " + last + "]";
+                    if (!first.empty() && !last.empty() && fit(preview)) return preview;
+                }
+                auto preview = type + " [...]";
+                if (fit(preview)) return preview;
+            }
+            if (value.form == TypeForm::Nominal || value.form == TypeForm::Trait) {
+                auto preview = value.name + "<...>";
+                if (fit(preview)) return preview;
+            }
+            return {};
+        }
+
+        inline Arguments arguments(const FunctionInstance& instance, const Entry* called = nullptr, const std::vector<ValueSpelling>* spellings = nullptr,
+            const HoverDisplayLimits* limits = nullptr, const std::set<std::string>* dependencies = nullptr) const {
             Arguments result;
-            auto append = [&](const Entry* entry, const std::vector<ID>& args) {
+            std::map<SourceRange, std::size_t> displayedPackLengths;
+            auto append = [&](const Entry* entry, const std::vector<ID>& args, const std::vector<ValueSpelling>* sources = nullptr) {
                 if (!entry || !entry->comptime) return;
                 const auto& params = entry->comptime->items;
                 if (args.size() < params.size()) return;
                 for (std::size_t i = 0; i < params.size(); ++i) {
                     if (!params[i].name) continue;
-                    auto value = argumentSpelling(args[args.size() - params.size() + i]);
-                    if (!value.empty()) result.emplace_back(declarations.text(params[i].name->at.source), std::move(value));
+                    const auto slot = args.size() - params.size() + i;
+                    auto name = declarations.text(params[i].name->at.source);
+                    if (dependencies && !dependencies->contains(name)) continue;
+                    auto value = limits ? conditionValue(args[slot], *limits)
+                        : argumentSpelling(args[slot], sources && slot < sources->size() ? &(*sources)[slot] : nullptr);
+                    const auto& argument = session.types.table[args[slot]];
+                    if (limits && params[i].pack && argument.form == TypeForm::Pack && !value.empty() && !value.contains("..."))
+                        displayedPackLengths.emplace(params[i].name->at.source, argument.parts.size());
+                    if (limits || !value.empty()) result.emplace_back(std::move(name), std::move(value));
                 }
             };
             if (instance.owner) {
@@ -230,7 +320,7 @@ namespace AOO::LSP {
                 }
             }
             const auto* entry = called ? called : declarations.find(DeclarationRef{instance.source.file, instance.declaration});
-            append(entry, instance.arguments);
+            append(entry, instance.arguments, spellings);
             if (entry && entry->runtime) {
                 const auto& params = entry->runtime->items;
                 for (std::size_t i = 0; i < params.size(); ++i) {
@@ -248,21 +338,42 @@ namespace AOO::LSP {
                         element = type;
                         ++count;
                     }
-                    if (homogeneous) result.emplace_back(declarations.text(param.name->at.source) + ":len", std::to_string(count));
+                    auto name = declarations.text(param.name->at.source) + ":len";
+                    if (!homogeneous || (dependencies && !dependencies->contains(name))) continue;
+                    if (!displayedPackLengths.empty()) {
+                        // A direct type pack gives one type for each runtime
+                        // element. A compressed preview can still need the count.
+                        const auto* type = declarations.primary(entry->name.file, *param.type);
+                        if (type && type->target.kind == "pack" && type->target.binding
+                            && type->range == session.index->files.at(entry->name.file)->ast.types[param.type->index].source) {
+                            const auto length = displayedPackLengths.find(*type->target.binding);
+                            if (length != displayedPackLengths.end() && length->second == count) continue;
+                        }
+                    }
+                    result.emplace_back(std::move(name), std::to_string(count));
                 }
             }
             return result;
         }
 
+        struct AliasApplication {
+            SourceRange name;
+            std::string written;
+        };
+
+        std::map<std::size_t, AliasApplication> aliasUses;
+
         struct Context {
             Arguments supplied;
             std::string inferred;
+            std::optional<std::set<std::string>> dependencies;
+            std::optional<AliasApplication> relatedAlias;
         };
 
         struct Results {
             using Row = std::pair<std::string, const FunctionInstance*>;
             std::vector<std::pair<std::string, std::vector<Row>>> groups;
-            bool uncertain = false;
+            std::optional<std::set<std::string>> dependencies{};
 
             inline void add(std::string name, std::string value, const FunctionInstance* instance) {
                 if (value.empty() || name == value) return;
@@ -273,102 +384,259 @@ namespace AOO::LSP {
             }
         };
 
-        inline std::string format(const Results& results) const {
-            std::string text;
+        inline std::string format(const Results& results, const HoverDisplayLimits& limits = hoverDisplayLimits) const {
+            std::string common;
+            struct Case {
+                const FunctionInstance* instance;
+                std::vector<std::string> lines;
+                std::string condition;
+            };
+            std::vector<Case> cases;
+            std::map<const FunctionInstance*, std::size_t> index;
+            auto append = [](std::string& text, const std::string& line, std::string_view separator = "\n") {
+                if (!text.empty()) text += separator;
+                text += line;
+            };
             for (const auto& [name, rows] : results.groups) {
-                const bool same = std::ranges::all_of(rows, [&](const auto& row) { return row.first == rows.front().first; });
-                const bool annotate = !same || (results.uncertain && rows.size() == 1);
-                std::set<std::string> seen;
+                std::set<std::string> staticLines;
                 for (const auto& [value, instance] : rows) {
                     auto line = name.empty() ? value : name + " = " + value;
-                    if (annotate && instance) {
-                        std::string context;
-                        for (const auto& [key, arg] : arguments(*instance)) {
-                            if (!context.empty()) context += ", ";
-                            context += key + " = " + arg;
-                        }
-                        if (!context.empty()) line += " (" + context + ")";
+                    if (!instance) {
+                        if (staticLines.emplace(line).second) append(common, line);
+                        continue;
                     }
-                    if (seen.insert(line).second && seen.size() <= 5) {
-                        if (!text.empty()) text += '\n';
-                        text += line;
-                    }
-                    if (same) break;
+                    const auto [key, added] = index.try_emplace(instance, cases.size());
+                    if (added) cases.push_back({instance, {}, {}});
+                    auto& lines = cases[key->second].lines;
+                    if (std::ranges::find(lines, line) == lines.end()) lines.push_back(std::move(line));
                 }
-                if (seen.size() > 5) text += "\n... and " + std::to_string(seen.size() - 5) + " more";
             }
-            return text;
+            auto describeCase = [&](Case& item, const std::set<std::string>* dependencies) {
+                auto args = arguments(*item.instance, nullptr, nullptr, &limits, dependencies);
+                item.condition.clear();
+                for (const auto& [name, value] : args) {
+                    if (value.empty()) { item.condition.clear(); break; }
+                    append(item.condition, name + " = " + value, ", ");
+                    if (item.condition.size() > 4 * limits.instanceCharacters) { item.condition.clear(); break; }
+                }
+            };
+            std::map<std::string, std::size_t> occurrences;
+            for (auto& item : cases) {
+                describeCase(item, results.dependencies ? &*results.dependencies : nullptr);
+                ++occurrences[item.condition];
+            }
+            if (results.dependencies) {
+                for (auto& item : cases) {
+                    if (item.condition.empty() || occurrences.at(item.condition) > 1) describeCase(item, nullptr);
+                }
+                occurrences.clear();
+                for (const auto& item : cases) ++occurrences[item.condition];
+            }
+            std::ranges::sort(cases, {}, &Case::condition);
+            std::string conditional;
+            std::size_t shown = 0;
+            const auto count = cases.size();
+            auto omitted = [&](std::size_t n) { return "... and " + std::to_string(n) + " more"; };
+            for (const auto& item : cases) {
+                if (item.condition.empty() || occurrences.at(item.condition) != 1 || shown == limits.instanceGroups) continue;
+                const auto when = "if (" + item.condition + ")";
+                const bool block = item.lines.size() > 1 || std::ranges::any_of(item.lines, [](const auto& line) { return line.contains('\n'); });
+                std::string group = block ? when : "";
+                for (const auto& line : item.lines) append(group, block ? line : line + " " + when);
+                auto proposed = conditional;
+                append(proposed, group, block ? "\n\n" : "\n");
+                auto measured = proposed;
+                if (shown + 1 < count) append(measured, omitted(count - shown - 1));
+                if (!limits.fits(shown + 1, static_cast<std::size_t>(std::ranges::count(measured, '\n') + (common.empty() ? 1 : 2)),
+                    characters(measured) + (common.empty() ? 0 : 2))) continue;
+                conditional = std::move(proposed);
+                ++shown;
+            }
+            if (shown < count) append(conditional, omitted(count - shown));
+            if (!conditional.empty()) append(common, conditional, "\n\n");
+            return common;
         }
 
-        inline void resolve(Results& results, FileID file, TypeOrExpr syntax, Fact fact) const {
+        inline std::optional<AliasApplication> aliasApplication(FileID file, TypeOrExpr syntax) const {
+            const auto& tree = session.index->files.at(file)->ast;
+            const ComptimeArgumentList* arguments = nullptr;
+            SourceRange source;
+            for (;;) {
+                if (const auto* id = std::get_if<TypeID>(&syntax)) {
+                    const auto& node = tree.types[id->index];
+                    if (const auto* group = std::get_if<GroupType>(&node.syntax)) {
+                        syntax = group->type;
+                        continue;
+                    }
+                    if (const auto* named = std::get_if<NamedType>(&node.syntax); named && named->arguments) arguments = &*named->arguments;
+                    if (const auto* path = std::get_if<PathType>(&node.syntax); path && path->segment.arguments) arguments = &*path->segment.arguments;
+                    source = node.source;
+                }
+                else {
+                    const auto& node = tree.exprs[std::get<ExprID>(syntax).index];
+                    if (const auto* group = std::get_if<GroupExpr>(&node.syntax)) {
+                        syntax = group->expression;
+                        continue;
+                    }
+                    if (const auto* wrapped = std::get_if<TypeOperandExpr>(&node.syntax)) {
+                        syntax = wrapped->type;
+                        continue;
+                    }
+                    if (const auto* named = std::get_if<NameExpr>(&node.syntax); named && named->arguments) arguments = &*named->arguments;
+                    if (const auto* path = std::get_if<PathExpr>(&node.syntax); path && path->segment.arguments) arguments = &*path->segment.arguments;
+                    source = node.source;
+                }
+                break;
+            }
+            const auto* use = declarations.primary(file, syntax);
+            const auto* target = use ? declarations.find(use->target) : nullptr;
+            if (!target || !target->typeAlias) return {};
+            const auto end = arguments ? arguments->at.source.end : use->range.end;
+            if (source.begin > use->range.begin || end < use->range.end || end > source.end) return {};
+            return AliasApplication{use->range, declarations.text({file, source.begin, end})};
+        }
+
+        struct AliasType {
+            const TypeTable& table;
+            ID type;
+        };
+
+        inline std::optional<AliasType> definitionAlias(const AliasApplication& alias) const {
+            const auto find = [&](const ProgramTypes& types, const std::vector<std::size_t>* bodies) -> std::optional<AliasType> {
+                const auto file = types.files.find(alias.name.file);
+                if (file == types.files.end()) return {};
+                const auto& applications = file->second.aliasApplications;
+                const auto uses = applications.find(alias.name.begin);
+                if (uses == applications.end()) return {};
+                std::optional<ID> found;
+                for (const auto& [type, instance] : uses->second) {
+                    if (instance && (!bodies || std::ranges::find(*bodies, *instance) == bodies->end())) continue;
+                    if (found && *found != type) return {};
+                    found = type;
+                }
+                if (found && complete(*found, types.table, true)) return AliasType{types.table, *found};
+                return {};
+            };
+            if (const auto& definitions = session.genericDefinitions)
+                if (auto value = find(definitions->types, &definitions->bodies)) return value;
+            return find(session.types, nullptr);
+        }
+
+        inline void addAlias(Results& results, const AliasApplication& alias, std::string_view alreadyWritten = {}, bool instances = true) const {
+            const auto add = [&](const TypeTable& table, ID type, const FunctionInstance* instance) {
+                auto value = spelling(type, table, instance == nullptr);
+                const auto lines = 1 + std::ranges::count(alias.written, '\n') + std::ranges::count(value, '\n');
+                if (!value.empty() && (instance || value != alreadyWritten)
+                    && hoverDisplayLimits.fits(0, lines, characters(alias.written) + 3 + characters(value)))
+                    results.add(alias.written, std::move(value), instance);
+            };
+            if (const auto value = definitionAlias(alias)) {
+                add(value->table, value->type, nullptr);
+                return;
+            }
+            if (!instances) return;
+            const auto file = session.types.files.find(alias.name.file);
+            if (file == session.types.files.end()) return;
+            const auto& applications = file->second.aliasApplications;
+            std::set<const FunctionInstance*> recorded;
+            if (const auto uses = applications.find(alias.name.begin); uses != applications.end()) {
+                for (const auto& [type, instance] : uses->second) if (instance) {
+                    const auto* observed = &session.types.instances[*instance];
+                    recorded.insert(observed);
+                    add(session.types.table, type, observed);
+                }
+            }
+            if (const auto facts = aliasSignatureFacts.find({alias.name.file, alias.name.begin}); facts != aliasSignatureFacts.end())
+                for (auto fact : facts->second)
+                    if (!recorded.contains(fact.instance)) add(session.types.table, session.types.table.valueType(fact.type), fact.instance);
+        }
+
+        inline std::string bareAliasTarget(const Entry& entry, FileID file) const {
+            if (!entry.typeAlias || entry.comptime) return {};
+            const auto* target = &entry;
+            std::set<SourceRange> visited;
+            while (target->typeAlias && !target->comptime && visited.insert(target->name).second) {
+                const auto& tree = session.index->files.at(target->name.file)->ast;
+                auto id = target->typeAlias->target;
+                while (const auto* group = std::get_if<GroupType>(&tree.types[id.index].syntax)) id = group->type;
+                const auto& syntax = tree.types[id.index].syntax;
+                const auto* named = std::get_if<NamedType>(&syntax);
+                const auto* path = std::get_if<PathType>(&syntax);
+                if ((!named && !path) || (named && named->arguments) || (path && path->segment.arguments)) return {};
+                const auto* use = declarations.primary(tree.file, id);
+                target = use ? declarations.find(use->target) : nullptr;
+                if (!target) return {};
+            }
+            if (!target->comptime) return {};
+            auto signature = target->signature;
+            const auto prefix = modulePrefix(target->name.file);
+            if (target->signatureName && prefix != modulePrefix(file)) signature.insert(*target->signatureName, prefix);
+            return signature;
+        }
+
+        inline void resolve(Results* results, FileID file, TypeOrExpr syntax, Fact fact, const auto& onAlias) const {
             const auto& ast = session.index->files.at(file)->ast;
             const auto& table = session.types.table;
             const auto& shape = table[fact.type];
             if (const auto* id = std::get_if<TypeID>(&syntax)) {
                 const auto& node = ast.types[id->index];
                 if (const auto* group = std::get_if<GroupType>(&node.syntax))
-                    return resolve(results, file, group->type, fact);
+                    return resolve(results, file, group->type, fact, onAlias);
                 if (const auto* qualifier = std::get_if<QualifierType>(&node.syntax)) {
                     if (shape.form == TypeForm::Mutable || shape.form == TypeForm::Pointer || shape.form == TypeForm::Nullable)
                         fact.type = shape.parts.front();
-                    return resolve(results, file, qualifier->type, fact);
+                    return resolve(results, file, qualifier->type, fact, onAlias);
                 }
                 if (const auto* array = std::get_if<ArrayType>(&node.syntax); array && shape.form == TypeForm::Array) {
-                    resolve(results, file, array->element, {shape.parts.front(), fact.instance});
-                    if (array->inferLength && shape.length) results.add("auto", std::to_string(*shape.length), fact.instance);
+                    resolve(results, file, array->element, {shape.parts.front(), fact.instance}, onAlias);
+                    if (results && array->inferLength && shape.length) results->add("auto", std::to_string(*shape.length), fact.instance);
                     return;
                 }
                 if (const auto* slice = std::get_if<SliceType>(&node.syntax); slice && shape.form == TypeForm::Slice)
-                    return resolve(results, file, slice->element, {shape.parts.front(), fact.instance});
-                if (declarations.text(node.source) == "auto") {
-                    results.add("auto", spelling(fact.type), fact.instance);
+                    return resolve(results, file, slice->element, {shape.parts.front(), fact.instance}, onAlias);
+                if (results && declarations.text(node.source) == "auto") {
+                    results->add("auto", spelling(fact.type), fact.instance);
                     return;
                 }
             }
-            const auto* use = declarations.primary(file, syntax);
-            if (!use) return;
-            const auto* target = declarations.find(use->target);
-            if (target && target->alias)
-                results.add(declarations.text(use->range), spelling(fact.type), fact.instance);
+            if (const auto alias = aliasApplication(file, syntax)) onAlias(*alias, fact);
         }
 
         inline Navigation::Hover describe(SourceRange at, const Entry& entry, ID type, const std::vector<Call>& calls = {}, const Context& context = {}) const {
             Results results;
-            if (entry.alias) {
-                if (const auto file = session.types.files.find(at.file); file != session.types.files.end()) {
-                    const auto& applications = file->second.aliasApplications;
-                    if (const auto used = applications.find(at.begin); used != applications.end())
-                        for (auto applied : used->second) results.add(declarations.text(at), spelling(applied), nullptr);
-                }
-            }
+            results.dependencies = context.dependencies;
             // The spelling at the reference takes precedence over individual
             // specializations, including an identity substitution such as T = T.
             for (const auto& [name, value] : context.supplied) results.add(name, value, nullptr);
-            for (auto [callee, caller] : calls) {
-                for (auto [name, value] : arguments(*callee, &entry)) {
+            for (auto [callee, caller, spellings] : calls) {
+                for (auto [name, value] : arguments(*callee, &entry, spellings)) {
                     if (std::ranges::any_of(context.supplied, [&](const auto& item) { return item.first == name; })) continue;
                     results.add(std::move(name), std::move(value), caller);
-                    if (caller) results.uncertain = true;
                 }
             }
             if (entry.runtime && !session.imports.translatedFiles.contains(entry.name.file)) {
+                const auto resolveAlias = [&](const AliasApplication& alias, Fact) { addAlias(results, alias, {}, false); };
                 const auto& signature = session.types.table[type];
                 if ((signature.form == TypeForm::Closure || signature.form == TypeForm::Function)
                     && signature.parts.size() == entry.runtime->items.size() + 1) {
-                    if (entry.result) resolve(results, entry.name.file, *entry.result, {signature.parts.front(), nullptr});
+                    if (entry.result) resolve(&results, entry.name.file, *entry.result, {signature.parts.front(), nullptr}, resolveAlias);
                     for (std::size_t i = 0; i < entry.runtime->items.size(); ++i) {
                         const auto& param = entry.runtime->items[i];
-                        if (param.type) resolve(results, entry.name.file, *param.type, {signature.parts[i + 1], nullptr});
+                        if (param.type) resolve(&results, entry.name.file, *param.type, {signature.parts[i + 1], nullptr}, resolveAlias);
                     }
                 }
             }
             if (!context.inferred.empty()) results.add("auto", context.inferred, nullptr);
             else if (!entry.comptime && (entry.type || entry.inferred)) {
+                std::set<SourceRange> aliasSites;
+                const auto resolveAlias = [&](const AliasApplication& alias, Fact) {
+                    if (aliasSites.insert(alias.name).second) addAlias(results, alias);
+                };
                 auto add = [&](Fact fact) {
-                    if (!complete(fact.type)) return;
-                    if (entry.inferred) results.add("auto", spelling(session.types.table.valueType(fact.type)), fact.instance);
-                    else resolve(results, entry.name.file, *entry.type, fact);
-                    if (fact.instance) results.uncertain = true;
+                    if (entry.inferred) {
+                        if (complete(fact.type)) results.add("auto", spelling(session.types.table.valueType(fact.type)), fact.instance);
+                    }
+                    else resolve(&results, entry.name.file, *entry.type, fact, resolveAlias);
                 };
                 const auto found = bindings.find({entry.name.file, entry.name.begin});
                 if (found != bindings.end())
@@ -409,14 +677,31 @@ namespace AOO::LSP {
                 }
                 else if (entry.nativeOnly) code = label + local;
             }
+            if (const auto alias = aliasUses.find(at.begin); alias != aliasUses.end()) {
+                std::string rhs;
+                if (entry.typeAlias && !entry.comptime && alias->second.written == declarations.text(at)) {
+                    const auto& tree = session.index->files.at(entry.name.file)->ast;
+                    rhs = declarations.text(tree.types[entry.typeAlias->target.index].source);
+                }
+                addAlias(results, alias->second, rhs);
+            }
+            if (context.relatedAlias) addAlias(results, *context.relatedAlias);
             auto details = format(results);
+            if (entry.typeAlias && ((at.file == entry.name.file && at.begin == entry.name.begin)
+                || declarations.importHovers.contains({at.file, at.begin}))) {
+                if (auto target = bareAliasTarget(entry, at.file); !target.empty()) {
+                    if (!details.empty()) target += "\n\n" + details;
+                    details = std::move(target);
+                }
+            }
             if (entry.type && at.file == entry.name.file && at.begin == entry.name.begin) {
                 const auto source = session.index->files.at(at.file)->ast.types[entry.type->index].source;
                 const auto first = std::ranges::lower_bound(result.tokens, source.begin, {}, &SourceRange::begin);
                 for (auto token = first; token != result.tokens.end() && token->end <= source.end; ++token) {
                     if (declarations.text(*token) != "auto") continue;
                     for (const auto& group : results.groups)
-                        if (group.first == "auto") result.hovers.insert_or_assign(token->begin, Navigation::Hover{*token, format({{group}, results.uncertain}), {}});
+                        if (group.first == "auto") result.hovers.insert_or_assign(token->begin,
+                            Navigation::Hover{*token, format({{group}, results.dependencies}), {}});
                 }
             }
             return {at, std::move(code), documentation(entry.documentation.value_or(entry.name)), std::move(prototype), std::move(details)};

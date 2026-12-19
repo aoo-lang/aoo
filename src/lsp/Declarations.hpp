@@ -25,6 +25,7 @@ namespace AOO::LSP {
         using Kind = SymbolKind;
         using Site = std::pair<FileID, std::size_t>;
         using Key = std::tuple<FileID, std::size_t, std::size_t>;
+        static constexpr std::size_t fieldDefaultCharacters = 80; // Unicode code points in a single-line preview
 
         struct Entry {
             SourceRange name;
@@ -44,6 +45,8 @@ namespace AOO::LSP {
             std::optional<std::size_t> signatureName{};
             std::string exported{};
             bool nativeOnly = false;
+            const AliasDecl* typeAlias = nullptr;
+            bool topLevel = false;
         };
 
         struct ImportBinding {
@@ -115,6 +118,17 @@ namespace AOO::LSP {
         }
 
     private:
+        inline std::string fieldDefault(SourceRange at) const {
+            const auto bytes = session.sources.file(at.file).bytes().substr(at.begin, at.end - at.begin);
+            if (bytes.empty()) return {};
+            std::size_t offset = 0;
+            for (std::size_t count = 0; count < fieldDefaultCharacters && offset < bytes.size(); ++count) {
+                if (bytes[offset] == '\r' || bytes[offset] == '\n') return " = ...";
+                offset += decodeUTF8(bytes, offset).width;
+            }
+            return offset == bytes.size() ? " = " + std::string(bytes) : " = ...";
+        }
+
         std::map<Key, const Entry*> declarations, variants;
         std::map<std::size_t, const Entry*> modules;
         std::map<FileID, const ParseResult*> syntaxTrees;
@@ -364,6 +378,7 @@ namespace AOO::LSP {
                     if (entry) {
                         entry->prototype = std::move(prototype);
                         entry->nativeOnly = nativeOnly;
+                        entry->topLevel = top.contains(i);
                         entry->signatureName = nameOffset;
                         if (const auto found = exports.find(i); found != exports.end()) entry->exported = found->second;
                         if (found != owners.end()) entry->owner = found->second.parameters;
@@ -403,7 +418,10 @@ namespace AOO::LSP {
                     NameIndex::addMembers(table, ast, trait->body.members);
                 }
                 else if (const auto* alias = std::get_if<AliasDecl>(&node.syntax)) {
-                    if (auto* entry = named(*alias, alias->trait ? Kind::Interface : Kind::Type, node.source.end)) entry->alias = true;
+                    if (auto* entry = named(*alias, alias->trait ? Kind::Interface : Kind::Type, node.source.end)) {
+                        entry->alias = true;
+                        if (!alias->trait) entry->typeAlias = alias;
+                    }
                 }
                 else if (const auto* enumeration = std::get_if<EnumDecl>(&node.syntax)) {
                     named(*enumeration, Kind::Enum, enumeration->body.at.source.begin);
@@ -435,7 +453,9 @@ namespace AOO::LSP {
                         const auto& field = fields->fields[slot];
                         if (!field.name) continue;
                         auto name = field.name->at.source;
-                        declare(name, Kind::Property, "(field) " + text(ast.types[fields->type.index].source) + " " + prefix + text(name), slot, fields->type);
+                        auto description = "(field) " + text(ast.types[fields->type.index].source) + " " + prefix + text(name);
+                        if (field.initializer) description += fieldDefault(ast.exprs[field.initializer->index].source);
+                        declare(name, Kind::Property, std::move(description), slot, fields->type);
                     }
                 }
                 else if (const auto* field = std::get_if<FieldRequirementDecl>(&node.syntax)) {

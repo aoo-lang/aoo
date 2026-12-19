@@ -18,8 +18,13 @@
         [
             "(",
             ")"
+        ],
+        [
+            "<",
+            ">"
         ]
     ],
+    "colorizedBracketPairs": [["{", "}"], ["[", "]"], ["(", ")"]],
     "autoClosingPairs": [
         {
             "open": "{",

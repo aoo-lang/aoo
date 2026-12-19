@@ -21,10 +21,10 @@ namespace AOO::LSP {
         const AST& ast = details.ast;
         const Boot::AnalysisSession& session = details.session;
         std::vector<const FunctionInstance*> definitions = std::vector<const FunctionInstance*>(ast.exprs.size());
-        std::map<std::size_t, std::vector<const FunctionInstance*>> instances;
         std::vector<std::optional<ExprID>> groups = std::vector<std::optional<ExprID>>(ast.exprs.size());
         std::vector<std::optional<ExprID>> conversionWrappers = std::vector<std::optional<ExprID>>(ast.exprs.size());
         std::vector<bool> expansions = std::vector<bool>(ast.exprs.size());
+        std::vector<bool> instanceSelected = std::vector<bool>(ast.exprs.size());
         std::vector<std::string> casts = std::vector<std::string>(ast.exprs.size());
         std::vector<SourceRange> errors;
         std::vector<Hint> hints;
@@ -48,24 +48,8 @@ namespace AOO::LSP {
             for (auto i : checked.bodies) {
                 const auto& body = checked.types.instances[i];
                 if (body.source.file != ast.file) continue;
-                instances.try_emplace(body.declaration.index);
                 for (const auto& [expr, value] : body.expressions) definitions[expr] = &body;
             }
-            for (const auto& instance : session.types.instances) {
-                if (instance.source.file != ast.file || instance.statements.empty()) continue;
-                if (const auto body = instances.find(instance.declaration.index); body != instances.end())
-                    body->second.push_back(&instance);
-            }
-        }
-
-        inline bool allInstances(ExprID id, auto agrees) const {
-            const auto* definition = definitions[id.index];
-            if (!definition) return true;
-            for (const auto* instance : instances.at(definition->declaration.index)) {
-                const auto found = instance->expressions.find(id.index);
-                if (found == instance->expressions.end() || !agrees(instance, found->second)) return false;
-            }
-            return true;
         }
 
         inline const ProgramTypes& types(ExprID id) const {
@@ -85,6 +69,7 @@ namespace AOO::LSP {
                     groups[group->expression.index] = ExprID{i};
                     conversionWrappers[group->expression.index] = ExprID{i};
                     expansions[group->expression.index] = expansions[i];
+                    instanceSelected[group->expression.index] = instanceSelected[i];
                 }
                 else if (const auto* init = std::get_if<InitializerExpr>(&expression)) {
                     for (const auto& item : init->items)
@@ -94,6 +79,10 @@ namespace AOO::LSP {
                     conversionWrappers[prefix->operand.index] = ExprID{i};
                 else if (const auto* post = std::get_if<PostfixExpr>(&expression); post && session.names.text(post->operation) == "!")
                     conversionWrappers[post->operand.index] = ExprID{i};
+                else if (const auto* branch = std::get_if<IfExpr>(&expression); branch && checked(ExprID{i}).instanceSelectedBranch) {
+                    for (const auto& arm : {branch->thenBranch, branch->otherwise})
+                        if (const auto* expr = std::get_if<ExprID>(&arm)) instanceSelected[expr->index] = true;
+                }
             }
         }
 
@@ -123,34 +112,8 @@ namespace AOO::LSP {
             return spelling;
         }
 
-        // Types inherited from the ordinary check keep their IDs in the
-        // definition check. Symbolic types may instead become concrete in an
-        // instance, while retaining the same conversion steps.
-        inline bool sameType(ID symbolic, ID concrete, const TypeTable& table) const {
-            if (symbolic == concrete && symbolic.index < session.types.table.entries.size()) return true;
-            const auto& a = table[symbolic];
-            const auto& b = session.types.table[concrete];
-            if (a.form == TypeForm::Parameter || a.form == TypeForm::ValueParameter) return true;
-            if (a.form != b.form || a.name != b.name || a.declaration != b.declaration
-                || a.parts.size() != b.parts.size() || a.captures.size() != b.captures.size() || a.transfers != b.transfers
-                || (a.length && a.length != b.length) || a.bits != b.bits) return false;
-            for (std::size_t i = 0; i < a.parts.size(); ++i)
-                if (!sameType(a.parts[i], b.parts[i], table)) return false;
-            for (std::size_t i = 0; i < a.captures.size(); ++i)
-                if (!sameType(a.captures[i], b.captures[i], table)) return false;
-            return true;
-        }
-
-        inline bool sameConversion(ID from, const std::vector<ImplicitConversion>& conversions, ID other,
-            const std::vector<ImplicitConversion>& actual, const TypeTable& table) const {
-            if (conversions.size() != actual.size() || !sameType(from, other, table)) return false;
-            for (std::size_t i = 0; i < conversions.size(); ++i)
-                if (conversions[i].kind != actual[i].kind || !sameType(conversions[i].target, actual[i].target, table)) return false;
-            return true;
-        }
-
         inline std::string conversion(ExprID id, const LiteralEvaluator& literals) {
-            if (literals.matches(id)) return {};
+            if (literals.matches(id) || instanceSelected[id.index]) return {};
             if (const auto* leaf = std::get_if<LiteralExpr>(&syntax(details.ungroup(id))); leaf && leaf->tokenKind == TokenKind::String) return {};
             const auto& value = checked(id);
             if (value.conversions.empty()) return {};
@@ -159,9 +122,6 @@ namespace AOO::LSP {
             // A trait query can supply its truth value in a bool context.
             // The trait implementation object itself cannot be cast.
             if (table[value.type].form == TypeForm::TraitImplementation && table[target].name == "bool") return {};
-            if (!allInstances(id, [&](const auto*, const auto& actual) {
-                return sameConversion(value.type, value.conversions, actual.type, actual.conversions, table);
-            })) return {};
             return spell(target, table);
         }
 
@@ -180,11 +140,6 @@ namespace AOO::LSP {
             const auto& facts = definition ? session.definitionMIR.implicitCopies : session.mir.implicitCopies;
             const auto inferred = facts.find(key);
             if (inferred == facts.end() || !inferred->second.contains(definition) || !copies(checked(id).type, types(id))) return;
-            const auto actual = session.mir.implicitCopies.find(key);
-            if (!allInstances(id, [&](const auto* instance, const auto& value) {
-                return actual != session.mir.implicitCopies.end() && actual->second.contains(instance)
-                    && sameType(checked(id).type, value.type, types(id).table);
-            })) return;
             hint(at.begin, "dup ", at);
         }
 
@@ -196,14 +151,6 @@ namespace AOO::LSP {
                 if (erroneous(at)) continue;
                 const bool conversion = !value.conversions.empty();
                 if (!conversion && !copies(value.type, info)) continue;
-                const auto agrees = [&](const auto*, const TypedExpression& actual) {
-                    const auto& fields = actual.shorthands;
-                    const auto found = std::ranges::find(fields, offset, &std::pair<std::size_t, TypedShorthand>::first);
-                    return found != fields.end()
-                        && sameConversion(value.type, value.conversions, found->second.type, found->second.conversions, info.table)
-                        && (conversion || copies(found->second.type, session.types));
-                };
-                if (!allInstances(id, agrees)) continue;
                 auto name = details.declarations.text(at);
                 if (conversion) {
                     auto type = spell(value.conversions.back().target, info.table);
@@ -223,7 +170,7 @@ namespace AOO::LSP {
             LiteralEvaluator literals{ast, session.names, details.scratch, nullptr, details.literalSubtrees};
             for (std::size_t i = 0; i < ast.exprs.size(); ++i) {
                 const auto& node = ast.exprs[i];
-                if (erroneous(node.source) || expansions[i] || session.types.discarded(node.source)) continue;
+                if (erroneous(node.source) || expansions[i] || types(ExprID{i}).discarded(node.source)) continue;
                 const ExprID id{i};
                 const auto inner = details.ungroup(id);
                 if (!std::holds_alternative<IfExpr>(syntax(inner)) && !std::holds_alternative<MatchExpr>(syntax(inner)))
@@ -233,7 +180,7 @@ namespace AOO::LSP {
                 const ExprID id{i};
                 const auto& at = ast.exprs[i].source;
                 const auto& expression = syntax(id);
-                if (erroneous(at) || expansions[i] || session.types.discarded(at)) continue;
+                if (erroneous(at) || expansions[i] || types(id).discarded(at)) continue;
                 if (std::holds_alternative<InitializerExpr>(expression)) shorthand(id);
                 duplicates(id);
                 const auto wrapper = conversionWrappers[i];

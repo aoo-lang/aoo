@@ -43,7 +43,8 @@ namespace AOO::Boot {
         Interner names;
         std::vector<ProgramFile> program;
         HeaderDiagnostics headerDiagnostics;
-        std::vector<std::unique_ptr<clang::ASTUnit>> headers;
+        std::vector<std::shared_ptr<HeaderParse>> headers;
+        std::vector<std::shared_ptr<const HeaderDependencies>> headerDependencies;
         CImports imports;
         Backend::CNativeDeclarations cNative;
         ModuleGraph graph;
@@ -60,12 +61,17 @@ namespace AOO::Boot {
             const AnalysisOptions& options,
             const std::filesystem::path& executable,
             SourceInputs files,
-            const SourceOverrides& edits = noEdits
+            const SourceOverrides& edits = noEdits,
+            HeaderCache* headerCache = nullptr,
+            PathIdentities* identities = nullptr,
+            llvm::function_ref<void()> check = {},
+            llvm::function_ref<void(const SourceFile&, const std::filesystem::path*)> loaded = {}
         ) :
             paths(std::move(files)),
             options(options),
             executable(executable),
-            edits(edits) {
+            edits(edits),
+            headerCache(headerCache) {
             if (options.literals.empty() && paths.files.empty()) {
                 if (paths.errors.empty()) paths.errors.push_back({{}, "no input file or literal code specified"});
                 failed = true;
@@ -76,19 +82,21 @@ namespace AOO::Boot {
                 auto root = executable.parent_path().parent_path() / "lib/aoo/std";
                 std::error_code error;
                 if (!std::filesystem::is_directory(root, error)) root = std::filesystem::path(__FILE__).parent_path().parent_path() / "std";
-                if (std::filesystem::is_directory(root, error)) paths.addDirectory(root, options.target);
+                if (std::filesystem::is_directory(root, error)) paths.addDirectory(root, options.target, identities, check);
             }
             if (!options.literals.empty()) {
                 std::string code = options.literals.front();
                 for (std::size_t i = 1; i < options.literals.size(); ++i) code += '\n' + options.literals[i];
                 inputs.push_back(&sources.add("<literal-code>", std::move(code)));
+                if (loaded) loaded(*inputs.back(), nullptr);
             }
             for (std::size_t i = 0; i < paths.files.size(); ++i) {
+                if (check) check();
                 const auto& path = paths.files[i];
                 std::error_code error;
                 const SourceFile* source = nullptr;
-                if (auto* text = SourceInputs::replacement(edits, path)) source = &sources.add(SourceInputs::utf8(path), *text);
-                else if (std::filesystem::is_regular_file(path, error)) source = sources.load(path);
+                if (auto* text = edits.find(path, identities)) source = &sources.add(SourceInputs::utf8(path), *text);
+                else if (identities ? identities->get(path).regular() : std::filesystem::is_regular_file(path, error)) source = sources.load(path);
                 if (!source) {
                     paths.errors.push_back({path, "could not read source file"});
                     continue;
@@ -99,6 +107,7 @@ namespace AOO::Boot {
                     else if (i >= explicitCount) continue;
                 }
                 inputs.push_back(source);
+                if (loaded) loaded(*source, &path);
             }
             failed = !paths.errors.empty() || inputs.empty();
         }
@@ -156,11 +165,11 @@ namespace AOO::Boot {
             auto check = [&](const Diagnostic& item) { failed |= item.severity == DiagnosticSeverity::Error; };
             forEachDiagnostic(check, [] {});
             if (!failed && last >= Stage::IR && cNative.units.empty() && !mir.cClosures.empty()) {
-                auto unit = parseHeaders({}, {}, {}, "x86_64-pc-windows-msvc", executable, headerDiagnostics);
-                if (!unit) failed = true;
+                auto parsed = loadHeaders({}, {}, {});
+                if (!parsed->unit) failed = true;
                 else {
-                    cNative.units.emplace(0, unit.get());
-                    headers.push_back(std::move(unit));
+                    cNative.units.emplace(0, parsed->unit.get());
+                    headers.push_back(std::move(parsed));
                 }
             }
         }
@@ -193,6 +202,7 @@ namespace AOO::Boot {
         const AnalysisOptions& options;
         const std::filesystem::path& executable;
         const SourceOverrides& edits;
+        HeaderCache* headerCache;
         std::set<FileID> standardFiles;
 
         inline bool excluded(const SourceFile& source) const {
@@ -209,6 +219,15 @@ namespace AOO::Boot {
             return std::ranges::find(options.excludedModules, module) != options.excludedModules.end();
         }
 
+        inline std::shared_ptr<HeaderParse> loadHeaders(const std::vector<std::filesystem::path>& files,
+            const std::vector<std::string>& includePaths, const std::vector<std::string>& definitions) {
+            auto parsed = parseHeaders(files, includePaths, definitions, "x86_64-pc-windows-msvc", executable, edits, headerCache);
+            headerDiagnostics.items.insert(headerDiagnostics.items.end(), parsed->diagnostics.items.begin(), parsed->diagnostics.items.end());
+            headerDiagnostics.text += parsed->diagnostics.text;
+            if (parsed->dependencies) headerDependencies.push_back(parsed->dependencies);
+            return parsed;
+        }
+
         inline void importHeaders() {
             const auto preliminary = resolveModules(program, names, nullptr);
             std::set<std::size_t> standardModules;
@@ -223,13 +242,14 @@ namespace AOO::Boot {
             }
             auto load = [&](const auto& files, const auto& requested, CNamespace& table) {
                 if (files.empty()) return;
-                auto unit = parseHeaders(files, options.includePaths, options.definitions, "x86_64-pc-windows-msvc", executable, headerDiagnostics, edits);
-                if (!unit) {
+                auto parsed = loadHeaders(files, options.includePaths, options.definitions);
+                if (!parsed->unit) {
                     failed = true;
                     return;
                 }
-                HeaderTranslator(unit->getASTContext()).append(requested, table, imports, cNative, *unit, sources, names, program);
-                headers.push_back(std::move(unit));
+                auto& unit = *parsed->unit;
+                HeaderTranslator(unit.getASTContext()).append(requested, table, imports, cNative, unit, sources, names, program);
+                headers.push_back(std::move(parsed));
             };
             load(paths.headers, commonNames, imports.common);
             if (!imports.standardScope.empty()) {

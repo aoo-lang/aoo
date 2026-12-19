@@ -1,10 +1,13 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <iterator>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -26,6 +29,7 @@
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/TextDiagnosticPrinter.h>
 #include <clang/Lex/PreprocessorOptions.h>
+#include <clang/Lex/Preprocessor.h>
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringRef.h>
@@ -36,6 +40,7 @@
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/WindowsDriver/MSVCPaths.h>
 
+#include "HeaderTrace.hpp"
 #include "SourceInputs.hpp"
 #include "backend/CNativeDeclarations.hpp"
 #include "frontend.hpp"
@@ -50,36 +55,8 @@ namespace AOO::Boot {
 
     struct HeaderDiagnostics {
         std::vector<HeaderDiagnostic> items;
-        std::set<std::filesystem::path> included;
-        std::optional<std::set<std::filesystem::path>> lookups;
         std::string text;
         llvm::raw_string_ostream stream{text};
-    };
-
-    // Track Clang's actual search, including failed lookups. A new header
-    // can satisfy a missing include or shadow one found later on the path.
-    struct HeaderSearchFileSystem final : llvm::vfs::ProxyFileSystem {
-        std::set<std::filesystem::path>& lookups;
-
-        inline HeaderSearchFileSystem(llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> fs, std::set<std::filesystem::path>& lookups) :
-            ProxyFileSystem(std::move(fs)), lookups(lookups) {}
-
-        inline llvm::ErrorOr<llvm::vfs::Status> status(const llvm::Twine& path) override {
-            auto result = ProxyFileSystem::status(path);
-            if (!result || !result->isDirectory()) record(path);
-            return result;
-        }
-
-        inline llvm::ErrorOr<std::unique_ptr<llvm::vfs::File>> openFileForRead(const llvm::Twine& path) override {
-            record(path);
-            return ProxyFileSystem::openFileForRead(path);
-        }
-
-    private:
-        inline void record(const llvm::Twine& path) {
-            auto name = SourceInputs::filesystemPath(path.str());
-            if (!name.empty()) lookups.emplace(std::filesystem::absolute(name).lexically_normal());
-        }
     };
 
     // Keep Clang's exact CLI formatting (including source lines and carets)
@@ -110,12 +87,13 @@ namespace AOO::Boot {
             auto path = std::filesystem::absolute(file).lexically_normal();
             const auto name = SourceInputs::utf8(path);
             addFile(name, 0, llvm::MemoryBuffer::getMemBufferCopy(text, name));
+            aliases.add(PathIdentity(path), path);
+            hasHeaders = true;
 #ifdef _WIN32
             while (spellings.insert(path).second && path.has_relative_path()) path = path.parent_path();
 #endif
         }
 
-#ifdef _WIN32
         // LLVM's memory filesystem is case-sensitive even on Windows. Resolve
         // Clang's lookups to the spelling used when the document was opened.
         inline llvm::ErrorOr<llvm::vfs::Status> status(const llvm::Twine& path) override {
@@ -131,40 +109,52 @@ namespace AOO::Boot {
         }
 
     private:
-        struct Less {
-            inline bool operator()(const std::filesystem::path& a, const std::filesystem::path& b) const {
-                return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_LESS_THAN;
-            }
-        };
-        std::set<std::filesystem::path, Less> spellings;
+        Boot::PathIndex<std::filesystem::path> aliases;
+        bool hasHeaders = false;
+#ifdef _WIN32
+        std::set<std::filesystem::path, PathLess> spellings;
+#endif
 
         inline std::string spelling(const llvm::Twine& path) {
+#ifdef _WIN32
             llvm::SmallString<128> full;
             if (spellings.empty() || getRealPath(path, full)) return path.str();
             auto it = spellings.find(SourceInputs::filesystemPath(full.str()).make_preferred());
-            return it == spellings.end() ? path.str() : SourceInputs::utf8(*it);
-        }
+            if (it != spellings.end()) return SourceInputs::utf8(*it);
 #endif
+            if (hasHeaders) {
+                const auto native = SourceInputs::filesystemPath(path.str());
+                const auto ext = native.extension();
+                const PathLess less;
+                if (!less(ext, ".h") && !less(".h", ext))
+                    if (const auto* alias = aliases.find(PathIdentity(native))) return SourceInputs::utf8(*alias);
+            }
+            return path.str();
+        }
     };
 
-    inline std::unique_ptr<clang::ASTUnit> parseHeaders(
+    inline bool findVCToolChain(llvm::vfs::FileSystem& fs, std::string& path, llvm::ToolsetLayout& layout) {
+#ifdef _WIN32
+        // Ask LLVM whether any PATH entry even has a toolchain layout before
+        // touching disk. A possible match still needs the real filesystem.
+        struct ToolchainPathProbe final : llvm::vfs::ProxyFileSystem {
+            using ProxyFileSystem::ProxyFileSystem;
+            inline bool exists(const llvm::Twine&) override { return true; }
+        } shape(llvm::vfs::getRealFileSystem());
+        if (!llvm::findVCToolChainViaEnvironment(shape, path, layout)) return false;
+#endif
+        return llvm::findVCToolChainViaEnvironment(fs, path, layout);
+    }
+
+    inline std::vector<std::string> headerArguments(
         const std::vector<std::filesystem::path>& headers,
         const std::vector<std::string>& includes,
         const std::vector<std::string>& definitions,
         const std::string& target,
         const std::filesystem::path& executable,
-        HeaderDiagnostics& output,
-        const SourceOverrides& edits = {}
+        llvm::vfs::FileSystem& fs,
+        const std::string& main
     ) {
-        auto memory = llvm::makeIntrusiveRefCnt<HeaderFileSystem>();
-        const auto main = SourceInputs::utf8(std::filesystem::absolute("<aoo-c-imports>.c"));
-        memory->addFile(main, 0, llvm::MemoryBuffer::getMemBuffer(""));
-        for (const auto& [file, text] : edits)
-            if (file.extension() == ".h") memory->addHeader(file, text);
-        auto fs = llvm::makeIntrusiveRefCnt<llvm::vfs::OverlayFileSystem>(llvm::vfs::getRealFileSystem());
-        fs->pushOverlay(memory);
-        auto options = std::make_shared<clang::DiagnosticOptions>();
-        auto diagnostics = clang::CompilerInstance::createDiagnostics(*fs, *options, new HeaderDiagnosticPrinter(output, *options));
         std::vector<std::string> args{
             "-x",
             "c",
@@ -196,10 +186,10 @@ namespace AOO::Boot {
         else {
             std::string vc, sdk, includesVersion, libsVersion;
             llvm::ToolsetLayout layout;
-            if (llvm::findVCToolChainViaEnvironment(*fs, vc, layout) || llvm::findVCToolChainViaSetupConfig(*fs, {}, vc, layout))
+            if (findVCToolChain(fs, vc, layout) || llvm::findVCToolChainViaSetupConfig(fs, {}, vc, layout))
                 systemInclude(SourceInputs::filesystemPath(vc) / "include");
             int major = 0;
-            if (llvm::getWindowsSDKDir(*fs, {}, {}, {}, sdk, major, includesVersion, libsVersion))
+            if (llvm::getWindowsSDKDir(fs, {}, {}, {}, sdk, major, includesVersion, libsVersion))
                 for (auto dir : {"ucrt", "shared", "um", "winrt"})
                     systemInclude(SourceInputs::filesystemPath(sdk) / "Include" / includesVersion / dir);
         }
@@ -208,28 +198,182 @@ namespace AOO::Boot {
             args.push_back(SourceInputs::utf8(std::filesystem::absolute(header)));
         }
         args.push_back(main);
+        return args;
+    }
+
+    // The printer and its stream must outlive diagnostics held by the AST.
+    // The VFS may reference trace while destroying the compiler's file manager.
+    struct HeaderParse {
+        HeaderDiagnostics diagnostics;
+        HeaderTrace trace;
+        std::shared_ptr<const HeaderDependencies> dependencies;
+        std::shared_ptr<clang::DiagnosticOptions> options = std::make_shared<clang::DiagnosticOptions>();
+        std::unique_ptr<clang::ASTUnit> unit;
+
+        inline std::size_t estimate() const {
+            const auto& ctx = unit->getASTContext();
+            const auto& sm = unit->getSourceManager();
+            const auto buffers = sm.getMemoryBufferSizes();
+            // Allow for FileManager, preprocessor tables and retained indexes
+            // not all exposed by the Clang memory accounting APIs.
+            return 512 * 1024 + trace.estimate() + diagnostics.text.size() * 2
+                + ctx.getASTAllocatedMemory() + ctx.getSideTableAllocatedMemory()
+                + sm.getContentCacheSize() + sm.getDataStructureSizes()
+                + std::max(trace.readBytes(), buffers.malloc_bytes + buffers.mmap_bytes)
+                + unit->getPreprocessor().getIdentifierTable().getAllocator().getTotalMemory();
+        }
+    };
+
+    using HeaderOverlay = std::vector<std::pair<std::filesystem::path, SourceOverrides::Text>>;
+
+    inline auto headerFileSystem(const std::string& main, const HeaderOverlay& edits) {
+        auto memory = llvm::makeIntrusiveRefCnt<HeaderFileSystem>();
+        memory->addFile(main, 0, llvm::MemoryBuffer::getMemBuffer(""));
+        for (const auto& [path, text] : edits) memory->addHeader(path, *text);
+        auto fs = llvm::makeIntrusiveRefCnt<llvm::vfs::OverlayFileSystem>(llvm::vfs::getRealFileSystem());
+        fs->pushOverlay(memory);
+        return fs;
+    }
+
+    inline std::shared_ptr<HeaderParse> parseHeaders(const std::vector<std::string>& args,
+        llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> fs, bool capture) {
+        auto result = std::make_shared<HeaderParse>();
+        auto diagnostics = clang::CompilerInstance::createDiagnostics(*fs, *result->options,
+            new HeaderDiagnosticPrinter(result->diagnostics, *result->options));
         std::vector<const char*> argv;
         for (const auto& arg : args) argv.push_back(arg.c_str());
         auto invocation = std::make_shared<clang::CompilerInvocation>();
-        if (!clang::CompilerInvocation::CreateFromArgs(*invocation, argv, *diagnostics)) return {};
-        llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> search = fs;
-        if (output.lookups) search = llvm::makeIntrusiveRefCnt<HeaderSearchFileSystem>(fs, *output.lookups);
+        if (!clang::CompilerInvocation::CreateFromArgs(*invocation, argv, *diagnostics)) return result;
+        auto search = capture ? llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem>(
+            new HeaderTrace::FileSystemView(fs, result->trace)) : fs;
         auto files = llvm::makeIntrusiveRefCnt<clang::FileManager>(invocation->getFileSystemOpts(), search);
-        auto unit = clang::ASTUnit::LoadFromCompilerInvocation(
-            std::move(invocation),
-            std::make_shared<clang::PCHContainerOperations>(),
-            options,
-            diagnostics,
-            files
-        );
-        if (unit && !edits.empty()) {
-            const auto& manager = unit->getSourceManager();
-            for (auto it = manager.fileinfo_begin(); it != manager.fileinfo_end(); ++it) {
-                auto path = SourceInputs::filesystemPath(it->first.getName().str());
-                if (path.extension() == ".h") output.included.insert(path.lexically_normal());
+        result->unit = clang::ASTUnit::LoadFromCompilerInvocation(
+            std::move(invocation), std::make_shared<clang::PCHContainerOperations>(),
+            result->options, diagnostics, files);
+        if (diagnostics->hasErrorOccurred()) result->unit.reset();
+        if (capture) {
+            auto dependencies = result->trace.dependencies();
+            if (result->unit) {
+                const auto& manager = result->unit->getSourceManager();
+                for (auto it = manager.fileinfo_begin(); it != manager.fileinfo_end(); ++it) {
+                    auto path = SourceInputs::filesystemPath(it->first.getName().str());
+                    if (path.extension() == ".h") dependencies->include(PathIdentity(path));
+                }
             }
+            result->dependencies = std::move(dependencies);
         }
-        return diagnostics->hasErrorOccurred() ? nullptr : std::move(unit);
+        return result;
+    }
+
+    class HeaderCache {
+        using Clock = std::chrono::steady_clock;
+        static constexpr std::size_t maxEntries = 8;
+        static constexpr std::size_t maxBytes = 128 * 1024 * 1024;
+
+        struct Configuration {
+            std::vector<std::string> args;
+            std::string cwd;
+            std::optional<std::string> timeZone;
+            HeaderOverlay edits;
+            inline bool operator==(const Configuration& other) const {
+                return args == other.args && cwd == other.cwd && timeZone == other.timeZone &&
+                    std::ranges::equal(edits, other.edits, [](const auto& a, const auto& b) {
+                        return a.first == b.first && (a.second == b.second || *a.second == *b.second);
+                    });
+            }
+        };
+
+        struct Entry {
+            Configuration configuration;
+            std::shared_ptr<HeaderParse> result;
+            std::size_t bytes;
+        };
+
+    public:
+        struct Metric {
+            const char* result;
+            std::size_t entries, bytes, evictions;
+            Clock::duration discovery, validation, parse;
+        };
+        using Report = std::function<void(const Metric&)>;
+
+        inline explicit HeaderCache(Report report) : report(std::move(report)) {}
+
+        inline std::shared_ptr<HeaderParse> load(Configuration configuration,
+            llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> fs, Clock::duration discovery) {
+            const auto validationStart = Clock::now();
+            const auto entry = std::ranges::find(entries, configuration, &Entry::configuration);
+            const bool found = entry != entries.end();
+            if (found && entry->result->trace.verify(*fs, virtualDevice)) {
+                auto result = entry->result;
+                entries.splice(entries.begin(), entries, entry);
+                report({"hit", entries.size(), bytes, 0, discovery, Clock::now() - validationStart, {}});
+                return result;
+            }
+            if (found) {
+                bytes -= entry->bytes;
+                entries.erase(entry);
+            }
+            auto validation = Clock::now() - validationStart;
+            const auto parseStart = Clock::now();
+            auto result = parseHeaders(configuration.args, fs, true);
+            const auto parse = Clock::now() - parseStart;
+            const auto evictStart = Clock::now();
+            const auto cacheable = result->unit && !result->unit->getPreprocessor().SawDateOrTime()
+                && !result->unit->getASTContext().getExternalSource() && result->trace.verify(*fs, virtualDevice);
+            validation += Clock::now() - evictStart;
+            std::size_t evictions = 0;
+            if (cacheable) {
+                auto weight = result->estimate();
+                for (const auto& [path, text] : configuration.edits) weight += path.native().size() * 4 + text->size() * 2 + 256;
+                for (const auto& arg : configuration.args) weight += arg.size() + sizeof(std::string);
+                if (weight <= maxBytes) {
+                    while (entries.size() >= maxEntries || bytes > maxBytes - weight) {
+                        bytes -= entries.back().bytes;
+                        entries.pop_back();
+                        ++evictions;
+                    }
+                    entries.push_front({std::move(configuration), result, weight});
+                    bytes += weight;
+                    report({found ? "invalidated" : "miss", entries.size(), bytes, evictions, discovery, validation, parse});
+                    return result;
+                }
+            }
+            report({"bypass", entries.size(), bytes, evictions, discovery, validation, parse});
+            return result;
+        }
+
+    private:
+        Report report;
+        const std::uint64_t virtualDevice = llvm::vfs::getNextVirtualUniqueID().getDevice();
+        std::list<Entry> entries;
+        std::size_t bytes = 0;
+
+        friend inline std::shared_ptr<HeaderParse> parseHeaders(
+            const std::vector<std::filesystem::path>&, const std::vector<std::string>&, const std::vector<std::string>&,
+            const std::string&, const std::filesystem::path&, const SourceOverrides&, HeaderCache*);
+    };
+
+    inline std::shared_ptr<HeaderParse> parseHeaders(
+        const std::vector<std::filesystem::path>& headers,
+        const std::vector<std::string>& includes,
+        const std::vector<std::string>& definitions,
+        const std::string& target,
+        const std::filesystem::path& executable,
+        const SourceOverrides& edits = {},
+        HeaderCache* cache = nullptr
+    ) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto cwd = std::filesystem::current_path();
+        const auto main = SourceInputs::utf8(cwd / "<aoo-c-imports>.c");
+        HeaderOverlay overlay;
+        for (const auto& [file, text] : edits)
+            if (file.extension() == ".h") overlay.emplace_back(file, text);
+        auto fs = headerFileSystem(main, overlay);
+        auto args = headerArguments(headers, includes, definitions, target, executable, *fs, main);
+        if (!cache) return parseHeaders(args, fs, false);
+        return cache->load({std::move(args), SourceInputs::utf8(cwd), llvm::sys::Process::GetEnv("TZ"),
+            std::move(overlay)}, fs, std::chrono::steady_clock::now() - start);
     }
 
     // Lower just the requested declarations and their record dependencies. The private

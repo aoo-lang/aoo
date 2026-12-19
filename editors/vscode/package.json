@@ -27,6 +27,10 @@
                 "id": "aoo",
                 "aliases": ["AOO", "aoo"],
                 "extensions": [".aoo"],
+                "icon": {
+                    "light": "./icons/aoo-light.svg",
+                    "dark": "./icons/aoo-dark.svg"
+                },
                 "configuration": "./language-configuration.json"
             }
         ],
@@ -35,7 +39,7 @@
                 "language": "aoo",
                 "scopeName": "source.aoo",
                 "path": "./syntaxes/aoo.tmLanguage.json",
-                "unbalancedBracketScopes": ["entity.name.type.bracket.aoo", "entity.name.operator.bracket.aoo"]
+                "unbalancedBracketScopes": ["entity.name.type.bracket.aoo", "entity.name.operator.bracket.aoo", "entity.name.operator.aoo", "keyword.operator.aoo", "entity.name.type.operator.aoo"]
             }
         ],
         "semanticTokenTypes": [

@@ -19,7 +19,7 @@
 #endif
 #include <llvm/Support/Error.h>
 
-#include "Diagnostics.hpp"
+#include "AnalysisWorker.hpp"
 #include "Workspace.hpp"
 #include "protocol.hpp"
 
@@ -33,22 +33,64 @@ namespace AOO::LSP {
             _setmode(_fileno(stdout), _O_BINARY);
 #endif
             std::cin.tie(nullptr);
-            // Only this thread owns the workspace and writes messages. The
-            // reader can keep accepting changes while the compiler is busy.
             std::jthread reader([this] { read(); });
+            worker.emplace(executable, log, [this](Job job) {
+                {
+                    std::lock_guard lock(mutex);
+                    completions.push_back(std::move(job));
+                }
+                changed.notify_one();
+            }, [this](Collection job) {
+                {
+                    std::lock_guard lock(mutex);
+                    collectedInputs.push_back(std::move(job));
+                }
+                changed.notify_one();
+            }, [this] {
+                std::lock_guard lock(mutex);
+                return messages.size();
+            });
+            std::size_t messageBurst = 0;
             for (;;) {
                 std::unique_lock lock(mutex);
-                auto ready = [&] { return closed || !messages.empty(); };
-                if (!dirty) changed.wait(lock, ready);
-                else if (!changed.wait_until(lock, deadline, ready)) {
+                const auto ready = [&] { return closed || !messages.empty() || !completions.empty() || !collectedInputs.empty(); };
+                const auto next = nextDeadline();
+                if (next == Clock::time_point::max()) changed.wait(lock, ready);
+                else if (!changed.wait_until(lock, next, ready)) {
                     lock.unlock();
                     check();
                     continue;
                 }
-                if (messages.empty()) break;
-                auto [message, received, description] = std::move(messages.front());
+                const bool worked = !completions.empty() || !collectedInputs.empty();
+                if (messages.empty() || (!closed && messageBurst >= 32 && worked)) {
+                    if (closed) break;
+                    if (!collectedInputs.empty()) {
+                        auto job = std::move(collectedInputs.front());
+                        collectedInputs.pop_front();
+                        lock.unlock();
+                        messageBurst = 0;
+                        finishInputs(std::move(job));
+                        check(false);
+                        continue;
+                    }
+                    const bool mayPublish = std::ranges::none_of(messages, mayChangeWorkspace);
+                    auto job = std::move(completions.front());
+                    completions.pop_front();
+                    lock.unlock();
+                    messageBurst = 0;
+                    finish(std::move(job));
+                    check(mayPublish);
+                    continue;
+                }
+                auto incoming = std::move(messages.front());
                 messages.pop_front();
+                ++messageBurst;
                 lock.unlock();
+                if (needsInputCollection(incoming)) {
+                    waitingForInputs.push_back(std::move(incoming));
+                    continue;
+                }
+                auto [message, received, description] = std::move(incoming);
                 if (!message) {
                     if (log.enabled(PerformanceLog::Error)) log.write("error", "Could not parse an incoming message");
                     reject(nullptr, -32700, "Parse error");
@@ -73,21 +115,22 @@ namespace AOO::LSP {
                     description = describeRequest(*request, *method, *id);
                     log.write("info", "Request received " + description);
                 }
+                const Timing timing{std::move(description), started, received};
+                bool deferred = false;
                 try {
-                    handle(*request, id);
+                    deferred = handle(*request, id, timing);
                 } catch (const std::exception& error) {
                     if (log.enabled(PerformanceLog::Error))
                         log.write("error", "Failed to handle " + method.value_or("message").str());
                     if (id) reject(*id, -32602, json::fixUTF8(error.what()));
                     else showError(error.what());
                 }
-                if (!description.empty() && log.enabled(PerformanceLog::Info)) {
-                    const auto processed = Clock::now() - started;
-                    const auto queued = received == Clock::time_point{} ? Clock::duration::zero() : started - received;
-                    log.write("info", std::format("Request completed {} total={} ms queued={} ms handling={} ms",
-                        description, log.milliseconds(queued + processed), log.milliseconds(queued), log.milliseconds(processed)));
-                }
+                if (!deferred) completed(timing);
+                // Deadlines remain eligible during a sustained message stream.
+                check(false);
             }
+            stopAnalysis(false);
+            worker.reset();
             if (log.enabled(PerformanceLog::Info)) log.write("info", shutdown ? "Server stopped" : "Server stopped without shutdown");
             return shutdown ? 0 : 1;
         }
@@ -97,18 +140,59 @@ namespace AOO::LSP {
 
         std::filesystem::path executable;
         PerformanceLog log;
-        std::size_t analysisID = 0;
-        std::string invalidatedBy;
+        struct Key {
+            std::size_t configured = 0;
+            std::string single;
+            auto operator<=>(const Key&) const = default;
+        };
+        using Job = std::shared_ptr<AnalysisJob>;
+        using Collection = std::shared_ptr<CollectInputsJob>;
+        struct PathChange {
+            Boot::PathIdentity path;
+            unsigned kinds = 0;
+            bool directory = false;
+        };
+        struct State {
+            std::vector<std::string> documents;
+            std::size_t revision = 0, cachedRevision = 0;
+            std::optional<Clock::time_point> firstEdit;
+            Clock::time_point eligible;
+            bool publishPending = false;
+            std::string reason;
+            std::shared_ptr<const Analysis> cached;
+            Job job;
+
+            inline bool ready() const { return cached && revision == cachedRevision; }
+        };
+        struct Timing {
+            std::string description;
+            Clock::time_point started, received;
+        };
+        struct Pending {
+            json::Value id;
+            std::string method, uri;
+            json::Object params;
+            Timing timing;
+            Job job;
+            std::optional<json::Object> run;
+        };
+        struct Published {
+            std::optional<std::int64_t> version;
+            std::size_t revision;
+            auto operator<=>(const Published&) const = default;
+        };
+
         Workspace workspace;
-        std::set<std::string> published;
-        std::optional<Analysis> snapshot;
-        bool semanticRefresh = false;
-        bool inlayRefresh = false;
-        bool definitionLinks = false;
-        bool markdown = false;
+        std::map<std::string, Key> owners;
+        std::map<Key, State> active;
+        std::map<std::string, Pending> pending;
+        std::map<std::string, Published> published;
+        std::size_t revision = 0;
+        std::optional<AnalysisWorker> worker;
+        bool publishNeeded = false, refreshNeeded = false;
+        bool semanticRefresh = false, inlayRefresh = false, definitionLinks = false, markdown = false;
         std::size_t refreshID = 0;
-        bool initialized = false, shutdown = false, dirty = false;
-        std::chrono::steady_clock::time_point deadline;
+        bool initialized = false, shutdown = false;
         std::mutex mutex;
         std::condition_variable changed;
         struct Message {
@@ -117,7 +201,19 @@ namespace AOO::LSP {
             std::string description;
         };
         std::deque<Message> messages;
+        std::deque<Job> completions;
+        std::deque<Collection> collectedInputs;
+        Collection collecting;
+        std::deque<Message> waitingForInputs;
         bool closed = false;
+
+        static inline bool mayChangeWorkspace(const Message& message) {
+            const auto* object = message.body ? message.body->getAsObject() : nullptr;
+            if (!object) return false;
+            const auto method = object->getString("method").value_or("");
+            return method.starts_with("textDocument/did") || method.starts_with("workspace/didChange") ||
+                method == "aoo/selectProgram" || method == "shutdown";
+        }
 
         static inline std::string describeRequest(const json::Object& request, llvm::StringRef method, const json::Value& id) {
             auto description = std::format("{} id={}", method.str(), describeID(id));
@@ -183,84 +279,456 @@ namespace AOO::LSP {
             if (const auto level = settings->getString("logLevel")) log.configure(std::string_view(*level));
         }
 
-        inline void schedule(llvm::StringRef reason) {
-            if (log.enabled(PerformanceLog::Info)) invalidatedBy = reason.str();
-            else invalidatedBy.clear();
-            if (log.enabled(PerformanceLog::Verbose))
-                log.write("verbose", "Snapshot invalidated by " + reason.str());
-            snapshot.reset();
-            dirty = true;
-            deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+        inline void completed(const Timing& timing) {
+            if (timing.description.empty() || !log.enabled(PerformanceLog::Info)) return;
+            const auto elapsed = Clock::now() - timing.started;
+            const auto queued = timing.received == Clock::time_point{} ? Clock::duration::zero() : timing.started - timing.received;
+            log.write("info", std::format("Request completed {} total={} ms queued={} ms handling={} ms",
+                timing.description, log.milliseconds(queued + elapsed), log.milliseconds(queued), log.milliseconds(elapsed)));
         }
 
-        inline Analysis& analysis(llvm::StringRef trigger) {
-            if (snapshot) {
-                if (log.enabled(PerformanceLog::Verbose))
-                    log.write("verbose", "Snapshot reused for " + trigger.str());
-                return *snapshot;
-            }
-            if (!log.enabled(PerformanceLog::Info)) {
-                snapshot = analyze(workspace, executable, markdown, log, nullptr);
-                return *snapshot;
-            }
-            auto pending = [this] {
-                std::lock_guard lock(mutex);
-                return messages.size();
-            };
-            AnalysisLog task(log, ++analysisID, pending);
-            log.write("info", std::format("Analysis #{} started trigger={} reason={} openFiles={} configuredPrograms={}",
-                task.id, trigger.str(), invalidatedBy.empty() ? "no snapshot" : invalidatedBy, workspace.documents.size(), workspace.programs.size()));
-            snapshot = analyze(workspace, executable, markdown, log, &task);
-            log.write("info", std::format("Analysis #{} finished programs={} files={} duration={} ms",
-                task.id, snapshot->programs, snapshot->files, log.milliseconds(Clock::now() - task.started)));
-            return *snapshot;
+        inline std::shared_ptr<const Program> configured(const Key& key) const {
+            const auto it = std::ranges::find(workspace.programs, key.configured, [](const auto& program) { return program->id; });
+            return it == workspace.programs.end() ? nullptr : *it;
         }
 
-        inline json::Value navigate(llvm::StringRef method, const json::Object& params) {
-            const auto* document = params.getObject("textDocument");
-            if (!document) return nullptr;
+        inline bool pendingMembership(const std::string& uri) const {
+            if (!collecting) return false;
+            const auto doc = workspace.documents.find(uri);
+            if (doc == workspace.documents.end() || !doc->second.identity) return false;
+            const auto& identity = *doc->second.identity;
+            return std::ranges::any_of(collecting->programs, [&](const auto& program) {
+                return !program->input || program->input->watched.affected(identity);
+            });
+        }
+
+        inline bool needsInputCollection(const Message& message) const {
+            if (shutdown || !collecting || !message.body) return false;
+            const auto* object = message.body->getAsObject();
+            if (!object) return false;
+            const auto method = object->getString("method").value_or("");
+            if (method == "workspace/didChangeWatchedFiles") {
+                // Collect the union of independent watcher bursts. An earlier
+                // lifecycle change still has to be applied before later events.
+                return std::ranges::any_of(waitingForInputs, mayChangeWorkspace);
+            }
+            if (method == "textDocument/didChange") return !waitingForInputs.empty();
+            if (method.starts_with("textDocument/did") || method == "workspace/didChangeConfiguration" ||
+                method == "aoo/selectProgram") return true;
+            if (!object->get("id") || (method != "aoo/programs" && !method.starts_with("textDocument/"))) return false;
+            const auto* params = object->getObject("params");
+            const auto* document = params ? params->getObject("textDocument") : nullptr;
+            if (!document) document = params;
+            if (!document) return false;
             const auto uri = document->getString("uri").value_or("").str();
-            const auto it = workspace.documents.find(uri);
-            if (it == workspace.documents.end() || it->second.path.extension() == ".h") return nullptr;
-            if ((method == "textDocument/foldingRange" || method == "textDocument/documentHighlight") && !it->second.isAOO) return nullptr;
-            // A request may arrive before the diagnostic timer fires.
-            const auto& files = analysis(method).navigation;
-            const auto file = files.find(uri);
-            if (file == files.end()) {
-                if (method == "textDocument/documentHighlight") return json::Array{};
-                return nullptr;
-            }
-            return file->second.query(method, params, definitionLinks);
+            if (pendingMembership(uri)) return true;
+            const auto owner = owners.find(uri);
+            const auto* state = owner == owners.end() ? nullptr : &active.at(owner->second);
+            if (std::ranges::any_of(waitingForInputs, [&](const Message& ahead) {
+                if (!mayChangeWorkspace(ahead)) return false;
+                const auto& earlier = *ahead.body->getAsObject();
+                const auto kind = earlier.getString("method").value_or("");
+                const auto* args = earlier.getObject("params");
+                const auto* earlierDoc = args ? args->getObject("textDocument") : nullptr;
+                if (!earlierDoc) return true;
+                const auto earlierURI = earlierDoc->getString("uri").value_or("").str();
+                if (earlierURI == uri || !state || !state->ready()) return true;
+                if (auto doc = workspace.documents.find(earlierURI); doc != workspace.documents.end())
+                    return doc->second.identity && state->cached->inputs.affected(*doc->second.identity);
+                if (kind == "textDocument/didOpen")
+                    if (const auto path = filePath(earlierURI)) return state->cached->inputs.affected(Boot::PathIdentity(*path));
+                return false;
+            })) return true;
+            return state && blocked(*state);
         }
 
-        inline void check() {
-            dirty = false;
-            try {
-                auto& results = analysis("diagnostics").diagnostics;
-                {
-                    std::lock_guard lock(mutex);
-                    if (closed) return;
-                    if (!messages.empty()) {
-                        dirty = true;
-                        return;
+        inline bool blocked(const State& state) const {
+            return collecting && std::ranges::any_of(state.documents, [&](const auto& uri) {
+                return !workspace.documents.contains(uri) || pendingMembership(uri);
+            });
+        }
+
+        inline void refreshProgramInputs(const std::vector<PathChange>& paths, bool configure = false) {
+            std::vector<std::shared_ptr<const Program>> programs;
+            for (const auto& program : workspace.programs) {
+                const bool affected = !program->input ? configure : std::ranges::any_of(paths, [&](const auto& change) {
+                    return change.kinds && program->input->watched.affected(change.path, change.directory) &&
+                        (change.kinds != (1u << 2) || !program->input->unchangedFile(change.path));
+                });
+                if (affected) programs.push_back(program);
+            }
+            if (programs.empty()) return;
+            if (collecting) {
+                collecting->wanted = false;
+                for (const auto& previous : collecting->programs)
+                    if (!std::ranges::contains(programs, previous)) programs.push_back(previous);
+            }
+            collecting = std::shared_ptr<CollectInputsJob>(new CollectInputsJob{workspace.root, workspace.inputs(), std::move(programs)});
+            worker->submit(collecting);
+        }
+
+        inline void finishInputs(Collection job) {
+            if (job != collecting || !job->wanted || shutdown) return;
+            for (const auto& program : job->collected) {
+                const auto at = std::ranges::find(workspace.programs, program->id, [](const auto& item) { return item->id; });
+                if (at != workspace.programs.end()) *at = program;
+            }
+            collecting.reset();
+            reconcile("program inputs collected", {});
+            publishNeeded = true;
+            for (const auto& error : job->errors) showError("AOO could not collect program inputs. " + error);
+            {
+                std::lock_guard lock(mutex);
+                while (!waitingForInputs.empty()) {
+                    messages.push_front(std::move(waitingForInputs.back()));
+                    waitingForInputs.pop_back();
+                }
+            }
+        }
+
+        inline void retire(State& state) {
+            if (!state.job) return;
+            state.job->current = false;
+            if (state.job->waiters.empty()) state.job->wanted = false;
+            state.job.reset();
+        }
+
+        inline void invalidate(State& state, llvm::StringRef reason) {
+            retire(state);
+            state.revision = ++revision;
+            state.publishPending = false;
+            state.reason = reason.str();
+            const auto now = Clock::now();
+            using namespace std::chrono_literals;
+            if (reason == "textDocument/didChange" || reason == "workspace/didChangeWatchedFiles" || reason == "textDocument/didSave") {
+                if (!state.firstEdit) state.firstEdit = now;
+                state.eligible = std::min(now + 150ms, *state.firstEdit + 500ms);
+            } else {
+                state.firstEdit.reset();
+                state.eligible = now + 150ms;
+            }
+            if (log.enabled(PerformanceLog::Verbose))
+                log.write("verbose", "Snapshot invalidated by " + state.reason + " file=" + state.documents.front());
+        }
+
+        inline void reconcile(llvm::StringRef reason, const std::vector<PathChange>& paths,
+            const std::string& changedURI = {}) {
+            refreshProgramInputs(paths, reason == "workspace/didChangeConfiguration");
+            std::set<Key> changedOwners;
+            if (!collecting && reason != "textDocument/didChange" && reason != "textDocument/didSave") {
+                owners.clear();
+                std::map<Key, std::vector<std::string>> groups;
+                for (const auto& [uri, doc] : workspace.documents) {
+                    if (doc.path.extension() == ".h") continue;
+                    const auto* program = workspace.selected(doc);
+                    Key key = program ? Key{program->id, {}} : Key{0, uri};
+                    owners.emplace(uri, key);
+                    groups[std::move(key)].push_back(uri);
+                }
+                for (auto it = active.begin(); it != active.end();) {
+                    if (groups.contains(it->first)) ++it;
+                    else {
+                        retire(it->second);
+                        it = active.erase(it);
+                        publishNeeded = true;
                     }
                 }
-                publish(workspace, results, published);
-                if (!snapshot->navigation.empty()) {
-                    if (semanticRefresh) send(json::Object{{"id", ++refreshID}, {"method", "workspace/semanticTokens/refresh"}});
-                    if (inlayRefresh) send(json::Object{{"id", ++refreshID}, {"method", "workspace/inlayHint/refresh"}});
+                for (auto& [key, documents] : groups) {
+                    auto& state = active[key];
+                    if (state.documents == documents) continue;
+                    state.documents = std::move(documents);
+                    changedOwners.insert(key);
                 }
-            } catch (const std::exception& error) {
-                if (log.enabled(PerformanceLog::Error)) log.write("error", "Failed to analyze or publish diagnostics");
-                showError(std::string("AOO analysis failed. ") + error.what());
+            }
+
+            bool affected = false;
+            for (auto& [key, state] : active) {
+                const auto program = configured(key);
+                const bool direct = !changedURI.empty() && std::ranges::binary_search(state.documents, changedURI);
+                const bool depends = std::ranges::any_of(paths, [&](const auto& change) {
+                    const auto& path = change.path;
+                    if (state.cached && state.cached->inputs.affected(path, change.directory)) return true;
+                    if (program && program->input && program->input->watched.affected(path, change.directory)) return true;
+                    if (!key.configured) {
+                        const auto doc = workspace.documents.find(key.single);
+                        if (doc != workspace.documents.end() && doc->second.identity && doc->second.identity->sameFile(path))
+                            return true;
+                    }
+                    if (state.ready()) return false;
+                    // Before the new search finishes its header dependencies may differ.
+                    // Do not keep a job that may have captured an older header overlay.
+                    const Boot::PathLess less;
+                    const auto ext = path.absolute.extension();
+                    const bool source = !less(ext, ".aoo") && !less(".aoo", ext);
+                    if (!source && (!program || !program->options.noStd || (program->input && !program->input->paths.headers.empty()))) return true;
+                    if (program && program->options.noStd) return false;
+                    const auto shipped = executable.parent_path().parent_path() / "lib/aoo/std";
+                    const auto checkout = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "std";
+                    for (auto dir = path.canonical; dir.has_relative_path(); dir = dir.parent_path())
+                        if ((!less(dir, shipped) && !less(shipped, dir)) ||
+                            (!less(dir, checkout) && !less(checkout, dir))) return true;
+                    return false;
+                });
+                if (!direct && !depends && !changedOwners.contains(key)) continue;
+                invalidate(state, reason);
+                affected = true;
+            }
+            if (reason == "workspace/didChangeWatchedFiles" && !affected && log.enabled(PerformanceLog::Verbose))
+                log.write("verbose", "Ignored workspace/didChangeWatchedFiles: no affected snapshot");
+            if (reason == "textDocument/didOpen" || reason == "textDocument/didClose") publishNeeded = true;
+        }
+
+        inline Job start(const Key& key, State& state, llvm::StringRef trigger, int priority) {
+            if (state.job) {
+                worker->promote(state.job, priority);
+                return state.job;
+            }
+            const auto program = configured(key);
+            const auto& primary = workspace.documents.at(state.documents.front());
+            state.job = std::shared_ptr<AnalysisJob>(new AnalysisJob{
+                program ? program : Program::single(primary), workspace.inputs(), state.documents,
+                state.revision, trigger.str(), state.reason, markdown
+            });
+            return state.job;
+        }
+
+        inline Clock::time_point nextDeadline() const {
+            if (shutdown) return Clock::time_point::max();
+            auto next = Clock::time_point::max();
+            if (publishNeeded) return Clock::now();
+            for (const auto& [key, state] : active)
+                if (!blocked(state) && !state.job && (!state.ready() || state.publishPending)) next = std::min(next, state.eligible);
+            return next;
+        }
+
+        inline void check(bool publishNow = true) {
+            if (shutdown) return;
+            const auto now = Clock::now();
+            for (auto& [key, state] : active) {
+                if (state.eligible > now || blocked(state)) continue;
+                if (state.ready()) {
+                    state.firstEdit.reset();
+                    if (state.publishPending) {
+                        state.publishPending = false;
+                        publishNeeded = true;
+                        refreshNeeded |= !state.cached->navigation.empty();
+                    }
+                } else {
+                    state.firstEdit.reset();
+                    if (!state.job) {
+                        auto job = start(key, state, "diagnostics", 2);
+                        worker->submit(job, 2);
+                    }
+                }
+            }
+            if (publishNow && publishNeeded) publishCurrent();
+        }
+
+        inline void publishCurrent() {
+            publishNeeded = false;
+            struct Update {
+                const DocumentDiagnostics* diagnostics;
+                std::size_t revision;
+            };
+            std::map<std::string, Update> updates;
+            bool unsettled = bool(collecting);
+            auto collect = [&](const Key& key, const State& state) {
+                const bool ready = !blocked(state) && state.ready() && state.eligible <= Clock::now();
+                unsettled |= !ready;
+                if (!ready) return;
+                for (const auto& [uri, diagnostics] : state.cached->diagnostics) {
+                    const auto owner = owners.find(uri);
+                    if (owner != owners.end() && owner->second != key) continue;
+                    updates.try_emplace(uri, Update{&diagnostics, state.revision});
+                }
+            };
+            for (const auto& program : workspace.programs) {
+                const Key key{program->id, {}};
+                if (auto it = active.find(key); it != active.end()) collect(key, it->second);
+            }
+            for (const auto& [key, state] : active)
+                if (!key.configured) collect(key, state);
+            for (const auto& [uri, doc] : workspace.documents) {
+                if (auto owner = owners.find(uri); owner != owners.end()) {
+                    const auto& state = active.at(owner->second);
+                    if (!blocked(state) && state.ready() && state.eligible <= Clock::now()) updates.try_emplace(uri, Update{nullptr, state.revision});
+                } else if (!unsettled) {
+                    std::size_t related = 0;
+                    if (doc.identity)
+                        for (const auto& [key, state] : active)
+                            if (state.cached->inputs.affected(*doc.identity)) related = std::max(related, state.revision);
+                    updates.try_emplace(uri, Update{nullptr, related});
+                }
+            }
+            for (const auto& [uri, previous] : published)
+                if (!unsettled || (previous.version && !workspace.documents.contains(uri)))
+                    updates.try_emplace(uri, Update{nullptr, revision});
+
+            for (const auto& [uri, update] : updates) {
+                const auto doc = workspace.documents.find(uri);
+                const auto owner = owners.find(uri);
+                const bool open = doc != workspace.documents.end();
+                const Published stamp{open ? std::optional{doc->second.version} : std::nullopt, update.revision};
+                const auto previous = published.find(uri);
+                if (owner == owners.end() && unsettled &&
+                    (open || previous == published.end() || !previous->second.version)) continue;
+                if (previous != published.end() && previous->second == stamp) continue;
+                json::Array items = update.diagnostics ? update.diagnostics->items : json::Array{};
+                if (open || !items.empty()) published.insert_or_assign(uri, stamp);
+                else if (previous != published.end()) published.erase(previous);
+                else continue;
+                json::Object params{{"uri", uri}, {"diagnostics", std::move(items)}};
+                if (open) params["version"] = doc->second.version;
+                notify("textDocument/publishDiagnostics", std::move(params));
+            }
+            if (refreshNeeded) {
+                refreshNeeded = false;
+                if (semanticRefresh) send(json::Object{{"id", ++refreshID}, {"method", "workspace/semanticTokens/refresh"}});
+                if (inlayRefresh) send(json::Object{{"id", ++refreshID}, {"method", "workspace/inlayHint/refresh"}});
             }
         }
 
-        inline void handle(const json::Object& request, const json::Value* id) {
+        inline json::Value answer(const Analysis& analysis, const std::string& uri, llvm::StringRef method,
+            const json::Object& params) const {
+            if (const auto file = analysis.navigation.find(uri); file != analysis.navigation.end()) {
+                if (method != "textDocument/references") return file->second.query(method, params, definitionLinks);
+                const auto* site = file->second.referenceSite(params.getObject("position"));
+                if (!site) return json::Array{};
+                const auto* context = params.getObject("context");
+                const bool includeDeclaration = context && context->getBoolean("includeDeclaration").value_or(false);
+                std::set<SourceRange> seen;
+                json::Array matches;
+                for (auto target : site->targets) {
+                    const auto it = analysis.references.find(target);
+                    if (it == analysis.references.end()) continue;
+                    for (const auto& [at, location] : it->second) {
+                        if ((!includeDeclaration && at == target) || !seen.insert(at).second) continue;
+                        matches.push_back(json::Object{{"uri", location.uri}, {"range", json::Object(location.range)}});
+                    }
+                }
+                return matches;
+            }
+            if (method == "textDocument/documentHighlight") return json::Array{};
+            return nullptr;
+        }
+
+        inline json::Object runInfo(json::Object result, const Program& program, const Analysis& analysis) const {
+            json::Array files;
+            for (const auto& uri : analysis.runFiles) files.push_back(uri);
+            result["files"] = std::move(files);
+            result["arguments"] = program.options.runArguments();
+            return result;
+        }
+
+        inline bool query(const json::Value& id, llvm::StringRef method, const json::Object& params,
+            const Timing& timing, const std::string& uri, std::optional<json::Object> run = {}) {
+            const auto owner = owners.find(uri);
+            if (owner == owners.end()) {
+                reply(id, nullptr);
+                return false;
+            }
+            auto& state = active.at(owner->second);
+            if (state.ready()) {
+                if (log.enabled(PerformanceLog::Verbose)) log.write("verbose", "Snapshot reused for " + method.str());
+                if (run) {
+                    auto program = configured(owner->second);
+                    if (!program) program = Program::single(workspace.documents.at(uri));
+                    reply(id, runInfo(std::move(*run), *program, *state.cached));
+                } else reply(id, answer(*state.cached, uri, method, params));
+                return false;
+            }
+            const auto idKey = describeID(id);
+            if (pending.contains(idKey)) {
+                reject(id, -32600, "Duplicate request ID");
+                return false;
+            }
+            const int priority = method == "textDocument/hover" || method == "textDocument/definition" || run ? 0 : 1;
+            const bool fresh = !state.job;
+            const auto job = start(owner->second, state, method, priority);
+            pending.emplace(idKey, Pending{id, method.str(), uri, params, timing, job, std::move(run)});
+            job->waiters.insert(idKey);
+            if (fresh) worker->submit(job, priority);
+            return true;
+        }
+
+        inline void finish(Job job) {
+            if (!job->wanted || !job->result) return;
+            for (const auto& id : job->waiters) {
+                auto entry = pending.extract(id);
+                if (entry.empty()) continue;
+                auto& request = entry.mapped();
+                try {
+                    if (request.run) reply(request.id, runInfo(std::move(*request.run), *job->program, *job->result));
+                    else reply(request.id, answer(*job->result, request.uri, request.method, request.params));
+                } catch (const std::exception& error) {
+                    reject(request.id, -32603, json::fixUTF8(error.what()));
+                }
+                completed(request.timing);
+            }
+            for (auto& [key, state] : active) {
+                if (state.job != job) continue;
+                if (!job->result->error.empty()) {
+                    if (log.enabled(PerformanceLog::Error)) log.write("error", "Program analysis failed for " + job->documents.front());
+                    showError(job->result->error);
+                }
+                state.cached = std::make_shared<Analysis>(std::move(*job->result));
+                state.cachedRevision = job->revision;
+                state.job.reset();
+                // A request already paid for this revision's analysis. A
+                // client may have coalesced its document changes before sending it.
+                state.eligible = Clock::now();
+                state.publishPending = true;
+                break;
+            }
+        }
+
+        inline void cancel(const json::Value& id) {
+            const auto key = describeID(id);
+            const auto waiting = std::ranges::find_if(waitingForInputs, [&](const Message& message) {
+                const auto* request = message.body ? message.body->getAsObject() : nullptr;
+                const auto* requestID = request ? request->get("id") : nullptr;
+                return requestID && describeID(*requestID) == key;
+            });
+            if (waiting != waitingForInputs.end()) {
+                waitingForInputs.erase(waiting);
+                reject(id, -32800, "Request cancelled");
+                return;
+            }
+            auto entry = pending.extract(key);
+            if (entry.empty()) return;
+            auto& request = entry.mapped();
+            auto& job = request.job;
+            job->waiters.erase(key);
+            if (job->waiters.empty() && (!job->current || job->trigger != "diagnostics")) {
+                job->wanted = false;
+                for (auto& [program, state] : active)
+                    if (state.job == job) state.job.reset();
+            }
+            reject(request.id, -32800, "Request cancelled");
+            if (log.enabled(PerformanceLog::Verbose)) log.write("verbose", "Cancelled request id=" + key);
+            completed(request.timing);
+        }
+
+        inline void stopAnalysis(bool respond) {
+            if (collecting) collecting->wanted = false;
+            if (respond) for (const auto& message : waitingForInputs)
+                if (const auto* request = message.body->getAsObject())
+                    if (const auto* id = request->get("id")) reject(*id, -32800, "Server is shutting down");
+            waitingForInputs.clear();
+            for (const auto& [id, request] : pending) {
+                request.job->wanted = false;
+                if (respond) reject(request.id, -32800, "Server is shutting down");
+            }
+            pending.clear();
+            for (auto& [key, state] : active)
+                if (state.job) state.job->wanted = false;
+        }
+
+        inline bool handle(const json::Object& request, const json::Value* id, const Timing& timing) {
             auto method = request.getString("method");
             if (!method) {
                 if (!request.get("result") && !request.get("error")) reject(nullptr, -32600, "Invalid request");
-                return;
+                return false;
             }
             json::Object empty;
             const auto* params = request.getObject("params");
@@ -269,9 +737,11 @@ namespace AOO::LSP {
                 if (auto root = params->getString("rootUri"))
                     if (auto path = filePath(*root)) workspace.root = *path;
                 workspace.configure(params->getObject("initializationOptions"));
+                refreshProgramInputs({}, true);
                 json::Object sync{{"openClose", true}, {"change", 1}, {"save", true}};
                 json::Object capabilities{{"positionEncoding", "utf-16"}, {"textDocumentSync", std::move(sync)}};
                 capabilities["definitionProvider"] = true;
+                capabilities["referencesProvider"] = true;
                 capabilities["hoverProvider"] = true;
                 capabilities["foldingRangeProvider"] = json::Object{
                     {"documentSelector", json::Array{json::Object{{"language", "aoo"}}}}
@@ -298,47 +768,77 @@ namespace AOO::LSP {
                 }
                 reply(*id, json::Object{{"capabilities", std::move(capabilities)}, {"serverInfo", json::Object{{"name", "aoo"}}}});
                 initialized = true;
-                return;
+                return false;
             }
             if (!initialized || shutdown) {
                 if (id) reject(*id, shutdown ? -32600 : -32002, shutdown ? "Server is shutting down" : "Server not initialized");
-                return;
+                return false;
             }
             if (*method == "shutdown" && id) {
                 if (log.enabled(PerformanceLog::Info)) log.write("info", "Server stopping");
                 shutdown = true;
-                dirty = false;
+                stopAnalysis(true);
                 reply(*id, nullptr);
             }
+            else if (*method == "$/cancelRequest" && !id) {
+                if (const auto* cancelled = params->get("id")) cancel(*cancelled);
+            }
             else if ((*method == "aoo/programs" || *method == "aoo/selectProgram") && id) {
-                bool select = *method == "aoo/selectProgram";
-                reply(*id, workspace.programInfo(*params, select, executable));
-                if (select) schedule(*method);
+                const bool select = *method == "aoo/selectProgram";
+                const auto uri = params->getString("uri").value_or("").str();
+                auto info = workspace.programInfo(*params, select);
+                if (select) reconcile(*method, {});
+                if (params->getBoolean("forRun").value_or(false))
+                    return query(*id, *method, *params, timing, uri, std::move(info));
+                reply(*id, std::move(info));
             }
             else if (*method == "workspace/didChangeWatchedFiles" && !id) {
-                // With no snapshot, the next analysis already reads from disk.
-                if (snapshot && snapshot->inputs.affected(*params)) schedule(*method);
-                else if (log.enabled(PerformanceLog::Verbose))
-                    log.write("verbose", "Ignored workspace/didChangeWatchedFiles: no affected snapshot");
+                std::map<std::filesystem::path, unsigned, Boot::PathLess> distinct;
+                if (const auto* changes = params->getArray("changes"))
+                    for (const auto& change : *changes)
+                        if (const auto* item = change.getAsObject()) {
+                            const auto kind = item->getInteger("type").value_or(2);
+                            if (kind >= 1 && kind <= 3)
+                                if (const auto path = filePath(item->getString("uri").value_or("")))
+                                    distinct[*path] |= 1u << kind;
+                        }
+                std::vector<Boot::PathIdentity> identities;
+                std::vector<PathChange> paths;
+                for (const auto& [path, kinds] : distinct) {
+                    identities.emplace_back(path);
+                    const auto& identity = identities.back();
+                    paths.push_back({identity, kinds, identity.directory() || !identity.id});
+                }
+                workspace.refreshIdentities(identities);
+                for (std::size_t i = paths.size(); i < identities.size(); ++i)
+                    paths.push_back({std::move(identities[i]), 1u << 3, false});
+                reconcile(*method, paths);
             }
             else if (id && *method == "textDocument/codeAction") {
-                // Code actions never trigger analysis. Wait for diagnostics
-                // for the current document version after any invalidation.
                 const auto* document = params->getObject("textDocument");
+                const auto uri = document ? document->getString("uri").value_or("").str() : std::string{};
                 json::Array actions;
-                if (snapshot && document) {
-                    const auto uri = document->getString("uri").value_or("").str();
-                    const auto file = snapshot->diagnostics.find(uri);
-                    const auto doc = workspace.documents.find(uri);
-                    if (file != snapshot->diagnostics.end() && doc != workspace.documents.end())
-                        actions = file->second.actions(uri, doc->second.version, *params);
+                if (auto owner = owners.find(uri); owner != owners.end()) {
+                    const auto& state = active.at(owner->second);
+                    if (state.ready())
+                        if (const auto file = state.cached->diagnostics.find(uri); file != state.cached->diagnostics.end())
+                            actions = file->second.actions(uri, workspace.documents.at(uri).version, *params);
                 }
                 reply(*id, std::move(actions));
             }
             else if (id && (*method == "textDocument/definition" || *method == "textDocument/hover"
                 || *method == "textDocument/foldingRange" || *method == "textDocument/documentHighlight"
-                || *method == "textDocument/semanticTokens/full" || *method == "textDocument/inlayHint"))
-                reply(*id, navigate(*method, *params));
+                || *method == "textDocument/references" || *method == "textDocument/semanticTokens/full" || *method == "textDocument/inlayHint")) {
+                const auto* document = params->getObject("textDocument");
+                const auto uri = document ? document->getString("uri").value_or("").str() : std::string{};
+                const auto doc = workspace.documents.find(uri);
+                if (doc != workspace.documents.end() && !doc->second.isAOO &&
+                    (*method == "textDocument/foldingRange" || *method == "textDocument/documentHighlight")) {
+                    reply(*id, nullptr);
+                    return false;
+                }
+                return query(*id, *method, *params, timing, uri);
+            }
             else if (id) reject(*id, -32601, "Method not found");
             else {
                 if (*method == "workspace/didChangeConfiguration") {
@@ -346,16 +846,43 @@ namespace AOO::LSP {
                     configureLog(settings);
                     if (settings) {
                         if (const auto* inner = settings->getObject("aoo")) settings = inner;
-                        if (settings->getString("logLevel") && !settings->get("programs")) return;
+                        if (settings->getString("logLevel") && !settings->get("programs")) return false;
                     }
                 }
-                if (workspace.update(*method, *params)) schedule(*method);
+                const auto* document = params->getObject("textDocument");
+                const auto uri = document ? document->getString("uri").value_or("").str() : std::string{};
+                if (*method == "textDocument/didSave") {
+                    const auto doc = workspace.documents.find(uri);
+                    if (doc != workspace.documents.end() && doc->second.identity) {
+                        // Full synchronization already supplies the text. A save
+                        // only changes inputs here if the disk identity changes.
+                        std::vector<Boot::PathIdentity> paths{Boot::PathIdentity(doc->second.path)};
+                        workspace.refreshIdentities(paths);
+                        if (paths.size() > 1) {
+                            std::vector<PathChange> events;
+                            for (auto& path : paths) events.push_back({std::move(path), 1u << 2, false});
+                            reconcile(*method, events, uri);
+                        }
+                    }
+                } else if (workspace.update(*method, *params)) {
+                    std::vector<PathChange> paths;
+                    auto add = [&](Boot::PathIdentity identity) {
+                        // Opening an on-disk file changes the overlay, not the
+                        // input set. A missing open/closed file can be a member.
+                        paths.push_back({std::move(identity), *method == "textDocument/didChange" ? 0 : 1u << 2, false});
+                    };
+                    if (auto doc = workspace.documents.find(uri); doc != workspace.documents.end() && doc->second.identity)
+                        add(*doc->second.identity);
+                    else if (const auto path = filePath(uri)) add(Boot::PathIdentity(*path));
+                    reconcile(*method, paths, uri);
+                }
             }
             for (const auto& error : workspace.configurationErrors) {
                 if (log.enabled(PerformanceLog::Error)) log.write("error", "Invalid program configuration");
                 showError(error);
             }
             workspace.configurationErrors.clear();
+            return false;
         }
     };
 } // namespace AOO::LSP

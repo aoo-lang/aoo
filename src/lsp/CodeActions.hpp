@@ -14,8 +14,6 @@ namespace AOO::LSP {
     struct DocumentDiagnostics {
         json::Array items;
 
-        // Publishing moves out the diagnostics. Keep only actionable ones
-        // until the analysis snapshot is invalidated.
         struct Fix {
             json::Object diagnostic;
             std::string title;
@@ -28,7 +26,7 @@ namespace AOO::LSP {
             const auto doc = locations.workspace.documents.find(uri);
             if (doc == locations.workspace.documents.end() || !doc->second.isAOO || locations.session.imports.origin(diagnostic.range)) return;
             const auto& file = locations.session.sources.file(diagnostic.range.file);
-            if (file.bytes() != doc->second.text) return;
+            if (file.bytes() != *doc->second.text) return;
             item["data"] = json::Object{{"version", doc->second.version}};
             for (const auto& fix : diagnostic.fixes) {
                 // An alternative is atomic. Order insertions before a

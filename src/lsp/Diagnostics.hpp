@@ -82,84 +82,120 @@ namespace AOO::LSP {
     };
 
     struct Analysis {
-        std::size_t programs = 0;
         std::size_t files = 0;
+        std::size_t identities = 0, directoryScans = 0;
         WatchedInputs inputs;
         Diagnostics diagnostics;
         std::map<std::string, Navigation> navigation;
+        std::map<SourceRange, std::map<SourceRange, SourceLocations::Location>> references;
+        std::vector<std::string> runFiles;
+        std::string error;
     };
 
-    // Check each active program once. A shared open document only receives
-    // diagnostics from the program chosen for that document.
-    inline Analysis analyze(Workspace& workspace, const std::filesystem::path& executable, bool markdown, const PerformanceLog& logger, AnalysisLog* log) {
-        auto phase = [log](const char* name) { log->stage(name); };
-        if (log) phase("workspace inputs");
-        workspace.refresh();
+    struct AnalysisObsolete {};
+
+    inline Analysis analyze(const Program& program, const WorkspaceInputs& frozen,
+        const std::vector<std::string>& documents, const std::filesystem::path& executable,
+        bool markdown, Boot::HeaderCache& headers, AnalysisLog* log, llvm::function_ref<bool()> obsolete) {
+        auto phase = [&](const char* name) {
+            if (obsolete()) throw AnalysisObsolete{};
+            if (log) log->stage(name);
+        };
         Analysis result;
-        std::map<std::string, const Program*> owners;
-        std::map<const Program*, std::string> active;
-        std::map<std::string, Program> singles;
-        for (const auto& [uri, doc] : workspace.documents) {
-            if (doc.path.extension() == ".h") continue;
-            const auto* owner = workspace.selected(doc);
-            if (!owner) owner = &singles.emplace(uri, Program::single(doc)).first->second;
-            owners.emplace(uri, owner);
-            active.try_emplace(owner, uri);
-        }
-        auto check = [&](const Program& program) {
-            auto focus = active.find(&program);
-            if (focus == active.end()) return;
-            try {
-                if (log) phase("source files");
-                Boot::AnalysisSession session(program.options, executable, program.paths, workspace.edits);
-                session.headerDiagnostics.lookups.emplace();
-                if (log) {
-                    ++result.programs;
-                    result.files += session.inputs.size();
-                }
-                session.analyze(Boot::Stage::MIR, false, true, log ? llvm::function_ref<void(const char*)>(phase) : nullptr);
-                result.inputs.add(session);
-                if (log) phase("editor diagnostics");
-                SourceLocations locations{workspace, session, focus->second};
-                for (auto& [uri, items] : DiagnosticWriter{locations}.write()) {
-                    if (auto it = owners.find(uri); it != owners.end() && it->second != &program) continue;
-                    result.diagnostics.try_emplace(uri, std::move(items));
-                }
-                if (!session.index) return;
-                if (log) phase("navigation and editor hints");
+        const auto& primary = documents.front();
+        try {
+            phase("source files");
+            Boot::PathIdentities identities;
+            // The text belongs to the requested revision. An intervening disk
+            // replacement may have changed which paths that text aliases.
+            const auto workspace = WorkspaceInputs::freeze(frozen.documents, &identities);
+            std::map<FileID, std::string> openSources;
+            std::map<std::string, std::vector<std::string>> owned;
+            for (const auto& uri : documents) {
+                const auto& input = workspace.documents.at(uri);
+                const auto* preferred = input.identity ? workspace.uris.find(*input.identity) : nullptr;
+                owned[preferred ? *preferred : uri].push_back(uri);
+            }
+            auto loaded = [&](const SourceFile& source, const std::filesystem::path* path) {
+                const auto* uri = path ? workspace.openURI(*path, identities) : &primary;
+                if (uri) openSources.emplace(source.id(), *uri);
+            };
+            auto check = [&] { if (obsolete()) throw AnalysisObsolete{}; };
+            Boot::AnalysisSession session(program.options, executable, program.input->paths,
+                workspace.edits, &headers, &identities, check, loaded);
+            result.files = session.inputs.size();
+            result.directoryScans = session.paths.directoryScans - program.input->paths.directoryScans;
+            session.analyze(Boot::Stage::MIR, false, true, phase);
+            phase("editor diagnostics");
+            result.inputs.add(session, identities);
+            Boot::PathIndex<bool> runInputs;
+            for (const auto* list : {&session.paths.files, &session.paths.headers, &session.paths.standardHeaders, &session.paths.objects})
+                for (const auto& path : *list) runInputs.add(identities.get(path), true);
+            for (const auto& [uri, doc] : workspace.documents)
+                if (doc.identity && (runInputs.find(*doc.identity) || result.inputs.headerIncluded(*doc.identity)))
+                    result.runFiles.push_back(uri);
+            SourceLocations locations{workspace, session, primary, identities, std::move(openSources)};
+            result.diagnostics = DiagnosticWriter{locations}.write();
+            if (session.index) {
+                phase("navigation and editor hints");
                 Declarations declarations(session);
                 const auto pointerBits = llvm::Triple(program.options.target).getArchPointerBitWidth();
                 for (const auto& syntax : session.syntax) {
+                    if (obsolete()) throw AnalysisObsolete{};
                     const auto path = syntax.source.path();
-                    // Only an untitled buffer owns the program's literal input.
-                    if (path.starts_with('<') && !focus->second.starts_with("untitled:")) continue;
-                    auto uri = path.starts_with('<') ? focus->second : workspace.uriFor(SourceInputs::filesystemPath(path));
-                    auto it = owners.find(uri);
-                    if (it == owners.end() || it->second != &program) continue;
-                    result.navigation.emplace(uri, NavigationBuilder(declarations, locations, syntax, markdown, pointerBits).build());
+                    if (path.starts_with('<') && !primary.starts_with("untitled:")) continue;
+                    const auto uri = locations.uris.find(syntax.source.id());
+                    if (uri == locations.uris.end()) continue;
+                    const auto group = owned.find(uri->second);
+                    if (group == owned.end()) continue;
+                    for (const auto& target : group->second) {
+                        if (*workspace.documents.at(target).text != syntax.source.bytes()) continue;
+                        if (!result.navigation.contains(target))
+                            result.navigation.emplace(target, NavigationBuilder(declarations, locations, syntax, markdown, pointerBits).build());
+                    }
                 }
-            } catch (const std::exception& error) {
-                result.inputs.incomplete = true;
-                if (logger.enabled(PerformanceLog::Error)) logger.write("error", std::format("Program analysis failed for {}", focus->second));
-                showError("AOO analysis failed for " + focus->second + " (" + error.what() + ")");
-            }
-        };
-        for (const auto& program : workspace.programs) check(program);
-        for (const auto& [uri, program] : singles) check(program);
-        for (const auto& [uri, doc] : workspace.documents) result.diagnostics.try_emplace(uri);
-        if (log) phase(nullptr);
-        return result;
-    }
 
-    inline void publish(const Workspace& workspace, Diagnostics& results, std::set<std::string>& previous) {
-        for (const auto& uri : previous) results.try_emplace(uri);
-        previous.clear();
-        for (auto& [uri, document] : results) {
-            auto& items = document.items;
-            if (!items.empty() || workspace.documents.contains(uri)) previous.insert(uri);
-            json::Object params{{"uri", uri}, {"diagnostics", std::move(items)}};
-            if (auto it = workspace.documents.find(uri); it != workspace.documents.end()) params["version"] = it->second.version;
-            notify("textDocument/publishDiagnostics", std::move(params));
+                phase("editor references");
+                std::map<SourceRange, std::set<SourceRange>> sites;
+                for (const auto& [uri, navigation] : result.navigation)
+                    for (const auto* indexed : {&navigation.referenceSites, &navigation.referenceBindings})
+                        for (const auto& [offset, occurrence] : *indexed)
+                            for (auto target : occurrence.targets) {
+                                auto& matches = sites[target];
+                                matches.insert(target);
+                                matches.insert(occurrence.range);
+                            }
+                for (const auto& [file, resolved] : session.resolved) {
+                    check();
+                    const auto path = session.sources.file(file).path();
+                    if (path.starts_with('<') && !locations.uris.contains(file)) continue;
+                    auto add = [&](const Declarations::Entry* entry, SourceRange at) {
+                        if (entry)
+                            if (auto found = sites.find(entry->name); found != sites.end()) found->second.insert(at);
+                    };
+                    for (const auto& use : resolved.uses) {
+                        if (use.target.status == NameStatus::Error || use.target.kind == "current-module") continue;
+                        add(declarations.find(use.target), use.range);
+                    }
+                    const auto& scope = session.graph.files.at(file);
+                    const auto source = session.sources.file(file).bytes();
+                    for (const auto& [name, at] : scope.importSites) {
+                        if (source.substr(at.begin, at.end - at.begin) != session.names.text(name)) continue;
+                        add(declarations.find(scope.imports.at(name)), at);
+                    }
+                }
+                for (const auto& [target, uses] : sites) {
+                    check();
+                    auto& matches = result.references[target];
+                    for (auto at : uses) matches.emplace(at, locations.location(at, true));
+                }
+            }
+            result.identities = identities.size();
+        } catch (const std::exception& error) {
+            result.inputs.incomplete = true;
+            result.error = "AOO analysis failed for " + primary + " (" + error.what() + ")";
         }
+        phase(nullptr);
+        return result;
     }
 } // namespace AOO::LSP

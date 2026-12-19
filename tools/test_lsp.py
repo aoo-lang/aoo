@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
+import os
 import re
 from pathlib import Path
 from queue import Queue
@@ -120,14 +121,16 @@ class Client:
 
 @contextmanager
 def server(compiler: Path, root: Path, programs: list[Message] | None = None, *,
-           capabilities: Message | None = None, stdio: bool = False) -> Generator[Client, None, None]:
+           capabilities: Message | None = None, stdio: bool = False,
+           log: Path | None = None) -> Generator[Client, None, None]:
     command = [compiler, "lsp", "--stdio"] if stdio else [compiler, "lsp"]
-    with subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+    with (log.open("wb") if log else nullcontext(subprocess.PIPE)) as stderr, subprocess.Popen(
+        command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr
+    ) as process:
         try:
             client = Client(process)
             response = client.request("initialize", rootUri=root.as_uri(), capabilities=capabilities or {},
-                                      initializationOptions={"programs": programs or []})
+                                      initializationOptions={"programs": programs or [], "logLevel": "verbose" if log else "off"})
             client.capabilities = response["capabilities"]
             check(client.capabilities["positionEncoding"] == "utf-16", repr(response))
             client.send("initialized", {})
@@ -139,8 +142,9 @@ def server(compiler: Path, root: Path, programs: list[Message] | None = None, *,
             if process.poll() is None:
                 process.kill()
                 process.wait()
-            assert process.stderr
-            check(not (error := process.stderr.read()), f"unexpected stderr: {error!r}")
+            if not log:
+                assert process.stderr
+                check(not (error := process.stderr.read()), f"unexpected stderr: {error!r}")
 
 
 def units(text: str) -> int:
@@ -474,6 +478,125 @@ def c_headers(compiler: Path, root: Path) -> None:
         check(set(info["files"]) == {app.as_uri(), header.as_uri()}, f"missing transitive header: {info}")
 
 
+def cached_header_dependencies(compiler: Path, root: Path) -> None:
+    app, entry = root / "cache-deps.aoo", root / "cache-deps.h"
+    low, high = root / "cache-low", root / "cache-high"
+    low.mkdir()
+    dependency = low / "choice.h"
+    header = b"#warning same on warm pass\nint answer(void);\nint another(void);\n"
+    dependency.write_bytes(header)
+    includes = b'#include <choice.h>\n#if __has_include("extra.h")\n#include "extra.h"\n#endif\n'
+    entry.write_bytes(includes)
+    log = root / "cache-deps.log"
+    programs = [{"name": "cache-deps", "arguments": [
+        app.name, entry.name, "--no-std", "-I", high.name, "-I", low.name,
+    ]}]
+
+    def code(name: str, version: int) -> str:
+        return f'import "C":{name}; i32 main() => {name}(); // revision {version}'
+
+    with server(compiler, root, programs, log=log) as client:
+        def hover(name: str, version: int) -> Any:
+            source = code(name, version)
+            return client.request("textDocument/hover", textDocument={"uri": app.as_uri()},
+                                  position={"line": 0, "character": source.rindex(name)})
+
+        def edit(name: str, version: int) -> list[Message]:
+            client.edit(app, version, code(name, version))
+            return client.diagnostics(app, version)
+
+        client.open(app, code("answer", 1))
+        old = hover("answer", 1)
+        check(old and "answer" in str(old), repr(old))
+        check(not client.diagnostics(app), "cold pass failed")
+        warnings = client.diagnostics(dependency, None)
+        check(len(warnings) == 1 and warnings[0]["severity"] == 2, repr(warnings))
+        check(not edit("answer", 2) and hover("answer", 2) == old, "warm pass changed the known hover")
+        check(client.diagnostics(dependency, None) == warnings, "cache lost previous Clang warnings")
+        check(not edit("another", 3) and "another" in str(hover("another", 3)), "translator reused the old imports")
+        client.diagnostics(dependency, None)
+
+        # No watched-file notifications. Preserve length and mtime across the edit.
+        before = dependency.stat()
+        dependency.write_bytes(header.replace(b"answer", b"absent"))
+        os.utime(dependency, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = dependency.stat()
+        check((before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns), "test metadata changed")
+        check(any(item["code"] == "resolve.c-declaration" for item in edit("answer", 4)), "unchanged metadata masked changed bytes")
+        client.diagnostics(dependency, None)
+
+        high.mkdir()
+        (high / "choice.h").write_bytes(b"int answer(void);\n")
+        check(not edit("answer", 5), "the newly created search directory did not shadow the fallback")
+        client.diagnostics(dependency, None)
+        (root / "extra.h").write_bytes(b"int extra(void);\n")
+        check(not edit("extra", 6) and "extra" in str(hover("extra", 6)), "a previous negative __has_include answer persisted")
+
+        # Adding an overlay must change the Clang input and should still allow
+        # reusing its parsed result on later AOO-only edits.
+        shadow = high / "choice.h"
+        client.open(shadow, "int overlay(void);")
+        check(any(item["code"] == "resolve.c-declaration" for item in edit("answer", 7)), "the unsaved overlay was ignored")
+        check(not edit("overlay", 8) and "overlay" in str(hover("overlay", 8)), "the warm overlay was not translated")
+        info = client.request("aoo/programs", uri=app.as_uri(), forRun=True)
+        check(shadow.as_uri() in info["files"], repr(info))
+        client.close(shadow)
+        check(not edit("answer", 9), "closing the overlay did not restore the disk declaration")
+        entry.write_bytes(b"#error broken header\n")
+        for version in (10, 11):
+            check(any(item["code"] == "resolve.c-declaration" for item in edit("answer", version)),
+                  "a failed parse exposed the previously cached declaration")
+            errors = client.diagnostics(entry, None)
+            check(any("broken header" in item["message"] for item in errors), repr(errors))
+        entry.write_bytes(includes)
+        check(not edit("answer", 12), "repairing the header did not restore imports")
+
+    lines = log.read_text(encoding="utf-8")
+    check(lines.count("C headers cache=hit") >= 3 and lines.count("C headers cache=invalidated") >= 3
+          and lines.count("C headers cache=bypass") == 2, lines)
+
+
+def shared_header_cache(compiler: Path, root: Path) -> None:
+    header, clock = root / "cache-shared.h", root / "cache-clock.h"
+    header.write_bytes(b"int answer(void);\n#ifdef DIFFERENT\nint isolated(void);\n#endif\n")
+    clock.write_bytes(b"#define CLOCK __TIME__\nstatic const char now[] = CLOCK;\nint answer(void);\n")
+    shared = [root / f"cache-shared{i}.aoo" for i in range(20)]
+    distinct = [root / f"cache-distinct{i}.aoo" for i in range(8)]
+    timed = root / "cache-clock.aoo"
+    programs = [
+        {"name": path.stem, "arguments": [path.name, header.name, "--no-std"]} for path in shared
+    ] + [
+        {"name": path.stem, "arguments": [path.name, header.name, "--no-std", f"-DDIFFERENT={i}"]}
+        for i, path in enumerate(distinct)
+    ] + [{"name": timed.stem, "arguments": [timed.name, clock.name, "--no-std"]}]
+    log = root / "cache-shared.log"
+
+    def open_program(client: Client, path: Path, name: str) -> None:
+        text = f'import "C":{name}; i32 main() => {name}();'
+        client.open(path, text)
+        check(not client.diagnostics(path), f"bad result for {path.name}")
+
+    def events() -> list[str]:
+        return re.findall(r"C headers cache=\w+.*", log.read_text(encoding="utf-8"))
+
+    with server(compiler, root, programs, log=log) as client:
+        for path in shared:
+            open_program(client, path, "answer")
+        cold_and_shared = events()
+        check(len(cold_and_shared) == 20 and "cache=miss" in cold_and_shared[0] and
+              all("cache=hit" in line for line in cold_and_shared[1:]), repr(cold_and_shared))
+        for path in distinct:
+            open_program(client, path, "isolated")
+        check(any("entries=8" in line and "evictions=1" in line for line in events()), repr(events()))
+        text = 'import "C":answer; i32 main() => answer();'
+        client.edit(shared[0], 2, text + " // after eviction")
+        check(not client.diagnostics(shared[0], 2) and "cache=miss" in events()[-1], repr(events()))
+        open_program(client, timed, "answer")
+        client.edit(timed, 2, text + " // clock")
+        check(not client.diagnostics(timed, 2), "time macro bypass changed the result")
+        check(all("cache=bypass" in line for line in events()[-2:]), repr(events()[-2:]))
+
+
 def unreachable(compiler: Path, root: Path) -> None:
     path = root / "flow.aoo"
     code = "bool f() {\n    return true;\n    u8 testConstant = 123;\n    testConstant = 1;\n    nonExistent = 123;\n}"
@@ -761,6 +884,15 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
         def query(position: Message) -> Any:
             return client.request("textDocument/documentHighlight", textDocument={"uri": path.as_uri()}, position=position)
         client.open(path, text)
+        legend = client.capabilities["semanticTokensProvider"]["legend"]["tokenTypes"]
+        data = client.request("textDocument/semanticTokens/full", textDocument={"uri": path.as_uri()})["data"]
+        type_positions = set()
+        line = column = 0
+        for delta_line, delta_column, length, kind, _ in zip(*[iter(data)] * 5):
+            line += delta_line
+            column = delta_column if delta_line else column + delta_column
+            if length == 1 and legend[kind] == "type":
+                type_positions.add((line, column))
         for spelling, sites in selected.items():
             if spelling in ("[", "]"):
                 # Their grammar roles and paired ranges are asserted below.
@@ -773,6 +905,8 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
                         # A caret directly after an identifier still belongs to it.
                         expected = [] if site is sites[0] else query({**start, "character": start["character"] - 1})
                         check(result == expected, f"Excluded punctuation {spelling!r}: {result!r}")
+                    elif spelling[shift] in "<>" and (start["line"], start["character"] + shift) in type_positions:
+                        check(result == [], f"Generic angle {spelling!r} at {start} + {shift}: {result!r}")
                     else:
                         check(result and site in result and all(item in lexed[spelling] for item in result),
                               f"{spelling!r} at {start} + {shift}: {result!r}")
@@ -832,9 +966,7 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
         at = compounds.index("Box<Box<u8>>") + len("Box<Box<u8")
         for delta in range(2):
             result = query(position(at + delta, compounds.encode()))
-            check(result and len(result) == 5 and all(
-                  item["range"]["end"]["character"] - item["range"]["start"]["character"] == 1
-                  for item in result), f"split generic closer: {result!r}")
+            check(result == [], f"split generic closer: {result!r}")
 
         with_trivia = (
             "type Vec {\n"
@@ -908,13 +1040,16 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
                     role = "field default"
                 elif prefix.strip() == "self.storage":
                     role = "assignment"
+                elif prefix.startswith("export type "):
+                    role = "type alias"
                 else:
                     role = "declaration initializer"
                 expected.setdefault(role, []).append(item)
             for label, sites in expected.items():
                 for item in sites:
                     result = client.request("textDocument/documentHighlight", textDocument=document, position=item["range"]["start"])
-                    check(result == sites, f"{name} {label} at {item}: {result!r} != {sites!r}")
+                    matches = [] if label in ("slice", "index") else sites
+                    check(result == matches, f"{name} {label} at {item}: {result!r} != {matches!r}")
             client.close(container)
 
 
@@ -1026,7 +1161,9 @@ u16 operatorPath(Buffer b) => Buffer:@{op index|op[]}(b, 0)??;
             return client.request("textDocument/documentHighlight", textDocument={"uri": path.as_uri()}, position=position(at))
 
         for label, sites in groups.items():
-            expected = [{"kind": 1, "range": {"start": position(a), "end": position(b)}} for a, b in sites]
+            expected = [] if label in ("generic open", "generic close", "index", "slice") else [
+                {"kind": 1, "range": {"start": position(a), "end": position(b)}} for a, b in sites
+            ]
             for first, last in sites:
                 for at in range(first, last):
                     check(query(at) == expected, f"{label} at {position(at)}: {query(at)!r} != {expected!r}")
@@ -1161,6 +1298,234 @@ def performance_logs(compiler: Path, root: Path) -> None:
     check("AOO_LOG_SOURCE_SENTINEL" not in lines, lines)
 
 
+def scheduled_programs(compiler: Path, root: Path) -> None:
+    path, warm = root / "scheduled.aoo", root / "warm.aoo"
+    programs = [{"name": file.stem, "arguments": [file.name, "--no-std"]} for file in (path, warm)]
+
+    def at(file: Path) -> Message:
+        return {"textDocument": {"uri": file.as_uri()}, "position": {"line": 0, "character": 5}}
+
+    with server(compiler, root, programs) as client:
+        client.open(path, "i32 initial() => 0;")
+        client.open(warm, "i32 cached() => missing;")
+        check(not client.diagnostics(path) and client.diagnostics(warm), "initial diagnostics missing")
+        cached = client.request("textDocument/hover", **at(warm))
+        check(cached and "cached" in str(cached), repr(cached))
+
+        # Keep the worker occupied while the server receives the next version.
+        lines = "\n".join(f"i32 fn{i}() => {i};" for i in range(2000))
+        client.edit(path, 2, "i32 exactOld() => 1;\n" + lines)
+        for request_id in (7, "7"):
+            client.write({"jsonrpc": "2.0", "method": "textDocument/hover", "id": request_id, "params": at(path)})
+        client.send("$/cancelRequest", {"id": 7})
+        client.edit(path, 3, "i32 newest() => latestError;")
+        client.send("textDocument/hover", at(warm), "warm")
+        client.send("textDocument/hover", at(path), "newest")
+        answers: dict[int | str, Message] = {}
+        while len(answers) != 4:
+            packet = client.inbox.get(timeout=client.timeout)
+            if isinstance(packet, Exception):
+                raise packet
+            if "id" not in packet:
+                client.pending.append(packet["params"])
+                continue
+            request_id = packet["id"]
+            check(request_id not in answers, f"duplicate response: {packet}")
+            answers[request_id] = packet
+        check(answers[7]["error"]["code"] == -32800, repr(answers[7]))
+        check("exactOld" in str(answers["7"]["result"]), "an uncancelled request lost its original revision")
+        check(answers["warm"]["result"] == cached, "another program lost its cached result")
+        check(list(answers).index("warm") < list(answers).index("7"), "the cached query waited for the busy worker")
+        check("newest" in str(answers["newest"]["result"]), repr(answers["newest"]))
+        issues = client.diagnostics(path, 3)
+        check(any("latestError" in item["message"] for item in issues), repr(issues))
+        check(not any(packet["uri"] == warm.as_uri() for packet in client.pending), "unchanged program was republished")
+
+        client.send("$/cancelRequest", {"id": "7"})  # Already completed.
+        client.close(path)
+        check(not client.diagnostics(path, None), "closing failed to clear diagnostics")
+        client.open(path, "i32 reopened() => 42;")
+        result = client.request("textDocument/hover", **at(path))
+        check("reopened" in str(result) and not client.diagnostics(path), repr(result))
+
+
+def shared_program_inputs(compiler: Path, root: Path) -> None:
+    left, right, dep = (root / f"scheduling_{name}.aoo" for name in ("left", "right", "shared"))
+    code = "import shared:answer; i32 main() => answer();"
+    source = "module shared; export i32 answer() => 1;"
+    dep.write_bytes(source.encode())
+    programs = [{"name": file.stem, "arguments": [file.name, dep.name, "--no-std"]} for file in (left, right)]
+    with server(compiler, root, programs) as client:
+        client.open(left, code)
+        client.open(right, code)
+        check(not client.diagnostics(left) and not client.diagnostics(right), "shared dependency is missing")
+        client.open(dep, source.replace("answer", "other"))
+        for file in (left, right):
+            issues = client.diagnostics(file)
+            check(any(item["code"] == "resolve.missing-export" for item in issues), repr(issues))
+        check(not client.diagnostics(dep), "the dependency's own diagnostics were incorrect")
+        client.close(dep)
+        check(not client.diagnostics(left) and not client.diagnostics(right), "both programs must revert to the disk input")
+
+
+def moved_program_inputs(compiler: Path, root: Path) -> None:
+    old, moved = root / "old-inputs", root / "moved-inputs"
+    old.mkdir()
+    dep, app = old / "lib.aoo", root / "directory_move.aoo"
+    dep.write_bytes(b"module lib; export i32 answer() => 5;")
+    programs = [
+        {"name": "old", "arguments": [str(dep), "--no-std"]},
+        {"name": "app", "arguments": [str(app), str(moved / dep.name), "--no-std"]},
+    ]
+    with server(compiler, root, programs) as client:
+        client.open(dep, "module lib; export i32 other() => 5;")
+        client.open(app, "import lib:answer; i32 main() => answer();")
+        check(not client.diagnostics(dep) and client.diagnostics(app), "unexpected initial inputs")
+        check(old.resolve().parent == root and moved.resolve().parent == root, "unexpected move paths")
+        old.rename(moved)
+        client.send("workspace/didChangeWatchedFiles", {"changes": [
+            {"uri": old.as_uri(), "type": 3}, {"uri": moved.as_uri(), "type": 1},
+        ]})
+        check(not client.diagnostics(app), "the moved file used the unsaved overlay for its old URI")
+
+
+def structural_inputs(compiler: Path, root: Path) -> None:
+    app = root / "structural.aoo"
+    source_root = root / "input.aoo"
+    source_root.mkdir()
+    incoming = source_root / "incoming.v2"
+    parked = root / "parked-structural"
+    parked.mkdir()
+    (parked / "lib.aoo").write_bytes(b"module lib; export i32 answer() => 42;")
+    code = "import lib:answer; i32 main() => answer();"
+    log = root / "structural.log"
+    programs = [{"name": "structural", "arguments": [app.name, source_root.name, "--no-std"]}]
+
+    def event(client: Client, path: Path, kind: int) -> None:
+        client.send("workspace/didChangeWatchedFiles", {"changes": [{"uri": path.as_uri(), "type": kind}]})
+
+    with server(compiler, root, programs, log=log) as client:
+        client.open(app, code)
+        check(client.diagnostics(app), "expected a missing module")
+        parked.rename(incoming)
+        event(client, incoming, 1)
+        check(not client.diagnostics(app), "new dotted directory was not scanned")
+        known = incoming / "lib.aoo"
+        before = log.read_text(encoding="utf-8").count("Program inputs collected")
+        known.write_bytes(b"module lib; export i32 different() => 42;")
+        event(client, known, 2)
+        check(client.diagnostics(app), "content change did not invalidate the cached program")
+        after = log.read_text(encoding="utf-8").count("Program inputs collected")
+        check(before == after, "same-identity content change rescanned the directory")
+        gone = root / "structural-away"
+        source_root.rename(gone)
+        event(client, source_root, 3)
+        check(any(item["code"] == "input.file" for item in client.diagnostics(app)),
+              "moving an explicit directory ending in .aoo was ignored")
+        (gone / incoming.name / known.name).write_bytes(b"module lib; export i32 answer() => 42;")
+        gone.rename(source_root)
+        event(client, source_root, 1)
+        check(not client.diagnostics(app), "restoring the explicit directory did not restore the program")
+
+        added = source_root / "fresh.aoo"
+        added.write_bytes(b"module fresh; export i32 fresh() => 1;")
+        client.open(added, added.read_text(encoding="utf-8"))
+        info = client.request("aoo/programs", uri=added.as_uri())
+        check(info["selected"] == "structural", "opening a new directory member requires no watcher event")
+        check(not client.diagnostics(added), "new member did not inherit the configured program")
+        check(not client.diagnostics(app), "recollection lost the original program")
+        info = client.request("aoo/programs", uri=app.as_uri(), forRun=True)
+        check(set(info["files"]) == {app.as_uri(), added.as_uri()}, repr(info))
+
+
+def structural_header_events(compiler: Path, root: Path) -> None:
+    app, entry = root / "moved-include.aoo", root / "moved-include.h"
+    include = root / "include.h"
+    include.mkdir()
+    (include / "choice.h").write_bytes(b"int answer(void);")
+    entry.write_bytes(b"#include <choice.h>\n")
+    programs = [{"name": "headers", "arguments": [app.name, entry.name, "--no-std", "-I", include.name]}]
+
+    def event(client: Client, kind: int) -> None:
+        client.send("workspace/didChangeWatchedFiles", {"changes": [{"uri": include.as_uri(), "type": kind}]})
+
+    with server(compiler, root, programs) as client:
+        code = 'import "C":answer; i32 main() => answer();'
+        client.open(app, code)
+        check(not client.diagnostics(app), "failed to resolve the test header")
+        parked = root / "include-away"
+        include.rename(parked)
+        event(client, 3)
+        check(any(item["code"] == "resolve.c-declaration" for item in client.diagnostics(app)),
+              "moving an include directory ending in .h returned the old Clang declaration")
+        parked.rename(include)
+        event(client, 1)
+        check(not client.diagnostics(app), "restoring the include directory did not invalidate the failed search")
+
+
+def unreported_source_move(compiler: Path, root: Path) -> None:
+    old, moved = root / "old-alias", root / "new-alias"
+    old.mkdir()
+    source, app = old / "lib.aoo", root / "disk-identity.aoo"
+    source.write_bytes(b"module lib; export i32 disk() => 1;")
+    settings = [{"name": "disk-identity", "arguments": [app.name, str(moved / source.name), "--no-std"]}]
+    overlay = "module lib; export i32 overlay() => 2;"
+    code = "import lib:disk; i32 main() => disk();"
+    with server(compiler, root, settings) as client:
+        client.open(source, overlay)
+        client.open(app, code)
+        check(client.diagnostics(app), "the moved input should start out missing")
+        old.rename(moved)
+        # The same inode now belongs to the other program's explicit path.
+        # A new analysis must match it using today's identity of the open buffer.
+        client.edit(app, 2, code + " // after the filesystem move")
+        check(not client.diagnostics(app, 2), "the moved source inherited the old path's overlay")
+        run = client.request("aoo/programs", uri=app.as_uri(), forRun=True)
+        check(run["files"] == [app.as_uri()], repr(run))
+
+
+def concurrent_collection(compiler: Path, root: Path) -> None:
+    slow, hot = root / "collection.aoo", root / "collection-hot.aoo"
+    source_root = root / "collection-src"
+    source_root.mkdir()
+    incoming = source_root / "nested"
+    parked = root / "collection-parked"
+    parked.mkdir()
+    # A sizable membership refresh leaves time for the protocol thread to
+    # receive subsequent requests before the analysis worker returns.
+    for i in range(160):
+        (parked / f"module{i:03}.aoo").write_text(f"module input{i};", encoding="utf-8")
+    programs = [
+        {"name": "slow", "arguments": [slow.name, source_root.name, "--no-std"]},
+        {"name": "hot", "arguments": [hot.name, "--no-std"]},
+    ]
+
+    def at(path: Path) -> Message:
+        return {"textDocument": {"uri": path.as_uri()}, "position": {"line": 0, "character": 5}}
+
+    with server(compiler, root, programs) as client:
+        client.open(slow, "i32 exactOld() => 1;")
+        client.open(hot, "i32 cached() => 2;")
+        check(not client.diagnostics(slow) and not client.diagnostics(hot), "initial diagnostics missing")
+        cached = client.request("textDocument/hover", **at(hot))
+        parked.rename(incoming)
+        client.send("workspace/didChangeWatchedFiles", {"changes": [{"uri": incoming.as_uri(), "type": 1}]})
+        client.send("textDocument/hover", at(slow), "old")
+        client.edit(slow, 2, "i32 newest() => 3;")
+        client.send("textDocument/hover", at(hot), "hot")
+        client.send("textDocument/hover", at(slow), "newest")
+        replies: dict[str, Any] = {}
+        while len(replies) < 3:
+            message = client.receive()
+            if "id" in message:
+                replies[message["id"]] = message["result"]
+            else:
+                client.pending.append(message["params"])
+        check(list(replies)[0] == "hot" and replies["hot"] == cached, "unrelated cache waited for input collection")
+        check("exactOld" in str(replies["old"]) and "newest" in str(replies["newest"]), repr(replies))
+        check(not client.diagnostics(slow, 2), "newest content was not published")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -1169,7 +1534,16 @@ def main() -> None:
         root = Path(directory)
         subcommand(compiler, root)
         performance_logs(compiler, root)
+        scheduled_programs(compiler, root)
+        shared_program_inputs(compiler, root)
+        moved_program_inputs(compiler, root)
+        structural_inputs(compiler, root)
+        structural_header_events(compiler, root)
+        unreported_source_move(compiler, root)
+        concurrent_collection(compiler, root)
         watched_inputs(compiler, root)
+        cached_header_dependencies(compiler, root)
+        shared_header_cache(compiler, root)
         named_argument_fixes(compiler, root)
         label_separator_fixes(compiler, root)
         single_file(compiler, root)

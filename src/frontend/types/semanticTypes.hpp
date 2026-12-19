@@ -1,11 +1,14 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
+#include <charconv>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -113,6 +116,21 @@ namespace AOO {
         inline std::strong_ordering operator<=>(const SemanticType&) const = default;
     };
 
+    // A source spelling belongs to an occurrence, never to the interned value.
+    struct ValueSpelling {
+        std::string literal{};
+        std::vector<ValueSpelling> elements{};
+    };
+
+    struct ConstantDisplayNames {
+        struct Compound {
+            bool positional;
+            std::vector<std::string> fields;
+        };
+        std::map<std::pair<FileID, std::size_t>, Compound> compounds;
+        std::map<ConstantTarget, std::string> variants;
+    };
+
     struct TypeTable {
         static inline constexpr SemanticTypeID deferred{0}, error{1}, inferred{2};
         std::deque<SemanticType> entries;
@@ -122,6 +140,15 @@ namespace AOO {
         static constexpr unsigned displayLimit = 512;
         std::vector<unsigned> displaySizes;
         std::vector<bool> containsApplications;
+        std::shared_ptr<const ConstantDisplayNames> constantNames;
+        std::map<StaticAddress, std::string> addressNames;
+        struct FunctionSpelling {
+            std::string name;
+            std::optional<SemanticTypeID> owner{};
+            std::optional<std::vector<SemanticTypeID>> arguments{};
+            std::vector<std::string> parameters{};
+        };
+        std::map<ConstantFunction, FunctionSpelling> constantFunctions;
 
         inline TypeTable() {
             intern({TypeForm::Deferred, "deferred"});
@@ -150,7 +177,29 @@ namespace AOO {
                 }
                 if (type.form == TypeForm::Range || type.form == TypeForm::InclusiveRange) size *= 2;
                 for (auto capture : type.captures) size = std::min(displayLimit + 1, size + displaySizes[capture.index]);
-                for (const auto& [end, element] : type.elements.runs) size = std::min(displayLimit + 1, size + displaySizes[element.index]);
+                if (type.function) {
+                    const auto display = constantFunctions.find(*type.function);
+                    if (display != constantFunctions.end()) {
+                        const auto& function = display->second;
+                        if (function.owner) size = std::min(displayLimit + 1, size + displaySizes[function.owner->index]);
+                        if (function.arguments) for (auto arg : *function.arguments)
+                            size = std::min(displayLimit + 1, size + displaySizes[arg.index]);
+                    }
+                }
+                bool namedFields = false;
+                if (constantNames && type.form == TypeForm::ValueArgument) {
+                    const auto& owner = (*this)[type.parts.front()];
+                    if (owner.declaration) {
+                        const auto compound = constantNames->compounds.find(*owner.declaration);
+                        namedFields = compound != constantNames->compounds.end() && !compound->second.positional;
+                    }
+                }
+                std::uint64_t start = 0;
+                for (const auto& [end, element] : type.elements.runs) {
+                    const auto copies = namedFields ? static_cast<unsigned>(std::min<std::uint64_t>(displayLimit + 1, end - start)) : 1;
+                    size = std::min(displayLimit + 1, size + copies * displaySizes[element.index]);
+                    start = end;
+                }
                 displaySizes.push_back(size);
                 containsApplications.push_back(application);
                 entries.push_back(std::move(type));
@@ -187,16 +236,129 @@ namespace AOO {
 
         inline bool abbreviated(SemanticTypeID id) const { return displaySizes[id.index] > displayLimit; }
 
-        inline std::string spelling(SemanticTypeID id) const {
+        static inline void appendSpelling(std::string& text, std::string element, std::string_view separator = ", ") {
+            if (element.empty()) return;
+            if (!text.empty()) text += separator;
+            text += element;
+        }
+
+        inline std::string floatSpelling(std::string_view name, std::uint64_t bits, bool contextual) const {
+            const bool single = name == "f32";
+            const auto sign = single ? 0x80000000ull : 0x8000000000000000ull;
+            const auto inf = single ? 0x7f800000ull : 0x7ff0000000000000ull;
+            const auto nan = single ? 0x7fc00000ull : 0x7ff8000000000000ull;
+            const auto magnitude = bits & ~sign;
+            if (magnitude == inf || magnitude == nan)
+                return std::string(bits & sign ? "-" : "") + std::string(name) + (magnitude == inf ? ":inf" : ":nan");
+            char buffer[64];
+            if (magnitude > inf) {
+                const auto end = std::to_chars(std::begin(buffer), std::end(buffer), bits, 16).ptr;
+                return std::string(name) + ":fromBits(0x" + std::string(buffer, end) + ")";
+            }
+            const auto end = single ? std::to_chars(std::begin(buffer), std::end(buffer), std::bit_cast<float>(static_cast<std::uint32_t>(bits))).ptr
+                : std::to_chars(std::begin(buffer), std::end(buffer), std::bit_cast<double>(bits)).ptr;
+            std::string text(buffer, end);
+            if (text.find_first_of(".e") == std::string::npos) text += ".0";
+            if (!contextual) text += name;
+            return text;
+        }
+
+        inline std::string functionSpelling(const SemanticType& value) const {
+            using Builtin = ConstantFunction::Builtin;
+            switch (value.function->builtin) {
+                case Builtin::F32FromBits: return "f32:fromBits";
+                case Builtin::F64FromBits: return "f64:fromBits";
+                case Builtin::F32ToBits: return "f32:toBits";
+                case Builtin::F64ToBits: return "f64:toBits";
+                case Builtin::None: break;
+            }
+            const auto it = constantFunctions.find(*value.function);
+            if (it == constantFunctions.end()) return "{...}";
+            const auto& meta = it->second;
+            if (!value.function->lambda) {
+                auto text = meta.owner ? spelling(*meta.owner) + ":" + meta.name : meta.name;
+                if (meta.arguments) {
+                    std::string args;
+                    for (auto arg : *meta.arguments) appendSpelling(args, spelling(arg));
+                    text += "<" + args + ">";
+                }
+                return text;
+            }
+            const auto& type = (*this)[valueType(value.parts.front())];
+            const auto& callable = type.form == TypeForm::Nullable ? (*this)[type.parts.front()] : type;
+            std::string params;
+            for (std::size_t i = 1; i < callable.parts.size(); ++i) {
+                auto parameter = spelling(callable.parts[i]);
+                if (callable.transfers[i - 1]) parameter = "~" + parameter;
+                if (i <= meta.parameters.size() && !meta.parameters[i - 1].empty()) parameter += " " + meta.parameters[i - 1];
+                appendSpelling(params, std::move(parameter));
+            }
+            return "[] " + spelling(callable.parts.front()) + " (" + params + ") {...}";
+        }
+
+        inline std::string constantSpelling(const SemanticType& value, bool contextual, const ValueSpelling* source) const {
+            const auto id = value.parts.front();
+            const auto& type = (*this)[id];
+            if (value.function) return functionSpelling(value);
+            if (value.address) {
+                const auto it = addressNames.find(*value.address);
+                const auto& pointer = type.form == TypeForm::Nullable ? (*this)[type.parts.front()] : type;
+                const bool writable = pointer.form == TypeForm::Pointer && (*this)[pointer.parts.front()].form == TypeForm::Mutable;
+                return it == addressNames.end() ? "&{...}" : "&" + it->second + (writable ? "!" : "");
+            }
+            if (value.bits) {
+                if (type.form == TypeForm::Nullable || type.name == "void") return "void";
+                const auto& name = type.name;
+                if (name == "bool") return *value.bits ? "true" : "false";
+                if (name.starts_with('u')) return std::to_string(*value.bits) + (contextual ? "" : name);
+                if (name.starts_with('i')) {
+                    const auto extended = IntegerValue{width(name), true}.extend(*value.bits);
+                    return std::to_string(std::bit_cast<std::int64_t>(extended)) + (contextual ? "" : name);
+                }
+                if (name == "f32" || name == "f64") return floatSpelling(name, *value.bits, contextual);
+            }
+            if (type.name == "void") return "void";
+            if (value.variant && constantNames) {
+                const auto variant = constantNames->variants.find(*value.variant);
+                auto text = spelling(id) + ":" + (variant == constantNames->variants.end() ? "..." : variant->second);
+                if (value.elements.size()) text += "(" + spelling(value.elements.at(0), true) + ")";
+                return text;
+            }
+            if ((type.form == TypeForm::Range || type.form == TypeForm::InclusiveRange) && value.elements.size() == 2)
+                return spelling(value.elements.at(0)) + (type.form == TypeForm::Range ? ".." : "..=") + spelling(value.elements.at(1));
+            const ConstantDisplayNames::Compound* compound = nullptr;
+            if (type.declaration && constantNames) {
+                const auto found = constantNames->compounds.find(*type.declaration);
+                if (found != constantNames->compounds.end()) compound = &found->second;
+            }
+            const auto isVoid = [&](SemanticTypeID element) { return (*this)[(*this)[element].parts.front()].name == "void"; };
+            const bool positional = type.form == TypeForm::Array || (compound && compound->positional &&
+                !std::ranges::any_of(value.elements.runs, [&](const auto& run) { return isVoid(run.second); }));
+            if (source && !source->literal.empty() && source->literal.size() <= displayLimit && type.form == TypeForm::Array) return source->literal;
+            std::string elements;
+            std::uint64_t start = 0;
+            for (const auto& [end, element] : value.elements.runs) {
+                if (positional) {
+                    auto text = spelling(element, true);
+                    if (end - start > 1) text += "; " + std::to_string(end - start);
+                    appendSpelling(elements, std::move(text));
+                }
+                else if (compound && !isVoid(element)) {
+                    for (auto i = start; i < end && i < compound->fields.size(); ++i)
+                        appendSpelling(elements, compound->fields[i] + " = " + spelling(element, true));
+                }
+                start = end;
+            }
+            return spelling(id) + (positional ? " [" : " {") + elements + (positional ? "]" : "}");
+        }
+
+        inline std::string spelling(SemanticTypeID id, bool contextual = false, const ValueSpelling* source = nullptr) const {
             const auto& type = (*this)[id];
             if (abbreviated(id)) return type.name.empty() ? "..." : type.name + "<...>";
             if ((type.form == TypeForm::Nominal || type.form == TypeForm::Trait) && !type.parts.empty()) {
-                auto result = type.name + "<";
-                for (std::size_t i = 0; i < type.parts.size(); ++i) {
-                    if (i) result += ", ";
-                    result += spelling(type.parts[i]);
-                }
-                return result + ">";
+                std::string arguments;
+                for (auto part : type.parts) appendSpelling(arguments, spelling(part));
+                return type.name + "<" + arguments + ">";
             }
             if (type.form == TypeForm::TraitCombination) {
                 if (type.parts.size() == 1) return spelling(type.parts.front());
@@ -204,45 +366,12 @@ namespace AOO {
             }
             if (type.form == TypeForm::Pack) {
                 std::string text;
-                for (auto element : type.parts) {
-                    if (!text.empty()) text += ", ";
-                    text += spelling(element);
-                }
+                for (std::size_t i = 0; i < type.parts.size(); ++i)
+                    appendSpelling(text, spelling(type.parts[i], contextual, source && i < source->elements.size() ? &source->elements[i] : nullptr));
                 return text;
             }
             if (!type.name.empty()) return type.name;
-            if (type.form == TypeForm::ValueArgument) {
-                const auto& name = (*this)[type.parts.front()].name;
-                if (type.function) {
-                    const auto& fn = *type.function;
-                    return std::string(fn.lambda ? "lambda(" : "function(") + std::to_string(fn.file) + "," + std::to_string(fn.index) + (fn.instance ? "," + std::to_string(*fn.instance) : "") + ")";
-                }
-                if (type.address) {
-                    const auto& [file, decl, slot] = type.address->global;
-                    auto text = "&global(" + std::to_string(file) + "," + std::to_string(decl) + "," + std::to_string(slot) + ")";
-                    for (auto index : type.address->path) text += "[" + std::to_string(index) + "]";
-                    return text;
-                }
-                if (!type.bits) {
-                    auto text = spelling(type.parts.front()) + "{";
-                    if (type.variant) text += "variant " + std::to_string(std::get<2>(*type.variant)) + ": ";
-                    std::uint64_t start = 0;
-                    for (const auto& [end, element] : type.elements.runs) {
-                        if (start) text += ", ";
-                        text += spelling(element);
-                        if (end - start > 1) text += " x " + std::to_string(end - start);
-                        start = end;
-                    }
-                    return text + "}";
-                }
-                if (name == "bool") return *type.bits ? "true" : "false";
-                if (name.starts_with('u')) return std::to_string(*type.bits) + name;
-                if (name.starts_with('i')) {
-                    const auto extended = IntegerValue{width(name), true}.extend(*type.bits);
-                    return std::to_string(std::bit_cast<std::int64_t>(extended)) + name;
-                }
-                return name + "(" + std::to_string(*type.bits) + " bits)";
-            }
+            if (type.form == TypeForm::ValueArgument) return constantSpelling(type, contextual, source);
             const auto grouped = [&](SemanticTypeID part) {
                 const auto form = (*this)[part].form;
                 auto text = spelling(part);
@@ -482,6 +611,10 @@ namespace AOO {
         std::optional<std::size_t> constantInstance{};
         std::vector<std::pair<std::size_t, TypedShorthand>> shorthands{};
         std::optional<ComparisonConversion> equalityConversion{};
+        std::vector<ValueSpelling> comptimeSpelling{};
+        std::vector<SemanticTypeID> symbolicArguments{};
+        bool instanceSelectedBranch = false;
+        bool provisionalIndex = false;
     };
 
     struct TypedBinding {
@@ -494,15 +627,17 @@ namespace AOO {
         std::vector<TypedExpression> expressions;
         std::map<std::size_t, TypedStatement> statements;
         std::vector<TypedBinding> declarations;
-        std::map<std::size_t, std::set<SemanticTypeID>> aliasApplications{};
+        std::map<std::size_t, std::set<std::pair<SemanticTypeID, std::optional<std::size_t>>>> aliasApplications{};
         // The same literal syntax can denote a value or a compile-time type argument.
         std::set<std::size_t> typeLiterals{};
+        std::set<std::size_t> emptyExpansions{};
     };
 
     struct TypedExpansion {
         std::map<std::size_t, TypedExpression> expressions;
         std::map<std::size_t, TypedStatement> statements;
         std::vector<TypedBinding> declarations;
+        std::map<std::size_t, SemanticTypeID> comptimeTypes{};
     };
 
     struct FunctionInstance {
@@ -523,6 +658,8 @@ namespace AOO {
         std::optional<SourceRange> callSite{};
         std::map<ExpansionPath, TypedExpansion> expansions{};
         std::vector<std::size_t> parameterSlots{};
+        std::vector<ValueSpelling> callSpelling{};
+        std::set<std::size_t> emptyExpansions{};
 
         inline static std::string operatorSpelling(std::string_view name) {
             return std::string(name == "if" || name == "in" || name == "in!" ? "op " : "op") + std::string(name);
@@ -559,12 +696,12 @@ namespace AOO {
             }
             if (params) {
                 const auto offset = arguments.size() - params->items.size();
-                specialization += '<';
+                std::string supplied;
                 for (auto i = offset; i < arguments.size(); ++i) {
-                    if (i != offset) specialization += ", ";
-                    specialization += table.spelling(arguments[i]);
+                    const auto* source = i < callSpelling.size() ? &callSpelling[i] : nullptr;
+                    TypeTable::appendSpelling(supplied, table.spelling(arguments[i], false, source));
                 }
-                specialization += '>';
+                specialization += "<" + supplied + ">";
             }
             return (fn || op ? "In " : "In the destructor of ") + diagnosticCode(specialization) + ".";
         }

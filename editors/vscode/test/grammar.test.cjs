@@ -40,6 +40,19 @@ function scan(text) {
         JSON.stringify(result));
 }
 
+test("string prefixes have their own scope and preserve quote fences", () => {
+    const prefix = "storage.type.string.aoo";
+    const source = 'c"abc"; f"{x}"; r"abc"; cr##"a"#\nb"##; fr#"{{x}} {f\"{x}\"}"#; done';
+    const tokens = tokenize(source);
+    assert.deepEqual(tokens.filter(([, scope]) => scope === prefix).map(([word]) => word), ["c", "f", "r", "cr", "fr", "f"]);
+    scan(source)("done", "variable.other");
+    assert.ok(tokens.some(([word, scope]) => word.includes('"#') && scope === "string.quoted.double.raw.aoo"));
+    assert.ok(tokens.some(([word, scope]) => word === '"##' && scope === "string.quoted.double.raw.aoo"));
+    for (const spelling of ['"abc"', "'c'", "'outer:", 'rc"abc"', 'rf"abc"', 'ff"abc"', 'cfr"abc"', 'λfr"abc"', '// f"abc"']) {
+        assert.ok(tokenize(spelling).every(([, scope]) => scope !== prefix), spelling);
+    }
+});
+
 test("comments, identifiers, literals and labels", () => {
     const has = scan("/* block\nend */ 'outer: for u32 名前 in 1'000..0xAA'FF { f('中', '\\n'); } // line");
     has("end ", "comment.block");
@@ -155,6 +168,38 @@ test("type brackets and operator names opt out of bracket pair colors", () => {
         assert.ok(unbalancedBracketScopes.includes(key));
     }
     for (const [, key] of brackets("items[i]; A[i]; a[0..n]; [1, 2];")) assert.ok(!unbalancedBracketScopes.includes(key));
+});
+
+test("only compile-time angle delimiters participate in native bracket matching", () => {
+    const { brackets, colorizedBracketPairs, autoClosingPairs, surroundingPairs } = require("../language-configuration.json");
+    const structuralPairs = [["{", "}"], ["[", "]"], ["(", ")"]];
+    assert.deepEqual(brackets, [...structuralPairs, ["<", ">"]]);
+    assert.deepEqual(colorizedBracketPairs, structuralPairs);
+    assert.ok(autoClosingPairs.every(({ open, close }) => open !== "<" && close !== ">"));
+    assert.ok(surroundingPairs.every(([open, close]) => open !== "<" && close !== ">"));
+
+    const { unbalancedBracketScopes } = contributes.grammars[0];
+    const cases = [
+        ["void use<type T>(); use<T>();", "<><>"],
+        ["use<>()", "<>"],
+        ["use<\n    Box<Box<u8>>\n>();", "<<<>>>"],
+        ["bool op<<type T>(self, T x); bool op<<<type T>(self, T x);", "<><>"],
+        ["bool op==<type U>(self, U other) if U == String || is_bytes<U> {}", "<><>"],
+        ["u8* op[]<type T>(self, T x) => void;", "<>"],
+        ["use<u8~>void>(); use<...<<(Ts)>(); use<...<<'a(Ts'a)>();", "<><><>"],
+        ["use<...&&(Bs)>(); use<...||(Bs)>(); use<(foo(T))>();", "<><><>"],
+        ["void defaults<type... Ts := u8; u16>() {}", "<>"],
+        ['use<"Hello; <world>">(); use</* <note> */ u8>();', "<><>"],
+        ["if (x<y && y>z) { x << s; x >> s; }", ""],
+        ["u32~>void f() => p->value; A:op<(x); A:op<<(x);", ""],
+        ['"a < b > c"; // <T>\n/* <T> */', ""]
+    ];
+    for (const [source, expected] of cases) {
+        const angles = tokenize(source).filter(([value, scope]) =>
+            /[<>]/.test(value) && !unbalancedBracketScopes.includes(scope) && !/^(comment|string)\./.test(scope));
+        assert.equal(angles.map(([value]) => value.replace(/[^<>]/g, "")).join(""), expected, source);
+        for (const [, scope] of angles) assert.equal(scope, scopes.type[0] + ".aoo", source);
+    }
 });
 
 test("module paths in hovers use the namespace scope of source declarations", () => {

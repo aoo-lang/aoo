@@ -6,54 +6,12 @@
 #include <tuple>
 
 #include "AccessAnalysis.hpp"
+#include "InitializationState.hpp"
 #include "resolve/NameIndex.hpp"
 
 namespace AOO::MIR {
-    enum struct Initialization { Dead, Uninitialized, Initialized, Voided, Conflict };
-    using Path = std::vector<std::string>;
-    struct LocalState {
-        Initialization base = Initialization::Dead;
-        using Parts = std::map<Path, Initialization>;
-        std::optional<Parts> overrides{};
-        inline bool operator==(const LocalState&) const = default;
-
-        inline const Parts& parts() const {
-            static const Parts empty;
-            return overrides ? *overrides : empty;
-        }
-        inline Initialization at(const Path& path) const {
-            if (!overrides) return base;
-            auto current = path;
-            while (!current.empty()) {
-                if (auto it = overrides->find(current); it != overrides->end()) return it->second;
-                current.pop_back();
-            }
-            return base;
-        }
-        static inline bool inside(const Path& path, const Path& parent) {
-            return path.size() >= parent.size() && std::equal(parent.begin(), parent.end(), path.begin());
-        }
-        inline bool partial(const Path& path) const {
-            return overrides && std::ranges::any_of(*overrides, [&](const auto& p) { return inside(p.first, path) && p.second != at(path); });
-        }
-        inline void set(const Path& path, Initialization state) {
-            if (path.empty()) {
-                overrides.reset();
-                base = state;
-                return;
-            }
-            if (overrides) {
-                std::erase_if(*overrides, [&](const auto& p) { return inside(p.first, path); });
-                if (overrides->empty()) overrides.reset();
-            }
-            if (at(path) != state) {
-                if (!overrides) overrides.emplace();
-                overrides->emplace(path, state);
-            }
-        }
-    };
     struct InitializationAnalysis {
-        using State = std::vector<LocalState>;
+        using State = InitializationState;
     private:
         using Inputs = std::vector<std::optional<State>>;
         Function& fn;
@@ -64,6 +22,7 @@ namespace AOO::MIR {
         bool diagnosing = false;
         bool detached = false;
         bool prefix = false;
+        std::vector<bool> panicSinks;
         std::set<std::uint64_t> boundaries;
         std::map<std::string, std::uint64_t> widths;
         inline void collect(const Place& p) {
@@ -98,7 +57,6 @@ namespace AOO::MIR {
                 return valid;
             }
             const auto source = fn.locals[p.local].packElementView.value_or(p.local);
-            auto& local = state[source];
             Path path;
             bool dynamic = false;
             for (const auto& projection : p.path) {
@@ -111,11 +69,11 @@ namespace AOO::MIR {
                 error(p, at, "own.dynamic-element-move", "cannot lose an array element selected by a runtime index.");
                 return false;
             }
-            const auto current = local.at(path);
+            const auto current = state[source].at(path);
             bool valid = true;
             if (!writing || dynamic) {
                 if (current == conflict || (fn.locals[p.local].temporary && !fn.locals[p.local].global && current != initialized)) return false;
-                valid = current == initialized && !local.partial(path);
+                valid = current == initialized && !state[source].partial(path);
                 if (current == Initialization::Voided) error(p, at, "own.use-void", "has been voided at this place.");
                 else if (current != initialized) error(p, at, "own.use-uninitialized", "is used before initialization.");
                 else if (!valid) error(p, at, "own.use-partial", "is partially voided at this place.");
@@ -123,20 +81,21 @@ namespace AOO::MIR {
             if (!dynamic && (writing || mode == Access::Move)) {
                 const auto newState = writing ? initialized : Initialization::Voided;
                 if (mode == Access::Move && !p.path.empty() && p.path.back().kind == ProjectionKind::Payload) path.pop_back();
-                local.set(path, newState);
+                state.set(source, path, newState);
                 while (!path.empty()) {
                     path.pop_back();
                     const auto type = path.empty() ? fn.locals[p.local].type : p.path[path.size() - 1].type;
                     auto size = sizes.find(type);
                     if (size == sizes.end() || !size->second) break;
                     std::uint64_t equal = 0;
+                    const auto& local = state[source];
                     for (const auto& [child, status] : local.parts())
                         if (child.size() == path.size() + 1 && LocalState::inside(child, path) && status == newState && !local.partial(child)) {
                             const auto width = widths.find(child.back());
                             equal += width == widths.end() ? 1 : width->second;
                         }
                     if (equal != size->second) break;
-                    local.set(path, newState);
+                    state.set(source, path, newState);
                 }
             }
             return valid;
@@ -190,8 +149,8 @@ namespace AOO::MIR {
             const bool selfAssignment = op.kind == InstructionKind::Observe && op.operation == "self-assignment";
             if (!selfAssignment) for (const auto& input : op.inputs) use(state, input, op.at);
             switch (op.kind) {
-                case InstructionKind::Live: state[op.place.local].set({}, Initialization::Uninitialized); break;
-                case InstructionKind::Dead: state[op.place.local] = {}; break;
+                case InstructionKind::Live: state.set(op.place.local, {}, Initialization::Uninitialized); break;
+                case InstructionKind::Dead: state.set(op.place.local, {}, Initialization::Dead); break;
                 case InstructionKind::Void:
                     if (std::ranges::any_of(op.place.path, [](const auto& part) { return part.dispatchSlot.has_value(); }))
                         error(op.place, op.at, "own.indirect-move", "cannot be voided through a trait pointer.");
@@ -243,23 +202,22 @@ namespace AOO::MIR {
         }
         inline bool merge(State& input, const State& incoming, SourceRange at, bool* orderSensitive = nullptr) {
             bool changed = false;
-            for (LocalID id = 0; id < input.size(); ++id) {
-                auto& old = input[id];
-                if (old == incoming[id] || old.base == conflict) continue;
+            const auto previous = input;
+            previous.forEachDifference(incoming, [&](LocalID id, const LocalState& old, const LocalState& next) {
+                if (old.base == conflict) return;
                 if (orderSensitive) {
                     // Keep the existing worklist and its diagnostic order for user bindings.
                     if (!fn.locals[id].temporary || fn.locals[id].global) *orderSensitive = true;
-                } else if (old.base != Initialization::Dead && incoming[id].base != Initialization::Dead) {
+                } else if (old.base != Initialization::Dead && next.base != Initialization::Dead) {
                     error({id, fn.locals[id].type}, at, "own.merge-state", "has different initialization states on incoming paths.");
                 }
-                old.set({}, conflict);
+                input.set(id, {}, conflict);
                 changed = true;
-            }
+            });
             return changed;
         }
 
-        inline State transfer(BlockID id, const State& input) {
-            auto state = input;
+        inline State transfer(BlockID id, State state) {
             const auto& b = fn.blocks[id];
             // Exit cleanup ends runtime lifetimes, but the bindings are still
             // in lexical scope in the following diagnostic-only sequence.
@@ -270,6 +228,12 @@ namespace AOO::MIR {
             for (const auto& arg : exit.inputs) use(state, arg, exit.at);
             if (exit.result) access(state, *exit.result, exit.at, Access::Read, true);
             return state;
+        }
+
+        inline auto propagationEnd(const Exit& exit) const {
+            return std::find_if(exit.edges.rbegin(), exit.edges.rend(), [&](BlockID target) {
+                return !panicSinks[target];
+            }).base();
         }
 
         inline bool solveForward(Inputs& inputs) {
@@ -287,8 +251,11 @@ namespace AOO::MIR {
                 if (!inputs[id]) continue;
                 auto state = transfer(id, *inputs[id]);
                 const auto& exit = *fn.blocks[id].exit;
-                for (auto target : exit.edges) {
-                    if (!inputs[target]) inputs[target] = state;
+                const auto end = propagationEnd(exit);
+                for (auto edge = exit.edges.begin(); edge != end; ++edge) {
+                    const auto target = *edge;
+                    if (panicSinks[target]) continue;
+                    if (!inputs[target]) inputs[target] = std::next(edge) == end ? std::move(state) : state;
                     else {
                         bool orderSensitive = false;
                         merge(*inputs[target], state, exit.at, &orderSensitive);
@@ -307,15 +274,23 @@ namespace AOO::MIR {
                 if (id == stop || !fn.blocks[id].exit) continue;
                 auto state = transfer(id, *inputs[id]);
                 const auto& exit = *fn.blocks[id].exit;
-                for (auto target : exit.edges) {
-                    if (!inputs[target]) { inputs[target] = state; queue.push_back(target); }
+                const auto end = propagationEnd(exit);
+                for (auto edge = exit.edges.begin(); edge != end; ++edge) {
+                    const auto target = *edge;
+                    if (panicSinks[target]) continue;
+                    if (!inputs[target]) {
+                        inputs[target] = std::next(edge) == end ? std::move(state) : state;
+                        queue.push_back(target);
+                    }
                     else if (merge(*inputs[target], state, exit.at)) queue.push_back(target);
                 }
             }
         }
-        inline bool prepare() {
+        inline bool prepare(std::optional<BlockID> stop = {}) {
             // Partition array expansions only at indices the function can distinguish.
             bool wholeLocalWrites = true;
+            enum struct IncomingEdge { None, CheckFailure, Other };
+            std::vector incoming(fn.blocks.size(), IncomingEdge::None);
             for (const auto& b : fn.blocks) {
                 for (const auto& op : b.instructions) {
                     collect(op.place);
@@ -330,11 +305,25 @@ namespace AOO::MIR {
                     }
                 }
                 if (!b.exit) continue;
+                for (std::size_t i = 0; i < b.exit->edges.size(); ++i) {
+                    auto& edge = incoming[b.exit->edges[i]];
+                    const bool checkFailure = b.exit->kind == ExitKind::Check && b.exit->edges.size() == 2 && i == 1;
+                    edge = edge == IncomingEdge::None && checkFailure ? IncomingEdge::CheckFailure : IncomingEdge::Other;
+                }
                 for (const auto& arg : b.exit->inputs) {
                     collect(arg.place);
                     if (arg.access == Access::Move) wholeLocalWrites &= arg.place.path.empty();
                 }
                 wholeLocalWrites &= !b.exit->result || b.exit->result->path.empty();
+            }
+            // A unique, empty failure sink has no uses, merges or cleanup.
+            // Keep it in the CFG and visit the Check's own operands as usual.
+            panicSinks.resize(fn.blocks.size());
+            for (BlockID id = 1; id < fn.blocks.size(); ++id) {
+                const auto& block = fn.blocks[id];
+                const auto& exit = block.exit;
+                panicSinks[id] = id != stop && incoming[id] == IncomingEdge::CheckFailure && block.instructions.empty()
+                    && exit && exit->kind == ExitKind::Panic && exit->inputs.empty() && !exit->result && exit->edges.empty();
             }
             for (auto it = boundaries.begin(); it != boundaries.end() && std::next(it) != boundaries.end(); ++it)
                 widths["[" + std::to_string(*it) + "]"] = *std::next(it) - *it;
@@ -347,12 +336,12 @@ namespace AOO::MIR {
         // leading to this exit and leave all diagnostics to the normal pass.
         inline State afterExit(BlockID at, SourceRange statement, State incoming) {
             prefix = true;
-            prepare();
+            prepare(at);
             incoming.resize(fn.locals.size());
             Inputs inputs(fn.blocks.size());
             inputs.front() = std::move(incoming);
             solveWorklist(inputs, at);
-            if (inputs[at]) return transfer(at, *inputs[at]);
+            if (inputs[at]) return transfer(at, std::move(*inputs[at]));
 
             // All arms may leave before an if/match join. Keep only facts that
             // agree across those exits, ignoring returns in earlier statements.
@@ -361,12 +350,12 @@ namespace AOO::MIR {
                 const auto& exit = fn.blocks[id].exit;
                 if (!inputs[id] || !exit || exit->at.begin < statement.begin || exit->at.end > statement.end) continue;
                 if (exit->kind == ExitKind::Panic || (!exit->edges.empty() && exit->kind != ExitKind::Jump)) continue;
-                auto state = transfer(id, *inputs[id]);
+                auto state = transfer(id, std::move(*inputs[id]));
                 if (!common) common = std::move(state);
                 else merge(*common, state, exit->at);
             }
             if (common) return std::move(*common);
-            return State(fn.locals.size(), LocalState{conflict});
+            return State(fn.locals.size(), conflict);
         }
 
         inline void run(const State* incoming = nullptr) {
@@ -374,8 +363,8 @@ namespace AOO::MIR {
             Inputs inputs(fn.blocks.size());
             detached = incoming != nullptr;
             const auto initialize = [&] {
-                auto& state = inputs.front().emplace(fn.locals.size());
-                if (incoming) std::ranges::copy(*incoming, state.begin());
+                auto& state = inputs.front().emplace(incoming ? *incoming : State{});
+                state.resize(fn.locals.size());
             };
             initialize();
             if (!wholeLocalWrites || !solveForward(inputs)) {
@@ -386,14 +375,15 @@ namespace AOO::MIR {
             // Once the fixed point is known, report uses once and specialize destruction points.
             diagnosing = true;
             for (std::size_t i = 0; i < fn.blocks.size(); ++i) {
+                if (panicSinks[i]) continue;
                 if (!inputs[i]) {
                     // Grant and increment require a writable binding even in an unreachable block.
-                    State state(fn.locals.size(), LocalState{initialized});
+                    State state(fn.locals.size(), initialized);
                     for (const auto& op : fn.blocks[i].instructions)
                         if (op.kind == InstructionKind::Observe && (op.operation == "grant" || op.operation == "mutate")) apply(state, op);
                     continue;
                 }
-                auto state = *inputs[i];
+                auto state = std::move(*inputs[i]);
                 auto& b = fn.blocks[i];
                 for (auto& op : b.instructions) {
                     if (op.kind == InstructionKind::Destroy) {

@@ -117,6 +117,92 @@ def check_builtin_primitives(executable: Path) -> None:
             check(spellings.count(name) == 1, f"{source}: {name} must be interned exactly once: {spellings}")
 
 
+def check_comptime_value_spelling(executable: Path) -> None:
+    source = '''type P [public u8 x; public u8 y;]
+type R { public u8 x; public u8 y; }
+type Maybe<type T> [public T extra; public u8 x;]
+enum E { A, B(u8) }
+type Box<type... Ts> {}
+type Left<type... Ts, u8 N> {}
+type Between<u8 N, type... Ts, bool B> {}
+type Right<u8 N, type... Ts> {}
+trait Before<type... Ts, u8 N> {}
+trait Middle<u8 N, type... Ts, bool B> {}
+trait After<u8 N, type... Ts> {}
+type Holds { trait Before<1> {} trait Middle<1, true> {} trait After<1> {} }
+u8 values<P X, R Y, E Z, u8..u8 W>() => X.x;
+u8 more<Maybe<void> X, u8[0] Empty, u8[2][2] Nested, E Z, u8..=u8 W>() => X.x;
+bool floats<f32 F>() => F.toBits() == 0x80000000;
+u32 packed<i8 V, f32 F, type... Ts>() => F.toBits();
+R[2] data = [{x = 1, y = 2}; 2];
+u8! g = 3;
+i32 answer<type T>() => 42;
+void refs<u8* A, u8!* B, []i32() F, []i32(i32) L, u8*? Null, []i32()? Empty>() {}
+void probe() {
+    Box<> b {};
+    Left<1> left {};
+    Between<1, true> between {};
+    Right<1> right {};
+    values<P [1; 2], R {x = 1, y = 1}, E:B(2), 1u8..3u8>();
+    more<Maybe<void> {x = 3}, u8[0] [], u8[2][2] [[9; 2]; 2], E:A, 2u8..=2u8>();
+    refs<(&data[1].y), (&g!), answer<u8>, ([] i32 (i32 n) => n), void, void>();
+    floats<-0.0f32>();
+    packed<-(128i8), f32:fromBits(0x7f800001)>();
+    packed<-0x80i8, f32:fromBits(0x7fc00001)>();
+    packed<-128i8, f32:fromBits(0x7f800001)>();
+    packed<-128i8, -f32:nan>();
+    packed<-128i8, f32:inf>();
+}
+'''
+    result = run(executable, "--emit", "types", "--literal-code", source)
+    check(result.returncode == 0, result.stderr.decode())
+    dump, = (cast(Dump, row) for row in records("types", result.stdout))
+    spellings = {entry["id"]: entry["spelling"] for entry in dump["types"]}
+    expected = {"P [1; 2]", "R {x = 1, y = 1}", "E:B(2)", "1u8..3u8", "Box<>", "Before<1u8>",
+                "Middle<1u8, true>", "After<1u8>", "-0.0f32", "-128i8", "f32:fromBits(0x7f800001)",
+                "f32:fromBits(0x7fc00001)", "-f32:nan", "f32:inf", "Maybe<void> {x = 3}", "u8[0] []",
+                "u8[2][2] [u8[2] [9; 2]; 2]", "E:A", "2u8..=2u8", "&data[1].y", "&g!", "answer<u8>",
+                "[] i32 (i32 n) {...}", "Left<1u8>", "Between<1u8, true>", "Right<1u8>"}
+    check(expected <= set(spellings.values()), repr(expected - set(spellings.values())))
+    specializations = [item for item in dump["instances"] if item["arguments"] and spellings[item["arguments"][0]] == "-128i8"]
+    check(len(specializations) == 4, f"Bit-pattern identity changed: {specializations!r}")
+
+    closures = "i32 answer() => 42; i32 copy<[]i32() A, []i32() B>() => A(); []i32() f0 = answer;"
+    for i in range(1, 13):
+        closures += f"[]i32() f{i} = copy<f{i - 1}, f{i - 1}>;"
+    closures += "void record<[]i32() F>() {} void use() { record<f12>(); }"
+    result = run(executable, "--emit", "types", "--literal-code", closures)
+    check(result.returncode == 0, result.stderr.decode())
+    bounded, = (cast(Dump, row) for row in records("types", result.stdout))
+    check(any(entry["spelling"] == "..." for entry in bounded["types"]), "Nested function spellings exceeded the display budget")
+
+    calls = ('collect<"A">();', "collect<u8[1] [65]>();")
+    for order in (calls, calls[::-1]):
+        code = "void collect<u8[auto]... Text>() {} void use() { " + " ".join(order) + " }"
+        result = run(executable, "--emit", "types", "--literal-code", code)
+        check(result.returncode == 0, result.stderr.decode())
+        shared, = (cast(Dump, row) for row in records("types", result.stdout))
+        check(len(shared["instances"]) == 1, f"Different sources split the shared specialization: {order!r}")
+
+    bad_literals = {"128i8": "type.literal-range", "-129i8": "type.literal-range", "0i8 - 128i8": "type.literal-range",
+                    "-(-128i8)": "type.integer-operation"}
+    for expr, code in bad_literals.items():
+        result = run(executable, "--emit", "types", "--literal-code", f"i8 invalid = {expr};")
+        check([item[-1] for item in diagnostics(result)] == [code], result.stderr.decode())
+
+    for argument, display in ((r'f"Hello, World!\n"', r'"Hello, World!\n"'),
+                              (r'f"Hello, World!\x0a"', r'"Hello, World!\x0a"')):
+        text = f"void broken<u8[auto]... Text>() {{ Text[0][99]; }} void call() {{ broken({argument}); }}"
+        result = run(executable, "--emit", "types", "--literal-code", text)
+        check(any(f"In `broken<{display}>`." in message for _, message in diagnostic_messages(result)), result.stderr.decode())
+
+    for params, args, display in (("type... Left, u8 A, type... Middle, bool B, type... Right", "A := 1, B := true", "1u8, true"),
+                                  ("type... Ts", "", "")):
+        text = f"void broken<{params}>() {{ u8[1] items = [0]; items[99]; }} void call() {{ broken<{args}>(); }}"
+        result = run(executable, "--emit", "types", "--literal-code", text)
+        check(any(f"In `broken<{display}>`." in message for _, message in diagnostic_messages(result)), result.stderr.decode())
+
+
 def check_parameter_packs(executable: Path) -> None:
     source = ("usize sum<type... Ts>(Ts... values) { usize! total = 0; "
               "for auto value in values { total += value as usize; } return total; } "
@@ -247,7 +333,7 @@ def check_pack_calls(executable: Path) -> None:
     populated = [{"slot": 0, "start": 0, "length": 1}, {"slot": 1, "start": 1, "length": 1}]
     check(comptime_packs.get(("u8", "Marker")) == comptime_packs.get(("2u16", "true")) == populated,
           repr(comptime_packs))
-    check(comptime_packs.get(("u8[1]{120u8}",)) == [{"slot": 0, "start": 0, "length": 1}, {"slot": 1, "start": 1, "length": 0}],
+    check(comptime_packs.get(("u8[1] [120]",)) == [{"slot": 0, "start": 0, "length": 1}, {"slot": 1, "start": 1, "length": 0}],
           repr(comptime_packs))
 
 
@@ -2401,6 +2487,7 @@ def main() -> None:
     executable = parser.parse_args(namespace=Options()).executable.resolve()
     check_control_flow(executable)
     check_builtin_primitives(executable)
+    check_comptime_value_spelling(executable)
     check_parameter_packs(executable)
     check_pack_calls(executable)
     check_cases(executable)

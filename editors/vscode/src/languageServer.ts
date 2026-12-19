@@ -5,6 +5,8 @@ import { stat } from "node:fs/promises";
 import * as vscode from "vscode";
 import { CloseAction, ErrorAction, LanguageClient, Message, State, type LanguageClientOptions } from "vscode-languageclient/node";
 
+import { EditRequests } from "./editRequests";
+
 export type LogLevel = "off" | "error" | "info" | "verbose";
 
 class RequestMonitor {
@@ -59,6 +61,8 @@ export class AooLanguageClient extends LanguageClient {
     private child: ChildProcessWithoutNullStreams | undefined;
     private monitor: RequestMonitor;
     private stopping = false;
+    private readonly edits = new EditRequests();
+    private readonly documentEvents: vscode.Disposable[];
 
     constructor(command: string, output: vscode.OutputChannel, options: LanguageClientOptions, private level: LogLevel) {
         super("aoo", "AOO", () => this.launch(command), {
@@ -71,9 +75,17 @@ export class AooLanguageClient extends LanguageClient {
                     const actions = await next(document, range, context, token);
                     return token.isCancellationRequested || document.isClosed || document.version !== version ? undefined : actions;
                 },
+                provideInlayHints: (document, range, token, next) =>
+                    this.edits.request(document, `hints:${range.start.line}:${range.start.character}:${range.end.line}:${range.end.character}`,
+                        token, shared => next(document, range, shared)),
+                provideDocumentSemanticTokens: (document, token, next) =>
+                    this.edits.request(document, "tokens", token, shared => next(document, shared)),
+                provideFoldingRanges: (document, context, token, next) =>
+                    this.edits.request(document, "folding", token, shared => next(document, context, shared)),
                 provideDocumentHighlights: async (document, position, token, next) => {
                     const version = document.version;
-                    const result = await next(document, position, token);
+                    const result = await this.edits.request(document, `highlights:${position.line}:${position.character}`,
+                        token, shared => next(document, position, shared));
                     if (this.level === "verbose" && !this.stopping) {
                         const status = token.isCancellationRequested ? "cancelled" : result ? `matches=${result.length}` : "no result";
                         const location = `${document.uri}:${position.line + 1}:${position.character + 1}`;
@@ -101,6 +113,12 @@ export class AooLanguageClient extends LanguageClient {
         });
         const errors = this.createDefaultErrorHandler(4);
         this.monitor = new RequestMonitor(output);
+        this.documentEvents = [
+            vscode.workspace.onDidChangeTextDocument(event => {
+                if (event.contentChanges.length && event.document.languageId === "aoo") this.edits.change(event.document);
+            }),
+            vscode.workspace.onDidCloseTextDocument(document => this.edits.close(document))
+        ];
     }
 
     setLogLevel(level: LogLevel) {
@@ -165,6 +183,7 @@ export class AooLanguageClient extends LanguageClient {
 
     protected override async handleConnectionClosed() {
         this.monitor.clear();
+        this.edits.clear();
         await super.handleConnectionClosed();
     }
 
@@ -179,6 +198,8 @@ export class AooLanguageClient extends LanguageClient {
 
     async stopServer() {
         this.stopping = true;
+        this.edits.clear();
+        for (const subscription of this.documentEvents) subscription.dispose();
         this.monitor.clear();
         const child = this.child;
         if (this.state !== State.Running) {

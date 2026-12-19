@@ -49,7 +49,9 @@ async function disposeClient() {
 export function activate(context: vscode.ExtensionContext) {
     const status = vscode.window.createStatusBarItem("aoo.program", vscode.StatusBarAlignment.Left);
     status.name = "AOO Program";
-    const watcher = vscode.workspace.createFileSystemWatcher("**/*.{aoo,h}");
+    const contents = vscode.workspace.createFileSystemWatcher("**/*.{aoo,h}", true, false, true);
+    // VS Code can report only the parent event for directory operations.
+    const structure = vscode.workspace.createFileSystemWatcher("**", false, true, false);
     const output = vscode.window.createOutputChannel("AOO");
     let revision = 0;
 
@@ -92,7 +94,7 @@ export function activate(context: vscode.ExtensionContext) {
                     { pattern: "**/*.h", scheme: "file" }
                 ],
                 initializationOptions: () => ({ ...programs(), logLevel: logLevel() }),
-                synchronize: { fileEvents: watcher },
+                synchronize: { fileEvents: [contents, structure] },
                 outputChannel: output
             }, logLevel());
             client = server;
@@ -128,7 +130,7 @@ export function activate(context: vscode.ExtensionContext) {
     }
 
     context.subscriptions.push(
-        watcher, output, status,
+        contents, structure, output, status,
         vscode.workspace.onDidGrantWorkspaceTrust(start),
         vscode.workspace.onDidChangeWorkspaceFolders(start),
         vscode.workspace.onDidChangeConfiguration(event => {
@@ -152,8 +154,8 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand("aoo.showLanguageServerLog", () => output.show()),
         vscode.commands.registerCommand("aoo.restartLanguageServer", start),
         vscode.window.onDidChangeActiveTextEditor(refresh),
-        watcher.onDidCreate(refreshActiveFile),
-        watcher.onDidDelete(refreshActiveFile),
+        structure.onDidCreate(refreshActiveFile),
+        structure.onDidDelete(refreshActiveFile),
         command("aoo.selectProgram", async (server, doc) => {
             const uri = doc.uri.toString();
             const info = await server.sendRequest<ProgramInfo>("aoo/programs", { uri });

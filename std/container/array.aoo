@@ -102,7 +102,7 @@ public:
 
     /// Copies every element into independent storage.
     Array<T> clone(self) if Clone in T || !T:type:dup_void {
-        Array<T>! result = Array<T>:new();
+        auto! result = Array<T>:new();
         result.append(self[..]);
         return result;
     }

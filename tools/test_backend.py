@@ -409,6 +409,10 @@ i32 main() {
 
 
 def container_panics(compiler: Path, cwd: Path) -> int:
+    stdlib = compiler.parent.parent / "lib/aoo/std"
+    if not stdlib.is_dir():
+        stdlib = CASES.parents[1] / "std"
+    library = stdlib / "container/array.aoo"
     cases = {
         "emptyPop": "pop from empty array",
         "insertPastEnd": "index out of bounds",
@@ -437,7 +441,6 @@ def container_panics(compiler: Path, cwd: Path) -> int:
             message = program.stderr.replace(b"\r\n", b"\n")
             expected = f"panic: {reason}\n".encode()
             if name in {"spareIndex", "spareSlice", "stringIndex", "reversedSlice"}:
-                library = CASES.parents[1] / "std/container/array.aoo"
                 location = re.fullmatch(rb"at ([^\r\n]+):\d+:\d+\n", message[len(expected):])
                 check(location is not None and Path(location[1].decode("utf-8")) == library, f"{name}: {message!r}")
                 message = message[:len(expected)]

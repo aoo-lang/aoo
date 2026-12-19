@@ -24,6 +24,9 @@
             "include": "#pack-suffix"
         },
         {
+            "include": "#generic-angles"
+        },
+        {
             "include": "#operators"
         }
     ],
@@ -65,8 +68,11 @@
             "patterns": [
                 {
                     "name": "string.quoted.double.raw.formatted.aoo",
-                    "begin": "\\bfr(#*)\"",
-                    "end": "\"\\1(?!#)",
+                    "begin": "(?<![_\\p{XID_Continue}])(fr)(#*)\"",
+                    "beginCaptures": {
+                        "1": { "name": "storage.type.string.aoo" }
+                    },
+                    "end": "\"\\2(?!#)",
                     "patterns": [
                         {
                             "include": "#fields"
@@ -75,12 +81,18 @@
                 },
                 {
                     "name": "string.quoted.double.raw.aoo",
-                    "begin": "\\bc?r(#*)\"",
-                    "end": "\"\\1(?!#)"
+                    "begin": "(?<![_\\p{XID_Continue}])(cr|r)(#*)\"",
+                    "beginCaptures": {
+                        "1": { "name": "storage.type.string.aoo" }
+                    },
+                    "end": "\"\\2(?!#)"
                 },
                 {
                     "name": "string.quoted.double.formatted.aoo",
-                    "begin": "\\bf\"",
+                    "begin": "(?<![_\\p{XID_Continue}])(f)\"",
+                    "beginCaptures": {
+                        "1": { "name": "storage.type.string.aoo" }
+                    },
                     "end": "\"|$",
                     "patterns": [
                         {
@@ -93,7 +105,10 @@
                 },
                 {
                     "name": "string.quoted.double.aoo",
-                    "begin": "(?:\\bc)?\"",
+                    "begin": "(?:(?<![_\\p{XID_Continue}])(c))?\"",
+                    "beginCaptures": {
+                        "1": { "name": "storage.type.string.aoo" }
+                    },
                     "end": "\"|$",
                     "patterns": [
                         {
@@ -192,7 +207,7 @@
                 },
                 {
                     "name": "entity.name.function.aoo",
-                    "match": "\\b(?:(op\\[(?:\\.\\.)?\\]!?)|(op(?:\\s+(?:if\\b|in\\b!?)|\\+\\+|--|<<(?!=)|>>|==|!=|[+*/%<>&|^!-])?))(?![_\\p{XID_Continue}])",
+                    "match": "\\b(?:(op[ \\t]*\\[(?:\\.\\.)?\\]!?)|(op(?:[ \\t]+(?:if\\b|in\\b!?)|[ \\t]*(?:\\+\\+|--|<<(?=[ \\t]*[<(])|>>|==|!=|[+*/%<>&|^!-]))?))(?![_\\p{XID_Continue}])",
                     "captures": {
                         "1": {
                             "name": "entity.name.operator.bracket.aoo"
@@ -265,6 +280,58 @@
         "pack-suffix": {
             "name": "entity.name.type.aoo",
             "match": "(?<!=>|->)(?<=[_\\p{XID_Continue}\\]>)!*?^])\\.\\.\\.(?=[ \\t]*(?:[_\\p{XID_Start}]|//|/\\*|$))"
+        },
+        "generic-angles": {
+            "begin": "(?:(?<=[_\\p{XID_Continue}+*/%=<>&|^!\\-])|(?<=\\[\\]|\\[\\.\\.\\]))<(?![<=])(?=(?:~>|->|=>|:=|\\.\\.\\.(?:<<|>>|&&|\\|\\|)(?=[('])|\"(?:\\\\.|[^\"\\\\\\n])*\"|\\((?:[^()\\n]|\\([^()\\n]*\\))*\\)|\\[[^\\]\\n]*\\]|[&|](?![&|])|<(?![<=])|[^\"<>=;{}()\\[\\]&|\\n])*?>(?![_\\p{XID_Continue}=])|[ \\t]*(?://|/\\*|$|(?:type|trait|enum)\\b)|[^;{}\\n]*[<,][ \\t]*(?://.*)?$)",
+            "beginCaptures": { "0": { "name": "entity.name.type.aoo" } },
+            "end": ">|(?=[;})])",
+            "endCaptures": { "0": { "name": "entity.name.type.aoo" } },
+            "patterns": [{ "include": "#generic-contents" }]
+        },
+        "nested-generic-angles": {
+            "begin": "(?:(?<=[_\\p{XID_Continue}+*/%=<>&|^!\\-])|(?<=\\[\\]|\\[\\.\\.\\]))<(?![<=])",
+            "beginCaptures": { "0": { "name": "entity.name.type.aoo" } },
+            "end": ">|(?=[;})])",
+            "endCaptures": { "0": { "name": "entity.name.type.aoo" } },
+            "patterns": [{ "include": "#generic-contents" }]
+        },
+        "generic-contents": {
+            "patterns": [
+                { "include": "#comments" },
+                { "include": "#strings" },
+                { "include": "#types" },
+                { "include": "#generic-groups" },
+                { "include": "#nested-generic-angles" },
+                { "include": "#expansion-labels" },
+                { "include": "#pack-suffix" },
+                {
+                    "begin": ":=",
+                    "beginCaptures": { "0": { "name": "keyword.operator.aoo" } },
+                    "end": "(?=>|[})])",
+                    "patterns": [{ "include": "#generic-contents" }]
+                },
+                {
+                    "name": "keyword.operator.aoo",
+                    "match": "\\.\\.\\.(?:<<|>>)(?=\\()|=>|~>|->|\\.\\.(?:\\.|=)?|[-+*/%=!&|^~?]+"
+                },
+                { "include": "$self" }
+            ]
+        },
+        "generic-groups": {
+            "patterns": [
+                {
+                    "begin": "\\(", "end": "\\)",
+                    "patterns": [{ "include": "#generic-groups" }, { "include": "$self" }]
+                },
+                {
+                    "begin": "\\[", "end": "\\]",
+                    "patterns": [{ "include": "#generic-groups" }, { "include": "$self" }]
+                },
+                {
+                    "begin": "\\{", "end": "\\}",
+                    "patterns": [{ "include": "#generic-groups" }, { "include": "$self" }]
+                }
+            ]
         },
         "operators": {
             "patterns": [
@@ -664,7 +731,7 @@
                             ]
                         }
                     },
-                    "end": "(?<=!)\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*(?:,|\\)|:=|=|;))|\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*(?:,|\\)|:=|=|;))|(?!(?:[!*?\\[]|\\.\\.(?!\\.)=?|~>))",
+                    "end": "(?<=!)\\s+(?!op\\b)([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*(?:,|\\)|:=|=|;))|\\s+(?!op\\b)([_\\p{XID_Start}][_\\p{XID_Continue}]*)(?=\\s*(?:,|\\)|:=|=|;))|(?!(?:[!*?\\[]|\\.\\.(?!\\.)=?|~>))",
                     "endCaptures": {
                         "1": {
                             "name": "variable.other.readwrite.aoo"
@@ -678,8 +745,12 @@
                             "include": "#typeBrackets"
                         },
                         {
+                            "name": "entity.name.type.operator.aoo",
+                            "match": "~>"
+                        },
+                        {
                             "name": "entity.name.type.aoo",
-                            "match": "~>|\\.\\.=?|[!*?]+"
+                            "match": "\\.\\.=?|[!*?]+"
                         }
                     ]
                 }

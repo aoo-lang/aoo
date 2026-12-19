@@ -12,9 +12,10 @@
 
 namespace AOO::LSP {
     struct SourceLocations {
-        const Workspace& workspace;
+        const WorkspaceInputs& workspace;
         const Boot::AnalysisSession& session;
         const std::string& primary;
+        Boot::PathIdentities& identities;
         std::map<FileID, std::string> uris{};
         SourceManager headers{};
         std::map<std::filesystem::path, const SourceFile*> headerFiles{};
@@ -29,12 +30,12 @@ namespace AOO::LSP {
             const auto path = SourceInputs::filesystemPath(at.file);
             auto [it, fresh] = headerFiles.try_emplace(path, nullptr);
             if (fresh) {
-                if (const auto* text = SourceInputs::replacement(workspace.edits, path)) it->second = &headers.add(at.file, *text);
+                if (const auto* text = workspace.edits.find(path, &identities)) it->second = &headers.add(at.file, *text);
                 else it->second = headers.load(path);
             }
             const auto* file = it->second;
             const auto line = at.line ? at.line - 1 : 0, column = at.column ? at.column - 1 : 0;
-            const auto uri = workspace.uriFor(path);
+            const auto uri = workspace.uriFor(path, identities);
             if (!file) return {uri, point(line, column)};
             // Clang columns count bytes. Convert both ends using the actual header.
             auto offset = std::min(file->lineStart(line) + column, file->bytes().size());
@@ -51,7 +52,7 @@ namespace AOO::LSP {
             }
             const auto& file = session.sources.file(at.file);
             auto [it, fresh] = uris.try_emplace(at.file);
-            if (fresh) it->second = file.path().starts_with('<') ? primary : workspace.uriFor(SourceInputs::filesystemPath(file.path()));
+            if (fresh) it->second = file.path().starts_with('<') ? primary : workspace.uriFor(SourceInputs::filesystemPath(file.path()), identities);
             return {it->second, range(file, at.begin, at.end)};
         }
     };

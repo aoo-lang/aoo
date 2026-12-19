@@ -1,0 +1,192 @@
+#pragma once
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <memory>
+#include <mutex>
+
+#include <llvm/Support/thread.h>
+#ifdef _WIN32
+    #include <llvm/Support/COM.h>
+#endif
+
+#include "Diagnostics.hpp"
+
+namespace AOO::LSP {
+    struct AnalysisJob {
+        std::shared_ptr<const Program> program;
+        std::shared_ptr<const WorkspaceInputs> inputs;
+        std::vector<std::string> documents;
+        std::size_t revision;
+        std::string trigger, reason;
+        bool markdown;
+
+        std::atomic<bool> wanted{true};
+        // Accessed only by the scheduler while holding its queue lock.
+        int priority = 2;
+        PerformanceLog::Clock::time_point queued;
+        // Only the server attaches and detaches request consumers.
+        std::set<std::string> waiters;
+        bool current = true;
+        // Accessed only by the server thread after receiving the job.
+        std::optional<Analysis> result;
+    };
+
+    struct CollectInputsJob {
+        std::filesystem::path root;
+        std::shared_ptr<const WorkspaceInputs> workspace;
+        std::vector<std::shared_ptr<const Program>> programs;
+        std::atomic<bool> wanted{true};
+        std::vector<std::shared_ptr<const Program>> collected;
+        std::vector<std::string> errors;
+    };
+
+    class AnalysisWorker {
+        using Job = std::shared_ptr<AnalysisJob>;
+        using Collection = std::shared_ptr<CollectInputsJob>;
+        using Clock = PerformanceLog::Clock;
+
+    public:
+        inline AnalysisWorker(const std::filesystem::path& executable, const PerformanceLog& log,
+            std::function<void(Job)> completed, std::function<void(Collection)> collected, std::function<std::size_t()> pending)
+            : executable(executable), log(log), completed(std::move(completed)), collected(std::move(collected)), pending(std::move(pending)),
+              thread(std::optional<unsigned>{InstantiationLimits::stackSize}, [this] { run(); }) {}
+
+        inline ~AnalysisWorker() {
+            {
+                std::lock_guard lock(mutex);
+                stopping = true;
+            }
+            changed.notify_one();
+            thread.join();
+        }
+
+        inline void submit(const Job& job, int priority) {
+            {
+                std::lock_guard lock(mutex);
+                job->priority = priority;
+                job->queued = Clock::now();
+                jobs.push_back(job);
+            }
+            changed.notify_one();
+        }
+
+        inline void promote(const Job& job, int priority) {
+            std::lock_guard lock(mutex);
+            job->priority = std::min(job->priority, priority);
+        }
+
+        inline void submit(Collection job) {
+            {
+                std::lock_guard lock(mutex);
+                collection = std::move(job);
+            }
+            changed.notify_one();
+        }
+
+    private:
+        const std::filesystem::path& executable;
+        const PerformanceLog& log;
+        const std::function<void(Job)> completed;
+        const std::function<void(Collection)> collected;
+        const std::function<std::size_t()> pending;
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::deque<Job> jobs;
+        Collection collection;
+        bool stopping = false;
+        std::size_t nextAnalysis = 0;
+        llvm::thread thread;
+
+        inline void collect(Collection job) {
+            auto check = [&] { if (!job->wanted) throw AnalysisObsolete{}; };
+            try {
+                for (const auto& program : job->programs) {
+                    check();
+                    try {
+                        auto input = program->collect(job->root, job->workspace->edits, check);
+                        if (log.enabled(PerformanceLog::Verbose))
+                            log.write("verbose", std::format("Program inputs collected directories={} identities={} sources={}",
+                                input->input->paths.directoryScans, input->input->identities.size(), input->input->paths.files.size()));
+                        job->collected.push_back(std::move(input));
+                    } catch (const std::exception& error) {
+                        auto input = std::make_shared<Program>(*program);
+                        input->input = std::make_shared<ProgramInputs>();
+                        job->collected.push_back(std::move(input));
+                        job->errors.push_back(error.what());
+                    }
+                }
+                check();
+            } catch (const AnalysisObsolete&) {
+                return;
+            }
+            collected(std::move(job));
+        }
+
+        inline void run() {
+            const char marker = 0;
+            InstantiationLimits::stackStart = reinterpret_cast<std::uintptr_t>(&marker);
+#ifdef _WIN32
+            llvm::sys::InitializeCOMRAII com(llvm::sys::COMThreadingMode::SingleThreaded);
+#endif
+            Boot::HeaderCache headers([&](const Boot::HeaderCache::Metric& metric) {
+                if (log.enabled(PerformanceLog::Verbose))
+                    log.write("verbose", std::format("C headers cache={} entries={} estimatedBytes={} evictions={} discovery={} ms validation={} ms parse={} ms",
+                        metric.result, metric.entries, metric.bytes, metric.evictions, log.milliseconds(metric.discovery),
+                        log.milliseconds(metric.validation), log.milliseconds(metric.parse)));
+            });
+            for (;;) {
+                Job job;
+                {
+                    std::unique_lock lock(mutex);
+                    changed.wait(lock, [this] { return stopping || collection || !jobs.empty(); });
+                    if (stopping) return;
+                    if (collection) {
+                        auto work = std::move(collection);
+                        lock.unlock();
+                        collect(std::move(work));
+                        continue;
+                    }
+                    std::erase_if(jobs, [](const Job& candidate) { return !candidate->wanted; });
+                    if (jobs.empty()) continue;
+                    const auto now = Clock::now();
+                    const auto best = std::ranges::min_element(jobs, {}, [&](const Job& candidate) {
+                        // An eligible background job eventually gets a turn.
+                        return now - candidate->queued >= std::chrono::seconds(2) ? -1 : candidate->priority;
+                    });
+                    job = std::move(*best);
+                    jobs.erase(best);
+                }
+                if (!job->wanted) continue;
+                auto obsolete = [&] { return !job->wanted.load(); };
+                try {
+                    std::optional<AnalysisLog> task;
+                    if (log.enabled(PerformanceLog::Info)) {
+                        task.emplace(log, ++nextAnalysis, pending);
+                        log.write("info", std::format("Analysis #{} started trigger={} reason={} revision={} file={}",
+                            task->id, job->trigger, job->reason, job->revision, job->documents.front()));
+                    }
+                    try {
+                        job->result = analyze(*job->program, *job->inputs, job->documents, executable, job->markdown, headers,
+                            task ? &*task : nullptr, obsolete);
+                    } catch (const AnalysisObsolete&) {
+                        if (task) log.write("info", std::format("Analysis #{} abandoned revision={}", task->id, job->revision));
+                        continue;
+                    }
+                    if (task) log.write("info", std::format("Analysis #{} finished programs=1 files={} duration={} ms",
+                        task->id, job->result->files, log.milliseconds(Clock::now() - task->started)));
+                    if (log.enabled(PerformanceLog::Verbose))
+                        log.write("verbose", std::format("Analysis inputs directories={} identities={}",
+                            job->result->directoryScans, job->result->identities));
+                } catch (const std::exception& error) {
+                    job->result.emplace();
+                    job->result->inputs.incomplete = true;
+                    job->result->error = "AOO analysis failed for " + job->documents.front() + " (" + error.what() + ")";
+                }
+                completed(std::move(job));
+            }
+        }
+    };
+} // namespace AOO::LSP

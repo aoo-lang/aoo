@@ -79,6 +79,11 @@ class Input(TypedDict):
     place: Place
 
 
+class DestructionPart(TypedDict):
+    live: bool
+    path: list[str]
+
+
 class Instruction(TypedDict):
     kind: str
     op: str
@@ -86,6 +91,7 @@ class Instruction(TypedDict):
     begin: int
     inputs: list[Input]
     ifLive: NotRequired[bool]
+    parts: NotRequired[list[DestructionPart]]
     instance: NotRequired[int]
 
 
@@ -531,6 +537,48 @@ def partial_void_contracts(exe: Path) -> None:
           f"mutable partial contract did not update the caller's field: {ir.stderr!r}\n{ir.stdout!r}")
 
 
+def initialization_pages(exe: Path) -> None:
+    start = ("type Pair { public i32 left, right; }\n"
+             "i32 sample(bool flag, i32 x) {\nPair! first {left = x, right = x};\n")
+    padding = "".join(f"i32 padding{i} = x + {i};\n" for i in range(265))
+    large = start + padding + "Pair! last {left = x, right = x};\n"
+    equal = "if flag { ~first.left; ~last.right; } else { ~last.right; ~first.left; }\n"
+    loop = "for (i32! i = 0; i < 3; i += 1) { ~first.left; first.left = x; ~last.right; last.right = x; }\n"
+    result = run(exe, "--emit", "mir", "--literal-code", large + loop + equal + "return first.right + last.left;\n}")
+    check(result.returncode == 0 and not result.stderr, repr(result.stderr))
+    body, = (fn for fn in functions(result.stdout) if fn["function"] == "sample")
+    ids = {local["name"]: i for i, local in enumerate(body["locals"]) if local["name"] in {"first", "last"}}
+    check(body["complete"] and ids["first"] < 32 and ids["last"] >= 1024, repr(ids))
+    checks = [b["exit"] for b in body["blocks"] if b["exit"]["kind"] == "check"]
+    check(len(checks) >= 265, "checked arithmetic did not exercise the failure edges")
+    for exit in checks:
+        panic = body["blocks"][exit["edges"][1]]
+        check(panic["exit"]["kind"] == "panic" and not panic["instructions"], repr(panic))
+    remaining = [
+        (body["locals"][op["place"]["local"]]["name"], op.get("parts"))
+        for b in body["blocks"] for op in b["instructions"]
+        if op["kind"] == "destroy" and op["op"] == "remaining" and op["place"]["local"] in ids.values()
+    ]
+    check(remaining == [("last", [{"path": [".right"], "live": False}]),
+                        ("first", [{"path": [".left"], "live": False}])], repr(remaining))
+
+    different = "if flag { ~first.left; ~last.right; } else { ~first.right; ~last.left; }\n"
+    result = run(exe, "--emit", "mir", "--literal-code", large + different + "return 0;\n}")
+    messages = [(m[7], message) for m, message in diagnostic_messages(result)]
+    check(result.returncode == 1 and messages == [
+        ("own.merge-state", "`first` has different initialization states on incoming paths."),
+        ("own.merge-state", "`last` has different initialization states on incoming paths."),
+    ], repr(messages))
+
+    tail = "if flag { ~first.left; return 0; } else { ~first.left; return 0; }\n"
+    result = run(exe, "--emit", "mir", "--literal-code", start + tail + padding + "return first.left;\n}")
+    messages = [(m[6], m[7], message) for m, message in diagnostic_messages(result)]
+    check(result.returncode == 1 and messages == [
+        ("warning", "flow.unreachable", "Unreachable code."),
+        ("error", "own.use-void", "`first` has been voided at this place."),
+    ], repr(messages))
+
+
 def comptime_mutability(exe: Path) -> None:
     cases = (
         ("void read<type T>(T item) {} void call(u8! byte) { read<Actual>(byte!); }",
@@ -820,6 +868,7 @@ def main() -> None:
     statement_if(exe)
     self_assignments(exe)
     partial_void_contracts(exe)
+    initialization_pages(exe)
     comptime_mutability(exe)
     callable_values(exe)
     packed_callables(exe)

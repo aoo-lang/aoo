@@ -2,78 +2,75 @@
 
 #include <filesystem>
 #include <set>
-#include <system_error>
 
 #include "AnalysisSession.hpp"
-#include "locations.hpp"
 
 namespace AOO::LSP {
-    // A snapshot contains only programs with open documents. Watch their
-    // files and search roots, not every source file under the workspace.
+    // Each snapshot records the inputs and the actual search, including
+    // a missing input or a higher-priority C header that can appear later.
     struct WatchedInputs {
         bool incomplete = false;
 
-        inline void add(const Boot::AnalysisSession& session) {
-            const auto& paths = session.paths;
-            for (const auto& path : paths.files) track(path, files);
-            for (const auto& path : paths.headers) track(path, files);
-            for (const auto& path : paths.standardHeaders) track(path, files);
+        inline void add(const Boot::SourceInputs& paths, Boot::PathIdentities& identities) {
+            for (const auto* list : {&paths.files, &paths.headers, &paths.standardHeaders, &paths.objects})
+                for (const auto& path : *list) track(identities.get(path));
             for (const auto& error : paths.errors)
-                if (!error.path.empty()) track(error.path, files);
-            // The compiler recursively scans ordinary directories for AOO
-            // sources only. Shipped library directories also contribute C headers.
-            for (const auto& [directory, target] : paths.directories()) {
-                sources.insert(directory);
-                if (!target.empty()) headers.insert(directory);
-            }
-            for (const auto& path : *session.headerDiagnostics.lookups) headers.insert(path);
+                if (!error.path.empty()) track(identities.get(error.path));
+            const auto addDirectory = [&](const auto& directories) {
+                for (const auto& [directory, target] : directories) {
+                    auto spelling = directory;
+                    spelling.make_preferred();
+                    sources.insert(spelling);
+                    trackParents(spelling);
+                    if (!target.empty()) standard.insert(spelling);
+                }
+            };
+            addDirectory(paths.directories());
+            addDirectory(paths.directorySpellings());
         }
 
-        inline bool affected(const json::Object& params) const {
-            const auto* changes = params.getArray("changes");
-            if (!changes) return false;
-            for (const auto& change : *changes) {
-                const auto* item = change.getAsObject();
-                if (!item) continue;
-                const auto path = filePath(item->getString("uri").value_or(""));
-                if (!path) continue;
-                if (incomplete || matches(*path)) return true;
-                std::error_code error;
-                const auto canonical = std::filesystem::weakly_canonical(*path, error);
-                if (!error && canonical != *path && matches(canonical)) return true;
-            }
-            return false;
+        inline void add(const Boot::AnalysisSession& session, Boot::PathIdentities& identities) {
+            add(session.paths, identities);
+            headerDependencies = session.headerDependencies;
+        }
+
+        inline bool headerIncluded(const Boot::PathIdentity& path) const {
+            return std::ranges::any_of(headerDependencies, [&](const auto& inputs) { return inputs->includes(path); });
+        }
+
+        inline bool affected(const Boot::PathIdentity& path, bool directory = false) const {
+            return incomplete || files.find(path) || matches(path.absolute, directory) || matches(path.canonical, directory) ||
+                std::ranges::any_of(headerDependencies, [&](const auto& inputs) { return inputs->affected(path); });
         }
 
     private:
         using Path = std::filesystem::path;
-        struct Less {
-            inline bool operator()(const Path& a, const Path& b) const {
-#ifdef _WIN32
-                return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_LESS_THAN;
-#else
-                return a < b;
-#endif
-            }
-        };
-        using Paths = std::set<Path, Less>;
-        Paths files, sources, headers;
+        using Paths = std::set<Path, Boot::PathLess>;
+        Boot::PathIndex<bool> files;
+        Paths spellings, sources, standard, parents;
+        std::vector<std::shared_ptr<const Boot::HeaderDependencies>> headerDependencies;
 
-        static inline void track(const Path& path, Paths& paths) {
-            paths.insert(path.lexically_normal());
-            std::error_code error;
-            const auto canonical = std::filesystem::weakly_canonical(path, error);
-            if (!error) paths.insert(canonical);
+        inline void trackParents(Path path) {
+            for (path = path.parent_path(); path.has_relative_path(); path = path.parent_path())
+                if (!parents.insert(path).second) break;
         }
 
-        inline bool matches(Path path) const {
-            // Also check ancestors. A newly created subtree can satisfy a
-            // missing input directory or a previously failed header lookup.
+        inline void track(const Boot::PathIdentity& identity) {
+            files.add(identity, true);
+            spellings.insert(identity.absolute);
+            trackParents(identity.absolute);
+            trackParents(identity.canonical);
+        }
+
+        inline bool matches(Path path, bool directory) const {
+            const Boot::PathLess less;
             const auto extension = path.extension();
-            const auto& less = files.key_comp();
-            const bool source = !less(extension, ".aoo") && !less(".aoo", extension);
+            const auto is = [&](const Path& suffix) { return !less(extension, suffix) && !less(suffix, extension); };
+            const bool source = is(".aoo"), header = is(".h");
+            if (parents.contains(path) || sources.contains(path)) return true;
             while (path.has_relative_path()) {
-                if (files.contains(path) || headers.contains(path) || (source && sources.contains(path))) return true;
+                if (spellings.contains(path) || ((source || directory) && sources.contains(path)) ||
+                    ((header || directory) && standard.contains(path))) return true;
                 path = path.parent_path();
             }
             return false;

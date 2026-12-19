@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -14,19 +15,21 @@
 
 #include "AnalysisSession.hpp"
 #include "boot/CommandLine.hpp"
+#include "WatchedInputs.hpp"
 #include "locations.hpp"
 
 namespace AOO::LSP {
     struct Document {
         std::filesystem::path path;
         std::int64_t version;
-        std::string text;
+        Boot::SourceOverrides::Text text;
         std::string selection;
         bool isAOO;
+        std::optional<Boot::PathIdentity> identity;
 
         inline bool change(std::int64_t next, const json::Array& changes) {
             if (next <= version) return false;
-            std::string updated = text;
+            std::string updated = *text;
             for (const auto& entry : changes) {
                 const auto* edit = entry.getAsObject();
                 if (!edit) return false;
@@ -42,39 +45,109 @@ namespace AOO::LSP {
                 else updated = replacement->str();
             }
             version = next;
-            text = std::move(updated);
+            text = std::make_shared<const std::string>(std::move(updated));
             return true;
         }
     };
 
-    struct Program {
-        std::string name;
-        Boot::CommandLine options;
+    struct ProgramInputs {
         SourceInputs paths;
+        Boot::PathIndex<std::filesystem::path> members;
+        Boot::PathIdentities identities;
+        WatchedInputs watched;
+
+        inline bool unchangedFile(const Boot::PathIdentity& path) const {
+            if (!path.id || path.directory()) return false;
+            const auto* spelling = members.find(path);
+            const auto* before = spelling ? identities.find(*spelling) : nullptr;
+            const Boot::PathLess less;
+            return before && before->id == path.id &&
+                !less(before->canonical, path.canonical) && !less(path.canonical, before->canonical);
+        }
+    };
+
+    struct Program {
+        std::size_t id = 0;
+        std::string name;
+        std::vector<std::string> arguments;
+        Boot::CommandLine options;
+        std::shared_ptr<const ProgramInputs> input;
 
         inline bool contains(const Document& document) const {
-            return !document.path.empty() && paths.contains(document.path);
+            return input && document.identity && input->members.find(*document.identity);
         }
 
-        static inline Program single(const Document& document) {
-            Program result;
-            if (document.path.empty()) result.options.literals.push_back(document.text);
-            else {
-                result.options.inputFiles.push_back(SourceInputs::utf8(document.path));
-                result.paths.addFile(document.path);
-            }
+        inline std::shared_ptr<const Program> collect(const std::filesystem::path& root, const Boot::SourceOverrides& edits,
+            llvm::function_ref<void()> check) const {
+            auto result = std::make_shared<Program>(*this);
+            auto collected = std::make_shared<ProgramInputs>();
+            collected->paths.collect(options, root, edits, &collected->identities, check);
+            for (const auto* list : {&collected->paths.files, &collected->paths.headers, &collected->paths.objects})
+                for (const auto& path : *list) {
+                    check();
+                    collected->members.add(collected->identities.get(path), path);
+                }
+            collected->watched.add(collected->paths, collected->identities);
+            result->input = std::move(collected);
             return result;
+        }
+
+        static inline std::shared_ptr<const Program> single(const Document& document) {
+            auto result = std::make_shared<Program>();
+            auto input = std::make_shared<ProgramInputs>();
+            if (document.path.empty()) result->options.literals.push_back(*document.text);
+            else {
+                result->options.inputFiles.push_back(SourceInputs::utf8(document.path));
+                input->paths.addFile(document.path);
+            }
+            result->input = std::move(input);
+            return result;
+        }
+    };
+
+    struct WorkspaceInputs {
+        Boot::SourceOverrides edits;
+        Boot::PathIndex<std::string> uris;
+        std::map<std::filesystem::path, std::string> exactURIs;
+        std::map<std::string, Document> documents;
+
+        static inline WorkspaceInputs freeze(const std::map<std::string, Document>& documents,
+            Boot::PathIdentities* current = nullptr) {
+            WorkspaceInputs view;
+            view.documents = documents;
+            for (auto& [uri, doc] : view.documents) {
+                if (!doc.identity) continue;
+                if (current) doc.identity = current->get(doc.path);
+                view.edits.add(doc.path, *doc.identity, doc.text);
+                view.uris.add(*doc.identity, uri);
+            }
+            for (const auto& [uri, doc] : view.documents)
+                if (doc.identity) view.exactURIs.try_emplace(doc.path, *view.uris.find(*doc.identity));
+            return view;
+        }
+
+        inline const std::string* openURI(const std::filesystem::path& path, Boot::PathIdentities& identities) const {
+            if (auto it = exactURIs.find(path); it != exactURIs.end()) return &it->second;
+            if (exactURIs.empty()) return nullptr;
+            return uris.find(identities.get(path));
+        }
+
+        inline std::string uriFor(const std::filesystem::path& path, Boot::PathIdentities& identities) const {
+            if (const auto* uri = openURI(path, identities)) return *uri;
+            return fileURI(path);
         }
     };
 
     struct Workspace {
         std::filesystem::path root = std::filesystem::current_path();
         std::map<std::string, Document> documents;
-        std::vector<Program> programs;
-        Boot::SourceOverrides edits;
+        std::vector<std::shared_ptr<const Program>> programs;
         std::vector<std::string> configurationErrors;
+        std::shared_ptr<const WorkspaceInputs> frozen;
+        std::size_t nextProgram = 0;
 
         inline void configure(const json::Object* settings) {
+            auto previous = std::move(programs);
             programs.clear();
             configurationErrors.clear();
             if (!settings) return;
@@ -84,11 +157,11 @@ namespace AOO::LSP {
             if (const auto* list = settings->getArray("programs")) {
                 for (const auto& entry : *list)
                     if (auto* item = entry.getAsObject())
-                        addProgram(item->getString("name").value_or(""), item->getArray("arguments"));
+                        addProgram(item->getString("name").value_or(""), item->getArray("arguments"), previous);
             }
             else if (const auto* object = settings->getObject("programs")) {
-                for (const auto& [name, args] : *object) addProgram(name, args.getAsArray());
-                std::ranges::sort(programs, {}, &Program::name);
+                for (const auto& [name, args] : *object) addProgram(name, args.getAsArray(), previous);
+                std::ranges::sort(programs, {}, [](const auto& program) { return program->name; });
             }
         }
 
@@ -101,8 +174,11 @@ namespace AOO::LSP {
             if (!item) return false;
             const auto uri = item->getString("uri").value_or("").str();
             if (uri.empty()) return false;
-            if (method == "textDocument/didClose") return documents.erase(uri) != 0;
-            if (method == "textDocument/didSave") return true;
+            if (method == "textDocument/didClose") {
+                if (!documents.erase(uri)) return false;
+                frozen.reset();
+                return true;
+            }
             const auto version = item->getInteger("version");
             if (!version) return false;
             if (method == "textDocument/didOpen") {
@@ -110,81 +186,82 @@ namespace AOO::LSP {
                 if (!text) return false;
                 auto path = filePath(uri);
                 if (!path && !uri.starts_with("untitled:")) return false;
-                documents.insert_or_assign(uri, Document{path.value_or(std::filesystem::path{}), *version, text->str(), {}, item->getString("languageId") == "aoo"});
+                auto identity = path ? std::optional{Boot::PathIdentity(*path)} : std::nullopt;
+                documents.insert_or_assign(uri, Document{path.value_or(std::filesystem::path{}), *version,
+                    std::make_shared<const std::string>(text->str()), {}, item->getString("languageId") == "aoo", std::move(identity)});
+                frozen.reset();
                 return true;
             }
             if (method == "textDocument/didChange") {
                 auto it = documents.find(uri);
                 auto* changes = params.getArray("contentChanges");
-                return it != documents.end() && changes && it->second.change(*version, *changes);
+                if (it == documents.end() || !changes || !it->second.change(*version, *changes)) return false;
+                frozen.reset();
+                return true;
             }
             return false;
         }
 
-        inline void refresh() {
-            edits.clear();
-            for (const auto& [uri, doc] : documents)
-                if (!doc.path.empty()) edits.emplace(doc.path, doc.text);
-            for (auto& program : programs) {
-                program.paths = {};
-                program.paths.collect(program.options, root, edits);
+        inline std::shared_ptr<const WorkspaceInputs> inputs() {
+            if (!frozen) frozen = std::make_shared<WorkspaceInputs>(WorkspaceInputs::freeze(documents));
+            return frozen;
+        }
+
+        inline void refreshIdentities(std::vector<Boot::PathIdentity>& paths) {
+            if (paths.empty()) return;
+            Boot::PathIndex<bool> files;
+            std::set<std::filesystem::path, Boot::PathLess> locations;
+            for (const auto& path : paths) {
+                files.add(path, true);
+                locations.insert(path.absolute);
+                locations.insert(path.canonical);
+            }
+            auto affected = [&](std::filesystem::path path) {
+                while (path.has_relative_path()) {
+                    if (locations.contains(path)) return true;
+                    path = path.parent_path();
+                }
+                return false;
+            };
+            for (auto& [uri, doc] : documents) {
+                if (!doc.identity || (!files.find(*doc.identity) &&
+                    !affected(doc.identity->absolute) && !affected(doc.identity->canonical))) continue;
+                auto updated = Boot::PathIdentity(doc.path);
+                if (doc.identity->id == updated.id && doc.identity->canonical == updated.canonical) continue;
+                paths.push_back(std::move(*doc.identity));
+                doc.identity = std::move(updated);
+                frozen.reset();
             }
         }
 
         inline const Program* selected(const Document& doc) const {
             const Program* first = nullptr;
             for (const auto& program : programs) {
-                if (!program.contains(doc)) continue;
-                if (!first) first = &program;
-                if (doc.selection == program.name) return &program;
+                if (!program->contains(doc)) continue;
+                if (!first) first = program.get();
+                if (doc.selection == program->name) return program.get();
             }
             return first;
         }
 
-        inline std::string uriFor(const std::filesystem::path& path) const {
-            for (const auto& [uri, doc] : documents)
-                if (!doc.path.empty() && SourceInputs::samePath(doc.path, path)) return uri;
-            return fileURI(path);
-        }
-
-        inline json::Object programInfo(const json::Object& params, bool select, const std::filesystem::path& executable) {
+        inline json::Object programInfo(const json::Object& params, bool select) {
             auto it = documents.find(params.getString("uri").value_or("").str());
             if (it == documents.end()) throw std::invalid_argument("The AOO document is not open.");
             auto& doc = it->second;
-            refresh();
             std::vector<std::string> choices;
             for (const auto& program : programs)
-                if (program.contains(doc)) choices.push_back(program.name);
+                if (program->contains(doc)) choices.push_back(program->name);
             if (select) {
                 auto choice = params.getString("name").value_or("").str();
                 if (std::ranges::find(choices, choice) == choices.end()) throw std::invalid_argument("The program does not contain this file.");
                 doc.selection = choice;
             }
-            auto single = Program::single(doc);
             const auto* program = selected(doc);
-            if (!program) program = &single;
-            json::Object result{{"programs", choices}, {"selected", program->name}};
-            if (params.getBoolean("forRun").value_or(false)) {
-                // Include open transitive headers in the save set. They can
-                // affect the program even when only their includer is listed.
-                Boot::AnalysisSession session(program->options, executable, program->paths, edits);
-                if (std::ranges::any_of(edits, [](const auto& edit) { return edit.first.extension() == ".h"; }))
-                    session.analyze(Boot::Stage::Names);
-                json::Array files;
-                for (const auto& [uri, input] : documents) {
-                    if (input.path.empty()) continue;
-                    const auto& included = session.headerDiagnostics.included;
-                    if (session.paths.contains(input.path) || std::ranges::any_of(included, [&](const auto& file) { return SourceInputs::samePath(input.path, file); }))
-                        files.push_back(uri);
-                }
-                result["files"] = std::move(files);
-                result["arguments"] = program->options.runArguments();
-            }
-            return result;
+            return json::Object{{"programs", choices}, {"selected", program ? program->name : std::string{}}};
         }
 
     private:
-        inline void addProgram(llvm::StringRef name, const json::Array* args) {
+        inline void addProgram(llvm::StringRef name, const json::Array* args, std::vector<std::shared_ptr<const Program>>& previous) {
             try {
                 if (name.empty() || !args) throw std::invalid_argument("Expected a program name and a list of arguments.");
                 Program program;
@@ -195,13 +272,22 @@ namespace AOO::LSP {
                     if (!text) throw std::invalid_argument("All program arguments must be strings.");
                     arguments.push_back(text->str());
                 }
+                const auto old = std::ranges::find_if(previous, [&](const auto& entry) {
+                    return entry && entry->name == program.name && entry->arguments == arguments;
+                });
+                if (old != previous.end()) {
+                    programs.push_back(std::move(*old));
+                    return;
+                }
+                program.id = ++nextProgram;
+                program.arguments = arguments;
                 CLI::App app;
                 program.options.configure(app);
                 std::ranges::reverse(arguments);
                 app.parse(arguments);
                 if (program.options.inputFiles.empty()) throw std::invalid_argument("No program files specified.");
                 for (auto& path : program.options.includePaths) path = SourceInputs::utf8(root / SourceInputs::filesystemPath(path));
-                programs.push_back(std::move(program));
+                programs.push_back(std::make_shared<Program>(std::move(program)));
             } catch (const std::exception& error) {
                 configurationErrors.push_back("aoo.programs[" + name.str() + "] " + error.what());
             }

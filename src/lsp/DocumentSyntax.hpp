@@ -53,6 +53,8 @@ namespace AOO::LSP {
             // Group spellings with one grammatical use together. For the
             // overloaded spellings, normalize equivalent productions first.
             if (spelling == "type" || spelling == "trait" || spelling == "enum" || spelling == "module") {
+                if (spelling == "module" && (parent == K::NamedType || parent == K::NameExpression))
+                    return K::ModuleDecl;
                 if (parent == K::PathExpression || parent == K::QualifiedType) return K::PathExpression;
                 if (parent == K::IteratorForHead || parent == K::ComptimeParameter) return K::ComptimeParameter;
                 if (parent == K::InlineTraitImpl) return K::TraitImpl;
@@ -154,7 +156,9 @@ namespace AOO::LSP {
                     return;
                 default: return;
             }
-            addOccurrence(at, role(spelling, parent));
+            const auto tokenRole = role(spelling, parent);
+            // The editor pairs these delimiters with their own endpoints.
+            if (tokenRole != CSTKind::ComptimeArguments) addOccurrence(at, tokenRole);
         }
 
         inline void addBrackets(const CSTLeaf& open, const CSTLeaf& close, CSTKind role) {
@@ -228,7 +232,7 @@ namespace AOO::LSP {
             if (!insideCompound && brackets.first && brackets.last && brackets.first->range.end <= brackets.last->range.begin) {
                 if (syntaxRole == K::ArrayOrSliceType) syntaxRole = node.children.size() == 3 ? K::SliceType : K::ArrayType;
                 switch (syntaxRole) {
-                    case K::ArrayType: case K::SliceType: case K::IndexExpression: case K::SliceExpression:
+                    case K::ArrayType: case K::SliceType:
                     case K::Destructuring: case K::PositionalInitializerList: case K::CaptureList:
                     case K::MemberBody: case K::ClosureType:
                         addBrackets(*brackets.first, *brackets.last, syntaxRole);

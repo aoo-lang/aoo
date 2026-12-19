@@ -7,27 +7,67 @@ const ts = require("typescript");
 
 const DiagnosticSeverity = { Error: 0, Warning: 1, Hint: 3 };
 
-function createClient(output = {}, level = "off") {
-    const source = readFileSync(join(__dirname, "../src/languageServer.ts"), "utf8");
-    const { outputText } = ts.transpileModule(source, {
-        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
-    });
+function createClient(output = {}, level = "off", runtime = {}) {
+    const changes = new Set(), closes = new Set();
+    const subscribe = (listeners, callback) => {
+        listeners.add(callback);
+        return { dispose() { listeners.delete(callback); } };
+    };
+    const workspace = {
+        onDidChangeTextDocument: callback => subscribe(changes, callback),
+        onDidCloseTextDocument: callback => subscribe(closes, callback)
+    };
+    class CancellationTokenSource {
+        constructor() {
+            this.listeners = new Set();
+            this.token = {
+                isCancellationRequested: false,
+                onCancellationRequested: callback => subscribe(this.listeners, callback)
+            };
+        }
+        cancel() {
+            this.token.isCancellationRequested = true;
+            for (const callback of this.listeners) callback();
+        }
+        dispose() {
+            this.listeners.clear();
+        }
+    }
     class LanguageClient {
         constructor(id, name, launch, options) {
             this.middleware = options.middleware;
         }
         createDefaultErrorHandler() { return {}; }
     }
-    const exports = {};
-    runInNewContext(outputText, {
-        exports,
-        require(name) {
-            if (name === "vscode") return { DiagnosticSeverity };
-            if (name === "vscode-languageclient/node") return { LanguageClient };
-            return require(name);
-        }
+    function load(module) {
+        const source = readFileSync(join(__dirname, "../src", module + ".ts"), "utf8");
+        const { outputText } = ts.transpileModule(source, {
+            compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+        });
+        const exports = {};
+        runInNewContext(outputText, {
+            exports, performance, setTimeout, clearTimeout, ...runtime,
+            require(name) {
+                if (name === "vscode") return { DiagnosticSeverity, CancellationTokenSource, workspace };
+                if (name === "vscode-languageclient/node") return { LanguageClient };
+                if (name === "./editRequests") return load("editRequests");
+                return require(name);
+            }
+        });
+        return exports;
+    }
+    const { AooLanguageClient } = load("languageServer");
+    return Object.assign(new AooLanguageClient("aoo", output, {}, level), {
+        change(document) {
+            ++document.version;
+            for (const callback of changes) callback({ document, contentChanges: [{}] });
+        },
+        close(document) {
+            document.isClosed = true;
+            for (const callback of closes) callback(document);
+        },
+        CancellationTokenSource
     });
-    return new exports.AooLanguageClient("aoo", output, {}, level);
 }
 
 test("only unreachable AOO warnings are shown as hints", () => {
@@ -89,6 +129,121 @@ test("verbose document highlights log the caret and outcome without changing res
         document.version++;
         token.isCancellationRequested = true;
         return null;
-    }), null);
+    }), undefined);
     assert.match(lines[2], /version=4 current=5 cancelled$/);
+});
+
+function fakeTimers() {
+    let now = 0, next = 0;
+    const deadlines = new Map();
+    return {
+        performance: { now: () => now },
+        setTimeout(callback, delay) {
+            deadlines.set(++next, { due: now + delay, callback });
+            return next;
+        },
+        clearTimeout(id) {
+            deadlines.delete(id);
+        },
+        advance(time) {
+            now += time;
+            for (const [id, timer] of deadlines) {
+                if (timer.due > now) continue;
+                deadlines.delete(id);
+                void timer.callback();
+            }
+        }
+    };
+}
+
+test("background providers coalesce duplicate requests and keep different viewports", async () => {
+    const timers = fakeTimers();
+    const client = createClient({}, "off", timers);
+    const document = { uri: "file:///test.aoo", languageId: "aoo", version: 1 };
+    const first = new client.CancellationTokenSource(), second = new client.CancellationTokenSource();
+    const calls = [];
+    const range = line => ({ start: { line, character: 0 }, end: { line: line + 10, character: 0 } });
+    const { provideInlayHints, provideDocumentSemanticTokens, provideFoldingRanges } = client.middleware;
+    const hints = (line, token) => provideInlayHints(document, range(line), token, (_, viewport) => {
+        calls.push(viewport.start.line);
+        return [viewport.start.line];
+    });
+    client.change(document);
+    const cancelled = hints(0, first.token);
+    const retained = hints(0, second.token);
+    const different = hints(40, second.token);
+    const tokens = provideDocumentSemanticTokens(document, second.token, () => {
+        calls.push("tokens");
+        return {};
+    });
+    const folding = provideFoldingRanges(document, {}, second.token, () => {
+        calls.push("folding");
+        return [];
+    });
+    first.cancel();
+    assert.equal(await cancelled, undefined);
+    timers.advance(149);
+    assert.deepEqual(calls, []);
+    timers.advance(1);
+    assert.deepEqual(await retained, [0]);
+    assert.deepEqual(await different, [40]);
+    await Promise.all([tokens, folding]);
+    assert.deepEqual(calls, [0, 40, "tokens", "folding"]);
+});
+
+test("highlights wait only for edits and resume by 500 ms under continuous input", async () => {
+    const timers = fakeTimers();
+    const client = createClient({}, "off", timers);
+    const document = { uri: "file:///test.aoo", languageId: "aoo", version: 1 };
+    const { token } = new client.CancellationTokenSource();
+    const calls = [];
+    const query = line => client.middleware.provideDocumentHighlights(document, { line, character: 0 }, token, (_, at) => {
+        calls.push([document.version, at.line]);
+        return [];
+    });
+    await query(0);
+    assert.deepEqual(calls, [[1, 0]]);
+    client.change(document);
+    let pending = query(1);
+    for (let i = 0; i < 6; i++) {
+        timers.advance(80);
+        client.change(document);
+        assert.equal(await pending, undefined);
+        pending = query(i + 2);
+    }
+    timers.advance(19);
+    assert.equal(calls.length, 1);
+    timers.advance(1);
+    await pending;
+    assert.deepEqual(calls.at(-1), [8, 7]);
+    client.change(document);
+    const closed = query(8);
+    client.close(document);
+    assert.equal(await closed, undefined);
+    timers.advance(150);
+    assert.equal(calls.length, 2);
+});
+
+test("an edit cancels the shared transport and discards results for the earlier text", async () => {
+    const timers = fakeTimers();
+    const client = createClient({}, "off", timers);
+    const document = { uri: "file:///test.aoo", languageId: "aoo", version: 1 };
+    const { token } = new client.CancellationTokenSource();
+    const provide = client.middleware.provideDocumentSemanticTokens;
+    let finish, transport;
+    const response = new Promise(resolve => finish = resolve);
+    client.change(document);
+    const stale = provide(document, token, (_, shared) => {
+        transport = shared;
+        return response;
+    });
+    timers.advance(150);
+    assert.equal(transport.isCancellationRequested, false);
+    client.change(document);
+    assert.equal(transport.isCancellationRequested, true);
+    finish({ data: "old version" });
+    assert.equal(await stale, undefined);
+    const current = provide(document, token, () => ({ data: "new version" }));
+    timers.advance(150);
+    assert.deepEqual(await current, { data: "new version" });
 });
