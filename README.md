@@ -25,7 +25,10 @@ AOO is NOT memory safe. Thanks for asking.
 
 ## Status
 
-AOO is in early development. The compiler, `aoo`, turns `.aoo` files into native programs on Windows x64, but it does not implement the whole language yet. The language is defined in [specs/](specs/README.md), and the standard library lives in [std/](std/).
+AOO is in early development. The compiler, `aoo`, turns `.aoo` files into native programs on Windows x64, but it does not implement the whole language yet.
+
+The language is defined in [specs/](specs/README.md).
+The standard library lives in [std/](std/).
 
 ```powershell
 .\aoo.exe main.aoo
