@@ -71,13 +71,13 @@ A union is translated to an enum without a tag ([Enums without a tag](types.md#e
 
 ### Enums
 
-An enum type is translated to a type alias of the integer type that the C compiler of the target uses for it, so `enum Color` is the type alias `"C":enum_Color`. A C enum doesn't restrict its values to its constants, so it isn't translated to an AOO enum ([Enums](types.md#enums)). Each constant of the enum is an immutable global variable of that integer type, whose value is compile-time known ([Global variables](program.md#global-variables), [Compile-time known expressions](compile-time.md#compile-time-known-expressions)), as in `"C":RED`.
+An enum type is translated to a type alias of the integer type that the C compiler of the target uses for it, so `enum Color` is the type alias `"C":enum_Color`. A C enum doesn't restrict its values to its constants, so it isn't translated to an AOO enum ([Enums](types.md#enums)). Reflection sees the integer type, so `"C":enum_Color` has no `enum` items, and its `type:name` is the name of the integer type, such as `"i32"` ([`type` items](reflection.md#type-items)). Each constant of the enum is an immutable global variable of that integer type, whose value is compile-time known ([Global variables](program.md#global-variables), [Compile-time known expressions](compile-time.md#compile-time-known-expressions)), as in `"C":RED`.
 
 ### Incomplete types
 
 A struct or a union that the headers declare without defining it, as `FILE` usually is, is translated to an incomplete type. A struct or a union whose layout can't be expressed is too ([Structs](#structs)).
 
-An incomplete type has no values: it can only be the pointee of a pointer, as in `FILE!*?`. Declaring a variable, a field, a parameter or an array of it, constructing a value of it, dereferencing a pointer to it with `*` or `->`, pointer arithmetic, indexing and slicing on a pointer to it ([Pointer arithmetic](types.md#pointer-arithmetic)), and its reflection items `type:size` and `type:align` are compile errors. A pointer to it can be passed, stored, compared and converted with `as` like any other pointer.
+An incomplete type has no values: it can only be the pointee of a pointer, as in `FILE!*?`. Declaring a variable, a field, a parameter or an array of it, constructing a value of it, dereferencing a pointer to it with `*` or `->`, pointer arithmetic, indexing and slicing on a pointer to it ([Pointer arithmetic](types.md#pointer-arithmetic)), and its reflection items `type:size` and `type:align` are compile errors. Its other `type` items exist as for any type translated from C, such as `type:name` and `type:module` ([`type` items](reflection.md#type-items)). An incomplete type has no fields or variants, so its `type:is_compound` and `type:is_enum` are `false`. A pointer to it can be passed, stored, compared and converted with `as` like any other pointer.
 
 ### Global variables
 

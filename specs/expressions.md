@@ -87,6 +87,8 @@ Grouping parentheses make `(expr)` a single operand. Once the grouping of the op
 
 In particular, `(f)(x)` calls `f` just as `f(x)` does. Grouping the target of a call preserves its receiver, comptime arguments and any named or default arguments the call allows. For example, `(p.id<i32>)(3)` and `p.id<i32>(3)` call the same method on `p` ([Methods and receivers](functions.md#methods-and-receivers)), and `(max)(a, b)` deduces the comptime arguments of `max` from its arguments just as `max(a, b)` does ([Comptime parameters](compile-time.md#comptime-parameters)). The opening `(` of the call must still touch its operand, so `(f) (x)` is a compile error.
 
+Parentheses that enclose exactly a variant handle aren't grouping parentheses. `(v)` is the form that uses the variant handle `v`, as `.(f)` is the form that uses a field handle ([Variant handles](reflection.md#variant-handles)). A handle exists only at compile time. The variant it selects can be used to construct a runtime value.
+
 ### Postfix operators
 
 The `(` of a call and the `[` of indexing or slicing directly follow the end of their operand, with no trivia between them, like the postfix `!` and `??`. So `f (x)` isn't a call and is a compile error, and a `[` that follows trivia after a type begins a positional initializer list, as in `u8[4] [1, 2, 3, 4]` ([Value construction](#value-construction)), so `items [0]` is a compile error unless `items` is a type. The postfix `++` and `--` directly follow their operand as well. Trivia is allowed before `.` and `->`, so a chain of member accesses can be split across lines.

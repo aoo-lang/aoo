@@ -14,7 +14,7 @@ There is one namespace for each kind of declaration:
 
 Reflection only applies to concrete types and traits ([Comptime parameters](compile-time.md#comptime-parameters)). A parametric type or trait that still has required comptime parameters, such as `StaticArray<u8>` for a type declared as `type StaticArray<type T, usize N>`, isn't a subject, and writing a namespace after it is a compile error. Reflection on the comptime parameters of a parametric declaration, such as `T:type:size` in its body, is evaluated for each instantiation, when they are concrete.
 
-A value expression followed by a namespace stands for its static type, as it does at the start of any path ([Paths](program.md#paths)), and the expression isn't evaluated: `value:type:size` is the same as `type(value):type:size`. No item reads a value through `:`. The tag of an enum value is read by calling the item `E:enum:tag_of`, which takes the value as an argument ([`enum` items](#enum-items)).
+A value expression followed by a namespace stands for its static type, as it does at the start of any path ([Paths](program.md#paths)), and the expression isn't evaluated: `value:type:size` is the same as `type(value):type:size`. That static type doesn't carry a `!` at its outermost level, which belongs to the place, but keeps a `?` there ([Type expressions](types.md#type-expressions)). So for `u8! x` and `u8*? p`, `x:type:is_mutable` and `type(x):type:is_mutable` are `false`, while `u8!:type:is_mutable` is `true`, and `p:type:is_nullable` is `true`. No item reads a value through `:`. The tag of an enum value is read by calling the item `E:enum:tag_of`, which takes the value as an argument ([`enum` items](#enum-items)).
 
 A pack ([Parameter packs](compile-time.md#parameter-packs)) has no namespaces, because nothing declared in code can follow it. Its items are written directly after it, as in `Ts:len`, `args:len` or `T:type:fields:len`.
 
@@ -22,7 +22,7 @@ A path step on a pack always applies to the pack itself. If `Pieces` holds array
 
 An item produces a value, a type, a trait, a pack or a function. Items that produce a type or a trait are written in PascalCase, like `ElementType`, and can be used anywhere a type expression or a trait can. Items that produce a value, a pack or a function are written in snake_case, like `size`, `fields` and `tag_of`. An item that produces a value or a function is compile-time known ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)). Calling a function item runs at runtime like any other call, unless the rules for that item say otherwise.
 
-Some items exist only for some subjects. Each of them is guarded by a `bool` item whose name starts with `is_` and which exists for every subject of its namespace, so code can check the guard before using the item, usually in a compile-time resolved `if` ([Compile-time `if`](compile-time.md#compile-time-if)) or a declaration condition ([Conditional declarations](compile-time.md#conditional-declarations)). Using an item that doesn't exist for its subject is a compile error.
+Some items exist only for some subjects. Many of them are guarded by a `bool` item whose name starts with `is_`, so code can check the guard before using the item, usually in a compile-time resolved `if` ([Compile-time `if`](compile-time.md#compile-time-if)) or a declaration condition ([Conditional declarations](compile-time.md#conditional-declarations)). Using an item that doesn't exist for its subject is a compile error.
 
 The names that items produce, such as `name`, are string literals, whose type is `u8[N]` ([Encoding](lexical.md#encoding)), where `N` is the number of bytes of the name. They can be compared with `==` and `!=` at compile time ([Built-in operators](expressions.md#built-in-operators), [Compile-time known expressions](compile-time.md#compile-time-known-expressions)).
 
@@ -32,13 +32,13 @@ The `type` items are:
 
 | Item | Produces | Exists for | Meaning |
 |---|---|---|---|
-| `size` | `usize` | every type | The size in bytes, including padding ([Layout](types.md#layout)). |
-| `align` | `usize` | every type | The alignment in bytes ([Layout](types.md#layout)). |
+| `size` | `usize` | every type except an [incomplete C type](c-interop.md#incomplete-types) | The size in bytes, including padding ([Layout](types.md#layout)). |
+| `align` | `usize` | every type except an [incomplete C type](c-interop.md#incomplete-types) | The alignment in bytes ([Layout](types.md#layout)). |
 | `dup_auto`, `dup_void` | `bool` | every type | Whether `dup` is implicit or disabled ([`dup`](ownership.md#dup)). |
-| `needs_destroy` | `bool` | every type | Whether destroying a value of the type runs code ([Destruction](ownership.md#destruction)). It's `true` if the type has a destructor, if a field, an array element, an enum payload or a capture it holds by value needs it, or if the type is a function type, whose values release their shared block when destroyed ([Callable types](types.md#callable-types)). It's `false` for primitive types, pointers and slices. |
-| `is_named` | `bool` | every type | Whether the type has a name: it's declared with `type` or `enum` ([Compound types](types.md#compound-types)), or it's a built-in type with a name, such as `u8` and `bool`. It's `false` for the types built by type constructors, such as `u8*`, `u8[]`, `u8[4]`, trait pointers and callable types. |
-| `name` | `u8[N]` | named types | The name of the type, without its module path, its comptime arguments or its type attributes ([Postfix type constructs](types.md#postfix-type-constructs)). For `std:container:HashMap<u8, u64>` it's `"HashMap"`, and for `u8!` it's `"u8"`. An alias gives the name of its original type ([Type aliases](types.md#type-aliases)). |
-| `module` | `u8[N]` | named types | The full path of the module that declares the type, such as `"std:container"` ([Modules](program.md#modules)). It's `""` for built-in types. Private types in different files of a module can have the same `name` and `module` ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)), so only `==` tells whether two types are the same. |
+| `needs_destroy` | `bool` | every type | Whether destroying a value of the type runs code ([Destruction](ownership.md#destruction)). It's `true` if the type has a destructor, if a field, an array element, an enum payload or a capture it holds by value needs it, if it's an iterator type, whose values release their frame ([Iterator types](types.md#iterator-types)), or if it's a function type, whose values release their shared block when destroyed ([Callable types](types.md#callable-types)). It's `false` for primitive types, pointers and slices. |
+| `is_named` | `bool` | every type | Whether the type has a name: it's declared with `type` or `enum` ([Compound types](types.md#compound-types)), or it's a built-in type with a name, such as `u8` and `bool`. A type translated from C with a name, including an incomplete type, is named too ([C types](c-interop.md#c-types)). It's `false` for the types built by type constructors, such as `u8*`, `u8[]`, `u8[4]`, trait pointers and callable types. |
+| `name` | `u8[N]` | named types | The name of the type, without its module path, its comptime arguments or its type attributes ([Postfix type constructs](types.md#postfix-type-constructs)). For `std:container:HashMap<u8, u64>` it's `"HashMap"`, and for `u8!` it's `"u8"`. An alias gives the name of its original type ([Type aliases](types.md#type-aliases)). A type translated from C has its translated name, so `struct stat` is `"struct_stat"` ([C types](c-interop.md#c-types)). |
+| `module` | `u8[N]` | named types | The full path of the module that declares the type, such as `"std:container"` ([Modules](program.md#modules)). It's `""` for built-in types and for the types of the root module, which has no path ([Modules](program.md#modules)). For a type translated from C, it's `"\"C\""`, the string literal `"C"` with its quotes as written in an import, so it can't be the path of a module ([C types](c-interop.md#c-types)). An alias gives the module of its original type, so a C typedef that is translated to an alias of `u32` gives `""`. Private types in different files of a module can have the same `name` and `module` ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)), so only `==` tells whether two types are the same. |
 | `args` | a pack of argument handles | named types | The comptime arguments of the type in order ([Comptime parameters](compile-time.md#comptime-parameters)). It's empty for a type without comptime parameters. Each element of an argument for a parameter pack is an element of `args`, so `Tuple<u8, u16>` has two arguments even if it's declared with one parameter `type... Ts`. |
 | `is_mutable` | `bool` | every type | Whether the type carries the mutable type attribute `!` ([Postfix type constructs](types.md#postfix-type-constructs)). Each level of a type carries its own attributes, so `u8![]:type:is_mutable` is `false`, and `u8![]:type:ElementType:type:is_mutable` is `true`. |
 | `is_nullable` | `bool` | every type | Whether the type carries the nullable type attribute `?` ([Nullable pointers](types.md#nullable-pointers)), as `u8*?` does. |
@@ -46,7 +46,7 @@ The `type` items are:
 | `is_slice` | `bool` | every type | Whether the type is a slice type ([Slices](types.md#slices)). |
 | `is_pointer` | `bool` | every type | Whether the type is a pointer type, nullable or not, whose pointee is a type. It's `false` for trait pointers ([Trait pointers](traits.md#trait-pointers)). |
 | `is_enum` | `bool` | every type | Whether the type is an enum type. It guards the `enum` namespace. |
-| `is_compound` | `bool` | every type | Whether the type is declared with `type` ([Compound types](types.md#compound-types)). It guards `fields`. |
+| `is_compound` | `bool` | every type | Whether the type is declared with `type` ([Compound types](types.md#compound-types)). It guards `fields`. It's `false` for an incomplete type translated from C, which has no fields ([Incomplete types](c-interop.md#incomplete-types)). |
 | `is_closure` | `bool` | every type | Whether the type is a closure type, including one without captures such as `[]u64(u64)` ([Closure types](types.md#closure-types)). |
 | `is_function` | `bool` | every type | Whether the type is a function type, such as `u64(u64)` ([Function types](types.md#function-types)). |
 | `is_iterator` | `bool` | every type | Whether the type is an iterator type, such as `u32*~>void` ([Iterator types](types.md#iterator-types)). |
@@ -90,7 +90,7 @@ The `trait` items are:
 |---|---|---|---|
 | `is_named` | `bool` | every trait | Whether the trait is declared with `trait Name`. It's `false` for unions and intersections ([Unions and intersections](traits.md#unions-and-intersections)) and for a function type written in place of a trait ([Trait queries](traits.md#trait-queries)). |
 | `name` | `u8[N]` | named traits | The name of the trait, without its module path or its comptime arguments. |
-| `module` | `u8[N]` | named traits | The full path of the module that declares the trait. As for types, private traits in different files can have the same `name` and `module`. |
+| `module` | `u8[N]` | named traits | The full path of the module that declares the trait, or `""` for the root module. As for types, private traits in different files can have the same `name` and `module`. |
 | `args` | a pack of argument handles | named traits | The comptime arguments of the trait in order, like the `args` of a type. |
 
 ## Reflection handles
@@ -150,7 +150,15 @@ auto secret = (&obj as void* as u8* + T:hidden:offset) as void* as T:hidden:Type
 
 ### Variant handles
 
-A variant handle `v` can be written as `(v)` wherever a variant name can be written, and stands for the variant `v` stands for. It doesn't need an expected type ([Expected type](expressions.md#expected-type)), because the handle knows its enum. `(v)(payload)` and `(v)` construct a value of the variant like `E:V(payload)` and `E:V`, following [Enum variant construction](expressions.md#enum-variant-construction), and `(v)(name)` and `(v)` are patterns of a `match` like `V(name)` and `V`, following [`match`](statements.md#match). A pattern `(v)` must stand for a variant of the type of the matched expression, and writing a payload for a variant without one is a compile error, as it is with the variant's name.
+A variant name such as `Shape:Circle` can be used directly to construct or match a variant, as in `Shape:Circle(1.0)` and `Shape:Circle(r)`. It can also name a handle, as in `Shape:Circle:tag`.
+
+To use a handle taken from `E:enum:variants` in place of a variant name, enclose the handle in parentheses. This applies to a directly indexed element such as `(Shape:enum:variants[1])`, an element selected in an expansion such as `(E:enum:variants'v)`, and a loop binding such as `(v)`. The handle identifies the enum, so no expected type is needed ([Expected type](expressions.md#expected-type)). For example, `(Shape:enum:variants[1])(1.0)` constructs a circle when `Circle` is the second variant of `Shape`.
+
+Without the parentheses the element is still a handle. Its items are available, as in `v:name` and `Shape:enum:variants[1]:tag`. Storing the handle, as in `auto value = v;` or `auto value = Shape:enum:variants[0];`, is a compile error. Calling it, as in `v(payload)` or `Shape:enum:variants[1](payload)`, is also a compile error.
+
+The parentheses in `(v)` are part of the handle syntax, like those in `obj.(f)`. Additional [grouping parentheses](expressions.md#grouping-parentheses) preserve its meaning, so `((v))` means the same as `(v)`. For a field handle `f`, using `(f)` alone as a value is a compile error. Write `obj.(f)` or `p->(f)` ([Field handles](#field-handles)).
+
+In an expression, `(v)(payload)` and `(v)` follow [Enum variant construction](expressions.md#enum-variant-construction). In a [match pattern](statements.md#patterns), `(v)(name)` and `(v)` match the variant selected by the handle. It must belong to the matched enum and a payload binding requires a payload. A bare name in a pattern always looks up a variant of the matched enum, even if a handle of the same name is in scope. Thus `v(name)` matches a variant named `v`, while `(v)(name)` matches the variant selected by the handle.
 
 ### Example
 

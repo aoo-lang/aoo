@@ -58,7 +58,7 @@ void members(Account account, Account* pointer, Point point) {
     u64 secret = account.(Account:secret); // Error: Field `secret` is private.
     u64 hidden = account.secret; // Error: Field `secret` is private.
     i32 wrong = point.(Account:id); // Error: `Account:id` isn't a field of `Point`.
-    u64* raw = (&account as void* as u8* + Account:secret:offset) as void* as Account:secret:Type*; // OK: Not checked.
+    u64* raw = (pointer as void* as u8* + Account:secret:offset) as void* as Account:secret:Type*; // OK: Not checked.
     for auto f in Account:type:fields {
         u64 value = account.(f); // Error: Field `secret` is private. Every instantiation of the body is checked.
     }
@@ -73,8 +73,8 @@ void sortBy<type T, usize field>(T![] items) if T:type:is_compound && field < T:
 }
 
 void sorting(Account![] accounts) {
-    sortBy<Account, Account:id:index>(accounts!); // OK
-    sortBy<Account, 5>(accounts!); // Error: The condition `T:type:is_compound && field < T:type:fields:len` of `sortBy` is `false`.
+    sortBy<Account, Account:id:index>(accounts); // OK
+    sortBy<Account, 5>(accounts); // Error: The condition `T:type:is_compound && field < T:type:fields:len` of `sortBy` is `false`.
 }
 
 void debug<enum E>(E value) {
@@ -86,6 +86,72 @@ void debug<enum E>(E value) {
             match value {
                 (v)(payload) { print(payload); } // OK: Only instantiated for variants with a payload.
                 else {}
+            };
+        }
+    }
+}
+
+void rebuild<enum E>(E value) {
+    for auto v in E:enum:variants {
+        if v:PayloadType == void {
+            E same = ((v)); // OK: Grouping parentheses around `(v)` keep its meaning.
+            E bare = v; // Error: A bare handle names the handle, not its variant. Write `(v)`.
+        }
+        else {
+            match value {
+                (v)(payload) { // OK
+                    E copy = (v)(dup payload); // OK: The selected variant supplies the payload type.
+                    E built = v(dup payload); // Error: A bare handle isn't callable. Write `(v)(dup payload)`.
+                }
+                v(payload) {} // Error: A bare `v` in a pattern never stands for the handle. Write `(v)`.
+                else {}
+            };
+        }
+    }
+}
+
+void fieldWithoutValue<type T>(T obj) if T:type:is_compound {
+    for auto f in T:type:fields {
+        auto field = (f); // Error: A field is only reached through a value. Write `obj.(f)`.
+    }
+}
+
+void exerciseHandles(Shape shape, Point point) {
+    // Shape has variants both with and without a payload, and none named `v`.
+    rebuild<Shape>(shape);
+    fieldWithoutValue<Point>(point);
+}
+
+void indexedVariants(Shape shape) {
+    auto named = Shape:Empty; // OK: A variant path can construct directly.
+    auto direct = Shape:Circle(1.0); // OK
+    auto empty = (Shape:enum:variants[0]); // OK: Empty.
+    auto circle = (Shape:enum:variants[1])(1.0); // OK: Circle, with no expected enum type.
+    u8 tag = Shape:enum:variants[1]:tag; // OK: The tag is 4.
+    auto bare = Shape:enum:variants[0]; // Error: The indexed element is a handle.
+    auto called = Shape:enum:variants[1](1.0); // Error: Enclose the indexed handle in parentheses first.
+    match shape {
+        (Shape:enum:variants[0]) {} // OK
+        (Shape:enum:variants[1])(radius) { print(radius); } // OK
+        else {}
+    };
+}
+
+void colors(Color first, Color second) {}
+
+void expandedVariants() {
+    colors(...'v((Color:enum:variants'v))); // OK: Red, Green.
+    colors(...'v(Color:enum:variants'v)); // Error: The selected handles cannot be passed as arguments.
+}
+
+enum Named { v, Other }
+
+void distinctPatterns(Named value) {
+    for auto v in Named:enum:variants {
+        if v:tag == Named:Other:tag {
+            match value {
+                v {} // OK: The variant named `v`.
+                (v) {} // OK: The handle selects `Other`.
             };
         }
     }

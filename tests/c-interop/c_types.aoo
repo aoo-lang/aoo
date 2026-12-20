@@ -61,3 +61,16 @@ void globals() {
     counter += 1; // OK: A C global variable without `const` is mutable.
     limit = 10; // Error: `limit` is `const`, so it's immutable.
 }
+
+void reflection() {
+    auto statName = struct_stat:type:name; // "struct_stat"
+    auto statModule = struct_stat:type:module; // "\"C\"": With its quotes, so it can't be the path of a module.
+    auto vectorName = Vector2:type:name; // "Vector2": A typedef name keeps its name.
+    auto sizeModule = size_t:type:module; // "": `size_t` is `usize`.
+    bool colorIsEnum = enum_Color:type:is_enum; // false: A C enum is an alias of an integer type.
+    auto fileModule = FILE:type:module; // "\"C\""
+    bool fileNamed = FILE:type:is_named; // true
+    bool fileEnum = FILE:type:is_enum; // false
+    bool fileCompound = FILE:type:is_compound; // false: An incomplete type has no fields.
+    usize fileFields = FILE:type:fields:len; // Error: `FILE` isn't a compound type, so it has no `fields`.
+}

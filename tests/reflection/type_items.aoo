@@ -33,8 +33,20 @@ bool mutableElement = u8![]:type:ElementType:type:is_mutable; // true
 bool nullable = u8*?:type:is_nullable; // true
 bool notNullable = u8*:type:is_nullable; // false
 
+void valueAttributes() {
+    u8! count = 0;
+    u8*? maybe = void;
+    u8!*? writable = void;
+    bool countIsByte = type(count) == u8; // OK: true. The outermost `!` is dropped.
+    bool inner = type(writable) == u8!*?; // true: Both the inner `!` and outer `?` survive.
+    bool countMutable = count:type:is_mutable; // false: The outermost `!` belongs to the place, not to the static type.
+    bool countTypeMutable = type(count):type:is_mutable; // false: `type(count)` is `u8`.
+    bool maybeNullable = maybe:type:is_nullable; // true: The outermost `?` stays in the static type.
+}
+
 bool pointNamed = Point:type:is_named; // true
 auto pointName = Point:type:name; // "Point"
+auto pointModule = Point:type:module; // "": This file belongs to the root module.
 auto byteName = u8!:type:name; // "u8": Type attributes aren't part of the name.
 auto byteModule = u8:type:module; // "": A built-in type isn't declared in a module.
 bool pointerNamed = u8*:type:is_named; // false
@@ -97,6 +109,7 @@ bool bareIsClosure = Bare:type:is_closure; // true: A closure type without captu
 bool sharedIsClosure = Shared:type:is_closure; // false
 bool sharedIsFunction = Shared:type:is_function; // true
 bool numbersIsIterator = Numbers:type:is_iterator; // true
+bool destroyNumbers = Numbers:type:needs_destroy; // true: An iterator owns its frame.
 bool callbackIsIterator = Callback:type:is_iterator; // false
 bool callbackNamed = Callback:type:is_named; // false: An alias doesn't give a callable type a name.
 
