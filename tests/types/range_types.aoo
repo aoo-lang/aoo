@@ -13,7 +13,8 @@ void ranges(usize n, u8 m) {
 }
 
 void constructs(u8..u8 r) {
-    (u8..u8)* p = &r; // OK: A pointer to a range.
+    u8..u8 copy = r; // OK: A range type has implicit `dup`.
+    (u8..u8)* p = &copy; // OK: A pointer to a range.
     u8..u8* q = void; // Error: A range type is written in parentheses before `*`, as in `(u8..u8)*`.
     (u8..u8)[2] pair = [0..1, 2..3]; // OK
     u8 ..  u8 spaced = 0..1; // OK: Trivia is allowed around `..`.

@@ -14,9 +14,7 @@ from test_resolve import ROOT, module_fixtures, standard_fixtures
 TESTS = ROOT / "tests"
 WAITING: dict[str, set[int]] = {}
 # These OK markers contradict the ownership rules. Verify the specific disagreement.
-CONFLICTS: dict[str, dict[int, set[str]]] = {
-    "types/range_types.aoo": {16: {"own.parameter-address"}},
-}
+CONFLICTS: dict[str, dict[int, set[str]]] = {}
 # The marker is on the closing brace. Check the diagnostic on the token that
 # actually violates the rule until the designers move the marker there.
 MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
@@ -205,7 +203,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "types/iterator_types.aoo": {"parse.": {22}, "own.": {41, 42}},
     "types/noreturn_type.aoo": {"parse.": {21, 54}},
     "types/pointers.aoo": {"own.": {62}},
-    "types/range_types.aoo": {"parse.": {6, 7, 24}},
+    "types/range_types.aoo": {"parse.": {6, 7, 25}},
     "types/slices.aoo": {"own.": {32}},
     "types/type_expressions.aoo": {"parse.": {6}},
 }
