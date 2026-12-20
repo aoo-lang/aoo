@@ -44,13 +44,13 @@ namespace AOO::LSP {
             const Frontend::ComptimeParameterList* owner = nullptr;
             std::optional<std::size_t> signatureName{};
             std::string exported{};
+            std::string exportDetails{};
             bool nativeOnly = false;
             const Frontend::AliasDecl* typeAlias = nullptr;
             bool topLevel = false;
         };
 
         struct ImportBinding {
-            bool reexport;
             std::string original;
             bool alias = false;
         };
@@ -279,12 +279,13 @@ namespace AOO::LSP {
             for (auto id : ast.declarations) {
                 if (const auto* wrapper = std::get_if<Frontend::ExportDecl>(&ast.decls[id.index].syntax)) id = wrapper->declaration;
                 const auto* decl = std::get_if<Frontend::ImportDecl>(&ast.decls[id.index].syntax);
-                if (!decl) continue;
+                if (!decl || decl->reexport) continue;
                 auto item = [&](const Frontend::SpelledName& original, const std::optional<Frontend::SpelledName>& alias) {
+                    if (alias && session.names.text(alias->symbol) == "void") return;
                     const auto at = original.at.source;
                     const auto use = scope.uses.find(at.begin);
                     if (use == scope.uses.end() || !use->second.target) return;
-                    ImportBinding binding{decl->reexport, text(at)};
+                    ImportBinding binding{text(at)};
                     importHovers.emplace(Site{ast.file, at.begin}, binding);
                     binding.alias = alias.has_value();
                     const auto site = alias ? alias->at.source : at;
@@ -299,7 +300,7 @@ namespace AOO::LSP {
                     else if (const auto* group = std::get_if<Frontend::ImportGroup>(&part.syntax))
                         for (const auto& child : group->branches) self(self, child);
                     else if (const auto* star = std::get_if<Frontend::ImportWildcard>(&part.syntax))
-                        importSites.emplace(Site{ast.file, star->at.source.begin}, ImportBinding{decl->reexport, {}});
+                        importSites.emplace(Site{ast.file, star->at.source.begin}, ImportBinding{});
                 };
                 if (decl->tail) walk(walk, *decl->tail);
                 else if (!decl->root.empty()) item(decl->root.back(), decl->alias);
@@ -318,7 +319,7 @@ namespace AOO::LSP {
                 }
                 if (const auto* wrapper = std::get_if<Frontend::TopLevelVisibilityDecl>(&ast.decls[id.index].syntax)) {
                     id = wrapper->declaration;
-                    exports[id.index] = wrapper->visibility && session.names.text(*wrapper->visibility) == "public" ? "public " : "private ";
+                    exports[id.index] = session.names.text(wrapper->effectiveVisibility) == "public" ? "public " : "private ";
                 }
                 top.insert(id.index);
                 const auto& syntax = ast.decls[id.index].syntax;
@@ -381,6 +382,16 @@ namespace AOO::LSP {
                         entry->topLevel = top.contains(i);
                         entry->signatureName = nameOffset;
                         if (const auto found = exports.find(i); found != exports.end()) entry->exported = found->second;
+                        const auto& sites = session.graph.exportSites;
+                        const auto owner = session.graph.blockOwner({ast.file, Frontend::DeclID{i}, slot});
+                        if (const auto found = sites.find(session.graph.exportKey(owner)); found != sites.end()) {
+                            for (const auto& [alias, at] : found->second) {
+                                const auto& source = session.sources.file(at.file);
+                                if (!entry->exportDetails.empty()) entry->exportDetails += "\n\n";
+                                entry->exportDetails += "Exported as " + Frontend::diagnosticCode(session.names.text(alias))
+                                    + " in " + std::string(source.path()) + ":" + std::to_string(source.lineIndex(at.begin) + 1) + ".";
+                            }
+                        }
                         if (found != owners.end()) entry->owner = found->second.parameters;
                     }
                     declarations[{ast.file, i, slot}] = entry;

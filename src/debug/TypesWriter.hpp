@@ -98,7 +98,9 @@ namespace AOO::Debug {
         }
 
         inline void writeTarget(Frontend::DeclarationRef ref) {
-            output << "{\"fileID\":" << ref.file << ",\"index\":" << ref.declaration.index << ",\"declarator\":" << ref.declarator << '}';
+            output << "{\"fileID\":" << ref.file << ",\"index\":" << ref.declaration.index << ",\"declarator\":" << ref.declarator;
+            if (ref.fieldElement) output << R"(,"fieldElement":)" << *ref.fieldElement;
+            output << '}';
         }
 
         inline void writeControl(Frontend::ControlTarget target) {
@@ -220,6 +222,40 @@ namespace AOO::Debug {
             output << ']';
         }
 
+        inline void writeReflections(const Frontend::ProgramTypes& program, Frontend::FileID file) {
+            output << R"(,"reflections":[)";
+            bool first = true;
+            if (const auto found = program.reflections.find(file); found != program.reflections.end())
+                for (const auto& [at, facts] : found->second) for (const auto& fact : facts) {
+                    if (!first) output << ',';
+                    first = false;
+                    output << R"({"begin":)" << at.begin << R"(,"end":)" << at.end
+                        << R"(,"kind":")" << (fact.item.empty() ? "handle" : Frontend::reflectionKindName(fact.kind))
+                        << R"(","owner":)" << fact.owner.index << R"(,"type":)" << fact.type.index;
+                    if (fact.space) {
+                        const auto space = *fact.space == Frontend::ReflectionSpace::Type ? "type"
+                            : *fact.space == Frontend::ReflectionSpace::Enum ? "enum" : "trait";
+                        output << R"(,"namespace":")" << space << '"';
+                    }
+                    if (!fact.item.empty()) {
+                        output << R"(,"item":)";
+                        writeJSONString(output, fact.item);
+                    }
+                    if (fact.value) output << R"(,"value":)" << fact.value->index;
+                    if (fact.length) output << R"(,"length":)" << *fact.length;
+                    if (const auto& selected = fact.selection) {
+                        output << R"(,"handle":{"kind":")" << Frontend::handleKindName(selected->kind)
+                            << R"(","ordinal":)" << selected->ordinal << R"(,"type":)" << selected->memberType.index;
+                        if (selected->member) { output << R"(,"member":)"; writeTarget(*selected->member); }
+                        if (selected->argument) output << R"(,"argument":)" << selected->argument->index;
+                        if (selected->voidContract) output << R"(,"voidContract":true)";
+                        output << '}';
+                    }
+                    output << '}';
+                }
+            output << ']';
+        }
+
         inline void write(const Frontend::SourceFile& source, const Frontend::AST& ast, const Frontend::ProgramTypes& program, const Frontend::Interner& names) {
             const auto& file = program.files.at(ast.file);
             output << "{\"file\":";
@@ -249,6 +285,7 @@ namespace AOO::Debug {
             output << "],";
             writeDeclarations(file.declarations, names);
             writeStatements(file.statements);
+            writeReflections(program, ast.file);
             output << ",\"expressions\":[";
             for (std::size_t i = 0; i < file.expressions.size(); ++i) {
                 if (i) output << ',';

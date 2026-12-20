@@ -53,7 +53,7 @@ namespace AOO::LSP {
             // Group spellings with one grammatical use together. For the
             // overloaded spellings, normalize equivalent productions first.
             if (spelling == "type" || spelling == "trait" || spelling == "enum" || spelling == "module") {
-                if (spelling == "module" && (parent == K::NamedType || parent == K::NameExpression))
+                if (spelling == "module" && (parent == K::NamedType || parent == K::NameExpression || parent == K::ReExport))
                     return K::ModuleDecl;
                 if (parent == K::PathExpression || parent == K::QualifiedType) return K::PathExpression;
                 if (parent == K::IteratorForHead || parent == K::ComptimeParameter) return K::ComptimeParameter;
@@ -156,6 +156,8 @@ namespace AOO::LSP {
                     return;
                 default: return;
             }
+            if (spelling == "module" && parent == Frontend::CSTKind::ReExport)
+                result.highlights.try_emplace(at.begin, Navigation::Highlight{at, SymbolKind::Keyword});
             const auto tokenRole = role(spelling, parent);
             // The editor pairs these delimiters with their own endpoints.
             if (tokenRole != Frontend::CSTKind::ComptimeArguments) addOccurrence(at, tokenRole);
@@ -188,8 +190,6 @@ namespace AOO::LSP {
             })) syntaxRole = K::ReExport;
             const bool reference = node.kind == K::OperatorName && !node.children.empty()
                 && syntax.parsed.nodes[node.children.front()].leaf.has_value();
-            const bool wildcard = node.kind == K::ImportWildcard && node.children.size() == 2
-                && syntax.parsed.nodes[node.children.back()].leaf.has_value();
             Bounds span, declarationName, brackets;
             bool declarationNameClosed = false;
             for (auto child : node.children) {
@@ -213,13 +213,11 @@ namespace AOO::LSP {
                     if ((node.kind == K::PathExpression || node.kind == K::QualifiedType) && spelling == "op") namePart = true;
                 }
                 if (declarationName.first && !leaf && part.kind != K::Missing) declarationNameClosed = true;
-                auto entry = collect(child, insideCompound || reference || wildcard || namePart, syntaxRole);
+                auto entry = collect(child, insideCompound || reference || namePart, syntaxRole);
                 if (!entry.first) continue;
                 if (!span.first) span.first = entry.first;
                 span.last = entry.last;
             }
-            if (!insideCompound && wildcard && span.first && span.first != span.last)
-                addOccurrence({span.first->range.file, span.first->range.begin, span.last->range.end}, K::ImportWildcard, "**");
             if (!insideCompound && reference && span.first && span.first->token) {
                 const auto& op = syntax.lexed.tokens[span.first->token - 1];
                 if (text(op.range) == "op") addOperatorName({op.range.file, op.range.begin, span.last->range.end});
@@ -260,7 +258,7 @@ namespace AOO::LSP {
             const auto closing = text(last->range);
             const bool delimited = (opening == "{" && closing == "}") || (opening == "(" && closing == ")")
                 || (opening == "[" && closing == "]") || (opening == "<" && closing == ">");
-            auto close = last->range.begin;
+            auto close = node.kind == K::File ? result.source.bytes().size() : last->range.begin;
             if (opening == "{") {
                 // Recovery may put a following top-level declaration inside
                 // an error child of the current body.
@@ -302,8 +300,11 @@ namespace AOO::LSP {
                             break;
                         }
                     }
-                    const auto lineStart = result.source.lineStart(result.source.lineIndex(end));
-                    if (lineStart) fold(start->range.begin, lineStart - 1);
+                    if (node.kind == K::File && end == close) fold(start->range.begin, end - 1);
+                    else {
+                        const auto lineStart = result.source.lineStart(result.source.lineIndex(end));
+                        if (lineStart) fold(start->range.begin, lineStart - 1);
+                    }
                 }
                 if ((node.kind == K::IfStmt || node.kind == K::IfExpression) && text(start->range) == "else")
                     branchHeader = start;
@@ -338,15 +339,23 @@ namespace AOO::LSP {
                 if (use.target.kind == "expansion-label" && use.target.binding)
                     expansionLabels.emplace(use.range.begin, *use.target.binding);
             collect(syntax.parsed.root);
-            regions(syntax.parsed.root);
             for (std::size_t i = 0; i < covered.size(); ++i) {
                 const auto& token = syntax.lexed.tokens[i];
                 if (!covered[i]) addToken(token.range, token.kind);
-                comments(token.leadingTrivia);
-                comments(token.trailingTrivia);
             }
             std::ranges::sort(result.symbolSites, {}, &Frontend::SourceRange::begin);
             for (auto& [name, sites] : result.symbols) std::ranges::sort(sites, {}, &Frontend::SourceRange::begin);
+        }
+
+        inline void buildNames() {
+            // Bounds and folds never depend on the semantic roles of operators.
+            collect(syntax.parsed.root, true);
+            regions(syntax.parsed.root);
+            for (const auto& token : syntax.lexed.tokens) {
+                if (token.kind == Frontend::TokenKind::Identifier) addOccurrence(token.range);
+                comments(token.leadingTrivia);
+                comments(token.trailingTrivia);
+            }
             std::vector<std::size_t> ends;
             for (auto it = result.folds.begin(); it != result.folds.end();) {
                 const auto [first, last] = *it;

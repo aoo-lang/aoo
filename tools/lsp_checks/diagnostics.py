@@ -183,3 +183,27 @@ def type_alias_recovery(compiler: Path, root: Path) -> None:
         check([item["code"] for item in items] == ["type.declaration-cycle"], repr(items))
         client.edit(path, 3, good)
         check(not client.diagnostics(path, 3), "alias cycle survived correction")
+
+
+def dependent_type_recovery(compiler: Path, root: Path) -> None:
+    path = root / "dependent_edit.aoo"
+    header = ("type Elem<type T> = T:type:ElementType;\n"
+              "void put<type T>(Elem<T> x, T data) {}\n")
+    zero = header + "i32 main() { return 0; }"
+    one = header + "i32 main() { u8[2] data = [1, 2]; put(1u8, data); return 0; }"
+    bad = header + "i32 main() { u8[2] data = [1, 2]; put(false, data); put(missing, data); return 0; }"
+    two = header + "i32 main() { u16[2] b = [1, 2]; put(1u16, b); u8[2] a = [1, 2]; put(1u8, a); return 0; }"
+    with server(compiler, root) as client:
+        client.open(path, zero)
+        check(not client.diagnostics(path), "a symbolic declaration needs no concrete result")
+        client.edit(path, 2, one)
+        check(not client.diagnostics(path, 2), "the first instance must infer the element")
+        client.edit(path, 3, bad)
+        actual = client.diagnostics(path, 3)
+        check(sorted(item["code"] for item in actual) == ["type.mismatch", "type.unknown-name"], repr(actual))
+        path.write_bytes(bad.encode())
+        compare(compiler, path, actual, "--no-std")
+        client.edit(path, 4, two)
+        check(not client.diagnostics(path, 4), "instances should retain their separate element types")
+        client.edit(path, 5, zero)
+        check(not client.diagnostics(path, 5), "removing all instances must remove their diagnostics")

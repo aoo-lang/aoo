@@ -29,9 +29,22 @@ namespace AOO::LSP {
         PerformanceLog::Clock::time_point queued;
         // Only the server attaches and detaches request consumers.
         std::set<std::string> waiters;
-        bool current = true;
+        bool current = true, partialTokens = false;
+        std::shared_ptr<const NavigationMap> available;
+        Boot::Stage stage = Boot::Stage::Names;
+        std::size_t analysisID = 0;
         // Accessed only by the server thread after receiving the job.
         std::optional<Analysis> result;
+    };
+
+    // The job identifies the program, revision and frozen document versions.
+    // Only the final notification transfers access to job->result.
+    struct AnalysisCompletion {
+        std::shared_ptr<AnalysisJob> job;
+        Boot::Stage stage;
+        std::shared_ptr<const NavigationMap> navigation;
+        std::size_t id;
+        PerformanceLog::Clock::time_point started;
     };
 
     struct CollectInputsJob {
@@ -50,7 +63,7 @@ namespace AOO::LSP {
 
     public:
         inline AnalysisWorker(const std::filesystem::path& executable, const PerformanceLog& log,
-            std::function<void(Job)> completed, std::function<void(Collection)> collected, std::function<std::size_t()> pending)
+            std::function<void(AnalysisCompletion)> completed, std::function<void(Collection)> collected, std::function<std::size_t()> pending)
             : executable(executable), log(log), completed(std::move(completed)), collected(std::move(collected)), pending(std::move(pending)),
               thread(std::optional<unsigned>{Frontend::InstantiationLimits::stackSize}, [this] { run(); }) {}
 
@@ -89,7 +102,7 @@ namespace AOO::LSP {
     private:
         const std::filesystem::path& executable;
         const PerformanceLog& log;
-        const std::function<void(Job)> completed;
+        const std::function<void(AnalysisCompletion)> completed;
         const std::function<void(Collection)> collected;
         const std::function<std::size_t()> pending;
         std::mutex mutex;
@@ -160,17 +173,21 @@ namespace AOO::LSP {
                     jobs.erase(best);
                 }
                 if (!job->wanted) continue;
+                const auto started = Clock::now();
+                const auto id = ++nextAnalysis;
                 auto obsolete = [&] { return !job->wanted.load(); };
                 try {
                     std::optional<AnalysisLog> task;
                     if (log.enabled(PerformanceLog::Info)) {
-                        task.emplace(log, ++nextAnalysis, pending);
+                        task.emplace(log, id, pending);
                         log.write("info", std::format("Analysis #{} started trigger={} reason={} revision={} file={}",
                             task->id, job->trigger, job->reason, job->revision, job->documents.front()));
                     }
                     try {
                         job->result = analyze(*job->program, *job->inputs, job->documents, executable, job->markdown, headers,
-                            task ? &*task : nullptr, obsolete);
+                            task ? &*task : nullptr, obsolete, [&](Boot::Stage stage, std::shared_ptr<const NavigationMap> navigation) {
+                                completed({job, stage, std::move(navigation), id, started});
+                            });
                     } catch (const AnalysisObsolete&) {
                         if (task) log.write("info", std::format("Analysis #{} abandoned revision={}", task->id, job->revision));
                         continue;
@@ -185,7 +202,7 @@ namespace AOO::LSP {
                     job->result->inputs.incomplete = true;
                     job->result->error = "AOO analysis failed for " + job->documents.front() + " (" + error.what() + ")";
                 }
-                completed(std::move(job));
+                completed({std::move(job), Boot::Stage::MIR, {}, id, started});
             }
         }
     };

@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "SourceLocations.hpp"
@@ -32,7 +33,8 @@ namespace AOO::LSP {
         Macro,
         Label,
         Literal,
-        Keyword
+        Keyword,
+        Visibility
     };
 
     inline json::Object semanticTokensProvider() {
@@ -55,7 +57,8 @@ namespace AOO::LSP {
             "macro",
             "label",
             "aooLiteral",
-            "keyword"
+            "keyword",
+            "aooVisibility"
         };
         json::Object legend{{"tokenTypes", std::move(types)}, {"tokenModifiers", json::Array{"declaration", "defaultLibrary", "aooView", "aooModification"}}};
         // Header edits participate in analysis, but their own language server owns highlighting.
@@ -72,7 +75,7 @@ namespace AOO::LSP {
         struct Item {
             Frontend::SourceRange range;
             SymbolKind kind;
-            std::optional<SourceLocations::Location> definition{};
+            std::variant<std::monostate, Frontend::SourceRange, SourceLocations::Location> definition{};
             std::vector<SourceLocations::Location> definitions{};
         };
 
@@ -106,6 +109,7 @@ namespace AOO::LSP {
 
         Frontend::SourceFile source;
         bool markdown;
+        std::string uri;
         // Hover-only ranges (keywords and built-ins) never change the semantic
         // tokens or the definition selected at the boundary between two names.
         std::map<std::size_t, Hover> hovers{};
@@ -113,7 +117,6 @@ namespace AOO::LSP {
         std::map<std::size_t, Hover> prefixHovers{};
         std::map<std::size_t, Item> items{};
         std::vector<Lexeme> tokens{};
-        std::vector<InlayHint> hints{};
         using HighlightGroup = std::pair<Frontend::CSTKind, std::string>;
         std::map<HighlightGroup, std::vector<Frontend::SourceRange>> symbols{};
         struct SymbolSite : Frontend::SourceRange {
@@ -151,6 +154,13 @@ namespace AOO::LSP {
             return semantic;
         }
 
+        inline bool ordinary(const json::Object& params) const {
+            const auto offset = byteOffset(source, params.getObject("position"));
+            if (!offset) return false;
+            const auto it = items.upper_bound(*offset);
+            return it != items.begin() && *offset < std::prev(it)->second.range.end;
+        }
+
         inline json::Value query(llvm::StringRef method, const json::Object& params, bool definitionLinks) const {
             if (method == "textDocument/semanticTokens/full") return semanticTokens();
             if (method == "textDocument/foldingRange") {
@@ -159,7 +169,6 @@ namespace AOO::LSP {
                     result.push_back(json::Object{{"startLine", first}, {"endLine", last}});
                 return result;
             }
-            if (method == "textDocument/inlayHint") return inlayHints(params.getObject("range"));
             const auto* where = params.getObject("position");
             const auto offset = byteOffset(source, where);
             if (!offset || source.lineIndex(*offset) != static_cast<std::size_t>(*where->getInteger("line"))) {
@@ -225,7 +234,6 @@ namespace AOO::LSP {
                 const auto& item = std::prev(it)->second;
                 const bool name = item.kind != SymbolKind::Operator || source.bytes().substr(item.range.begin).starts_with("op");
                 if (*offset < item.range.end || (*offset == item.range.end && name && !startsName)) {
-                    if (!item.definition && item.definitions.empty()) return nullptr;
                     auto location = [](const SourceLocations::Location& value) {
                         return json::Object{{"uri", value.uri}, {"range", json::Object(value.range)}};
                     };
@@ -238,7 +246,15 @@ namespace AOO::LSP {
                             {"targetSelectionRange", json::Object(value.range)}
                         };
                     };
-                    if (item.definitions.empty()) return definitionLinks ? json::Value(json::Array{link(*item.definition)}) : json::Value(location(*item.definition));
+                    if (item.definitions.empty()) {
+                        auto single = [&](const SourceLocations::Location& target) {
+                            return definitionLinks ? json::Value(json::Array{link(target)}) : json::Value(location(target));
+                        };
+                        if (const auto* local = std::get_if<Frontend::SourceRange>(&item.definition))
+                            return single({uri, range(source, local->begin, local->end)});
+                        if (const auto* target = std::get_if<SourceLocations::Location>(&item.definition)) return single(*target);
+                        return nullptr;
+                    }
                     json::Array matches;
                     for (const auto& value : item.definitions) matches.push_back(definitionLinks ? link(value) : location(value));
                     if (!definitionLinks && matches.size() == 1) return std::move(matches.front());
@@ -248,8 +264,7 @@ namespace AOO::LSP {
             return nullptr;
         }
 
-    private:
-        inline json::Array inlayHints(const json::Object* requested) const {
+        inline json::Array inlayHints(const json::Object* requested, const std::vector<InlayHint>& hints) const {
             json::Array result;
             if (!requested) return result;
             const auto begin = byteOffset(source, requested->getObject("start"));
@@ -261,6 +276,7 @@ namespace AOO::LSP {
             return result;
         }
 
+    private:
         inline json::Value hover(const Hover& value) const {
             const auto& [at, code, documentation, prototype, details, expression] = value;
             if (code.empty() && expression.empty() && details.empty() && documentation.empty()) return nullptr;

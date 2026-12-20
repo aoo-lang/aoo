@@ -34,7 +34,7 @@ namespace AOO::Frontend {
             const auto& to = table[actual];
             // A computed argument is checked after substitution, never inverted
             // to deduce the parameters mentioned in its expression.
-            if (from.form == TypeForm::ValueExpression) return Match::Success;
+            if (from.form == TypeForm::ValueExpression || from.form == TypeForm::DependentType) return Match::Success;
             if (from.form == TypeForm::Mutable && to.form == TypeForm::Primitive && to.name == "void")
                 return match(table, from.parts.front(), actual, arguments, fixed, returnContext);
             if (returnContext && to.form == TypeForm::Nullable && from.form != TypeForm::Nullable)

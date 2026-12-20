@@ -1,0 +1,36 @@
+u8! calls = 0;
+
+type Factory {
+    public u8 make() {
+        calls += 1;
+        return 7;
+    }
+}
+
+type Holder { public u8 value; }
+
+trait Named {}
+enum State as u16 { Ready = 300, Done = 301 }
+
+auto readTag = State:enum:tag_of;
+
+void take<type T>(type(T:make()) value) {}
+
+u8 consume(~u8 value) => value;
+
+T:type:ElementType first<type T>(T data) => data[0];
+
+i32 main() {
+    Holder holder {value = 9};
+    Holder* pointer = &holder;
+    type(Factory:make()) value = holder.(Holder:value);
+    take<Factory>(value);
+    u8 moved = pointer->(Holder:value) + 2;
+    type(consume(~moved)) other = moved;
+    u8[2] input = [value, other];
+    []u8(u8[2]) element = first<u8[2]>;
+    if calls != 0 { return 1; }
+    u8[5] name = Named:trait:name;
+    if readTag(State:Done) != 301 { return 2; }
+    return (element(input) + other) as i32 + (name[0] as i32 - 78);
+}

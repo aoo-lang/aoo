@@ -65,13 +65,11 @@ namespace AOO::Frontend {
 
     struct ImportWildcard {
         ASTOrigin at;
-        bool recursive;
         std::vector<ASTRef> errors;
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
             visit("at", at);
-            visit("recursive", recursive);
             visit("errors", errors);
         }
     };
@@ -219,6 +217,7 @@ namespace AOO::Frontend {
         bool expansion;
         std::vector<ASTRef> errors;
         std::optional<SpelledName> expansionLabel{};
+        bool continuation = false;
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
@@ -227,6 +226,7 @@ namespace AOO::Frontend {
             visit("value", value);
             visit("useDefault", useDefault);
             visit("expansion", expansion);
+            if (continuation) visit("continuation", continuation);
             visit("expansionLabel", expansionLabel);
             visit("errors", errors);
         }

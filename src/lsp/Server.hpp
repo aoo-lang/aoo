@@ -34,7 +34,7 @@ namespace AOO::LSP {
 #endif
             std::cin.tie(nullptr);
             std::jthread reader([this] { read(); });
-            worker.emplace(executable, log, [this](Job job) {
+            worker.emplace(executable, log, [this](AnalysisCompletion job) {
                 {
                     std::lock_guard lock(mutex);
                     completions.push_back(std::move(job));
@@ -157,7 +157,7 @@ namespace AOO::LSP {
             std::size_t revision = 0, cachedRevision = 0;
             std::optional<Clock::time_point> firstEdit;
             Clock::time_point eligible;
-            bool publishPending = false;
+            bool publishPending = false, tokensRefreshed = false;
             std::string reason;
             std::shared_ptr<const Analysis> cached;
             Job job;
@@ -189,7 +189,7 @@ namespace AOO::LSP {
         std::map<std::string, Published> published;
         std::size_t revision = 0;
         std::optional<AnalysisWorker> worker;
-        bool publishNeeded = false, refreshNeeded = false;
+        bool publishNeeded = false, refreshNeeded = false, tokensNeeded = false;
         bool semanticRefresh = false, inlayRefresh = false, definitionLinks = false, markdown = false;
         std::size_t refreshID = 0;
         bool initialized = false, shutdown = false;
@@ -201,7 +201,7 @@ namespace AOO::LSP {
             std::string description;
         };
         std::deque<Message> messages;
-        std::deque<Job> completions;
+        std::deque<AnalysisCompletion> completions;
         std::deque<Collection> collectedInputs;
         Collection collecting;
         std::deque<Message> waitingForInputs;
@@ -511,7 +511,8 @@ namespace AOO::LSP {
                     if (state.publishPending) {
                         state.publishPending = false;
                         publishNeeded = true;
-                        refreshNeeded |= !state.cached->navigation.empty();
+                        refreshNeeded |= !state.cached->navigation->empty();
+                        tokensNeeded |= !state.tokensRefreshed && !state.cached->navigation->empty();
                     }
                 } else {
                     state.firstEdit.reset();
@@ -583,14 +584,17 @@ namespace AOO::LSP {
             }
             if (refreshNeeded) {
                 refreshNeeded = false;
-                if (semanticRefresh) send(json::Object{{"id", ++refreshID}, {"method", "workspace/semanticTokens/refresh"}});
+                if (semanticRefresh && tokensNeeded) refreshTokens();
+                tokensNeeded = false;
                 if (inlayRefresh) send(json::Object{{"id", ++refreshID}, {"method", "workspace/inlayHint/refresh"}});
             }
         }
 
         inline json::Value answer(const Analysis& analysis, const std::string& uri, llvm::StringRef method,
             const json::Object& params) const {
-            if (const auto file = analysis.navigation.find(uri); file != analysis.navigation.end()) {
+            if (const auto file = analysis.navigation->find(uri); file != analysis.navigation->end()) {
+                if (method == "textDocument/inlayHint")
+                    return file->second.inlayHints(params.getObject("range"), analysis.hints.at(uri));
                 if (method != "textDocument/references") return file->second.query(method, params, definitionLinks);
                 const auto* site = file->second.referenceSite(params.getObject("position"));
                 if (!site) return json::Array{};
@@ -645,14 +649,88 @@ namespace AOO::LSP {
             const int priority = method == "textDocument/hover" || method == "textDocument/definition" || run ? 0 : 1;
             const bool fresh = !state.job;
             const auto job = start(owner->second, state, method, priority);
+            if (!run && job->available && matches(job, state) && deliver(*job, id, method, params, uri)) return false;
             pending.emplace(idKey, Pending{id, method.str(), uri, params, timing, job, std::move(run)});
             job->waiters.insert(idKey);
             if (fresh) worker->submit(job, priority);
             return true;
         }
 
-        inline void finish(Job job) {
-            if (!job->wanted || !job->result) return;
+        inline void refreshTokens() {
+            send(json::Object{{"id", ++refreshID}, {"method", "workspace/semanticTokens/refresh"}});
+        }
+
+        inline bool matches(const Job& job, const State& state) const {
+            if (!job->current || state.job != job || state.revision != job->revision || blocked(state)) return false;
+            return std::ranges::all_of(job->documents, [&](const auto& uri) {
+                const auto it = workspace.documents.find(uri);
+                const auto& input = job->inputs->documents.at(uri);
+                return it != workspace.documents.end() && it->second.version == input.version && it->second.text == input.text;
+            });
+        }
+
+        inline bool deliver(AnalysisJob& job, const json::Value& id, llvm::StringRef method,
+            const json::Object& params, const std::string& uri) {
+            const auto file = job.available->find(uri);
+            if (file == job.available->end()) return false;
+            const auto& nav = file->second;
+            const bool names = job.stage == Boot::Stage::Names;
+            if (method == "textDocument/semanticTokens/full") {
+                if (!semanticRefresh || (names && nav.highlights.empty())) return false;
+                if (names) job.partialTokens = true;
+            } else if (method == "textDocument/definition" || method == "textDocument/documentHighlight") {
+                if (names && !nav.ordinary(params)) return false;
+            } else if (method != "textDocument/foldingRange" && !(method == "textDocument/hover" && !names)) return false;
+            reply(id, nav.query(method, params, definitionLinks));
+            if (log.enabled(PerformanceLog::Info))
+                log.write("info", std::format("Delivered id={} stage={} analysis={}", describeID(id), names ? "names" : "types", job.analysisID));
+            return true;
+        }
+
+        inline void publication(const AnalysisCompletion& update, const NavigationMap& files, std::size_t answered) {
+            if (!log.enabled(PerformanceLog::Info)) return;
+            const auto stage = update.stage == Boot::Stage::Names ? "names" : update.stage == Boot::Stage::Types ? "types" : "final";
+            std::size_t items = 0;
+            for (const auto& [uri, nav] : files)
+                items += nav.items.size() + nav.highlights.size() + nav.folds.size() + nav.hovers.size() + nav.symbolSites.size();
+            if (update.stage == Boot::Stage::MIR) {
+                const auto& analysis = *update.job->result;
+                for (const auto& [uri, list] : analysis.hints) items += list.size();
+                for (const auto& [uri, doc] : analysis.diagnostics) items += doc.items.size();
+                for (const auto& [target, refs] : analysis.references) items += refs.size();
+            }
+            log.write("info", std::format("Analysis #{} published stage={} elapsed={} ms items={} answered={}",
+                update.id, stage, log.milliseconds(Clock::now() - update.started), items, answered));
+        }
+
+        inline void finish(AnalysisCompletion update) {
+            const auto& job = update.job;
+            if (!job->wanted) return;
+            if (update.navigation) {
+                if (!job->current || shutdown) return;
+                const auto owner = owners.find(job->documents.front());
+                if (owner == owners.end() || !matches(job, active.at(owner->second))) return;
+                job->available = std::move(update.navigation);
+                job->stage = update.stage;
+                job->analysisID = update.id;
+                const auto answered = std::erase_if(job->waiters, [&](const auto& id) {
+                    auto it = pending.find(id);
+                    if (it == pending.end()) return false;
+                    auto& request = it->second;
+                    try {
+                        if (request.run || !deliver(*job, request.id, request.method, request.params, request.uri)) return false;
+                    } catch (const std::exception& error) {
+                        reject(request.id, -32603, json::fixUTF8(error.what()));
+                    }
+                    completed(request.timing);
+                    pending.erase(it);
+                    return true;
+                });
+                publication(update, *job->available, answered);
+                if (job->partialTokens && job->stage == Boot::Stage::Types) refreshTokens();
+                return;
+            }
+            if (!job->result) return;
             for (const auto& id : job->waiters) {
                 auto entry = pending.extract(id);
                 if (entry.empty()) continue;
@@ -663,8 +741,10 @@ namespace AOO::LSP {
                 } catch (const std::exception& error) {
                     reject(request.id, -32603, json::fixUTF8(error.what()));
                 }
+                if (log.enabled(PerformanceLog::Info)) log.write("info", std::format("Delivered id={} stage=final analysis={}", id, update.id));
                 completed(request.timing);
             }
+            publication(update, *job->result->navigation, job->waiters.size());
             for (auto& [key, state] : active) {
                 if (state.job != job) continue;
                 if (!job->result->error.empty()) {
@@ -672,6 +752,7 @@ namespace AOO::LSP {
                     showError(job->result->error);
                 }
                 state.cached = std::make_shared<Analysis>(std::move(*job->result));
+                state.tokensRefreshed = job->partialTokens && job->stage == Boot::Stage::Types;
                 state.cachedRevision = job->revision;
                 state.job.reset();
                 // A request already paid for this revision's analysis. A

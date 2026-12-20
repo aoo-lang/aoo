@@ -44,6 +44,22 @@ def document_structure(compiler: Path, root: Path) -> None:
             "uri": untitled, "languageId": "aoo", "version": 1, "text": text,
         }})
         check(folding(client, untitled) == expected, "untitled folding")
+        sections = ("public:\r\n"
+                    "void one() {\r\n"
+                    "    i32 x = 1;\r\n"
+                    "    x;\r\n"
+                    "}\r\n"
+                    "private:\r\n"
+                    "void two() {\r\n"
+                    "    i32 y = 2;\r\n"
+                    "    y;\r\n"
+                    "}")
+        client.edit(path, 4, sections)
+        expected_sections = [(0, 4), (1, 3), (5, 9), (6, 8)]
+        check(folding(client, uri) == expected_sections, repr(folding(client, uri)))
+        client.edit(path, 5, sections + "\r\n// End of the private section.\r\n")
+        extended = [(0, 4), (1, 3), (5, 10), (6, 8)]
+        check(folding(client, uri) == extended, repr(folding(client, uri)))
         header = root / "structure.h"
         client.open(header, "struct C { int n; };")
         for method in ("foldingRange", "documentHighlight"):
@@ -146,7 +162,7 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
                                  for entry in result), f"{snippet}: {result}")
 
         compounds = (
-            "import lib:**;\n"
+            "import lib:*;\n"
             "type Box<type T> {}\n"
             "type Vec {\n"
             "    i32 op+(self, i32 v) => v;\n"
@@ -161,7 +177,7 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
             "}"
         )
         client.edit(path, 5, compounds)
-        for snippet, spelling, count in (("lib:**", "**", 1), ("i32 op+", "op+", 2),
+        for snippet, spelling, count in (("lib:*", "*", 1), ("i32 op+", "op+", 2),
                                          ("i32* op[]", "op[]", 2), ("op<<type", "op<", 1),
                                          ("op<<<type", "op<<", 1), ("n * n", "*", 1),
                                          ("n + n", "+", 1), ("n >> 2", ">>", 1)):

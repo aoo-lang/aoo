@@ -1,0 +1,24 @@
+import C:{Marker, Draw};
+import geometry:{Shape, Visible};
+import "C":{struct_stat, FILE, Vector2, size_t, enum_Color};
+type Alias = Shape;
+trait AliasTrait = Visible;
+bool test(bool value) => value;
+i32 main() {
+    if test(struct_stat:type:name != "struct_stat" || struct_stat:type:module != "\"C\""
+        || struct_stat:type:module:type:len != 3 || Marker:type:module != "C"
+        || Marker:type:module:type:len != 1 || Draw:trait:module != "C") { return 1; }
+    if test(!FILE:type:is_named || FILE:type:is_compound || FILE:type:is_enum || !FILE*:type:is_pointer
+        || FILE:type:name != "struct_File" || FILE:type:module != "\"C\"" || FILE:type:args:len != 0) { return 2; }
+    if test(Vector2:type:name != "Vector2" || Vector2:type:module != "\"C\""
+        || size_t:type:name != "usize" || size_t:type:module != "" || enum_Color:type:is_enum
+        || enum_Color:type:name != "i32" || enum_Color:type:module != "") { return 3; }
+    if test(Alias:type:name != "Donnée" || Alias:type:name:type:len != 7 || Alias:type:module != "geometry:shapes"
+        || AliasTrait:trait:name != "Drawable" || AliasTrait:trait:module != "geometry:shapes"
+        || Alias:id:Type != u32) { return 4; }
+    if test(struct_stat:type:size != 4 || struct_stat:type:align != 4 || struct_stat:mode:offset != 0
+        || Vector2:type:size != 8 || Vector2:type:align != 4 || Vector2:y:offset != 4) { return 6; }
+    Alias value = {id = 4};
+    if test(value.(Shape:type:fields[0]) != 4) { return 5; }
+    return 0;
+}

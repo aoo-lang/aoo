@@ -1,5 +1,7 @@
 #pragma once
 
+#include "reflection.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -52,6 +54,7 @@ namespace AOO::Frontend {
         TraitImplementation,
         ValueParameter,
         ValueExpression,
+        DependentType,
         ValueArgument,
         Pack,
         PackElement
@@ -59,7 +62,7 @@ namespace AOO::Frontend {
 
     using ConstantTarget = std::tuple<FileID, std::size_t, std::size_t>;
     struct ConstantFunction {
-        enum struct Builtin { None, F32FromBits, F64FromBits, F32ToBits, F64ToBits };
+        enum struct Builtin { None, F32FromBits, F64FromBits, F32ToBits, F64ToBits, EnumTag };
         FileID file;
         std::size_t index;
         bool lambda;
@@ -93,9 +96,16 @@ namespace AOO::Frontend {
 
     // The same syntax can occur under different alias and function bindings.
     struct DependentExpression {
+        enum struct Kind { Value, Type, TypePath, Element };
         FileID file;
-        std::size_t expression;
-        std::map<std::size_t, SemanticTypeID> bindings;
+        std::size_t node;
+        std::map<std::pair<FileID, std::size_t>, SemanticTypeID> bindings;
+        Kind kind = Kind::Value;
+        std::optional<SemanticTypeID> owner{};
+        std::optional<SemanticTypeID> trait{};
+        bool defaultMethod = false;
+        std::vector<std::pair<std::size_t, std::size_t>> expansion{};
+        SourceRange elementSite{};
         inline auto operator<=>(const DependentExpression&) const = default;
     };
 
@@ -115,6 +125,7 @@ namespace AOO::Frontend {
         std::optional<ConstantFunction> function{};
         std::optional<DependentExpression> dependentExpression{};
         std::optional<SourceRange> packIndexSource{};
+        std::optional<SemanticTypeID> packPatternParameter{};
         inline std::strong_ordering operator<=>(const SemanticType&) const = default;
     };
 
@@ -228,6 +239,21 @@ namespace AOO::Frontend {
             return type.form == TypeForm::Mutable ? type.parts.front() : id;
         }
 
+        template<typename Record>
+        inline bool needsDestruction(SemanticTypeID id, const Record& record) const {
+            id = valueType(id);
+            const auto& shape = (*this)[id];
+            const auto child = [&](SemanticTypeID part) { return needsDestruction(part, record); };
+            switch (shape.form) {
+                case TypeForm::Function: case TypeForm::Iterator: return true;
+                case TypeForm::Array: return shape.length != 0 && child(shape.parts.front());
+                case TypeForm::Nullable: return child(shape.parts.front());
+                case TypeForm::Closure: return std::ranges::any_of(shape.captures, child);
+                case TypeForm::Nominal: return record(id, child);
+                default: return false;
+            }
+        }
+
         inline SemanticTypeID pointedTrait(SemanticTypeID id) const {
             id = valueType(id);
             if (entries[id.index].form == TypeForm::Nullable) id = entries[id.index].parts.front();
@@ -272,6 +298,11 @@ namespace AOO::Frontend {
                 case Builtin::F64FromBits: return "f64:fromBits";
                 case Builtin::F32ToBits: return "f32:toBits";
                 case Builtin::F64ToBits: return "f64:toBits";
+                case Builtin::EnumTag: {
+                    const auto& type = (*this)[valueType(value.parts.front())];
+                    const auto& callable = type.form == TypeForm::Nullable ? (*this)[type.parts.front()] : type;
+                    return spelling(callable.parts.back()) + ":enum:tag_of";
+                }
                 case Builtin::None: break;
             }
             const auto it = constantFunctions.find(*value.function);
@@ -380,6 +411,7 @@ namespace AOO::Frontend {
                 auto text = spelling(part);
                 return form == TypeForm::Iterator || form == TypeForm::Range || form == TypeForm::InclusiveRange ? "(" + text + ")" : text;
             };
+            if (type.form == TypeForm::DependentType) return grouped(type.parts.front()) + ":type:ElementType";
             const auto base = grouped(type.parts.front());
             switch (type.form) {
                 case TypeForm::Mutable: return base + "!";
@@ -622,6 +654,7 @@ namespace AOO::Frontend {
         std::vector<SemanticTypeID> symbolicArguments{};
         bool instanceSelectedBranch = false;
         bool provisionalIndex = false;
+        bool explainedError = false;
     };
 
     struct TypedBinding {
@@ -638,6 +671,7 @@ namespace AOO::Frontend {
         // The same literal syntax can denote a value or a compile-time type argument.
         std::set<std::size_t> typeLiterals{};
         std::set<std::size_t> emptyExpansions{};
+        std::set<SourceRange> incompleteChecks{};
     };
 
     struct TypedExpansion {
@@ -667,6 +701,7 @@ namespace AOO::Frontend {
         std::vector<std::size_t> parameterSlots{};
         std::vector<ValueSpelling> callSpelling{};
         std::set<std::size_t> emptyExpansions{};
+        bool incompleteChecks = false;
 
         inline static std::string operatorSpelling(std::string_view name) {
             return std::string(name == "if" || name == "in" || name == "in!" ? "op " : "op") + std::string(name);
@@ -787,7 +822,35 @@ namespace AOO::Frontend {
         std::vector<TraitTarget> methods;
     };
 
+    struct ReflectionSelection {
+        HandleKind kind;
+        std::size_t ordinal;
+        std::optional<DeclarationRef> member{};
+        SemanticTypeID memberType{};
+        std::optional<Symbol> name{};
+        std::optional<SemanticTypeID> argument{};
+        bool voidContract = false;
+        std::optional<SourceRange> binding{};
+        std::optional<SourceRange> origin{};
+
+        inline bool operator==(const ReflectionSelection&) const = default;
+    };
+
+    struct ReflectionFact {
+        std::optional<ReflectionSpace> space{};
+        std::string_view item{};
+        ReflectionKind kind = ReflectionKind::Value;
+        SemanticTypeID owner{};
+        SemanticTypeID type{};
+        std::optional<SemanticTypeID> value{};
+        std::optional<std::size_t> length{};
+        std::optional<ReflectionSelection> selection{};
+
+        inline bool operator==(const ReflectionFact&) const = default;
+    };
+
     struct ProgramTypes {
+        std::map<FileID, std::map<SourceRange, std::vector<ReflectionFact>>> reflections;
         bool stopped = false;
         std::map<std::pair<SemanticTypeID, SemanticTypeID>, DispatchTable> dispatchTables;
         std::map<std::size_t, std::vector<std::optional<TraitTarget>>> forwarding;
@@ -801,7 +864,14 @@ namespace AOO::Frontend {
         std::map<Symbol, DeclarationRef, SymbolOrder> cExports;
         std::map<std::pair<FileID, std::size_t>, SemanticTypeID> operatorSignatures;
         std::map<std::tuple<FileID, std::size_t, SemanticTypeID>, std::size_t> operatorInstances;
-        std::map<std::tuple<SemanticTypeID, FileID, std::size_t, std::size_t>, SemanticTypeID> fieldTypes;
+        std::map<std::tuple<SemanticTypeID, FileID, std::size_t, std::size_t, std::optional<std::size_t>>, SemanticTypeID> fieldTypes;
+        std::map<SemanticTypeID, std::vector<DeclarationRef>> expandedFields;
+        std::map<std::pair<FileID, ExpansionPath>, TypedExpansion> fileExpansions;
+
+        inline const std::vector<DeclarationRef>& fieldsOf(SemanticTypeID owner, const std::vector<DeclarationRef>& fields) const {
+            const auto found = expandedFields.find(table.valueType(owner));
+            return found == expandedFields.end() ? fields : found->second;
+        }
         std::map<std::tuple<SemanticTypeID, FileID, std::size_t>, std::size_t> fieldDefaultInstances;
         std::map<SemanticTypeID, DupMode> duplication;
         std::map<SemanticTypeID, std::size_t> destructorInstances;

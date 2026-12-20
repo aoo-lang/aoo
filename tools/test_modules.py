@@ -140,7 +140,7 @@ def check_imports(executable: Path, root: Path) -> None:
     header = Path(__file__).parent / "fixtures/c-interop.h"
     common: list[str | Path] = [lib, header, "--literal-code"]
     expect(executable, [*common, "module consumer; import module pkg:{leaf as box, leaf:deep as deep}; "
-                        "import pkg:{leaf as item, leaf:{nested, deep:value}}; import pkg:**; import diamond:*; "
+                        "import pkg:{leaf as item, leaf:{nested, deep:value}}; import pkg:*; import diamond:*; "
                         'import right:strlen; import "C":{malloc, free as release}; import pkg:leaf as scoped;'])
     cases = (
         ("import pkg:secret;", "resolve.missing-export"),
@@ -149,8 +149,8 @@ def check_imports(executable: Path, root: Path) -> None:
         ("import pkg:unknown:value;", "resolve.unknown-module"),
         ("import pkg:leaf; import module pkg:leaf;", "resolve.import-conflict"),
         ("import pkg:data as x; import pkg:leaf as x;", "resolve.import-conflict"),
-        ("import module pkg:**; u8 deep = 1;", "resolve.import-conflict"),
-        ("import pkg:**; u8 value = 1;", "resolve.import-conflict"),
+        ("import module pkg:leaf:*; u8 deep = 1;", "resolve.import-conflict"),
+        ("import pkg:leaf:deep:*; u8 value = 1;", "resolve.import-conflict"),
         ("import module pkg:*; u8 leaf = 0;", "resolve.import-conflict"),
         ("import pkg:*; u8 data = 0;", "resolve.import-conflict"),
         ('import "C":sys:strlen;', "resolve.c-path"),
@@ -159,7 +159,7 @@ def check_imports(executable: Path, root: Path) -> None:
         expect(executable, [*common, source], ("<literal-code>", 1, code))
     expect(executable, [*common, "module api; import pkg:data;"])
     expect(executable, [*common, "import pkg:*; u8 value = 1; import module pkg:leaf as mod;"])
-    expect(executable, [*common, "import module pkg:**; u8 pkg = 0;"])
+    expect(executable, [*common, "import module pkg:*; u8 pkg = 0;"])
     expect(executable, [*common, "import module pkg:*; u8 deep = 0;"])
     expect(executable, [*common, "import missing:item"], ("<literal-code>", 1, "parse.expected-token"))
     expect(executable, [*common, "enum E {"], ("<literal-code>", 1, "parse.expected-token"))
@@ -196,6 +196,90 @@ def check_reexports(executable: Path, root: Path) -> None:
            (cycle_b.name, 2, "resolve.duplicate-export"))
     expect(executable, [lib, "--literal-code", "module app; export a:absent;"],
            ("<literal-code>", 1, "resolve.missing-export"))
+
+
+def check_own_exports(executable: Path, root: Path) -> None:
+    declarations = write(root, "anchor.aoo", """module sample;
+public:
+type Local {}
+type Hidden {}
+Hidden publicResult() => {};
+private type Private {}
+Private originalError() => {};
+i32 a = 1, b = 2;
+""")
+    facade = write(root, "facade.aoo", """module sample;
+export module:Next as Final;
+export module:Local as Next;
+export module:Local;
+export module:a;
+export module:publicResult as one;
+export module:publicResult as two;
+export module:originalError;
+""")
+    consumer = write(root, "consumer.aoo", """module consumer;
+import sample:{Final, Next, Local, a};
+import sample:b;
+""")
+    for order in ((declarations, facade, consumer), (consumer, facade, declarations)):
+        result = run(executable, "--emit", "mir", *order)
+        actual = [(Path(path).name, line, code) for path, line, _, _, _, code in diagnostics(result)]
+        check(sorted(actual) == sorted([
+            (declarations.name, 7, "type.interface-visibility"),
+            (facade.name, 6, "type.interface-visibility"),
+            (facade.name, 7, "type.interface-visibility"),
+            (consumer.name, 3, "resolve.missing-export"),
+        ]), result.stderr.decode())
+        check(result.stderr.count(b"Exported declaration at") == 2
+              and result.stderr.count(b"Interface declared here at") == 2, result.stderr.decode())
+    cycle_a = write(root, "alias_a.aoo", "module aa; export bb:y as x;")
+    cycle_b = write(root, "alias_b.aoo", "module bb; export aa:x as y;")
+    expect(executable, [cycle_a, cycle_b], (cycle_a.name, 1, "resolve.reexport-cycle"),
+           (cycle_b.name, 1, "resolve.reexport-cycle"))
+    cycle_a.write_text("module aa; public type Y {} export module:Y as X; export bb:*;", encoding="utf-8")
+    cycle_b.write_text("module bb; export aa:*;", encoding="utf-8")
+    expect(executable, [cycle_a, cycle_b])
+    expect(executable, [cycle_b, cycle_a])
+    expect(executable, ["--literal-code", "public:\nmodule after;"], ("<literal-code>", 2, "parse.module-position"))
+    expect(executable, ["--literal-code", "export:"], ("<literal-code>", 1, "parse.export-section"))
+    doc = run(executable, "--emit", "mir", "--literal-code", "/// Detached.\npublic:\ni32 count = 1;")
+    check(doc.returncode == 0 and b":1:1: warning[doc.unattached]" in doc.stderr, doc.stderr.decode())
+    library = write(root, "library.aoo", "module lib; export type A {}")
+    first = write(root, "first.aoo", "module relay; export lib:A as B;")
+    second = write(root, "second.aoo", "module relay; export lib:A as X; export module:X as B;")
+    for order in ((library, first, second), (library, second, first)):
+        expect(executable, list(order), (second.name, 1, "resolve.duplicate-own-export"))
+    expect(executable, ["--literal-code", 'import std:io:{print as say, *}; void use() { say("hi"); }'], shipped_std=True)
+    missing = run(executable, "--emit", "mir", "--literal-code",
+                  'import std:io:{print as say, *}; void use() { print("hi"); }', shipped_std=True)
+    check([(line, code) for _, line, _, _, _, code in diagnostics(missing)] == [(1, "type.unknown-name")], missing.stderr.decode())
+    expect(executable, ["--literal-code", "module sample; export std:io:{print as say, eprint as void, *};"], shipped_std=True)
+    expect(executable, ["--literal-code", "module sample; export std:io:print as one; export module:one as two;"],
+           shipped_std=True)
+    for source, code in (
+        ("import std:io:{*};", "parse.import-list-size"),
+        ("export module:{item};", "parse.import-list-size"),
+        ("export module:{item as renamed, *};", "resolve.wildcard-group"),
+        ("import std:io:{print as say, print as void, *};", "resolve.wildcard-duplicate"),
+        ("import std:io:print as void;", "resolve.void-alias"),
+        ("export std:io:print as print;", "resolve.reexport-same-name"),
+        ("import std:{io:print as say, *};", "resolve.wildcard-branch"),
+        ("import std:io:{print as say, *, read as get};", "resolve.wildcard-group"),
+        ("import std:io:{missing as void, *};", "resolve.missing-export"),
+    ):
+        expect(executable, ["--literal-code", source], ("<literal-code>", 1, code), shipped_std=True)
+    build = write(root, "implementation.aoo", """module traits;
+public:
+type Visible {}
+trait Convert<type T> { T convert(self); }
+type Record {}
+trait Convert<Visible> in Record { Visible convert(self) => {}; }
+export module:Record as ExportedRecord;
+export module:Convert;
+""")
+    result = run(executable, "--emit", "mir", build)
+    actual = {(line, kind) for _, line, _, _, _, kind in diagnostics(result)}
+    check(actual == {(7, "type.interface-visibility"), (8, "type.interface-visibility")}, result.stderr.decode())
 
 
 def check_visibility(executable: Path, root: Path) -> None:
@@ -258,15 +342,15 @@ trait New in module:Node { u8 method(self) => 2; }
         check(checked.returncode == 0 and not checked.stderr, checked.stderr.decode())
     expect(executable, [lib, "--literal-code", "module visibility; import visibility:local; public i32 local() => 0;"],
            ("<literal-code>", 1, "resolve.import-conflict"))
-    expect(executable, [lib, "--literal-code", "module visibility; import visibility:**; public i32 local() => 0;"])
-    expect(executable, [lib, "--literal-code", "module visibility; export visibility:*;"])
+    expect(executable, [lib, "--literal-code", "module visibility; import visibility:*; public i32 local() => 0;"])
+    expect(executable, [lib, "--literal-code", "module visibility; export visibility:*;"],
+           ("<literal-code>", 1, "resolve.reexport-current-module"))
     expect(executable, [lib, "--literal-code", "module visibility; public export \"C\" i32 named() => 0;\n"
                         "private module invalid;\nprivate:\npublic i32 last() => 3;"],
-           ("<literal-code>", 1, "parse.top-level-visibility"), ("<literal-code>", 2, "parse.top-level-visibility-context"),
-           ("<literal-code>", 3, "parse.top-level-visibility-section"))
+           ("<literal-code>", 1, "parse.top-level-visibility"), ("<literal-code>", 2, "parse.top-level-visibility-context"))
     relay = write(root, "relay_visibility.aoo", "module visibility; export visibility:*;")
     expect(executable, [lib, relay, "--literal-code", "import visibility:shared;"],
-           ("<literal-code>", 1, "resolve.missing-export"))
+           (relay.name, 1, "resolve.reexport-current-module"), ("<literal-code>", 1, "resolve.missing-export"))
     generic_interface = """module visibility;
 type Secret {}
 public auto key<type T> = Secret {};
@@ -352,6 +436,7 @@ def main() -> None:
         isolated(check_split_standard_library, executable, subdir="split"),
         isolated(check_imports, executable),
         isolated(check_reexports, executable),
+        isolated(check_own_exports, executable),
         isolated(check_blocks, executable),
         isolated(check_visibility, executable),
         isolated(check_aliases, executable),

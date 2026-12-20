@@ -113,7 +113,8 @@ namespace AOO::Boot {
             failed = !paths.errors.empty() || inputs.empty();
         }
 
-        inline void analyze(Stage last, bool localAST = false, bool editorHints = false, llvm::function_ref<void(const char*)> phase = {}) {
+        inline void analyze(Stage last, bool localAST = false, bool editorHints = false, llvm::function_ref<void(const char*)> phase = {},
+            llvm::function_ref<void(Stage)> ready = {}) {
             if (phase) phase("parse and lower AST");
             for (const auto* source : inputs) {
                 auto& file = syntax.emplace_back(Syntax{*source, Frontend::lex(*source), {}, {}});
@@ -147,12 +148,14 @@ namespace AOO::Boot {
                     if (!docs) docs.emplace(documentation, *index, resolved, names);
                     docs->collect(file.source, file.lexed);
                 }
+                if (ready) ready(Stage::Names);
                 if (last >= Stage::Types) {
                     if (phase) phase("types");
                     auto* definitions = editorHints ? &genericDefinitions.emplace() : nullptr;
                     types = Frontend::checkTypes(*index, resolved, names, options.instantiationDepth, definitions);
                     for (auto& [file, result] : resolved)
                         std::erase_if(result.diagnostics, [&](const Frontend::Diagnostic& d) { return types.discarded(d.range); });
+                    if (ready) ready(Stage::Types);
                     if (last >= Stage::MIR && !types.stopped) {
                         if (phase) phase("MIR");
                         const Frontend::MIR::Options options{.checkWrappable = !this->options.unchecked, .recordImplicitCopies = editorHints};

@@ -8,3 +8,5 @@ export type SharedPtr<type T> {
     public SharedPtr<T> share(self) => SharedPtr<T> {};
     public T*? get(self) => void;
 }
+
+export void swap<type T>(T!* left, T!* right) {}

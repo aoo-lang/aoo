@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 #include <string_view>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -21,6 +22,15 @@ namespace AOO::Frontend {
         FileID file;
         DeclID declaration;
         std::size_t declarator = 0;
+        std::optional<std::size_t> fieldElement{};
+
+        static inline std::string elementKey(std::string_view name, std::size_t index) {
+            return std::string(name) + "[" + std::to_string(index) + "]";
+        }
+
+        inline std::string fieldKey(std::string_view name) const {
+            return fieldElement ? elementKey(name, *fieldElement) : std::string(name);
+        }
         inline bool operator==(const DeclarationRef&) const = default;
     };
 
@@ -118,7 +128,16 @@ namespace AOO::Frontend {
         std::map<DeclarationSite, std::vector<DeclarationRef>> blocks;
         std::map<DeclarationSite, DeclarationRef> blockOwners;
         std::map<DeclarationSite, Visibility> visibility;
+        std::map<std::tuple<FileID, std::size_t, std::size_t>, std::vector<std::pair<Symbol, SourceRange>>> exportSites;
         std::vector<Diagnostic> diagnostics;
+
+        static inline auto exportKey(DeclarationRef ref) {
+            return std::tuple{ref.file, ref.declaration.index, ref.declarator};
+        }
+
+        inline bool isExported(DeclarationRef ref) const {
+            return visibilityOf(ref) == Visibility::Exported || exportSites.contains(exportKey(blockOwner(ref)));
+        }
 
         inline DeclarationRef blockOwner(DeclarationRef ref) const {
             const auto found = blockOwners.find({ref.file, ref.declaration.index});
@@ -150,6 +169,8 @@ namespace AOO::Frontend {
 
         std::map<std::tuple<std::string, unsigned, unsigned, std::string, std::string>, DeclarationRef> byHeaderLocation;
         std::map<std::pair<FileID, std::size_t>, DeclarationRef> recordIdentity;
+        // A C typedef can name a record that has no tag of its own.
+        std::map<DeclarationSite, std::string> anonymousRecordNames;
         std::map<std::pair<FileID, std::size_t>, CLocation> origins;
         std::map<FileID, std::map<std::size_t, CLocation>> sourceLines;
 

@@ -90,12 +90,14 @@ namespace AOO::Frontend {
             }
             else if (const auto* path = std::get_if<PathType>(&syntax)) {
                 if (!path->segment.name || path->segment.arguments) return {};
-                const auto base = headerType(file, path->base, aliases);
+                const auto* written = std::get_if<TypeID>(&path->base);
+                if (!written) return {};
+                const auto base = headerType(file, *written, aliases);
                 if (!base || base->size() != 1 || !std::holds_alternative<ModuleBinding>(base->front())) return {};
                 const auto* parent = std::get_if<ModuleID>(&std::get<ModuleBinding>(base->front()));
                 if (!parent) return {};
                 const auto& module = graph.modules[parent->index];
-                const auto* root = std::get_if<NamedType>(&files.at(file)->ast.types[path->base.index].syntax);
+                const auto* root = std::get_if<NamedType>(&files.at(file)->ast.types[written->index].syntax);
                 const bool current = root && root->name && interner.text(root->name->symbol) == "module";
                 const auto step = module.lookupPathStep(path->segment.name->symbol, *parent == graph.files.at(file).module, current);
                 if (const auto* found = std::get_if<ModuleBinding>(&step)) binding = *found;

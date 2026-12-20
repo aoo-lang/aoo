@@ -15,7 +15,6 @@ TESTS = ROOT / "tests"
 WAITING: dict[str, set[int]] = {}
 # These OK markers contradict the ownership rules. Verify the specific disagreement.
 CONFLICTS: dict[str, dict[int, set[str]]] = {
-    "reflection/reflection_handles.aoo": {61: {"own.parameter-address"}, 76: {"own.immutable", "own.view-marker"}},
     "types/range_types.aoo": {16: {"own.parameter-address"}},
 }
 # The marker is on the closing brace. Check the diagnostic on the token that
@@ -31,13 +30,7 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 }
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
-DEFERRED: dict[str, dict[int, set[int]]] = {
-    "reflection/enum_items.aoo": {14: {12, 14, 18}},
-    "reflection/reflection_handles.aoo": {14: {25, 41, 42, 47, 58, 59, 60, 63, 77, 124, 125}},
-    "reflection/reflection_items.aoo": {14: {22, 23, 24, 25, 26}},
-    "reflection/type_items.aoo": {14: {23, 27, 29, 41, 59, 84, 109, 110, 111, 123, 129, 130, 137}},
-    "types/enums.aoo": {14: {262}},
-}
+DEFERRED: dict[str, dict[int, set[int]]] = {}
 # Generator/iteration diagnostics are checked as exact sets to catch errors on nearby positive cases
 # and extra errors after recovering from a malformed loop head. Holes are filtered below.
 ROUND_13_DIAGNOSTICS: dict[str, dict[int, set[str]]] = {
@@ -143,7 +136,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "ownership/transfers.aoo": {"own.": {24, 25, 33, 43, 56, 60, 61}},
     "program/top_level_visibility-1.aoo": {
         "resolve.block-export": {21}, "resolve.duplicate-name": {41},
-        "parse.": {38, 48, 49, 50, 51, 52, 60}, "resolve.path-item": {57},
+        "parse.": {38, 48, 49, 50, 51, 52}, "resolve.path-item": {57},
     },
     "program/top_level_visibility-2.aoo": {
         "resolve.missing-export": {4}, "resolve.path-item": {37}, "resolve.shadowing": {40},
@@ -157,10 +150,13 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "program/top_level_visibility-6.aoo": {"type.interface-visibility": {23, 24, 25, 27, 28, 29, 33, 34, 35, 39, 40, 47, 51, 60}},
     "program/entry_point-2.aoo": {"resolve.": {1}},
     "program/entry_point-3.aoo": {"resolve.": {1}},
-    "program/exports.aoo": {"parse.": {8, 9, 11, 27, 38}, "resolve.": {10, 33}},
+    "program/export_facade-shapes.aoo": {"resolve.block-export": {12}},
+    "program/export_facade-app.aoo": {"resolve.": {5, 6}, "type.interface-visibility": {7, 8}},
+    "program/export_facade-client.aoo": {"resolve.": {4, 5}},
+    "program/exports.aoo": {"parse.": {10, 26, 37}, "resolve.": {32}},
     "program/global_variables.aoo": {"parse.": {24, 25, 26}, "own.": {30, 33, 34, 35}},
     "program/holes.aoo": {"parse.": {29, 30, 31, 32}},
-    "program/imports.aoo": {"parse.": {7, 17, 19, 21, 23, 39, 40, 41}, "resolve.": {9, 11, 29, 32, 38}},
+    "program/imports.aoo": {"parse.": {7, 17, 19, 39, 40, 41}, "resolve.": {9, 11, 21, 23, 29, 32, 38}},
     "program/modules-1.aoo": {"parse.": {3, 5, 7}},
     "program/modules-2.aoo": {"parse.": {3}},
     "program/paths-1.aoo": {"resolve.": {22, 26}},
@@ -168,8 +164,13 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "program/re_exports-1.aoo": {"resolve.": {4}},
     "program/re_exports-2.aoo": {"resolve.": {4}},
     "program/scopes.aoo": {"resolve.": {8, 22, 24, 25, 26, 27, 28, 29, 30, 36, 43}},
-    "reflection/reflection_handles.aoo": {"resolve.": {20, 39}},
-    "reflection/reflection_items.aoo": {"resolve.pack-dependency": {52, 53}, "type.pack-item": {59, 60}},
+    "reflection/enum_items.aoo": {"resolve.type-member": {18}, "resolve.reflection-item": {12, 14}},
+    "reflection/reflection_handles.aoo": {
+        "resolve.member-path": {20, 39}, "type.field-path": {41, 42, 47}, "type.private-field": {58, 59, 63},
+        "type.field-handle": {60}, "type.declaration-condition": {77}, "type.variant-pattern": {106, 171},
+    },
+    "reflection/type_items.aoo": {"resolve.reflection-item": {23}, "type.array-reflection": {27, 29}, "type.reflection-name": {53}},
+    "reflection/reflection_items.aoo": {"resolve.reflection-item": {25}, "type.deduction-missing": {24}, "resolve.pack-dependency": {52, 53}, "type.pack-item": {59, 60}},
     "statements/break_and_continue.aoo": {"parse.": {36}, "resolve.": {19, 43}},
     "statements/destructuring.aoo": {"parse.": {35, 59, 60}, "resolve.": {33}, "own.": {20, 27, 32, 44, 48, 53}},
     "statements/if.aoo": {"parse.": {11, 34, 49, 116, 117, 118, 119}, "own.": {109}},
@@ -199,7 +200,8 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     },
     "types/callable_types.aoo": {"parse.": {85, 130}, "own.": {20, 38, 49, 91, 138, 142, 144, 145, 152, 165}},
     "types/compound_types.aoo": {"parse.": {125}, "resolve.": {17, 71}, "own.": {28, 29}},
-    "types/enums.aoo": {"parse.": {12, 121, 211, 272}, "resolve.": {149, 152, 165, 268}, "own.": {250, 264}},
+    "types/enums.aoo": {"type.enum-reflection": {262}, "parse.": {12, 121, 211, 272}, "resolve.": {149, 152, 165, 268}, "own.": {250, 264}},
+    "types/field_packs.aoo": {"own.immutable": {81}, "own.use-void": {91}, "own.contract-field": {126}},
     "types/iterator_types.aoo": {"parse.": {22}, "own.": {41, 42}},
     "types/noreturn_type.aoo": {"parse.": {21, 54}},
     "types/pointers.aoo": {"own.": {62}},
@@ -216,7 +218,7 @@ class Options(argparse.Namespace):
 
 def inputs_for(file: Path) -> list[Path]:
     group = file.stem.partition("-")[0]
-    if group in {"paths", "re_exports", "field_requirements", "trait_implementations", "top_level_visibility"}:
+    if group in {"paths", "re_exports", "export_facade", "field_requirements", "trait_implementations", "top_level_visibility"}:
         return [file, *(p for p in sorted(file.parent.glob(f"{group}-*.aoo")) if p != file)]
     if file.parent.name == "c-interop" and file.stem != "exporting_functions_to_c":
         return [file, ROOT / "tools/fixtures/c-interop.h"]
@@ -317,7 +319,17 @@ def check_annotations(executable: Path, root: Path, file: Path) -> tuple[list[st
                       if number not in locations and actual - {"parse.hole"}}
         if collateral:
             failures.append(f"{key}: unexpected unmarked diagnostics {collateral}")
-    if key in {"functions/lambdas_and_captures.aoo", "types/callable_types.aoo"} or key.startswith("program/top_level_visibility-"):
+    if key.startswith("reflection/") or key == "c-interop/c_types.aoo":
+        unmarked = {number: actual for number, actual in codes.items() if number not in annotations and actual}
+        if unmarked:
+            failures.append(f"{key}: unexpected unmarked diagnostics {unmarked}")
+        if key == "reflection/reflection_items.aoo" and codes[36] != {"type.pack-item"}:
+            failures.append(f"{key}:36: expected only type.pack-item, got {sorted(codes[36])}")
+        if key == "c-interop/c_types.aoo":
+            recovery = {"parse.expected-name", "parse.expected-token", "parse.unexpected-token"}
+            if codes[17] != recovery:
+                failures.append(f"{key}:17: expected {sorted(recovery)}, got {sorted(codes[17])}")
+    if key in {"functions/lambdas_and_captures.aoo", "types/callable_types.aoo"} or key.startswith(("program/top_level_visibility-", "program/export_facade-")):
         unmarked = {number: actual for number, actual in codes.items() if number not in annotations and actual}
         expected: dict[int, set[str]] = {117: {"parse.hole"}} if key == "types/callable_types.aoo" else {}
         if unmarked != expected:

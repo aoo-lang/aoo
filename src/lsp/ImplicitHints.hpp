@@ -160,7 +160,7 @@ namespace AOO::LSP {
             }
         }
 
-        inline void build() {
+        inline void build(std::vector<Navigation::InlayHint>& output) {
             session.forEachDiagnostic([&](const auto& d) {
                 if (d.range.file == ast.file && d.severity == Frontend::DiagnosticSeverity::Error) errors.push_back(d.range);
             }, [] {});
@@ -210,7 +210,7 @@ namespace AOO::LSP {
                 if (a.expression.begin == a.offset && b.expression.begin == b.offset) return a.expression.end > b.expression.end;
                 return a.expression.end == a.offset && b.expression.begin == b.offset;
             });
-            for (auto& item : hints) details.result.hints.push_back(std::move(item));
+            for (auto& item : hints) output.push_back(std::move(item));
         }
     };
 } // namespace AOO::LSP

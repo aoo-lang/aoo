@@ -273,7 +273,7 @@ namespace AOO::LSP {
                 if (part.index <= Frontend::TypeTable::inferred.index) return false;
                 if (table.abbreviated(part)) return true;
                 const auto& shape = table[part];
-                if (shape.form == Frontend::TypeForm::ValueExpression) return false;
+                if (shape.form == Frontend::TypeForm::ValueExpression || shape.form == Frontend::TypeForm::DependentType) return false;
                 if (shape.form == Frontend::TypeForm::Array && !shape.length && !shape.lengthParameter) return false;
                 if (shape.lengthParameter && !self(self, *shape.lengthParameter)) return false;
                 return std::ranges::all_of(shape.parts, [&](ID child) { return self(self, child); })

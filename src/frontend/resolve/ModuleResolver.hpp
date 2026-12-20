@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <deque>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -31,9 +32,16 @@ namespace AOO::Frontend {
             for (const auto& input : inputs)
                 for (const auto id : input.ast.declarations) collect(input, id, Visibility::Private);
             propagateExports();
-            for (const auto& rule : rules) if (rule.reexport) bind(rule);
+            for (const auto& rule : rules) if (rule.reexport && !rule.own) bind(rule);
+            std::vector<const Rule*> own;
+            for (const auto& rule : rules) if (rule.own) own.push_back(&rule);
+            std::ranges::sort(own, [&](const Rule* a, const Rule* b) {
+                return std::tie(byFile.at(a->file)->path, a->at.begin) < std::tie(byFile.at(b->file)->path, b->at.begin);
+            });
+            for (const auto* rule : own) bind(*rule);
             checkPublishedNames();
             for (const auto& rule : rules) if (!rule.reexport) bind(rule);
+            checkImportExportConflicts();
             DeclarationBlocks{graph, interner, byFile}.check();
             return std::move(graph);
         }
@@ -50,12 +58,16 @@ namespace AOO::Frontend {
             bool reexport;
             SourceRange at;
             std::optional<std::size_t> itemSite;
+            bool own = false;
+            std::optional<std::size_t> aliasSite;
+            std::set<Symbol, SymbolOrder> excluded;
         };
 
         struct PublishedName {
             ModuleBinding binding;
             SourceRange at;
             bool reexport;
+            bool own = false;
         };
 
         std::span<const ProgramFile> inputs;
@@ -124,7 +136,7 @@ namespace AOO::Frontend {
                 collect(input, wrapper->declaration, Visibility::Exported);
             }
             else if (const auto* wrapper = std::get_if<TopLevelVisibilityDecl>(&node.syntax)) {
-                const bool shared = wrapper->visibility && interner.text(*wrapper->visibility) == "public";
+                const bool shared = interner.text(wrapper->effectiveVisibility) == "public";
                 collect(input, wrapper->declaration, shared ? Visibility::Public : Visibility::Private);
             }
             else if (const auto* use = std::get_if<ImportDecl>(&node.syntax)) {
@@ -252,7 +264,39 @@ namespace AOO::Frontend {
                 else for (const auto& child : item->children) branch(id, use, child, path);
             }
             else if (const auto* group = std::get_if<ImportGroup>(&part.syntax)) {
-                for (const auto& child : group->branches) branch(id, use, child, path);
+                const auto star = std::ranges::find_if(group->branches, [](const ImportBranch& child) {
+                    return std::holds_alternative<ImportWildcard>(child.syntax);
+                });
+                if (star == group->branches.end()) {
+                    for (const auto& child : group->branches) branch(id, use, child, path);
+                    return;
+                }
+                if (star == group->branches.begin() || std::next(star) != group->branches.end() || use.ownExport || use.cImport) {
+                    error(group->at.source, "resolve.wildcard-group", "A wildcard must follow named items and be the last branch of a module import list.");
+                    return;
+                }
+                std::set<Symbol, SymbolOrder> excluded;
+                for (auto child = group->branches.begin(); child != star; ++child) {
+                    const auto* item = std::get_if<ImportName>(&child->syntax);
+                    if (!item || item->path.size() != 1 || !item->children.empty() || !item->alias) {
+                        error(group->at.source, "resolve.wildcard-branch", "Every name before a wildcard must be a single name with an alias.");
+                        return;
+                    }
+                    if (!excluded.insert(item->path.front().symbol).second) {
+                        error(item->at.source, "resolve.wildcard-duplicate", "A name can appear only once before a wildcard.");
+                        return;
+                    }
+                }
+                for (auto child = group->branches.begin(); child != star; ++child) {
+                    const auto& item = std::get<ImportName>(child->syntax);
+                    auto selected = path;
+                    selected.push_back(item.path.front());
+                    addRule(id, use, selected, item.alias, nullptr, item.at.source, true);
+                }
+                const auto& wildcard = std::get<ImportWildcard>(star->syntax);
+                const auto before = rules.size();
+                addRule(id, use, path, {}, &wildcard, wildcard.at.source);
+                if (rules.size() != before) rules.back().excluded = std::move(excluded);
             }
             else if (const auto* star = std::get_if<ImportWildcard>(&part.syntax)) {
                 addRule(id, use, path, {}, star, star->at.source);
@@ -265,16 +309,36 @@ namespace AOO::Frontend {
             std::span<const SpelledName> path,
             std::optional<SpelledName> alias,
             const ImportWildcard* star,
-            SourceRange at
+            SourceRange at,
+            bool wildcardEntry = false
         ) {
+            if (use.ownExport && (star || path.size() != 1)) {
+                error(at, "resolve.own-export-path", "An export with `module:` must name a declaration in this module.");
+                return;
+            }
             if (path.empty()) return;
             const auto bound = alias ? std::optional{alias->symbol} : std::nullopt;
             if (alias) at = alias->at.source;
             else if (!star) at = path.back().at.source;
+            if (alias && interner.text(alias->symbol) == "void" && !wildcardEntry) {
+                error(at, "resolve.void-alias", "`as void` requires a list ending with `*`.");
+                return;
+            }
+            if (use.reexport && bound == path.back().symbol) {
+                error(at, "resolve.reexport-same-name", "A re-export alias must differ from its source name.");
+                return;
+            }
             auto& file = graph.files.at(at.file);
             const auto useName = [&](const SpelledName& name, std::optional<ModuleBinding> target) {
                 file.uses.try_emplace(name.at.source.begin, ImportUse{id, name, target});
             };
+            if (use.ownExport) {
+                useName(path.back(), {});
+                if (alias) useName(*alias, {});
+                rules.push_back({at.file, file.module, Selection::Item, path.back().symbol, bound, true, at,
+                    path.back().at.source.begin, true, alias ? std::optional{alias->at.source.begin} : std::nullopt});
+                return;
+            }
             if (use.cImport) {
                 if (path.size() != 1 || star || use.module) {
                     error(at, "resolve.c-path", "A C import must name one declaration in the flat C namespace.");
@@ -306,8 +370,11 @@ namespace AOO::Frontend {
                     bound,
                     use.reexport,
                     at,
-                    path.back().at.source.begin
+                    path.back().at.source.begin,
+                    false,
+                    alias ? std::optional{alias->at.source.begin} : std::nullopt
                 });
+                if (alias) useName(*alias, binding);
                 return;
             }
             const bool item = !star && !use.module;
@@ -329,7 +396,12 @@ namespace AOO::Frontend {
                 target = it->second;
                 useName(segment, target);
             }
+            if (use.reexport && target == file.module) {
+                error(at, "resolve.reexport-current-module", "Use `export module:` or put `export` on the declaration.");
+                return;
+            }
             if (!star) {
+                if (alias && use.reexport) useName(*alias, {});
                 if (item) useName(path.back(), {});
                 rules.push_back({
                     at.file,
@@ -339,27 +411,14 @@ namespace AOO::Frontend {
                     bound,
                     use.reexport,
                     at,
-                    item ? std::optional{path.back().at.source.begin} : std::nullopt
+                    item ? std::optional{path.back().at.source.begin} : std::nullopt,
+                    false,
+                    alias && use.reexport ? std::optional{alias->at.source.begin} : std::nullopt
                 });
                 return;
             }
-            std::vector<ModuleID> pending{target};
-            for (std::size_t i = 0; i < pending.size(); ++i) {
-                const auto current = pending[i];
-                rules.push_back({
-                    at.file,
-                    current,
-                    use.module ? Selection::Modules : Selection::Items,
-                    {},
-                    {},
-                    use.reexport,
-                    at,
-                    {}
-                });
-                if (star->recursive) {
-                    for (const auto& child : graph.modules[current.index].children) pending.push_back(child.second);
-                }
-            }
+            rules.push_back({at.file, target, use.module ? Selection::Modules : Selection::Items,
+                {}, {}, use.reexport, at, {}});
         }
 
         inline void propagateExports() {
@@ -391,10 +450,19 @@ namespace AOO::Frontend {
                 const auto& rule = rules[i];
                 if (!rule.reexport) continue;
                 const auto owner = graph.files.at(rule.file).module;
-                if (rule.selection == Selection::CItem) publish(owner, *rule.name, graph.files.at(rule.file).uses.at(*rule.itemSite).target);
+                if (rule.selection == Selection::CItem) {
+                    publish(owner, rule.alias.value_or(*rule.name), graph.files.at(rule.file).uses.at(*rule.itemSite).target);
+                    reexports[owner.index].push_back(i);
+                }
                 else {
                     dependents[rule.target.index].push_back(i);
                     reexports[owner.index].push_back(i);
+                    const auto& names = graph.modules[owner.index].names;
+                    if (rule.own && names.contains(*rule.name)) {
+                        const auto& binding = names.at(*rule.name);
+                        if (rule.alias || graph.visibilityOf(std::get<DeclarationRef>(binding)) == Visibility::Public)
+                            publish(owner, rule.alias.value_or(*rule.name), binding);
+                    }
                 }
             }
             while (!pending.empty()) {
@@ -402,35 +470,93 @@ namespace AOO::Frontend {
                 pending.pop_front();
                 for (const auto i : dependents[entry.module.index]) {
                     const auto& rule = rules[i];
-                    if (!rule.name || rule.name == entry.name)
-                        publish(graph.files.at(rule.file).module, entry.name, entry.binding);
+                    if ((!rule.name || rule.name == entry.name) && !rule.excluded.contains(entry.name)
+                        && (!rule.own || rule.alias) && (!rule.alias || interner.text(*rule.alias) != "void"))
+                        publish(graph.files.at(rule.file).module, rule.alias.value_or(entry.name), entry.binding);
                 }
             }
         }
 
         inline std::string cycle(const Rule& rule) const {
+            if (rule.own && !rule.alias) return {};
             const auto owner = graph.files.at(rule.file).module;
-            std::vector<std::optional<ModuleID>> previous(graph.modules.size());
-            std::vector<ModuleID> visit{rule.target};
-            previous[rule.target.index] = rule.target;
+            using State = std::pair<std::size_t, Symbol>;
+            struct Step { State state; std::size_t prior; };
+            const State start{rule.target.index, *rule.name};
+            const State origin{owner.index, rule.alias.value_or(*rule.name)};
+            std::set<std::pair<std::size_t, std::size_t>> seen{{start.first, start.second.index}};
+            std::vector<Step> visit{{start, 0}};
             for (std::size_t i = 0; i < visit.size(); ++i) {
-                const auto current = visit[i];
-                if (current == owner) {
-                    std::string route = diagnosticCode(moduleName(current));
-                    for (auto id = current; id != rule.target;) {
-                        id = *previous[id.index];
-                        route = diagnosticCode(moduleName(id)) + " -> " + route;
+                const auto [module, name] = visit[i].state;
+                if (visit[i].state == origin) {
+                    std::string route = diagnosticCode(moduleName({module}));
+                    for (auto step = i; step != 0;) {
+                        step = visit[step].prior;
+                        route = diagnosticCode(moduleName({visit[step].state.first})) + " -> " + route;
                     }
                     return diagnosticCode(moduleName(owner)) + " -> " + route;
                 }
-                for (const auto index : reexports[current.index]) {
+                for (const auto index : reexports[module]) {
                     const auto& next = rules[index];
-                    if ((next.name && next.name != rule.name) || previous[next.target.index]) continue;
-                    previous[next.target.index] = current;
-                    visit.push_back(next.target);
+                    if (next.selection == Selection::CItem || (next.alias && interner.text(*next.alias) == "void")) continue;
+                    if (next.name && next.alias.value_or(*next.name) != name) continue;
+                    if (!next.name && next.excluded.contains(name)) continue;
+                    const auto source = next.name.value_or(name);
+                    if (seen.emplace(next.target.index, source.index).second)
+                        visit.push_back({{next.target.index, source}, i});
                 }
             }
             return {};
+        }
+
+        inline bool hasIndependentExport(ModuleID origin, Symbol key, const ModuleBinding& binding, const Rule& added) const {
+            using State = std::pair<ModuleID, Symbol>;
+            std::vector<State> visit{{origin, key}};
+            std::set<std::pair<std::size_t, std::size_t>> visited{{origin.index, key.index}};
+            for (std::size_t i = 0; i < visit.size(); ++i) {
+                const auto [module, name] = visit[i];
+                const auto& concrete = published[module.index];
+                if (const auto found = concrete.find(name); found != concrete.end()
+                    && std::ranges::any_of(found->second, [&](const PublishedName& entry) {
+                        const auto* ref = std::get_if<DeclarationRef>(&entry.binding);
+                        return !entry.reexport && entry.binding == binding && ref && graph.visibilityOf(*ref) == Visibility::Exported;
+                    })) return true;
+                for (const auto index : reexports[module.index]) {
+                    const auto& next = rules[index];
+                    if (&next == &added || (i == 0 && next.own) || (next.alias && interner.text(*next.alias) == "void")) continue;
+                    if (next.name && next.alias.value_or(*next.name) != name) continue;
+                    if (!next.name && next.excluded.contains(name)) continue;
+                    const auto source = next.name.value_or(name);
+                    if (next.selection == Selection::CItem) {
+                        if (graph.files.at(next.file).uses.at(*next.itemSite).target == binding) return true;
+                        continue;
+                    }
+                    if (next.own) {
+                        const auto& names = graph.modules[module.index].names;
+                        const auto found = names.find(source);
+                        if (found != names.end() && found->second == binding)
+                            if (const auto* ref = std::get_if<DeclarationRef>(&binding); ref && graph.files.at(ref->file).module == module)
+                                return true;
+                        if (!next.alias) continue;
+                    }
+                    if (visited.emplace(next.target.index, source.index).second)
+                        visit.emplace_back(next.target, source);
+                }
+            }
+            return false;
+        }
+
+        inline void checkImportExportConflicts() {
+            for (std::size_t i = 0; i < published.size(); ++i)
+                for (const auto& [name, entries] : published[i])
+                    for (const auto& entry : entries) {
+                        if (!entry.reexport) continue;
+                        const auto& scope = graph.files.at(entry.at.file);
+                        const auto found = scope.imports.find(name);
+                        if (found != scope.imports.end() && found->second != entry.binding)
+                            error(entry.at, "resolve.duplicate-export", "Two different bindings for " + diagnosticCode(spelling(name)) + ".",
+                                {{scope.importSites.at(name), "Conflicting import"}});
+                    }
         }
 
         inline void bind(const Rule& rule) {
@@ -440,6 +566,7 @@ namespace AOO::Frontend {
             const bool sameModule = scope.module == rule.target;
             const bool wildcard = rule.selection == Selection::Items || rule.selection == Selection::Modules;
             const auto insert = [&](Symbol name, ModuleBinding binding) {
+                if (rule.excluded.contains(name) || (rule.alias && interner.text(*rule.alias) == "void")) return;
                 const Symbol key = rule.alias.value_or(name);
                 const auto local = scope.names.find(key);
                 if (rule.reexport) {
@@ -450,8 +577,17 @@ namespace AOO::Frontend {
                             error(rule.at, "resolve.duplicate-export", "Two different bindings for " + diagnosticCode(spelling(key)) + ".",
                                 {{prior, "Conflicting declaration"}});
                     }
-                    entries.push_back({binding, rule.at, true});
-                    bindName(scope, key, binding, rule.at);
+                    if (rule.own) {
+                        if (std::ranges::any_of(entries, [&](const PublishedName& entry) {
+                                return entry.binding == binding && entry.own;
+                            }) || hasIndependentExport(scope.module, key, binding, rule)) {
+                            error(rule.at, "resolve.duplicate-own-export", "This declaration already exports " + diagnosticCode(spelling(key)) + ".");
+                            return;
+                        }
+                        if (const auto* ref = std::get_if<DeclarationRef>(&binding); ref && graph.files.at(ref->file).module == scope.module)
+                            graph.exportSites[graph.exportKey(*ref)].push_back({key, rule.at});
+                    }
+                    entries.push_back({binding, rule.at, true, rule.own});
                     bindName(owner, key, binding, rule.at);
                     return;
                 }
@@ -468,6 +604,7 @@ namespace AOO::Frontend {
             };
             const auto item = [&](Symbol name, const ModuleBinding& binding) {
                 if (rule.itemSite) scope.uses.at(*rule.itemSite).target = binding;
+                if (rule.aliasSite) scope.uses.at(*rule.aliasSite).target = binding;
                 insert(name, binding);
             };
             switch (rule.selection) {
@@ -493,9 +630,19 @@ namespace AOO::Frontend {
                 case Selection::Item: {
                     const Symbol name = *rule.name;
                     const auto found = target.exports.find(name);
-                    if (rule.reexport && found != target.exports.end()) {
-                        if (found->second.size() == 1) scope.uses.at(*rule.itemSite).target = found->second.front();
-                        for (const auto& entry : found->second) insert(name, entry);
+                    if (rule.own) {
+                        if (const auto local = target.names.find(name); local != target.names.end()) {
+                            item(name, local->second);
+                            break;
+                        }
+                        if (found != target.exports.end() && found->second.size() == 1) {
+                            item(name, found->second.front());
+                            break;
+                        }
+                    }
+                    if (rule.reexport && !rule.own && found != target.exports.end()) {
+                        if (found->second.size() == 1) item(name, found->second.front());
+                        else for (const auto& entry : found->second) insert(name, entry);
                         break;
                     }
                     if (!rule.reexport && target.conflictingNames.contains(name) && (sameModule || found != target.exports.end())) {
@@ -508,7 +655,7 @@ namespace AOO::Frontend {
                             break;
                         }
                     }
-                    else if (found != target.exports.end()) {
+                    else if (!rule.own && found != target.exports.end()) {
                         item(name, found->second.front());
                         break;
                     }

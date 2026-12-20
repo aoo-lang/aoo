@@ -130,7 +130,7 @@ namespace AOO::LSP {
             if (table.abbreviated(id)) return !symbolic;
             const auto& type = table[id];
             if (type.form == Frontend::TypeForm::Parameter || type.form == Frontend::TypeForm::ValueParameter) return symbolic;
-            if (type.form == Frontend::TypeForm::ValueExpression) return false;
+            if (type.form == Frontend::TypeForm::ValueExpression || type.form == Frontend::TypeForm::DependentType) return false;
             if (type.form == Frontend::TypeForm::Array && !type.length && !type.lengthParameter) return false;
             if (type.lengthParameter && !complete(*type.lengthParameter, table, symbolic)) return false;
             for (auto part : type.parts)
@@ -651,7 +651,7 @@ namespace AOO::LSP {
             if (auto location = visibleBindings.find(at.begin); location != visibleBindings.end()) {
                 const auto& binding = location->second;
                 const auto local = declarations.text(at);
-                const auto label = binding.alias ? "(alias = " + binding.original + ") " : binding.reexport ? "export " : "import ";
+                const auto label = binding.alias ? "(alias = " + binding.original + ") " : "import ";
                 if (entry.kind == SymbolKind::Namespace) {
                     const auto origin = entry.signature.substr(std::string_view("module ").size());
                     code = binding.alias || local != declarations.text(entry.name)
@@ -705,7 +705,12 @@ namespace AOO::LSP {
                             Navigation::Hover{*token, format({{group}, results.dependencies}), {}});
                 }
             }
-            return {at, std::move(code), documentation(entry.documentation.value_or(entry.name)), std::move(prototype), std::move(details)};
+            auto docs = documentation(entry.documentation.value_or(entry.name));
+            if (!entry.exportDetails.empty()) {
+                if (!docs.empty()) docs += "\n\n";
+                docs += entry.exportDetails;
+            }
+            return {at, std::move(code), std::move(docs), std::move(prototype), std::move(details)};
         }
     };
 } // namespace AOO::LSP

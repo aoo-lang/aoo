@@ -56,7 +56,13 @@ namespace AOO::Frontend::MIR {
                 }
                 return valid;
             }
-            const auto source = fn.locals[p.local].packElementView.value_or(p.local);
+            if (const auto& view = fn.locals[p.local].packElementView) {
+                auto element = *view;
+                element.path.insert(element.path.end(), p.path.begin(), p.path.end());
+                element.type = p.type;
+                return access(state, element, at, mode, writing);
+            }
+            const auto source = p.local;
             Path path;
             bool dynamic = false;
             for (const auto& projection : p.path) {

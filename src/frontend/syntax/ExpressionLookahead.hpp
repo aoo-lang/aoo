@@ -216,6 +216,7 @@ namespace AOO::Frontend::detail {
         inline bool valueComptimeArgs(Context context) const {
             if (!at("<") || !adjacent()) return false;
             std::size_t depth = 1;
+            std::vector<std::size_t> named;
             for (std::size_t i = 1; kind(i) != TokenKind::End; ++i) {
                 const auto token = text(i);
                 if (kind(i) == TokenKind::FormatStart) return false;
@@ -234,6 +235,7 @@ namespace AOO::Frontend::detail {
                     std::size_t part = 0;
                     while (part < token.size() && token[part] == '>') {
                         ++part;
+                        if (!named.empty() && named.back() == depth) named.pop_back();
                         if (--depth == 0) {
                             return comptimeFollower(
                                 part == token.size() ? text(i + 1) : token.substr(part),
@@ -248,8 +250,10 @@ namespace AOO::Frontend::detail {
                     && i >= 2
                     && oneOf(text(i - 2), {"<", ","})
                 ) {
-                    continue;
+                    if (named.empty() || named.back() != depth) named.push_back(depth);
                 }
+                else if (token == "," && !named.empty() && named.back() == depth) named.pop_back();
+                else if (token == ";" && !named.empty() && named.back() == depth) continue;
                 else if (assignmentOperator(token) || oneOf(token, {";", "=>", "&&", "||", ")", "]", "}"})) {
                     return false;
                 }

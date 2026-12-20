@@ -14,6 +14,7 @@
 
 namespace AOO::Frontend {
     struct NameIndex {
+        SymbolTable<bool> fieldPackNames;
         const ModuleGraph& graph;
         const CImports& cImports;
         std::map<FileID, const ProgramFile*> files;
@@ -22,6 +23,8 @@ namespace AOO::Frontend {
             SymbolTable<Symbol> fieldVisibility;
             std::vector<SourceRange> typeBodies;
             std::vector<DeclarationRef> fields;
+            std::vector<DeclarationRef> variants;
+            SymbolTable<std::size_t> fieldPacks;
             std::vector<DeclarationRef> operators;
             std::vector<DeclarationRef> implementations;
             std::vector<DeclarationRef> destructors;
@@ -60,7 +63,8 @@ namespace AOO::Frontend {
                         table.complete &= !type->parameters;
                         table.typeBodies.push_back(type->body.at.source);
                         table.positional |= type->body.positional;
-                        addMembers(table, ast, type->body.members);
+                        addMembers(table, ast, type->body.members, type->parameters ? &*type->parameters : nullptr);
+                        for (const auto& [name, slot] : table.fieldPacks) fieldPackNames.emplace(name, true);
                     }
                     if (const auto* enumeration = std::get_if<EnumDecl>(&syntax)) {
                         table.completeBody &= !enumeration->body.hole && enumeration->body.errors.empty();
@@ -70,7 +74,10 @@ namespace AOO::Frontend {
                         addMembers(table, ast, enumeration->body.members);
                         for (std::size_t i = 0; i < enumeration->body.variants.size(); ++i) {
                             const auto* item = std::get_if<Variant>(&enumeration->body.variants[i]);
-                            if (item) add(table.names, item->name, {ast.file, ref.declaration, i}, "variant");
+                            if (item) {
+                                table.variants.push_back({ast.file, ref.declaration, i});
+                                add(table.names, item->name, table.variants.back(), "variant");
+                            }
                         }
                     }
                 }
@@ -100,7 +107,7 @@ namespace AOO::Frontend {
         }
 
     public:
-        static inline void addMembers(TypeMembers& table, const AST& ast, const std::vector<DeclID>& ids) {
+        static inline void addMembers(TypeMembers& table, const AST& ast, const std::vector<DeclID>& ids, const ComptimeParameterList* params = nullptr) {
             std::optional<Symbol> section;
             for (auto id : ids) {
                 auto visibility = section;
@@ -114,7 +121,16 @@ namespace AOO::Frontend {
                     for (std::size_t i = 0; i < fields->fields.size(); ++i) {
                         const auto& name = fields->fields[i].name;
                         table.fields.push_back({ast.file, id, i});
-                        add(table.names, name, {ast.file, id, i}, "field");
+                        add(table.names, name, {ast.file, id, i}, fields->pack ? "field-pack" : "field");
+                        if (fields->pack && name && params) {
+                            const auto* element = std::get_if<NamedType>(&ast.types[fields->type.index].syntax);
+                            if (element && element->name && !element->arguments && !element->cRoot)
+                                for (std::size_t slot = 0; slot < params->items.size(); ++slot) {
+                                    const auto& param = params->items[slot];
+                                    if (param.pack && param.category && param.name && param.name->symbol == element->name->symbol)
+                                        table.fieldPacks.emplace(name->symbol, slot);
+                                }
+                        }
                         if (name && visibility) table.fieldVisibility.emplace(name->symbol, *visibility);
                     }
                 }

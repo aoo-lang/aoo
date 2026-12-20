@@ -120,9 +120,9 @@ namespace AOO::Frontend::detail {
                 bump();
             }
             if (at(":")) {
-                error("parse.top-level-visibility-section", "Visibility sections are allowed only inside a type.");
+                if (exported) error("parse.export-section", "Write `export` before each declaration to export.");
                 bump();
-                finish(start, CSTKind::Error);
+                finish(start, exported ? CSTKind::Error : CSTKind::VisibilitySection);
                 return;
             }
             if (moduleDeclaration() || at("import")) {
@@ -187,6 +187,14 @@ namespace AOO::Frontend::detail {
             if (at("op")) {
                 if (explicitVisibility) error("parse.operator-visibility", "Operator functions have no visibility.");
                 operatorDecl(start, context, true);
+                return;
+            }
+            if (context == DeclContext::Type && at("...")) {
+                if (!adjacent()) error("parse.field-pack", "The field pack marker must touch its type.");
+                bump();
+                if (declarationName()) fieldList_afterName();
+                expect(";");
+                finish(start, CSTKind::FieldDecl);
                 return;
             }
             const auto name = mark();

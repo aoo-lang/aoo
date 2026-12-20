@@ -33,6 +33,11 @@ function createClient(output = {}, level = "off", runtime = {}) {
             this.listeners.clear();
         }
     }
+    class FoldingRange {
+        constructor(start, end, kind) {
+            Object.assign(this, { start, end, kind });
+        }
+    }
     class LanguageClient {
         constructor(id, name, launch, options) {
             this.middleware = options.middleware;
@@ -48,7 +53,7 @@ function createClient(output = {}, level = "off", runtime = {}) {
         runInNewContext(outputText, {
             exports, performance, setTimeout, clearTimeout, ...runtime,
             require(name) {
-                if (name === "vscode") return { DiagnosticSeverity, CancellationTokenSource, workspace };
+                if (name === "vscode") return { DiagnosticSeverity, CancellationTokenSource, FoldingRange, workspace };
                 if (name === "vscode-languageclient/node") return { LanguageClient };
                 if (name === "./editRequests") return load("editRequests");
                 return require(name);
@@ -189,6 +194,61 @@ test("background providers coalesce duplicate requests and keep different viewpo
     assert.deepEqual(await different, [40]);
     await Promise.all([tokens, folding]);
     assert.deepEqual(calls, [0, 40, "tokens", "folding"]);
+});
+
+test("folding keeps earlier sections and adapts the final section and nested EOF ranges for sticky scroll", async () => {
+    const { middleware: { provideFoldingRanges: provide } } = createClient();
+    const rows = ["public:", "i32 first() => 1;", "", "private:", "void second() {",
+        "    if (true) {", "        first();", "    }", "}"];
+    const section = Object.freeze({ start: 0, end: 2, kind: "region" });
+    const tail = Object.freeze({ start: 3, end: 8, kind: "region" });
+    const body = Object.freeze({ start: 4, end: 8 });
+    const inner = Object.freeze({ start: 6, end: 8, kind: "comment" });
+    const oneLineAfterClipping = Object.freeze({ start: 7, end: 8 });
+    const source = Object.freeze([section, tail, body, inner, oneLineAfterClipping]);
+    const context = {};
+    const token = { isCancellationRequested: false };
+    const cases = [
+        { eol: "\n", trailingNewline: false, finalVisibility: "private:" },
+        { eol: "\r\n", trailingNewline: false, finalVisibility: "public:" },
+        { eol: "\n", trailingNewline: true, finalVisibility: "public:" },
+        { eol: "\r\n", trailingNewline: true, finalVisibility: "private:" }
+    ];
+    for (const { eol, trailingNewline, finalVisibility } of cases) {
+        rows[0] = finalVisibility === "private:" ? "public:" : "private:";
+        rows[3] = finalVisibility;
+        const text = rows.join(eol) + (trailingNewline ? eol : "");
+        const document = { version: 1, lineCount: text.split(/\r?\n/).length };
+        const ranges = await provide(document, context, token, (requested, requestedContext, requestedToken) => {
+            assert.equal(requested, document);
+            assert.equal(requestedContext, context);
+            assert.equal(requestedToken, token);
+            return Promise.resolve(source);
+        });
+        if (trailingNewline) {
+            assert.equal(ranges, source);
+        } else {
+            assert.equal(ranges[0], section);
+            assert.deepEqual(Array.from(ranges, ({ start, end, kind }) => [start, end, kind]), [
+                [0, 2, "region"], [3, 7, "region"], [4, 7, undefined], [6, 7, "comment"]
+            ]);
+        }
+    }
+});
+
+test("folding preserves empty and cancelled results and drops folds that become single-line", async () => {
+    const { middleware: { provideFoldingRanges: provide } } = createClient();
+    const token = { isCancellationRequested: false };
+    const document = { version: 1, lineCount: 2 };
+    for (const result of [[], null, undefined]) {
+        assert.equal(await provide(document, {}, token, () => result), result);
+    }
+    const fold = [{ start: 0, end: 1 }];
+    assert.equal((await provide(document, {}, token, () => fold)).length, 0);
+    const pending = provide(document, {}, token, () => fold);
+    token.isCancellationRequested = true;
+    assert.equal(await pending, undefined);
+    assert.equal(await provide(document, {}, token, () => assert.fail("cancelled request reached the provider")), undefined);
 });
 
 test("highlights wait only for edits and resume by 500 ms under continuous input", async () => {

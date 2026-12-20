@@ -103,7 +103,7 @@ namespace AOO::Frontend {
 
     struct PathType {
         static inline constexpr std::string_view kind = "PathType";
-        TypeID base;
+        TypeOrExpr base;
         PathSegment segment;
 
         template<typename Visitor>

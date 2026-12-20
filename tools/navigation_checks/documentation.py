@@ -136,7 +136,7 @@ def documentation_program(compiler: Path, root: Path) -> None:
     relay = root / "relay.aoo"
     files = {
         peer: "module api; import geo:Point; Point copy() => module:create();",
-        relay: "module relay; export api:*; import geo:Point; Point copy() => create();",
+        relay: "module relay; export api:*; import geo:Point; Point copy() => module:create();",
         a: ("/// First module.\nmodule geo;\n/// First block. See [`Point:x`].\n"
             "export type Point { public i32 x; }\n/// Returns [`Point`].\nexport Point create() => {x = 1};"),
         b: "/// Second module.\nmodule geo;\n/// Second block.\nexport type Point {}",
@@ -154,7 +154,7 @@ def documentation_program(compiler: Path, root: Path) -> None:
         issues = client.diagnostics(app)
         check(issues and all(item["severity"] == 1 for item in issues), repr(issues))
         for path, snippet, word, signature in (
-            (api, "geo:create", "create", "export Point geo:create()"),
+            (api, "geo:create", "create", "export Point create()"),
             (app, "api:create", "create", "import Point geo:create()"),
             (app, "as build", "build", "(alias = geo:create) Point build()"),
             (app, "build()", "build", "(alias = geo:create) Point build()"),
@@ -162,7 +162,7 @@ def documentation_program(compiler: Path, root: Path) -> None:
             exact(client, path, files[path], snippet, word, signature,
                   f"Returns [`Point`]({a.as_uri()}#L4).")
         for path in (peer, relay):
-            exact(client, path, files[path], "create()", "create", "export Point geo:create()",
+            exact(client, path, files[path], "create()", "create", "export Point create()",
                   f"Returns [`Point`]({a.as_uri()}#L4).")
         for path in (a, b):
             exact(client, path, files[path], "module geo", "geo", "module geo", "First module.\n\nSecond module.")

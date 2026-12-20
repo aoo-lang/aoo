@@ -40,6 +40,10 @@ namespace AOO::Frontend::MIR {
         };
 
         inline const TypedExpansion* currentExpansion() const {
+            if (!instance && !expansionPath.empty()) {
+                const auto found = types.fileExpansions.find({ast.file, expansionPath});
+                if (found != types.fileExpansions.end()) return &found->second;
+            }
             if (instance && !expansionPath.empty()) {
                 const auto found = instance->expansions.find(expansionPath);
                 if (found != instance->expansions.end()) return &found->second;
@@ -52,11 +56,11 @@ namespace AOO::Frontend::MIR {
         std::optional<std::size_t> expressionScope{};
 
         inline const TypedExpression& info(ExprID id) const {
+            if (const auto* expanded = currentExpansion()) {
+                const auto found = expanded->expressions.find(id.index);
+                if (found != expanded->expressions.end()) return found->second;
+            }
             if (instance) {
-                if (const auto* expanded = currentExpansion()) {
-                    const auto found = expanded->expressions.find(id.index);
-                    if (found != expanded->expressions.end()) return found->second;
-                }
                 const auto found = instance->expressions.find(id.index);
                 if (found != instance->expressions.end()) return found->second;
                 static const TypedExpression missing{};

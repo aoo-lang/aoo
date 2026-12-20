@@ -235,26 +235,217 @@ def patterns_and_fields(compiler: Path, root: Path) -> None:
 def reflection(compiler: Path, root: Path) -> None:
     path = root / "reflection.aoo"
     uri = path.as_uri()
-    code = ("type P { public u64 id; }\n"
-            "usize n = P:type:size;\n"
-            "enum E as u16 { A, B }\n"
-            "u16 tag(E e) => E:enum:tag_of(e);\n"
-            "auto s = P:id;\n"
-            "void handles() { P:id; auto name = P:id:name; }")
+    source = ("type P { /* Member documentation. */ public u64 id; }\n"
+              "type Two { public u64 id; public u32 count; }\n"
+              "type Tup<type... Ts> [ public Ts... items; ]\n"
+              "trait Draw {}\n"
+              "type Args<type T, usize N, trait Tr> {}\n"
+              "type Callback = [u64!]u8*(~u32, u8!);\n"
+              "enum E as u16 { A, B(u32) }\n"
+              "usize n = P:type:size;\n"
+              "u16 tag(E e) => E:enum:tag_of(e);\n"
+              "auto argumentIndex = Args<u8, 16, Draw>:type:args[0]:index;\n"
+              "auto argumentValue = Args<u8, 16, Draw>:type:args[1]:value;\n"
+              "trait Constraint = Args<u8, 16, Draw>:type:args[2]:Trait;\n"
+              "type Capture = Callback:type:captures[0]:Type;\n"
+              "type Parameter = Callback:type:params[0]:Type;\n"
+              "type Field = Tup<u16, u32>:type:fields[1]:Type;\n"
+              "auto idName = P:id:name;\n"
+              "auto traitName = Draw*:type:ElementTrait:trait:name;\n"
+              "void generic<type T>(T obj) { for auto f in T:type:fields { auto a = obj.(f); } }\n"
+              "void selected(P record, E e) {\n"
+              "  u64 a = record.(P:id);\n"
+              "  auto value = (E:enum:variants[1])(2u32);\n"
+              "  for auto v in E:enum:variants { if v:PayloadType == u32 { auto b = (v)(2u32); } }\n"
+              "}\n")
+    calls = ("void use(P record, Two t) { generic(record); generic(t); }\n",
+             "void use(P record, Two t) { generic(t); generic(record); }\n",
+             "")
     with server(compiler, root) as client:
-        client.open(path, code)
-        issues = client.diagnostics(path)
-        check(any(issue["range"]["start"]["line"] == 4 for issue in issues), repr(issues))
-        for word, type_name in (("size", "usize"), ("tag_of", "u16")):
-            start = code.index(":" + word) + 1
-            for offset in (start, start + len(word) - 1):
-                answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, offset))
-                check(answer and answer["range"] == span(code, start, word), f"{word}: {answer}")
-                check(hover_text(answer) == type_name, repr(answer))
-                check(definition(client, uri, code, offset) is None, f"unexpected declaration of {word}")
-        marked = token_map(client, uri, code)
-        for use in ("s = P:id", "{ P:id", "P:id:name"):
-            check_use(client, path, code, marked, use, "id", "u64 id", "property", "(field) u64 P:id")
+        for version, call in enumerate(calls, 1):
+            code = source + call
+            if version == 1:
+                client.open(path, code)
+            else:
+                client.edit(path, version, code)
+            issues = client.diagnostics(path, version)
+            check(all(issue["severity"] == 2 and issue["code"] == "flow.unreachable" for issue in issues), repr(issues))
+            for word, produces, meaning in (
+                ("size", "usize", "size in bytes"),
+                ("tag_of", "function", "discriminant value"),
+                ("fields", "pack of field handles", "declaration order"),
+                ("ElementTrait", "trait", "trait that the pointer points to"),
+                ("PayloadType", "type", "payload type"),
+            ):
+                start = code.index(":" + word) + 1
+                for offset in (start, start + len(word) - 1):
+                    answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, offset))
+                    check(answer and answer["range"] == span(code, start, word), f"{word}: {answer}")
+                    value = hover_text(answer)
+                    check(value.startswith(f"(reflection item) {word}\nProduces {produces}") and meaning in value, repr(answer))
+                    check(definition(client, uri, code, offset) is None, f"unexpected declaration of {word}")
+            for snippet, index, expected in (
+                (":args[0]", "[0]", "(type argument) u8"),
+                (":args[1]", "[1]", "(value argument) usize 16"),
+                (":args[2]", "[2]", "(trait argument) Draw"),
+                (":captures[0]", "[0]", "(capture) u64!"),
+                (":params[0]", "[0]", "(parameter) ~u32"),
+                (":fields[1]", "[1]", "(field) u32 Tup<u16, u32>[1]"),
+                (":variants[1]", "[1]", "(variant) E:B(u32)"),
+            ):
+                start = code.index(snippet) + snippet.rindex(index)
+                answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, start))
+                check(answer and answer["range"] == span(code, start, index) and hover_text(answer) == expected, repr(answer))
+                actual = definition(client, uri, code, start)
+                expected_site = {"uri": uri, "range": span(code, code.index("B(u32)"), "B")} if "variant" in snippet else None
+                check(actual == expected_site, repr(actual))
+            marked = token_map(client, uri, code)
+            for use in ("P:id:name", "record.(P:id"):
+                check_use(client, path, code, marked, use, "id", "u64 id", "property", "(field) u64 P:id")
+            use = code.index("obj.(f)") + len("obj.(")
+            binding = code.index("auto f in") + len("auto ")
+            hover(client, uri, code, use, "f", "(field handle) f, from T:type:fields")
+            check(definition(client, uri, code, use) == {"uri": uri, "range": span(code, binding, "f")}, "loop binding")
+            references = client.request("textDocument/references", textDocument={"uri": uri}, position=point(code, use),
+                                        context={"includeDeclaration": True})
+            check(references and all({"uri": uri, "range": span(code, at, "f")} in references for at in (binding, use)),
+                  repr(references))
+            highlights = client.request("textDocument/documentHighlight", textDocument={"uri": uri}, position=point(code, use))
+            check(highlights and all({"range": span(code, at, "f"), "kind": 1} in highlights for at in (binding, use)), repr(highlights))
+            use = code.index("(v)(2u32)") + 1
+            binding = code.index("auto v in") + len("auto ")
+            hover(client, uri, code, use, "v", "(variant) E:B(u32)")
+            check(definition(client, uri, code, use) == {"uri": uri, "range": span(code, binding, "v")}, "variant loop binding")
+
+        incomplete = source + "usize partial = P:type:fields["
+        client.edit(path, 4, incomplete)
+        check(client.diagnostics(path, 4), "missing malformed-path diagnostics")
+        start = incomplete.rindex(":fields") + 1
+        hover(client, uri, incomplete, start, "fields", "(reflection item) fields")
+        check(definition(client, uri, incomplete, start) is None, "definition for an incomplete reflection path")
+        changed = source.replace("u64 id;", "u32 id;", 1).replace("u64 a =", "u32 a =")
+        client.edit(path, 5, changed)
+        client.diagnostics(path, 5)
+        start = changed.index("P:id:name") + len("P:")
+        hover(client, uri, changed, start, "id", "(field) u32 P:id")
+
+    reflection_edits(compiler, root)
+    reflection_value_path_edits(compiler, root)
+
+
+def reflection_value_path_edits(compiler: Path, root: Path) -> None:
+    path = root / "reflection-value-path.aoo"
+    uri = path.as_uri()
+    source = ("type P { public u8 x; }\n"
+              "type R { public P p; }\n"
+              "P make(u8 n) => {x = n};\n"
+              "type Call = ((make(2))):x:Type;\n"
+              "void read(R r) { type Field = r.p:x:Type; }\n")
+    warning = {"type.unevaluated-path": span(source, source.index("make(2)"), "make(2)")}
+    with server(compiler, root) as client:
+        client.open(path, source)
+        for version, text in enumerate((source, source.replace("r.p:x:Type", "r.p:x:"), source), 1):
+            if version > 1:
+                client.edit(path, version, text)
+            issues = client.diagnostics(path, version)
+            if version == 2:
+                check(any(issue["code"] == "parse.expected-token" for issue in issues), repr(issues))
+            else:
+                check(len(issues) == 1 and issues[0]["severity"] == 2 and
+                      {issue["code"]: issue["range"] for issue in issues} == warning, repr(issues))
+            for use, word, site in (("make(2)", "make", "make(u8 n)"), ("r.p", "p", "p;")):
+                at = text.index(use) + use.index(word)
+                expected = {"uri": uri, "range": span(text, text.index(site), word)}
+                check(definition(client, uri, text, at) == expected, f"missing definition for {use}")
+            at = text.index(":x:Type") + 1
+            check(definition(client, uri, text, at) == {"uri": uri, "range": span(text, text.index("x;"), "x")}, "call path field")
+            hover(client, uri, text, at + len("x:"), "Type", "(reflection item) Type")
+
+        scoped = ("enum E { A, B }\nvoid f<type T>() {\n    usize n = 1;\n"
+                  "    { usize i = n + 1; auto tag = E:enum:variants[i]:tag; }\n}\n")
+        client.edit(path, 4, scoped)
+        issues = client.diagnostics(path, 4)
+        expected = {"type.pack-index": span(scoped, scoped.index("[i]") + 1, "i")}
+        check(len(issues) == 1 and {issue["code"]: issue["range"] for issue in issues} == expected, repr(issues))
+
+
+def reflection_edits(compiler: Path, root: Path) -> None:
+    path = root / "reflection-edits.aoo"
+    uri = path.as_uri()
+    source = ("type P {\n"
+              "    /// The first field.\n"
+              "    public u8 first;\n"
+              "}\n"
+              "type Q { public u32 second; }\n"
+              "void see<type T>(T obj) {\n"
+              "    for auto f in T:type:fields {\n"
+              "        auto name = f:name;\n"
+              "        auto value = obj.(f);\n"
+              "    }\n"
+              "    auto firstName = T:type:fields[0]:name;\n"
+              "}\n"
+              "void extra<type T, enum E>() {\n"
+              "    type Argument = T:type:args[0]:Type;\n"
+              "    type Parameter = T:type:params[0]:Type;\n"
+              "    type Capture = T:type:captures[0]:Type;\n"
+              "    auto label = E:enum:variants[0]:name;\n"
+              "}\n")
+    uses = ("", "see(p);", "see(p); see(q);", "see(q); see(p);", "")
+    with server(compiler, root) as client:
+        for version, use in enumerate(uses, 1):
+            code = source + f"void use(P p, Q q) {{ {use} }}\n"
+            if version == 1:
+                client.open(path, code)
+            else:
+                client.edit(path, version, code)
+            check(not client.diagnostics(path, version), f"unexpected diagnostics in reflection edit {version}")
+            specific = version == 2
+            binding = code.index("auto f in") + len("auto ")
+            for snippet in ("f:name", "obj.(f)"):
+                at = code.index(snippet) + snippet.index("f")
+                hover(client, uri, code, at, "f", "(field) u8 P:first" if specific else "(field handle) f, from T:type:fields")
+                check(definition(client, uri, code, at) == {"uri": uri, "range": span(code, binding, "f")}, snippet)
+            index = code.index("fields[0]") + len("fields")
+            hover(client, uri, code, index, "[0]", "(field) u8 P:first" if specific else "(field handle) [0], from T:type:fields")
+            expected: Message | None = {"uri": uri, "range": span(code, code.index("first;"), "first")} if specific else None
+            check(definition(client, uri, code, index) == expected, f"index definition in reflection edit {version}")
+            if specific:
+                hover(client, uri, code, index, "[0]", "The first field.")
+            for snippet in ("f:name", "fields[0]:name"):
+                at = code.index(snippet) + snippet.index("name")
+                hover(client, uri, code, at, "name", "(reflection item) name\nProduces u8[N]")
+                hover(client, uri, code, at, "name", "The name of the field.")
+                check(definition(client, uri, code, at) is None, snippet)
+            for pack, kind, item in (("args", "argument", "Type"), ("params", "parameter", "Type"),
+                                     ("captures", "capture", "Type"), ("variants", "variant", "name")):
+                prefix = f"E:enum:{pack}" if kind == "variant" else f"T:type:{pack}"
+                at = code.index(prefix + "[0]") + len(prefix)
+                hover(client, uri, code, at, "[0]", f"({kind} handle) [0], from {prefix}")
+                check(definition(client, uri, code, at) is None, prefix)
+                item_at = at + len("[0]:")
+                hover(client, uri, code, item_at, item, f"(reflection item) {item}")
+                check(definition(client, uri, code, item_at) is None, item)
+
+        malformed = source.replace("T:type:fields[0]:name", "T:type:fields[")
+        client.edit(path, 6, malformed)
+        check(client.diagnostics(path, 6), "missing diagnostics after malformed reflection edit")
+        start = malformed.rindex(":fields") + 1
+        hover(client, uri, malformed, start, "fields", "(reflection item) fields")
+        check(definition(client, uri, malformed, start) is None, "invented definition after malformed reflection edit")
+        client.edit(path, 7, source)
+        check(not client.diagnostics(path, 7), "diagnostics persisted after restoring reflection path")
+        index = source.index("fields[0]") + len("fields")
+        hover(client, uri, source, index, "[0]", "(field handle) [0], from T:type:fields")
+        hover(client, uri, source, index + len("[0]:"), "name", "(reflection item) name")
+
+        broken = ("enum E { A, B }\n"
+                  "void f<type T>() { auto n = E:enum:variants[1 + 2]:tag; }\n"
+                  "usize size = E:enum:variants:len<u8>;\n")
+        client.edit(path, 8, broken)
+        diagnostics = client.diagnostics(path, 8)
+        actual = {issue["code"]: issue["range"] for issue in diagnostics}
+        check(len(diagnostics) == 2 and actual == {"type.pack-index": span(broken, broken.index("1 + 2"), "1 + 2"),
+              "type.argument-count": span(broken, broken.index("len"), "len")}, repr(diagnostics))
 
 
 def generic_patterns(compiler: Path, root: Path) -> None:

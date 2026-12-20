@@ -51,7 +51,8 @@ namespace AOO::Frontend::MIR {
             return std::find(longer.begin() + std::min(a.path.size(), b.path.size()), longer.end(), "*") == longer.end();
         }
         inline Location location(const Place& p) const {
-            Location result{roots[p.local]};
+            const auto& view = fn.locals[p.local].packElementView;
+            Location result = view ? location(*view) : Location{roots[p.local]};
             for (const auto& step : p.path) {
                 if (step.kind == ProjectionKind::Dereference) result.path.emplace_back("*");
                 else if (step.kind == ProjectionKind::Element) result.path.push_back(step.constantIndex ? "[" + std::to_string(*step.constantIndex) + "]" : "[?]");
@@ -310,7 +311,7 @@ namespace AOO::Frontend::MIR {
             for (LocalID i = 0; i < fn.locals.size(); ++i) {
                 const auto& local = fn.locals[i];
                 const auto& global = local.global;
-                if (local.packElementView) roots.push_back(roots[*local.packElementView]);
+                if (local.packElementView) roots.push_back(roots[local.packElementView->local]);
                 else roots.push_back(global ? globals.emplace(std::tuple{global->file, global->declaration.index, global->declarator}, i).first->second : i);
             }
         }

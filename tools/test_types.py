@@ -13,20 +13,8 @@ from test_modules import write
 
 from type_checks.aliases import check_dependent_value_arguments, check_type_aliases
 from type_checks.calls import check_lambda_comptime, check_defaults, check_callable_values
-from type_checks.dump import (
-    Target,
-    Conversion,
-    Pattern,
-    Statement,
-    Expression,
-    Discriminant,
-    TypeEntry,
-    ArgumentPack,
-    ExpansionStep,
-    Expansion,
-    Instance,
-    Dump,
-)
+from type_checks.deferred_types import check_dependent_types, check_reflection_type_completion
+from type_checks.dump import Dump
 from type_checks.instances import (
     check_nominal_types,
     check_type_depth,
@@ -55,7 +43,8 @@ from type_checks.operators import (
     check_operator_paths,
     check_trait_operators,
 )
-from type_checks.packs import check_parameter_packs, check_pack_calls
+from type_checks.packs import check_parameter_packs, check_pack_calls, check_field_packs
+from type_checks.reflection import check_reflection_errors, check_reflection_records
 from type_checks.rules import (
     type_cases,
     check_audited_examples,
@@ -116,12 +105,17 @@ def main() -> None:
     checks = CheckRunner(options.jobs)
     checks.run([
         *deferred_checks(executable),
+        isolated(check_dependent_types, executable),
+        task(check_reflection_type_completion, executable),
+        task(check_reflection_errors, executable),
+        isolated(check_reflection_records, executable),
         task(grouped_call_types, executable),
         task(check_control_flow, executable),
         task(check_builtin_primitives, executable),
         task(check_comptime_value_spelling, executable),
         task(check_parameter_packs, executable),
         task(check_pack_calls, executable),
+        task(check_field_packs, executable),
         *type_cases(executable),
         task(check_type_depth, executable),
         task(check_instantiation_limits, executable),

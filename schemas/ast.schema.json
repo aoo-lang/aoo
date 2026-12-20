@@ -105,6 +105,7 @@
         "value": {"oneOf": [{"$ref": "#/$defs/TypeOrExpr"}, {"type": "null"}]},
         "useDefault": {"type": "boolean"},
         "expansion": {"type": "boolean"},
+        "continuation": {"type": "boolean"},
         "expansionLabel": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
         "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
       },
@@ -276,10 +277,9 @@
       "type": "object",
       "properties": {
         "at": {"$ref": "#/$defs/ASTOrigin"},
-        "recursive": {"type": "boolean"},
         "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
       },
-      "required": ["at", "recursive", "errors"]
+      "required": ["at", "errors"]
     },
     "ImportGroup": {
       "type": "object",
@@ -385,6 +385,7 @@
         "value": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
         "useDefault": {"type": "boolean"},
         "expansion": {"type": "boolean"},
+        "continuation": {"type": "boolean"},
         "expansionLabel": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
         "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
       },
@@ -493,8 +494,8 @@
     },
     "TopLevelVisibilityDecl": {
       "type": "object",
-      "properties": {"visibility": {"oneOf": [{"$ref": "#/$defs/Symbol"}, {"type": "null"}]}, "declaration": {"$ref": "#/$defs/DeclID"}},
-      "required": ["visibility", "declaration"]
+      "properties": {"visibility": {"oneOf": [{"$ref": "#/$defs/Symbol"}, {"type": "null"}]}, "effectiveVisibility": {"$ref": "#/$defs/Symbol"}, "declaration": {"$ref": "#/$defs/DeclID"}},
+      "required": ["visibility", "effectiveVisibility", "declaration"]
     },
     "ExportDecl": {
       "type": "object",
@@ -507,11 +508,12 @@
         "module": {"type": "boolean"},
         "reexport": {"type": "boolean"},
         "cImport": {"type": "boolean"},
+        "ownExport": {"type": "boolean"},
         "root": {"type": "array", "items": {"$ref": "#/$defs/SpelledName"}},
         "alias": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
         "tail": {"oneOf": [{"$ref": "#/$defs/ImportBranch"}, {"type": "null"}]}
       },
-      "required": ["module", "reexport", "cImport", "root", "alias", "tail"]
+      "required": ["module", "reexport", "cImport", "ownExport", "root", "alias", "tail"]
     },
     "FunctionDecl": {
       "type": "object",
@@ -549,6 +551,7 @@
     "FieldDecl": {
       "type": "object",
       "properties": {
+        "pack": {"type": "boolean"},
         "type": {"$ref": "#/$defs/TypeID"},
         "fields": {"type": "array", "items": {"$ref": "#/$defs/FieldBinding"}}
       },
@@ -970,7 +973,7 @@
     },
     "PathType": {
       "type": "object",
-      "properties": {"base": {"$ref": "#/$defs/TypeID"}, "segment": {"$ref": "#/$defs/PathSegment"}},
+      "properties": {"base": {"$ref": "#/$defs/TypeOrExpr"}, "segment": {"$ref": "#/$defs/PathSegment"}},
       "required": ["base", "segment"]
     },
     "TypeOf": {

@@ -8,7 +8,12 @@ namespace AOO::LSP {
     struct NavigationBuilder : private NavigationIndex {
         using NavigationIndex::NavigationIndex;
 
-        inline Navigation build() && {
+        inline void hints(std::vector<Navigation::InlayHint>& output) {
+            ImplicitHints{details}.build(output);
+        }
+
+        inline Navigation build(const Navigation& resolved) {
+            result.folds = resolved.folds;
             types();
             std::map<std::size_t, Frontend::SourceRange> declarationOperatorHovers;
             for (std::size_t i = 0; i < ast.decls.size(); ++i) {
@@ -55,9 +60,7 @@ namespace AOO::LSP {
                 const auto& checked = expressions[i];
                 if (auto type = hover.spelling(checked.type); !type.empty()) {
                     // Only the final name denotes the value of a path or member.
-                    // The enum tag intrinsic records its type on the call itself.
-                    auto id = Frontend::ExprID{i};
-                    if (const auto* call = std::get_if<Frontend::CallExpr>(&syntax); call && checked.builtin == "enum-tag") id = call->callee;
+                    const auto id = Frontend::ExprID{i};
                     const auto& value = ast.exprs[id.index].syntax;
                     if (std::holds_alternative<Frontend::PathExpr>(value) || std::holds_alternative<Frontend::MemberExpr>(value)) {
                         const auto* use = declarations.primary(ast.file, id);
@@ -67,6 +70,7 @@ namespace AOO::LSP {
                 }
                 operation(i);
             }
+            reflections();
             syntaxColors();
             details.build();
             for (const auto& group : operatorHoverGroups) {
@@ -78,11 +82,176 @@ namespace AOO::LSP {
                     result.hovers.insert_or_assign(value.range.begin, std::move(value));
                 }
             }
-            ImplicitHints{details}.build();
             return std::move(result);
         }
 
     private:
+        inline void reflectionItemHover(Frontend::SourceRange at, const Frontend::ReflectionFact& fact,
+                                        const Frontend::HandleItem* knownHandleItem = nullptr) {
+            using enum Frontend::ReflectionKind;
+            Kind kind = Kind::Property;
+            if (fact.kind == Type) kind = Kind::Type;
+            else if (fact.kind == Trait) kind = Kind::Interface;
+            else if (fact.kind == Function) kind = Kind::Function;
+            const auto* item = fact.space ? Frontend::reflectionItem(*fact.space, fact.item) : nullptr;
+            const auto* handleItem = fact.selection ? Frontend::reflectionHandleItem(fact.selection->kind, fact.item) : knownHandleItem;
+            const auto produces = item ? item->produces : handleItem ? handleItem->produces : std::string_view{"usize"};
+            const auto meaning = item ? item->meaning : handleItem ? handleItem->meaning : std::string_view{"The number of elements in the pack."};
+            result.hovers.insert_or_assign(at.begin, Navigation::Hover{at, "(reflection item) " + std::string(fact.item)
+                + "\nProduces " + std::string(produces), std::string(meaning)});
+            result.highlights.insert_or_assign(at.begin, Navigation::Highlight{at, kind});
+        }
+
+        inline void reflectionHandleHover(Frontend::SourceRange at, const std::vector<Frontend::ReflectionFact>& facts) {
+            using enum Frontend::HandleKind;
+            const auto first = std::ranges::find_if(facts, [](const auto& fact) {
+                return fact.selection && fact.owner.index > Frontend::TypeTable::inferred.index;
+            });
+            const auto& fact = first == facts.end() ? facts.front() : *first;
+            const auto& selected = *fact.selection;
+            const auto type = hover.spelling(selected.memberType);
+            const auto kindName = Frontend::handleKindName(selected.kind);
+            const bool varying = first == facts.end() || std::ranges::any_of(facts, [&](const auto& choice) {
+                return choice.selection && choice.owner.index > Frontend::TypeTable::inferred.index
+                    && (choice.owner != fact.owner || *choice.selection != selected);
+            });
+            std::string display, docs;
+            Kind kind = Kind::Constant;
+            if (varying && selected.origin) {
+                display = "(" + std::string(kindName) + " handle) " + std::string(declarations.text(selected.binding.value_or(at)))
+                    + ", from " + std::string(declarations.text(*selected.origin));
+            } else if (!varying) {
+                if (selected.kind == Field || selected.kind == Variant) {
+                    kind = selected.kind == Field ? Kind::Property : Kind::EnumMember;
+                    auto name = hover.spelling(fact.owner);
+                    if (selected.name) name += ":" + std::string(session.names.text(*selected.name));
+                    else name += "[" + std::to_string(selected.ordinal) + "]";
+                    if (selected.kind == Field) display = "(field) " + type + " " + name;
+                    else display = "(variant) " + name + (type.empty() || type == "void" ? "" : "(" + type + ")");
+                } else if (selected.kind == Argument && selected.argument) {
+                    const auto& argument = session.types.table[*selected.argument];
+                    if (argument.form == Frontend::TypeForm::ValueArgument)
+                        display = "(value argument) " + type + " " + session.types.table.spelling(*selected.argument, true);
+                    else if (argument.form == Frontend::TypeForm::Trait || argument.form == Frontend::TypeForm::TraitCombination)
+                        display = "(trait argument) " + type;
+                    else display = "(type argument) " + type;
+                } else {
+                    display = "(" + std::string(kindName) + ") " + (selected.voidContract ? "~" : "") + type;
+                }
+            }
+            if (selected.binding) {
+                referenceTarget(at, *selected.binding);
+                result.items.insert_or_assign(at.begin, Navigation::Item{at, Kind::Constant, *selected.binding});
+            } else if (!varying && selected.member && selected.name) {
+                if (const auto* entry = expressionTarget(*selected.member)) {
+                    result.items.erase(at.begin);
+                    addItem(at, *entry);
+                    referenceTarget(at, entry->name);
+                    docs = hover.documentation(entry->documentation.value_or(entry->name));
+                }
+            }
+            if (!display.empty()) {
+                result.hovers.insert_or_assign(at.begin, Navigation::Hover{at, std::move(display), std::move(docs)});
+                result.highlights.insert_or_assign(at.begin, Navigation::Highlight{at, kind, false, false, selected.binding == at});
+            }
+        }
+
+        struct ReflectionOrigin {
+            Frontend::HandleKind kind;
+            Frontend::SourceRange selection;
+            Frontend::SourceRange pack;
+            std::optional<Frontend::SourceRange> binding{};
+        };
+
+        inline std::optional<ReflectionOrigin> reflectionOrigin(Frontend::TypeOrExpr operand) const {
+            using namespace Frontend;
+            const auto indexed = [&](TypeOrExpr base, SourceRange at) -> std::optional<ReflectionOrigin> {
+                const auto* name = declarations.primary(ast.file, base);
+                if (!name || !name->target.reflection || name->expansion) return {};
+                const auto kind = reflectionPackKind(name->target.reflection->name);
+                if (!kind) return {};
+                auto pack = std::visit([&](auto id) {
+                    if constexpr (std::is_same_v<decltype(id), ExprID>) return ast.exprs[id.index].source;
+                    else return ast.types[id.index].source;
+                }, base);
+                if (pack.end >= at.end) return {};
+                at.begin = pack.end;
+                return ReflectionOrigin{*kind, at, pack};
+            };
+            if (const auto* id = std::get_if<ExprID>(&operand)) {
+                const auto& node = ast.exprs[id->index];
+                if (const auto* index = std::get_if<IndexExpr>(&node.syntax); index && !index->slice)
+                    return indexed(index->operand, node.source);
+                if (const auto* group = std::get_if<GroupExpr>(&node.syntax)) {
+                    const auto inner = reflectionOrigin(group->expression);
+                    return inner && inner->kind != HandleKind::Variant ? inner : std::nullopt;
+                }
+                if (const auto* type = std::get_if<TypeOperandExpr>(&node.syntax)) return reflectionOrigin(type->type);
+            } else {
+                const auto& node = ast.types[std::get<TypeID>(operand).index];
+                if (const auto* array = std::get_if<ArrayType>(&node.syntax); array && array->length)
+                    return indexed(array->element, node.source);
+                if (const auto* group = std::get_if<GroupType>(&node.syntax)) return reflectionOrigin(group->type);
+            }
+            const auto* name = declarations.primary(ast.file, operand);
+            if (!name) return {};
+            if (name->target.binding && name->target.binding->file == ast.file) {
+                const auto found = names.reflectionBindings.find(name->target.binding->begin);
+                if (found != names.reflectionBindings.end())
+                    return ReflectionOrigin{found->second.kind, name->range, found->second.pack, found->second.binding};
+            }
+            if (name->target.reflection && name->expansion)
+                if (const auto kind = reflectionPackKind(name->target.reflection->name))
+                    return ReflectionOrigin{*kind, name->range, name->range};
+            return {};
+        }
+
+        inline void reflections() {
+            using namespace Frontend;
+            const auto found = session.types.reflections.find(ast.file);
+            const auto typed = [&](SourceRange at) {
+                return found != session.types.reflections.end() && found->second.contains(at);
+            };
+            const auto fallback = [&](const ReflectionOrigin& origin) {
+                const auto at = origin.selection;
+                if (typed(at)) return;
+                if (origin.binding) {
+                    referenceTarget(at, *origin.binding);
+                    result.items.insert_or_assign(at.begin, Navigation::Item{at, Kind::Constant, *origin.binding});
+                }
+                const auto handle = std::string(handleKindName(origin.kind));
+                result.hovers.insert_or_assign(at.begin, Navigation::Hover{at, "(" + handle + " handle) "
+                    + std::string(declarations.text(origin.binding.value_or(at))) + ", from "
+                    + std::string(declarations.text(origin.pack))});
+                result.highlights.insert_or_assign(at.begin, Navigation::Highlight{at, Kind::Constant, false, false, origin.binding == at});
+            };
+            for (const auto& [begin, binding] : names.reflectionBindings)
+                fallback({binding.kind, binding.binding, binding.pack, binding.binding});
+            for (const auto& use : names.uses)
+                if (const auto* item = use.target.reflection) reflectionItemHover(use.range, {item->space, item->name, item->kind});
+            const auto path = [&](const auto* node) {
+                if (!node || !node->segment.name) return;
+                const auto origin = reflectionOrigin(node->base);
+                if (!origin) return;
+                const auto at = node->segment.name->at.source;
+                const auto word = session.names.text(node->segment.name->symbol);
+                if (const auto* item = reflectionHandleItem(origin->kind, word); item && !typed(at))
+                    reflectionItemHover(at, {.item = word, .kind = item->kind}, item);
+            };
+            for (std::size_t i = 0; i < ast.exprs.size(); ++i) {
+                if (const auto origin = reflectionOrigin(ExprID{i})) fallback(*origin);
+                path(std::get_if<PathExpr>(&ast.exprs[i].syntax));
+            }
+            for (std::size_t i = 0; i < ast.types.size(); ++i) {
+                if (const auto origin = reflectionOrigin(TypeID{i})) fallback(*origin);
+                path(std::get_if<PathType>(&ast.types[i].syntax));
+            }
+            if (found != session.types.reflections.end()) for (const auto& [at, facts] : found->second) {
+                if (facts.front().item.empty()) reflectionHandleHover(at, facts);
+                else reflectionItemHover(at, facts.front());
+            }
+        }
+
         inline void patterns(Frontend::ExprID subject, const Frontend::MatchBody& body) {
             for (const auto& arm : body.arms) {
                 const Frontend::SpelledName* binding = nullptr;
@@ -188,7 +357,7 @@ namespace AOO::LSP {
                 const auto binding = declarations.importSites.find({site.file, site.begin});
                 if (binding != declarations.importSites.end()) hover.visibleBindings.try_emplace(at.begin, binding->second);
                 else if (target.status == Frontend::NameStatus::Import)
-                    hover.visibleBindings.try_emplace(at.begin, HoverBuilder::Binding{false, declarations.text(at)});
+                    hover.visibleBindings.try_emplace(at.begin, HoverBuilder::Binding{declarations.text(at)});
             }
             const auto* entry = declarations.find(target);
             if (entry) if (const auto* id = std::get_if<Frontend::ExprID>(&use.node)) {
@@ -500,7 +669,7 @@ namespace AOO::LSP {
                 if (token.kind != Frontend::TokenKind::Keyword) continue;
                 const auto word = declarations.text(token);
                 if (word == "public" || word == "private") {
-                    result.highlights.try_emplace(token.begin, Navigation::Highlight{token, Kind::Keyword});
+                    result.highlights.try_emplace(token.begin, Navigation::Highlight{token, Kind::Visibility});
                     result.hovers.try_emplace(token.begin, Navigation::Hover{token, std::string(word), {}});
                 }
             }

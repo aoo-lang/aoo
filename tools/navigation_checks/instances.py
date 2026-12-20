@@ -23,8 +23,8 @@ from .support import (
 def generic_reexport_hover(compiler: Path, root: Path) -> None:
     library, relay, app = (root / name for name in ("hover_base.aoo", "hover_relay.aoo", "hover_app.aoo"))
     files = {
-        library: "module base:types; export type Item<type T> {}",
-        relay: "module relay; export base:types:Item;",
+        library: "module base:types;\npublic:\ntype Item<type T> {}\nexport module:Item as Published;\nexport module:Published as Another;\nprivate:\nvoid local(module:Item<i32> item) {}",
+        relay: "module relay; export base:types:Published as Item;",
         app: "import relay:Item; import relay:Item as Local; void use(Item<u8> first, Local<i32> second) {}",
     }
     for path, contents in files.items():
@@ -34,13 +34,37 @@ def generic_reexport_hover(compiler: Path, root: Path) -> None:
         for path, contents in files.items():
             client.open(path, contents)
         check(not client.diagnostics(app), "valid re-export has diagnostics")
-        exact(client, library, files[library], "type Item", "Item", "export type Item<type T>")
-        exact(client, relay, files[relay], "types:Item", "Item", "export type base:types:Item<type T>")
-        exact(client, app, files[app], "Item<u8>", "Item", "import type base:types:Item<type T>")
-        exact(client, app, files[app], "Local<i32>", "Local", "(alias = base:types:Item) type Local<type T>")
+        exported = f"Exported as `Published` in {library}:4.\n\nExported as `Another` in {library}:5."
+        exact(client, library, files[library], "type Item", "Item", "public type Item<type T>", exported)
+        exact(client, relay, files[relay], "types:Published", "Published", "public type Item<type T>", exported)
+        exact(client, app, files[app], "Item<u8>", "Item", "import type base:types:Item<type T>", exported)
+        exact(client, app, files[app], "Local<i32>", "Local", "(alias = base:types:Item) type Local<type T>", exported)
         check(definition(client, app.as_uri(), files[app], files[app].index("Local<i32>")) ==
               {"uri": library.as_uri(), "range": span(files[library], files[library].index("Item"), "Item")},
               "aliased re-export lost the original definition")
+        original = {"uri": library.as_uri(), "range": span(files[library], files[library].index("Item"), "Item")}
+        source = files[library]
+        exact(client, library, source, "void local", "local", "private void local(module:Item<i32> item)")
+        own = source.index("export module:")
+        semantic = token_map(client, library.as_uri(), source)
+        for offset in (source.index("module:", own), source.rindex("module:")):
+            pos = point(source, offset)
+            check(semantic[pos["line"], pos["character"]] == Token("module", "keyword", False), repr(semantic))
+        item = source.index("Item", own)
+        published = source.index("Published", own)
+        for word, site in (("Item", item), ("Published", published)):
+            hover(client, library.as_uri(), source, site, word, "Exported as `Published`")
+            check(definition(client, library.as_uri(), source, site) == original, f"{word} lost its original declaration")
+            refs = client.request("textDocument/references", textDocument={"uri": library.as_uri()},
+                                  position=point(source, site), context={"includeDeclaration": True})
+            expected = [
+                original,
+                {"uri": library.as_uri(), "range": span(source, item, "Item")},
+                {"uri": library.as_uri(), "range": span(source, published, "Published")},
+                {"uri": app.as_uri(), "range": span(files[app], files[app].index("Item<u8>"), "Item")},
+                {"uri": app.as_uri(), "range": span(files[app], files[app].index("Local<i32>"), "Local")},
+            ]
+            check(all(location in refs for location in expected), repr(refs))
 
 
 def sticky_hover_bindings(compiler: Path, root: Path) -> None:
@@ -87,7 +111,7 @@ void use(u32 n) {
     collect(f"Hello, World!\n");
     collect(f"Hello, World!\x0a");
     collect(fr#"C:\{{a}}{n}"#);
-    collect(f"é {{literal}} {n}\u{1F680}");
+    collect(f"茅 {{literal}} {n}\u{1F680}");
     show();
     i8 minimum = - (0x80i8);
     i8 negative = -56i8;
@@ -108,7 +132,7 @@ void use(u32 n) {
                 ('collect(f"Hello, World!\\n', "collect", r'Pieces = (pack "Hello, World!\n")'),
                 ('collect(f"Hello, World!\\x0a', "collect", r'Pieces = (pack "Hello, World!\x0a")'),
                 ('collect(fr#', "collect", r'Pieces = (pack r#"C:\{a}"#, r#""#)'),
-                ('collect(f"é', "collect", r'Pieces = (pack "é {literal} ", "\u{1F680}")'),
+                ('collect(f"茅', "collect", r'Pieces = (pack "茅 {literal} ", "\u{1F680}")'),
                 ('collect<"A">', "collect", 'Pieces = (pack "A")'),
                 ("collect<u8[1]", "collect", "Pieces = (pack u8[1] [65])"),
                 ("show();", "show", 'Bytes = "hi"'),
@@ -354,7 +378,7 @@ def instance_hover_budget(compiler: Path, root: Path) -> None:
     # The middle byte really influences the result, but both compact edge
     # previews collide. An ambiguous condition cannot label either result.
     branch = 'void probe<u8[auto] Key>() { auto chosen = if (Key[32] == 65) 0u8 else 0u16; }\n'
-    pair = [f'void call{i}() {{ probe<"{"é" * 16}{value}{"λ" * 16}">(); }}\n' for i, value in enumerate(("A", "B"))]
+    pair = [f'void call{i}() {{ probe<"{"茅" * 16}{value}{"位" * 16}">(); }}\n' for i, value in enumerate(("A", "B"))]
     with server(compiler, root, stdio=True) as client:
         client.open(path, branch)
         client.diagnostics(path)

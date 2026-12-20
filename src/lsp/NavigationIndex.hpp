@@ -10,44 +10,20 @@
 #include <variant>
 #include <vector>
 
-#include "Declarations.hpp"
+#include "ResolvedNavigation.hpp"
 #include "ExpressionHovers.hpp"
 #include "HoverBuilder.hpp"
 #include "Navigation.hpp"
 #include "SourceLocations.hpp"
 
 namespace AOO::LSP {
-    struct NavigationIndex {
-        using Kind = SymbolKind;
-        using Entry = Declarations::Entry;
-        using Site = Declarations::Site;
+    struct NavigationIndex : ResolvedNavigation {
         inline NavigationIndex(const Declarations& declarations, SourceLocations& locations, const Boot::AnalysisSession::Syntax& syntax, bool markdown, unsigned pointerBits) :
-            declarations(declarations),
-            locations(locations),
-            session(declarations.session),
-            document(syntax),
-            parsed(syntax.parsed),
-            ast(session.index->files.at(syntax.source.id())->ast),
-            names(session.resolved.at(ast.file)),
-            result{syntax.source, markdown},
+            ResolvedNavigation(declarations, locations, syntax, markdown),
             hover(declarations, locations, result, pointerBits),
-            expressions(ast.exprs.size()) {
-            for (const auto& token : syntax.lexed.tokens) {
-                if (token.kind == Frontend::TokenKind::End) continue;
-                const bool name = token.kind == Frontend::TokenKind::Identifier || token.kind == Frontend::TokenKind::CompilerIdentifier || token.kind == Frontend::TokenKind::Label;
-                result.tokens.push_back({token.range, name, token.kind});
-            }
-        }
+            expressions(ast.exprs.size()) {}
 
     protected:
-        const Declarations& declarations;
-        SourceLocations& locations;
-        const Boot::AnalysisSession& session;
-        const Boot::AnalysisSession::Syntax& document;
-        const Frontend::ParseResult& parsed;
-        const Frontend::AST& ast;
-        const Frontend::FileNames& names;
-        Navigation result;
         HoverBuilder hover;
         ExpressionHovers details{hover, ast};
         std::map<std::size_t, Entry> payloads;
@@ -310,17 +286,6 @@ namespace AOO::LSP {
             }
         }
 
-        inline bool addItem(Frontend::SourceRange at, const Entry& entry, bool declaration = false) {
-            if (at.begin >= at.end) return false;
-            Navigation::Item item{at, entry.kind};
-            if (!declaration || entry.kind != Kind::Operator) {
-                const auto path = session.sources.file(entry.name.file).path();
-                if (path != "<literal-code>" || locations.primary.starts_with("untitled:"))
-                    item.definition = locations.location(entry.name, true);
-            }
-            return result.items.try_emplace(at.begin, std::move(item)).second;
-        }
-
         inline void addDefinitions(Frontend::SourceRange at, Kind kind, const Target& target) {
             if (target.ref) {
                 if (const auto* entry = expressionTarget(*target.ref)) addItem(at, *entry);
@@ -428,18 +393,6 @@ namespace AOO::LSP {
             return true;
         }
 
-        inline void referenceTarget(Frontend::SourceRange at, Frontend::SourceRange target, bool topLevel = false) {
-            auto& references = result.referencesByDefinition[target];
-            if (target.file == ast.file) {
-                references.insert(target);
-                result.referenceSites.try_emplace(target.begin, Navigation::ReferenceSite{target, {target}, topLevel});
-            }
-            references.insert(at);
-            auto& site = result.referenceSites.try_emplace(at.begin, Navigation::ReferenceSite{at, {}, topLevel}).first->second;
-            if (std::ranges::none_of(site.targets, [&](Frontend::SourceRange declared) { return declared == target; }))
-                site.targets.push_back(target);
-        }
-
         inline void insert(Frontend::SourceRange at, const Entry& entry, Frontend::SemanticTypeID type, bool declaration = false, const std::vector<HoverBuilder::Call>& calls = {},
             std::optional<Frontend::ExprID> ref = {}, std::optional<Frontend::SourceRange> hoverAt = {}) {
             if (!addItem(at, entry, declaration)) return;
@@ -461,13 +414,10 @@ namespace AOO::LSP {
         }
 
         inline void aliases(const Frontend::SymbolTable<Frontend::ModuleBinding>& targets, const Frontend::SymbolTable<Frontend::SourceRange>& sites) {
-            for (const auto& [name, at] : sites) {
-                if (at.file != ast.file || result.items.contains(at.begin) || session.graph.files.at(ast.file).uses.contains(at.begin)) continue;
-                if (declarations.text(at) != session.names.text(name)) continue;
-                const auto& binding = targets.at(name);
+            visitAliases(targets, sites, [&](Frontend::SourceRange at, const auto& binding) {
                 if (const auto* entry = declarations.find(binding)) insert(at, *entry, {}, true);
                 else if (const auto* keyword = std::get_if<Frontend::CKeywordType>(&binding)) cType(at, *keyword);
-            }
+            });
         }
 
         inline const Entry* expressionTarget(Frontend::DeclarationRef ref) const {
@@ -659,7 +609,7 @@ namespace AOO::LSP {
             auto prefix = std::string{};
             if (auto found = hover.visibleBindings.find(at.begin); found != hover.visibleBindings.end()) {
                 const auto& binding = found->second;
-                prefix = binding.alias ? "(alias = " + binding.original + ") " : binding.reexport ? "export " : "import ";
+                prefix = binding.alias ? "(alias = " + binding.original + ") " : "import ";
             }
             auto native = std::string(keyword.name);
             std::ranges::replace(native, '_', ' ');

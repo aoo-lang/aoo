@@ -1,0 +1,590 @@
+#pragma once
+
+#include "TypeCheckingContext.hpp"
+
+namespace AOO::Frontend {
+    struct TypeChecker;
+
+    // The base of each layer is concrete so names from earlier layers are
+    // visible. Calls into later layers use the complete checker at instantiation.
+    template<typename Derived>
+    struct PackChecker : TypeCheckingContext {
+        using TypeCheckingContext::TypeCheckingContext;
+
+    protected:
+        inline Derived& checker() { return static_cast<Derived&>(*this); }
+
+        inline std::optional<bool> exposureGuard(const Guard& guard, FunctionInstance* frame) {
+            if (guard.head->type) return {};
+            const auto file = guard.arm.file;
+            const auto expr = guard.head->condition;
+            const auto& syntax = ast(file).exprs[ungroup(file, expr).index].syntax;
+            if (const auto* literal = std::get_if<LiteralExpr>(&syntax)) {
+                const auto word = interner.text(literal->spelling);
+                if (word == "true" || word == "false") return word == "true";
+            }
+            if (current != frame) return {};
+            // Determining whether the guard is runtime-dependent can itself
+            // need the guards of other address-taken bindings.
+            checkEvaluation(ast(file).exprs[expr.index].source);
+            constantCallers.push_back({current, currentID, &local});
+            if (checker().runtimeInput(file, expr)) {
+                constantCallers.pop_back();
+                return {};
+            }
+            // Inspect a later guard in its lexical environment. Keep its temporary
+            // expression records separate from those of the normal statement walk.
+            FunctionInstance evaluation{ast(file).exprs[expr.index].source, {}, {}, {}, {}};
+            if (frame) evaluation.owner = frame->owner;
+            auto* caller = std::exchange(current, &evaluation);
+            auto callerScope = std::exchange(local, {});
+            constantCallers.back().bindings = &callerScope;
+            const auto diagnostics = result.diagnostics.size();
+            const auto actual = constantExpression(file, expr, fixedType(deferred));
+            const auto known = actual == error ? std::nullopt : knownCondition(file, expr);
+            guardDiagnostics.insert(guardDiagnostics.end(), result.diagnostics.begin() + diagnostics, result.diagnostics.end());
+            result.diagnostics.resize(diagnostics);
+            constantCallers.pop_back();
+            local = std::move(callerScope);
+            current = caller;
+            return known;
+        }
+
+        inline bool addressExposed(Site site) {
+            const auto found = exposures.find(site);
+            if (found == exposures.end()) return false;
+            if (!queryingExposure.insert(site).second) return true;
+            const bool exposed = std::ranges::any_of(
+                found->second,
+                [&](SourceRange at) {
+                    auto frame = environment(at).instance;
+                    if (!frame && result.discarded(at)) return false;
+                    std::optional<std::size_t> runtimeTail;
+                    for (const auto& guard : guards[at.file]) {
+                        if (at.begin < guard.arm.begin || at.end > guard.arm.end) continue;
+                        if (frame) {
+                            const auto it = frame->checkedBranches.find({guard.arm.begin, guard.arm.end});
+                            if (it != frame->checkedBranches.end() && !it->second) return false;
+                        }
+                        const auto known = runtimeTail == guard.statement.begin ? std::nullopt : exposureGuard(guard, frame);
+                        if (known && *known != guard.yes) return false;
+                        runtimeTail = !known && !guard.yes ? std::optional{guard.arm.begin} : std::nullopt;
+                    }
+                    return true;
+                }
+            );
+            queryingExposure.erase(site);
+            return exposed;
+        }
+
+        inline bool valueParameterType(ID id, std::set<ID>& visiting) {
+            const auto& shape = result.table[result.table.valueType(id)];
+            if (shape.form == TypeForm::Primitive) return TypeTable::width(shape.name) || shape.name == "bool" || shape.name == "void";
+            if (shape.form == TypeForm::Pointer) return result.table.pointedTrait(id) == deferred;
+            if (shape.form == TypeForm::Closure) return shape.captures.empty();
+            if (shape.form == TypeForm::Nullable || shape.form == TypeForm::Array || shape.form == TypeForm::Range || shape.form == TypeForm::InclusiveRange)
+                return valueParameterType(shape.parts.front(), visiting);
+            const auto* m = membersOf(id);
+            if (!m || !m->completeBody || !m->destructors.empty()) return false;
+            for (auto parent : visiting)
+                if (result.table[parent].declaration == shape.declaration && !hasTypeArgument(parent, id)) return false;
+            if (!visiting.insert(id).second) return false;
+            bool valid = !m->enumeration || result.table[checker().enumTag(*m)].name != "void";
+            for (auto ref : m->fields) valid &= valueParameterType(checker().concreteField(id, ref), visiting);
+            if (m->enumeration) for (const auto& [name, target] : m->names) {
+                const auto* ref = identityOf(target);
+                if (ref && target.kind == "variant" && variantItem(*ref).payload)
+                    valid &= valueParameterType(checker().specializeType(id, checker().type(ref->file, *variantItem(*ref).payload)), visiting);
+            }
+            visiting.erase(id);
+            return valid;
+        }
+
+        inline bool valueParameterType(ID id) {
+            std::set<ID> visiting;
+            return result.table[id].name != "void" && valueParameterType(id, visiting);
+        }
+
+        inline void collectParameters(Site owner, const ComptimeParameterList& list, std::map<Site, GenericFunction>& into) {
+            if (!visitedParameterLists.insert(owner).second) return;
+            auto generic = parameterPattern(owner, list);
+            if (!generic) return;
+            into.emplace(owner, std::move(*generic));
+        }
+
+        inline std::optional<GenericFunction> parameterPattern(Site owner, const ComptimeParameterList& list, std::map<Site, ID>* bindings = nullptr) {
+            GenericFunction generic;
+            // Each constraint sees all parameters declared before it.
+            const auto append = [&](const SpelledName& name, SemanticType shape) {
+                const auto id = result.table.intern(std::move(shape));
+                generic.parameters.push_back(id);
+                const Site site{name.at.source.file, name.at.source.begin};
+                global.bindings.emplace(site, id);
+                if (bindings) bindings->emplace(site, id);
+                if (list.items[generic.parameters.size() - 1].pack) packParameters.insert(id);
+            };
+            for (const auto& param : list.items) {
+                if (!param.name) return {};
+                SemanticType shape{TypeForm::Parameter, std::string(interner.text(param.name->symbol)), {}, {}, owner};
+                if (param.constraint) {
+                    const auto t = checker().type(owner.first, *param.constraint);
+                    if (t.index <= inferred.index) return {};
+                    const auto& kind = result.table[t];
+                    if (kind.form == TypeForm::Trait || kind.form == TypeForm::TraitCombination || traitKindParameters.contains(t)) {
+                        append(*param.name, std::move(shape));
+                        continue;
+                    }
+                    if (kind.form == TypeForm::Slice || kind.form == TypeForm::Function || kind.form == TypeForm::Iterator) {
+                        fail(param.at.source, "type.comptime-parameter", "This type cannot be used for a compile-time value parameter.");
+                        return {};
+                    }
+                    if (concreteType(t) && !valueParameterType(t)) {
+                        if (
+                            kind.form == TypeForm::Nominal
+                            || kind.form == TypeForm::Array
+                            || kind.form == TypeForm::Closure
+                            || kind.form == TypeForm::Nullable
+                            || kind.form == TypeForm::Primitive
+                        )
+                            fail(param.at.source, "type.comptime-parameter", "This type cannot be used for a compile-time value parameter.");
+                        return {};
+                    }
+                    shape.form = TypeForm::ValueParameter;
+                    shape.parts.push_back(t);
+                }
+                else if (!param.category) return {};
+                append(*param.name, std::move(shape));
+                if (param.category && interner.text(*param.category) == "trait") traitKindParameters.insert(generic.parameters.back());
+            }
+            return generic;
+        }
+
+        inline ID specializeMember(ID value, std::optional<ID> owner, std::optional<ID> trait) {
+            if (owner) {
+                const auto arguments = implementationArguments.find(result.table.valueType(*owner));
+                if (arguments != implementationArguments.end()) {
+                    if (const auto binding = arguments->second.find(value); binding != arguments->second.end())
+                        value = binding->second;
+                }
+                value = checker().specializeType(*owner, value);
+            }
+            if (trait && !result.table[*trait].parts.empty())
+                value = checker().substitute(traitParameters.at(*result.table[*trait].declaration), value, result.table[*trait].parts);
+            return value;
+        }
+
+        inline ID specializeBinding(ID value, SourceRange at) {
+            if (!current || !current->contains(at)) return value;
+            return specializeMember(value, current->owner, current->trait);
+        }
+
+        inline ID packBinding(const NameUse* use, bool whole = false) {
+            if (!use || use->target.kind != "pack" || !use->target.binding) return deferred;
+            const auto at = *use->target.binding;
+            const auto& bindings = lexicalBindings(*use);
+            const auto found = bindings.find({at.file, at.begin});
+            if (found == bindings.end()) return deferred;
+            const auto value = specializeBinding(found->second, use->range);
+            if (!whole && result.table[value].form == TypeForm::Pack)
+                if (const auto selected = selectedPackElement(*use); selected && *selected < result.table[value].parts.size())
+                    return result.table[value].parts[*selected];
+            return value;
+        }
+
+        inline bool possibleFieldPack(const NameUse* name) const {
+            return name && name->target.kind == "member" && name->name && index.fieldPackNames.contains(*name->name);
+        }
+
+        inline ID memberPack(FileID file, ExprID id) {
+            const auto& node = ast(file).exprs[id.index];
+            const auto* member = std::get_if<MemberExpr>(&node.syntax);
+            if (!member || !member->member.name) return deferred;
+            auto owner = checker().expression(file, member->operand, fixedType(deferred), false,
+                member->dereference ? ExpressionUse::Value : ExpressionUse::Projection);
+            if (owner == error) return error;
+            if (member->dereference) {
+                if (result.table[owner].form != TypeForm::Pointer) return deferred;
+                owner = result.table.valueType(result.table[owner].parts.front());
+            }
+            const auto& selector = *member->member.name;
+            const auto pack = checker().fieldPackType(owner, selector.symbol);
+            if (result.table[pack].form != TypeForm::Pack) return deferred;
+            const auto& members = *membersOf(owner);
+            if (!memberVisible(members, selector.symbol, selector.at.source))
+                return fail(selector.at.source, "type.private-field", "This field pack is private here.");
+            auto& checked = this->record(file, id);
+            checked.target = *identityOf(members.names.at(selector.symbol));
+            checked.type = pack;
+            return pack;
+        }
+
+        inline std::optional<std::vector<ExpansionFrame>> expand(SourceRange at) {
+            if (!current) fileExpansionEnds[{at.file, at.begin}] = at.end;
+            const auto& bindings = names.at(at.file);
+            const auto participating = bindings.expansionUses.find(at.begin);
+            if (participating == bindings.expansionUses.end()) {
+                fail(at, "type.pack-expansion", "This expansion must select at least one pack element.");
+                return {};
+            }
+            const auto outer = expansionContext();
+            std::optional<std::size_t> length;
+            std::set<SourceRange> counted;
+            std::optional<SourceRange> selection;
+            for (const auto i : participating->second) {
+                const auto& name = bindings.uses[i];
+                if (!counted.insert(name.target.binding.value_or(name.range)).second) {
+                    selection = name.range;
+                    continue;
+                }
+                std::size_t size = 0;
+                if (possibleFieldPack(&name)) {
+                    const auto* id = std::get_if<ExprID>(&name.node);
+                    if (!id) continue;
+                    // Uses are visited operand first. In ...xs.items the receiver
+                    // may itself need this expansion before its member can be read.
+                    const auto receiver = ast(at.file).exprs[id->index].source;
+                    if (selection && receiver.begin <= selection->begin && selection->end <= receiver.end) continue;
+                    const auto pack = memberPack(at.file, *id);
+                    if (pack == error) return {};
+                    if (result.table[pack].form != TypeForm::Pack) continue;
+                    size = result.table[pack].parts.size();
+                } else if (name.target.kind == "reflection-pack") {
+                    const auto pack = checker().reflectionPack(at.file, name);
+                    if (!pack || pack->owner.index <= inferred.index) return {};
+                    size = pack->length;
+                } else {
+                    const auto pack = packBinding(&name, true);
+                    if (result.table[pack].form != TypeForm::Pack) return {};
+                    size = result.table[pack].parts.size();
+                }
+                selection = name.range;
+                if (length && *length != size) {
+                    const auto site = current && current->callSite ? *current->callSite : at;
+                    fail(site, "type.pack-length", "Packs in a synchronized expansion must have the same length.", {},
+                        site == at ? std::vector<DiagnosticRelated>{} : std::vector<DiagnosticRelated>{{at, "Synchronized expansion"}});
+                    return {};
+                }
+                length = size;
+            }
+            if (!length) {
+                if (!checkingDefinitions) fail(at, "type.pack-expansion", "This expansion must select at least one pack element.");
+                return {};
+            }
+            if (outer.path.size() >= maxInstantiationDepth) throw InstantiationLimit{depthDiagnostic(at)};
+            if (*length > InstantiationLimits::count || expandedInstances > InstantiationLimits::count - *length)
+                throw InstantiationLimit{{"type.instantiation-count", "Pack expansion exceeds 65,536 instantiated items.", at}};
+            expandedInstances += *length;
+            std::vector<ExpansionFrame> frames;
+            if (*length == 0 && !checkingDefinitions) {
+                if (current && current->contains(at)) current->emptyExpansions.insert(at.begin);
+                else result.files.at(at.file).emptyExpansions.insert(at.begin);
+            }
+            frames.reserve(*length);
+            for (std::size_t i = 0; i < *length; ++i)
+                frames.emplace_back(outer).path.emplace_back(at.begin, i);
+            return frames;
+        }
+
+        inline ID packLength(FileID file, TypeOrExpr base, const PathSegment& segment, TypedExpression* checked) {
+            const auto* name = operandName(file, base);
+            if (!name || name->target.kind != "pack" || name->expansion || !segment.name) return deferred;
+            if (interner.text(segment.name->symbol) != "len")
+                return fail(segment.name->at.source, "type.pack-item", "A parameter pack only has the item `len`.");
+            const auto pack = packBinding(name, true);
+            if (result.table[pack].form != TypeForm::Pack) return deferred;
+            const auto usize = result.table.primitive("usize");
+            if (checked) {
+                checked->builtin = "pack-length";
+                // Definition signatures omit runtime pack elements. Their size
+                // is unresolved even though the placeholder has no elements.
+                const Site binding{name->target.binding->file, name->target.binding->begin};
+                if (!checkingDefinitions || !runtimePackBindings.contains(binding))
+                    checked->constantBits = result.table[pack].parts.size();
+            }
+            return usize;
+        }
+
+        inline ID packElementPattern(FileID file, ID pack, ExprID bound) {
+            const auto array = checker().arrayType(file, pack, bound);
+            if (array.index <= inferred.index) return array;
+            auto shape = result.table[array];
+            shape.form = TypeForm::PackElement;
+            shape.packIndexSource = ast(file).exprs[bound.index].source;
+            return result.table.intern(std::move(shape));
+        }
+
+        inline std::optional<std::size_t> packIndex(FileID file, const IndexExpr& index, ID pack) {
+            const auto at = ast(file).exprs[index.index.index].source;
+            const auto usize = result.table.primitive("usize");
+            const auto value = constantExpression(file, index.index, fixedType(usize));
+            if (value == error) return {};
+            const auto bits = record(file, index.index).constantBits;
+            if (index.slice || !bits || !result.table[value].name.starts_with('u')) {
+                fail(at, "type.pack-index", "A parameter pack index must be an unsigned compile-time value.");
+                return {};
+            }
+            if (*bits >= result.table[pack].parts.size()) {
+                fail(at, "type.pack-index", "The index is outside this parameter pack.");
+                return {};
+            }
+            return static_cast<std::size_t>(*bits);
+        }
+
+        inline ID valueBinding(const NameUse* use) {
+            if (use && use->target.kind == "pack") {
+                const auto value = packBinding(use);
+                return result.table[value].form == TypeForm::ValueArgument ? value : deferred;
+            }
+            if (!use || (use->target.kind != "comptime-parameter" && use->target.kind != "loop-variable") || !use->target.binding) return deferred;
+            const auto at = *use->target.binding;
+            const auto& bindings = lexicalBindings(*use);
+            auto it = bindings.find({at.file, at.begin});
+            if (it == bindings.end()) return deferred;
+            const auto value = specializeBinding(it->second, use->range);
+            const auto form = result.table[value].form;
+            return form == TypeForm::ValueParameter || form == TypeForm::ValueExpression || form == TypeForm::ValueArgument ? value : deferred;
+        }
+
+        inline ID constantExpression(FileID file, ExprID expr, Expected expected, bool exact = false) {
+            const auto saved = std::exchange(needConstant, true);
+            const auto actual = checker().expression(file, expr, expected, exact);
+            needConstant = saved;
+            return actual;
+        }
+
+        inline ID comptimeArgument(
+            FileID file,
+            TypeOrExpr operand,
+            const GenericFunction& generic,
+            const std::vector<ID>& arguments,
+            std::size_t slot,
+            std::optional<ID> owner,
+            std::optional<ID> trait,
+            bool expanded = false
+        ) {
+            const auto& pattern = result.table[generic.parameters[slot]];
+            const auto* expr = std::get_if<ExprID>(&operand);
+            const auto at = expr ? ast(file).exprs[expr->index].source : ast(file).types[std::get<TypeID>(operand).index].source;
+            if (pattern.form != TypeForm::ValueParameter) {
+                const auto type = traitKindParameters.contains(generic.parameters[slot]) ? checker().traitOperand(file, operand) : checker().typeArgument(file, operand);
+                if (expanded && !checkingDefinitions && type.index > inferred.index)
+                    if (auto* frame = activeExpansion(at)) frame->comptimeTypes.insert_or_assign(at.begin, type);
+                return type;
+            }
+            const auto want = specializeMember(checker().substitute(generic, pattern.parts.front(), arguments), owner, trait);
+            if (want != pattern.parts.front() && concreteType(want) && !valueParameterType(want))
+                return fail(at, "type.comptime-parameter", "This type cannot be used for a compile-time value parameter.");
+            if (want == error || want == deferred) return want;
+            if (!expr) return fail(at, "type.comptime-value", "Supply a compile-time value here.");
+            const auto actual = constantExpression(file, *expr, {want, pattern.parts.front()}, true);
+            if (actual == error) return error;
+            if (const auto value = knownValue(file, *expr, want); value != deferred) return value;
+            const auto binding = valueBinding(use(file, ungroup(file, *expr)));
+            if (binding != deferred && result.table[binding].parts.front() == want) return binding;
+            if (validatingDefault() && checker().pendingConstant(file, *expr)) return deferred;
+            // Preserve dependent arguments of type applications in the signature.
+            // A bare deferred ID would discard the entire callable pattern.
+            if (typeValueParameter(generic.parameters[slot])) {
+                if (auto expression = checker().dependentExpression(file, *expr)) {
+                    SemanticType value{TypeForm::ValueExpression, {}, {want}};
+                    value.dependentExpression = std::move(expression);
+                    return result.table.intern(std::move(value));
+                }
+            }
+            return fail(ast(file).exprs[expr->index].source, "type.comptime-value", "The argument must be known at compile time.");
+        }
+
+        inline ID defaultArgument(const ComptimeParameterList& list, const GenericFunction& generic, const std::vector<ID>& arguments, std::size_t slot, std::optional<ID> owner = {}, std::optional<ID> trait = {}, ValueSpelling* spelling = nullptr) {
+            const auto offset = arguments.size() - list.items.size();
+            const auto& parameter = list.items[slot - offset];
+            if (parameter.defaults.empty()) return parameter.pack ? result.table.pack({}) : deferred;
+            const auto at = parameter.at.source;
+            if (!evaluatingDefaults.emplace(at.file, at.begin).second)
+                return fail(at, "type.declaration-cycle", "This compile-time argument depends on its own default.");
+            checkEvaluation(at);
+            FunctionInstance evaluation{parameter.at.source, {}, {}, {}, {}};
+            evaluation.owner = owner;
+            evaluation.trait = trait;
+            auto* caller = std::exchange(current, &evaluation);
+            auto callerScope = std::exchange(local, {});
+            constantCallers.push_back({caller, currentID, &callerScope});
+            for (std::size_t i = offset; i < slot; ++i) {
+                const auto name = list.items[i - offset].name->at.source;
+                local.bindings.emplace(Site{name.file, name.begin}, arguments[i]);
+            }
+            ID value = deferred;
+            if (!parameter.pack) {
+                value = comptimeArgument(at.file, parameter.defaults.front(), generic, arguments, slot, owner, trait);
+                if (spelling) *spelling = literalSpelling(at.file, parameter.defaults.front());
+            }
+            else {
+                std::vector<ID> elements;
+                for (const auto& operand : parameter.defaults) {
+                    value = comptimeArgument(at.file, operand, generic, arguments, slot, owner, trait);
+                    if (value.index <= inferred.index) break;
+                    elements.push_back(value);
+                    if (spelling) spelling->elements.push_back(literalSpelling(at.file, operand));
+                }
+                if (elements.size() == parameter.defaults.size()) value = result.table.pack(std::move(elements));
+            }
+            local = std::move(callerScope);
+            current = caller;
+            constantCallers.pop_back();
+            evaluatingDefaults.erase({at.file, at.begin});
+            return value;
+        }
+
+        inline void collectGeneric(FileID file, DeclID id) {
+            const auto& syntax = ast(file).decls[id.index].syntax;
+            if (const auto* exported = std::get_if<ExportDecl>(&syntax)) {
+                collectGeneric(file, exported->declaration);
+                return;
+            }
+            if (const auto* visibility = std::get_if<TopLevelVisibilityDecl>(&syntax)) {
+                collectGeneric(file, visibility->declaration);
+                return;
+            }
+            const auto* fn = std::get_if<FunctionDecl>(&syntax);
+            if (!fn || !fn->name) return;
+            if (fn->comptimeParameters) collectParameters({file, id.index}, *fn->comptimeParameters, generics);
+            else if (runtimePacks(fn->parameters)) generics.try_emplace(Site{file, id.index});
+        }
+
+        inline void checkInstance(std::size_t instanceID) {
+            if (result.forwarding.contains(instanceID)) return;
+            auto& instance = result.instances[instanceID];
+            const auto& declaration = ast(instance.source.file).decls[instance.declaration.index].syntax;
+            if (std::holds_alternative<VariableDecl>(declaration) || std::holds_alternative<FieldDecl>(declaration)) return;
+            if (const auto use = instanceUses.find(instanceID); use != instanceUses.end()) instance.callSite = use->second;
+            else if (instance.owner) {
+                if (const auto use = instantiationSites.find(*instance.owner); use != instantiationSites.end()) instance.callSite = use->second;
+            }
+            current = &instance;
+            currentID = instanceID;
+            const auto file = instance.source.file;
+            const auto firstDiagnostic = result.diagnostics.size();
+            if (instance.defaultMethod) {
+                const std::vector<ID> arguments(instance.arguments.begin() + 2, instance.arguments.end());
+                checker().defaultBody({file, instance.declaration}, arguments);
+                checker().specializeDefault(instance);
+            }
+            else if (instance.owner) {
+                if (std::holds_alternative<FunctionDecl>(declaration) || std::holds_alternative<OperatorDecl>(declaration)) {
+                    const auto& params = methodParameters({file, instance.declaration});
+                    if (params) {
+                        const auto offset = instance.arguments.size() - params->items.size();
+                        for (std::size_t i = 0; i < params->items.size(); ++i) bind(params->items[i].name, fixedType(instance.arguments[offset + i]));
+                    }
+                }
+                if (const auto* fn = std::get_if<FunctionDecl>(&declaration)) {
+                    checker().functionBody(file, *fn, instance.signature);
+                }
+                else if (const auto* op = std::get_if<OperatorDecl>(&declaration)) {
+                    const auto& parts = result.table[instance.signature].parts;
+                    if (!parts.empty()) {
+                        if (op->operation.spelling && interner.text(*op->operation.spelling) == "if" && parts.front() != result.table.primitive("bool"))
+                            fail(op->operation.at.source, "type.condition-result", "`op if` must return `bool`.");
+                        if (op->comptimeParameters || op->condition) checker().validateIndex({file, instance.declaration}, *instance.owner, instance.signature);
+                        if (op->body) checker().callableBody(file, *op, parts);
+                    }
+                }
+                else {
+                    const auto& d = std::get<DestructorDecl>(declaration);
+                    bind(d.receiver, bindingType({*instance.owner, ownerPattern(*instance.owner)}, d.mutableReceiver));
+                    const auto saved = std::exchange(returnType, result.table.primitive("void"));
+                    checker().statement(file, d.body, returnType);
+                    returnType = saved;
+                }
+            }
+            else {
+                const auto& fn = std::get<FunctionDecl>(declaration);
+                if (fn.comptimeParameters)
+                    for (std::size_t i = 0; i < fn.comptimeParameters->items.size(); ++i)
+                        bind(fn.comptimeParameters->items[i].name, fixedType(instance.arguments[i]));
+                checker().functionBody(file, fn, instance.signature);
+            }
+            if (result.diagnostics.size() > firstDiagnostic) annotateInstanceDiagnostics(instanceID, firstDiagnostic);
+            current = nullptr;
+            local = {};
+        }
+
+        // Check editor definitions in a private copy of the checker. The
+        // parameters remain symbolic, and neither its diagnostics nor the
+        // additional instances become part of the executable program.
+        inline void checkDefinitions(GenericDefinitions& definitions) try {
+            checkingDefinitions = true;
+            for (auto& [file, types] : result.files) types.aliasApplications.clear();
+            result.checkedBranches.clear();
+            for (const auto& [file, input] : index.files) {
+                for (std::size_t i = 0; i < input->ast.decls.size(); ++i) {
+                    const auto& node = input->ast.decls[i];
+                    const auto* fn = std::get_if<FunctionDecl>(&node.syntax);
+                    const auto* op = std::get_if<OperatorDecl>(&node.syntax);
+                    if ((!fn || !fn->name || !fn->body) && (!op || !op->result || !op->body)) continue;
+                    const auto& params = fn ? fn->comptimeParameters : op->comptimeParameters;
+                    const auto enclosing = owners.find({file, i});
+                    std::optional<ID> owner;
+                    if (enclosing != owners.end()) {
+                        const auto site = enclosing->second;
+                        const auto args = typeParameters.find(site);
+                        if (args != typeParameters.end()) {
+                            const auto& declaration = ast(site.first).decls[site.second].syntax;
+                            const auto* record = std::get_if<TypeDecl>(&declaration);
+                            const auto& name = record ? record->name : std::get<EnumDecl>(declaration).name;
+                            if (!name) continue;
+                            auto pattern = result.table[checker().nominal({site.first, DeclID{site.second}}, *name)];
+                            pattern.parts = args->second.parameters;
+                            owner = result.table.intern(std::move(pattern));
+                        }
+                        else if (params) owner = checker().ownerType(file, DeclID{i});
+                        else continue;
+                    }
+                    else if (!params) continue;
+
+                    std::vector<ID> arguments = owner ? result.table[*owner].parts : std::vector<ID>{};
+                    if (params) {
+                        const auto ownArguments = generics.find({file, i});
+                        if (ownArguments != generics.end()) arguments.append_range(ownArguments->second.parameters);
+                        else if (op) {
+                            const auto pattern = checker().methodPattern({file, DeclID{i}});
+                            if (!pattern) continue;
+                            arguments.append_range(pattern->parameters);
+                        }
+                        else continue;
+                    }
+                    const auto slot = result.instances.size();
+                    auto& frame = result.instances.emplace_back(FunctionInstance{node.source, DeclID{i}, std::move(arguments), {}, {}});
+                    frame.owner = owner;
+
+                    try {
+                        current = &frame;
+                        currentID = slot;
+                        frame.signature = checker().signature(file, fn ? fn->result : *op->result, fn ? fn->parameters : op->parameters,
+                            TypeForm::Closure, owner.value_or(deferred));
+                        if (frame.signature.index > inferred.index) {
+                            checkInstance(slot);
+                            definitions.bodies.push_back(slot);
+                        }
+                        current = nullptr;
+                        local = {};
+                    } catch (const InstantiationLimit&) {
+                        // A speculative check must not stop ordinary editor analysis.
+                        definitions.types = std::move(result);
+                        return;
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < result.table.entries.size(); ++i) {
+                const ID id{i};
+                checker().duplication(id);
+                const auto* members = membersOf(id);
+                if (!members || result.table[id].parts.empty()) continue;
+                if (members->enumeration && concreteType(id) && !result.enums.contains(id))
+                    for (auto ref : members->blocks) checker().checkEnum(ref, std::get<EnumDecl>(ast(ref.file).decls[ref.declaration.index].syntax), id);
+            }
+            definitions.types = std::move(result);
+        } catch (const InstantiationLimit&) {
+            definitions.bodies.clear();
+        }
+    };
+} // namespace AOO::Frontend

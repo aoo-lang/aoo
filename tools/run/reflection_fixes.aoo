@@ -1,0 +1,71 @@
+enum Maybe<type T> { Some(T), None }
+type Empty = Maybe<void>;
+type Byte = Maybe<u8>;
+
+u8! calls = 0;
+u8! drops = 0;
+void done() { calls += 1; }
+void inspect<type T>(T value) {}
+u8 plain(Empty e) => match e { Some(v) { inspect<void>(v); break 1; } None => 0; };
+u8 path(Empty e) => match e { Empty:Some(v) { v; break 1; } Empty:None => 0; };
+u8 indexed(Empty e) => match e { (Empty:enum:variants[0])(v) { v; break 1; } None => 0; };
+u8 loop(Empty e) {
+    for auto v in Empty:enum:variants {
+        if v:name == "Some" {
+            match e { (v)(p) { p; return 1; } else {} };
+        }
+    }
+    return 0;
+}
+u8 consume(~Empty e) => match ~e { Empty:Some(v) { v; break 1; } None => 0; };
+u8 byte(Byte e) => match e { Byte:Some(v) => v; None => 0; };
+
+type Owned { public u8 digit; ~self { drops = drops * 10 + self.digit; } }
+enum Tagged as u8 { None = 7, With(Owned) = 12 }
+u8 firstTag<type... Ts>(Ts... values) => Tagged:enum:tag_of(...values);
+Tagged make() { calls += 1; return Tagged:With(Owned {digit = 2}); }
+u8 k = Tagged:enum:tag_of(value := Tagged:None);
+bool fieldName() => point():x:name == "x";
+type Point {
+    public u8 x;
+    private u16 hidden;
+    public Point new() => {x = 3, hidden = 6};
+}
+Point point() { calls += 1; return Point:new(); }
+
+bool grouped() {
+    for auto v in Tagged:enum:variants {
+        if v:tag == k { return (v):type:is_enum; }
+    }
+    return false;
+}
+
+i32 main() {
+    u8! count = 0;
+    bool plainType = type(count) == u8;
+    if !plainType { return 1; }
+    auto choice = Empty:Some;
+    auto zero = Empty:Some(done());
+    if plain(choice) != 1 || path(zero) != 1 || indexed(choice) != 1 || loop(zero) != 1 { return 2; }
+    if plain(Empty:None) != 0 || path(Empty:None) != 0 || indexed(Empty:None) != 0 || loop(Empty:None) != 0 { return 3; }
+    auto selected = (Empty:enum:variants[0])(done());
+    if consume(~selected) != 1 || consume(Empty:None) != 0 || byte(Byte:Some(9)) != 9 { return 4; }
+    {
+        auto owned = make();
+        if firstTag(owned) != 12 || (Tagged:enum:tag_of)(value := owned) != 12 || drops != 0 { return 5; }
+        match ~owned { Tagged:With(payload) { if payload.digit != 2 { return 6; } } else { return 7; } };
+    }
+    if drops != 2 || calls != 3 || k != 7 { return 8; }
+    u8 madeTag = Tagged:enum:tag_of(make());
+    if madeTag != 12 || drops != 22 || calls != 4 { return 9; }
+    Point p = Point:new();
+    type Number = p:x:Type;
+    Number n = p.(p:x);
+    if n != 3 || p:hidden:name != "hidden" || !fieldName() || calls != 4 { return 10; }
+    auto e = Tagged:None;
+    if e:With:tag != 12 || !grouped() { return 11; }
+    bool indexValue = (Tagged:enum:variants[0]):type:is_enum;
+    bool namedValue = ((Tagged:None)):type:is_enum;
+    if !indexValue || !namedValue { return 12; }
+    return 0;
+}

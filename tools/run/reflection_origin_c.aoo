@@ -1,0 +1,3 @@
+module C;
+export type Marker {}
+export trait Draw {}

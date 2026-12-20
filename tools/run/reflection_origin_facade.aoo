@@ -1,0 +1,2 @@
+module geometry;
+export geometry:shapes:{Donnée as Shape, Drawable as Visible};

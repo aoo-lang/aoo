@@ -46,6 +46,7 @@
             { "id": "aooConstant", "description": "An immutable binding." },
             { "id": "aooMutable", "description": "A mutable binding." },
             { "id": "aooSelf", "description": "A method or destructor receiver." },
+            { "id": "aooVisibility", "description": "A public or private visibility modifier." },
             { "id": "aooLiteral", "description": "A null literal or default argument placeholder." },
             { "id": "aooOperator", "description": "An operator function name." }
         ],
@@ -60,6 +61,7 @@
                     "aooConstant": ["variable.other.constant"],
                     "aooMutable": ["variable.other.readwrite"],
                     "aooSelf": ["variable.language"],
+                    "aooVisibility": ["storage.modifier"],
                     "aooLiteral": ["constant.language"],
                     "aooOperator": ["entity.name.operator", "entity.name.function"],
                     "namespace": ["entity.name.namespace"],

@@ -52,6 +52,12 @@ namespace AOO::Debug {
                 }
                 if (use->target.binding) writeLocation("binding", *use->target.binding);
                 if (use->expansion) writeLocation("expansion", *use->expansion);
+                if (const auto* item = use->target.reflection) {
+                    output << R"(,"reflectionNamespace":)";
+                    writeJSONString(output, Frontend::reflectionSpaceName(item->space));
+                    output << R"(,"reflectionKind":)";
+                    writeJSONString(output, Frontend::reflectionKindName(item->kind));
+                }
                 if (use->target.outsideLambda) writeLocation("outsideLambda", *use->target.outsideLambda);
                 if (use->target.identity) std::visit([&](auto target) { writeIdentity(target, interner); }, *use->target.identity);
                 output << '}';

@@ -5,11 +5,12 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import check_process
 from check_runner import CheckRunner, add_jobs, isolated, task
-from test_frontend import RunnerOptions
+from test_frontend import RunnerOptions, check
 
 from lsp_checks.client import Message, frames, Client, server, units, compare
-from lsp_checks.diagnostics import unreachable, generic_bodies, structured_diagnostics, type_alias_recovery
+from lsp_checks.diagnostics import unreachable, generic_bodies, structured_diagnostics, type_alias_recovery, dependent_type_recovery
 from lsp_checks.fixes import named_argument_fixes, label_separator_fixes
 from lsp_checks.headers import c_headers, cached_header_dependencies, shared_header_cache, header_case
 from lsp_checks.limits import type_depth, instantiation_limits, nesting_recovery
@@ -28,6 +29,119 @@ from lsp_checks.workspace import (
 )
 
 
+def staged_results(compiler: Path, root: Path) -> None:
+    path, dep, log = root / "main.aoo", root / "lib.aoo", root / "stages.log"
+    library = "module lib; export i32 answer() => 1;"
+    dep.write_bytes(library.encode())
+    programs = [{"name": "app", "arguments": [path.name, dep.name, "--no-std"]}]
+    source = "import lib:answer;\ni32 main() => answer();\nu64 wide(u32 x) => x;"
+    at = {"textDocument": {"uri": path.as_uri()}, "position": {"line": 1, "character": 15},
+          "range": {"start": {"line": 0, "character": 0}, "end": {"line": 3, "character": 0}}}
+    tokens = "textDocument/semanticTokens/full"
+    hints = "textDocument/inlayHint"
+    definition = "textDocument/definition"
+    with server(compiler, root, programs, log=log) as client:
+        client.open(path, source)
+        client.send(definition, at, "jump")
+        client.send(tokens, at, "colors")
+        client.send(hints, at, "hints")
+        replies = {}
+        while len(replies) < 3:
+            packet = client.receive()
+            if "id" not in packet:
+                client.pending.append(packet["params"])
+                continue
+            check(packet["id"] not in replies, repr(packet))
+            replies[packet["id"]] = packet["result"]
+        check(list(replies)[0] == "jump" and replies["jump"]["uri"] == dep.as_uri(), repr(replies))
+        check(not client.diagnostics(path), "unexpected diagnostics")
+        for key, method in (("colors", tokens), ("hints", hints)):
+            check(replies[key] and replies[key] == client.request(method, **at), key)
+    lines = log.read_text("utf-8")
+    for key, stage in (("jump", "names"), ("colors", "final"), ("hints", "final")):
+        check(f'Delivered id="{key}" stage={stage}' in lines, lines)
+    check(lines.index("published stage=names") < lines.index("published stage=types") < lines.index("published stage=final"), lines)
+
+    # A resolver use is not enough when the same spelling selects a field.
+    dual = ("type Box { public u16 port; }\n"
+            "Box make(u16 port) => {port};\n"
+            "void visit<type T>(T obj) { for auto field in T:type:fields { auto x = obj.(field); } }")
+    with server(compiler, root, programs, log=log) as client:
+        client.open(path, dual)
+        field = dict(at, position={"line": 1, "character": dual.splitlines()[1].rindex("port")})
+        handle = dict(at, position={"line": 2, "character": dual.splitlines()[2].rindex("field")})
+        client.send(definition, field, "shorthand")
+        client.send("textDocument/documentHighlight", handle, "handle")
+        results = {}
+        while len(results) < 2:
+            packet = client.receive()
+            if "id" not in packet:
+                client.pending.append(packet["params"])
+                continue
+            results[packet["id"]] = packet["result"]
+        client.diagnostics(path)
+        check(results["shorthand"]["range"]["start"]["line"] == 0, repr(results))
+        check(results["handle"] == client.request("textDocument/documentHighlight", **handle), repr(results))
+    lines = log.read_text("utf-8")
+    check(all(f'Delivered id="{key}" stage=types' in lines for key in results), lines)
+
+    # Use the first answer as the barrier, without guessing when the worker started.
+    busy = source + "\n" + "\n".join(f"i32 f{i}(i32 x) => x + {i};" for i in range(1000))
+    with server(compiler, root, programs, log=log) as client:
+        client.open(path, busy)
+        client.send(definition, at, "first")
+        client.send("textDocument/hover", at, "kept")
+        client.send(hints, at, "cancel")
+        first = client.receive()
+        check(first["id"] == "first" and first["result"]["range"]["start"]["line"] == 0, repr(first))
+        client.send("$/cancelRequest", {"id": "cancel"})
+        dep.write_bytes(("\n" + library).encode())
+        client.send("workspace/didChangeWatchedFiles", {"changes": [{"uri": dep.as_uri(), "type": 2}]})
+        client.send(definition, at, "moved")
+        replies = {}
+        while len(replies) < 3:
+            packet = check_process.receive(client.inbox, client.timeout)
+            if isinstance(packet, Exception):
+                raise packet
+            check("id" in packet and packet["id"] not in replies, repr(packet))
+            replies[packet["id"]] = packet
+        check(replies["cancel"]["error"]["code"] == -32800, repr(replies["cancel"]))
+        check("answer" in str(replies["kept"]["result"]), repr(replies["kept"]))
+        check(replies["moved"]["result"]["range"]["start"]["line"] == 1, repr(replies["moved"]))
+        client.edit(path, 2, source.replace("answer();", "missing();"))
+        check(client.request(definition, **at) is None, "previous stage survived the edit")
+        check(any("missing" in d["message"] for d in client.diagnostics(path, 2)), "missing final diagnostic")
+    lines = log.read_text("utf-8")
+    check('Delivered id="kept" stage=final' in lines and 'Delivered id="moved" stage=names' in lines, lines)
+
+    caps = {"workspace": {k: {"refreshSupport": True} for k in ("semanticTokens", "inlayHint")}}
+    with server(compiler, root, programs, capabilities=caps, log=log) as client:
+        client.open(path, source)
+        client.send(tokens, at, "early")
+        responses, refresh = {}, set()
+        published = False
+        while not published or len(responses) < 3:
+            packet = check_process.receive(client.inbox, client.timeout)
+            if isinstance(packet, Exception):
+                raise packet
+            method = packet.get("method")
+            if method == "textDocument/publishDiagnostics":
+                check(not published and not packet["params"]["diagnostics"], repr(packet))
+                published = True
+            elif method:
+                check(method not in refresh, f"refresh loop: {method}")
+                refresh.add(method)
+                client.reply(packet)
+                is_tokens = method == "workspace/semanticTokens/refresh"
+                client.send(tokens if is_tokens else hints, at, "full" if is_tokens else "implicit")
+            else:
+                check(packet["id"] not in responses, repr(packet))
+                responses[packet["id"]] = packet["result"]
+        check(responses["early"]["data"] and responses["full"] == client.request(tokens, **at), "bad refresh")
+        check(responses["implicit"] == client.request(hints, **at), "bad hint refresh")
+    check('Delivered id="early" stage=names' in log.read_text("utf-8"), "semantic tokens waited for types")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -37,6 +151,7 @@ def main() -> None:
     checks = CheckRunner(options.jobs)
     tasks = [
         isolated(subcommand, compiler),
+        isolated(staged_results, compiler),
         isolated(performance_logs, compiler),
         isolated(scheduled_programs, compiler),
         isolated(shared_program_inputs, compiler),
@@ -61,6 +176,7 @@ def main() -> None:
         isolated(unreachable, compiler),
         isolated(generic_bodies, compiler),
         isolated(type_alias_recovery, compiler),
+        isolated(dependent_type_recovery, compiler),
         isolated(header_case, compiler),
         isolated(document_structure, compiler),
         isolated(symbol_highlights, compiler),
@@ -69,7 +185,7 @@ def main() -> None:
     if options.jobs == 1:
         checks.run(tasks)
     else:
-        serial = {"performance_logs", "scheduled_programs", "concurrent_collection", "watched_inputs", "instantiation_limits"}
+        serial = {"staged_results", "performance_logs", "scheduled_programs", "concurrent_collection", "watched_inputs", "instantiation_limits"}
         checks.run(check for check in tasks if check[0] not in serial)
         checks.run((check for check in tasks if check[0] in serial), sequential=True)
     checks.finish()

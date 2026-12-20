@@ -8,13 +8,41 @@
     "declarations": {"type": "array", "items": {"$ref": "#/$defs/binding"}},
     "statements": {"type": "array", "items": {"$ref": "#/$defs/statement"}},
     "expressions": {"type": "array", "items": {"$ref": "#/$defs/expression"}},
+    "reflections": {"type": "array", "items": {"$ref": "#/$defs/reflection"}},
     "instances": {"type": "array", "items": {"$ref": "#/$defs/instance"}}
   },
-  "required": ["file", "fileID", "types", "declarations", "statements", "expressions", "instances"],
+  "required": ["file", "fileID", "types", "declarations", "statements", "expressions", "reflections", "instances"],
   "$defs": {
+    "reflection": {
+      "type": "object",
+      "properties": {
+        "begin": {"type": "integer"},
+        "end": {"type": "integer"},
+        "kind": {"enum": ["value", "type", "trait", "pack", "function", "handle"]},
+        "namespace": {"enum": ["type", "enum", "trait"]},
+        "item": {"type": "string"},
+        "owner": {"type": "integer"},
+        "type": {"type": "integer"},
+        "value": {"type": "integer"},
+        "length": {"type": "integer"},
+        "handle": {
+          "type": "object",
+          "properties": {
+            "kind": {"enum": ["field", "variant", "argument", "parameter", "capture"]},
+            "ordinal": {"type": "integer"},
+            "type": {"type": "integer"},
+            "member": {"$ref": "#/$defs/target"},
+            "argument": {"type": "integer"},
+            "voidContract": {"type": "boolean"}
+          },
+          "required": ["kind", "ordinal", "type"]
+        }
+      },
+      "required": ["begin", "end", "kind", "owner", "type"]
+    },
     "target": {
       "type": "object",
-      "properties": {"fileID": {"type": "integer"}, "index": {"type": "integer"}, "declarator": {"type": "integer"}},
+      "properties": {"fileID": {"type": "integer"}, "index": {"type": "integer"}, "declarator": {"type": "integer"}, "fieldElement": {"type": "integer"}},
       "required": ["fileID", "index", "declarator"]
     },
     "node": {

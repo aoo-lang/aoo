@@ -93,6 +93,13 @@ namespace AOO::Frontend::detail {
             bool typeOnly = false;
             bool range = false;
             bool boundedRange = false;
+            bool valuePathBase = false;
+        };
+
+        struct TypePathProbe {
+            std::optional<Cursor> colon;
+            bool allowCalls;
+            std::size_t diagnostics;
         };
 
         enum struct ImplementationArguments { None, Trait, Target };
@@ -284,6 +291,13 @@ namespace AOO::Frontend::detail {
             if (!eat("auto")) comptimeArgument();
             oldExpansion();
             finish(start, named ? CSTKind::NamedComptimeArgument : CSTKind::ComptimeArgument);
+            while (named && at(";")) {
+                const auto next = mark();
+                bump();
+                if (at("...") && !foldStart()) return listExpansion(next, {false, true}, false);
+                if (!eat("auto")) comptimeArgument();
+                finish(next, CSTKind::ComptimeArgument);
+            }
         }
 
         inline void callableParameters() {
@@ -354,9 +368,25 @@ namespace AOO::Frontend::detail {
             return false;
         }
 
+        inline std::optional<Cursor> valuePathColon(Context context, TypeCall calls) {
+            const auto token = text();
+            if (!operandStart(context) || oneOf(token, {"[", "^", "auto", "type", "void", "{", "if", "match"})) return {};
+            const auto after = token == "(" ? afterGroup(0) : 1;
+            if (after == 0 || !oneOf(text(after), {"(", "[", "<", ":", ".", "->"})) return {};
+            TypePathProbe probe{{}, calls != TypeCall::None, diagnosticCount()};
+            lookAhead([&] {
+                postfix(context, {}, &probe);
+                return probe.colon.has_value();
+            });
+            return probe.colon;
+        }
+
         inline bool postfixType(Context context, TypeCall calls, bool cast) {
             const auto start = mark();
-            if (kind() == TokenKind::Identifier || at("\"C\"") || moduleRoot()) {
+            const Context pathContext{.beforeBlock = true, .comptime = context.comptime, .beforeDeclarationBody = true};
+            if (const auto colon = valuePathColon(pathContext, calls)) {
+                postfix(pathContext, colon);
+            } else if (kind() == TokenKind::Identifier || at("\"C\"") || moduleRoot()) {
                 bump();
                 namedComptime(context, !cast);
                 finish(start, CSTKind::NamedType);
@@ -606,17 +636,22 @@ namespace AOO::Frontend::detail {
             return {};
         }
 
-        inline Shape postfix(Context context) {
+        inline Shape postfix(Context context, std::optional<Cursor> end = {}, TypePathProbe* probe = nullptr) {
             const auto start = mark();
             auto left = primary(context);
-            while (!eof()) {
+            left.valuePathBase |= !left.canBeType;
+            while (!eof() && (!end || position() != *end)) {
+                if (probe && at(":") && adjacent() && left.valuePathBase && diagnosticCount() == probe->diagnostics)
+                    probe->colon = position();
                 if (kind() == TokenKind::Label && (expansionDepth || (adjacent() && text(1) != ":"))) {
                     selectedElement(start);
                 } else if (adjacent() && at("(")) {
+                    if (probe && !probe->allowCalls) return left;
                     auto nesting = nest(start);
                     const auto arguments = callArguments();
                     if (!left.canBeType) value(arguments);
-                    left = {left.canBeType && arguments.canBeType, left.canBeType && (left.typeOnly || arguments.typeOnly)};
+                    left = {left.canBeType && arguments.canBeType, left.canBeType && (left.typeOnly || arguments.typeOnly),
+                        false, false, true};
                     nesting.finish(CSTKind::CallExpression);
                 } else if (adjacent() && at("[")) {
                     auto nesting = nest(start);
@@ -634,7 +669,7 @@ namespace AOO::Frontend::detail {
                         slice = argument.range;
                     }
                     expect("]");
-                    left = {left.canBeType && !slice, left.typeOnly || typeConstruct};
+                    left = {left.canBeType && !slice, left.typeOnly || typeConstruct, false, false, !typeConstruct};
                     nesting.finish(typeConstruct ? CSTKind::ArrayOrSliceType : slice ? CSTKind::SliceExpression : CSTKind::IndexExpression);
                 } else if (oneOf(text(), {".", "->"})) {
                     auto nesting = nest(start);
@@ -647,7 +682,7 @@ namespace AOO::Frontend::detail {
                         namedComptime(context, false);
                     }
                     nesting.finish(CSTKind::MemberExpression);
-                    left = {};
+                    left = {.valuePathBase = true};
                 } else if (
                     at(":")
                     && adjacent()
@@ -867,6 +902,13 @@ namespace AOO::Frontend::detail {
                         canBeType = canBeType && !named && shape.canBeType;
                         typeOnly = typeOnly || shape.typeOnly;
                         finish(argument, named ? CSTKind::NamedArgument : CSTKind::Argument);
+                        while (named && at(";")) {
+                            const auto next = mark();
+                            bump();
+                            if (at("...") && !foldStart()) return listExpansion(next, {}, false);
+                            if (!eat("auto")) parseExpression(If, {});
+                            finish(next, CSTKind::Argument);
+                        }
                     },
                     [this] { return at(")"); }
                 );

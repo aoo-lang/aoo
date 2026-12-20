@@ -678,9 +678,19 @@ namespace AOO::Boot {
                 const auto* cDecl = generated.at(key);
                 auto headerLocation = std::tuple{origin.file, origin.line, origin.column, cDecl->getDeclKindName(), cDecl->getNameAsString()};
                 const auto& canonical = imports.byHeaderLocation.try_emplace(std::move(headerLocation), Frontend::DeclarationRef{file.id(), id}).first->second;
-                if (llvm::isa<clang::RecordDecl>(cDecl)) {
+                if (const auto* record = llvm::dyn_cast<clang::RecordDecl>(cDecl)) {
                     imports.recordIdentity.emplace(site, canonical);
-                    native.records[{file.id(), {canonical.file, canonical.declaration.index}}] = llvm::cast<clang::RecordDecl>(cDecl);
+                    native.records[{file.id(), {canonical.file, canonical.declaration.index}}] = record;
+                    if (!record->getIdentifier()) {
+                        std::string name;
+                        if (const auto* alias = record->getTypedefNameForAnonDecl()) {
+                            const auto translated = std::ranges::find_if(items, [&](const auto& entry) {
+                                return entry.second->getCanonicalDecl() == alias->getCanonicalDecl();
+                            });
+                            if (translated != items.end()) name = translated->first;
+                        }
+                        imports.anonymousRecordNames.try_emplace({canonical.file, canonical.declaration.index}, std::move(name));
+                    }
                 }
                 if (available.contains(key)) table.items.emplace(binding->symbol, canonical);
                 if (externals.contains(key)) imports.declarations.emplace(std::pair{file.id(), id.index}, externals.at(key));

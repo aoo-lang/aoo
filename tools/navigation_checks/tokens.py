@@ -71,10 +71,12 @@ u32! seen = 0;
 u64 total<u64 N> = N;
 enum Shape { Round(i32), Flat }
 type Box {
+private:
     u32 count;
     u32![] storage;
     public void push(self!, ~u32 step) { self.count++; self.storage[0] := step; }
-    public u32 get(self) => self.count;
+public:
+    u32 get(self) => self.count;
     u32!* op[]!(self!, usize index) => &self.storage[index]!;
     u32* op[](self, usize index) => &self.storage[index];
     bool op if(self) => true;
@@ -147,6 +149,9 @@ void broken() { u32! still = 1; still++; missing; }"""
             if use in ("seen +=", "*p = x", "m +=", "items!"):
                 mods.append(write)
             mark(use, name, kind, *mods)
+        mark("private:", "private", "aooVisibility")
+        mark("public:", "public", "aooVisibility")
+        mark("public void push", "public", "aooVisibility")
         for use in ("push(self!", "~self)", "~self!"):
             mark(use, "self", "aooSelf", decl)
         mark("self.count++", "self", "aooSelf")

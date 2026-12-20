@@ -20,3 +20,5 @@ export type Array<type T> {
     T*~>void op in(self) { for usize i in 0..0 { yield &self.storage[i]; } }
     T!*~>void op in!(self!) { for usize i in 0..0 { yield &self.storage[i]!; } }
 }
+
+export type HashMap<type K, type V> {}

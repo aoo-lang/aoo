@@ -1,0 +1,79 @@
+type Tuple<type... Ts> [ public Ts... items; ]
+type Mixed<type... Ts> [ public u8 tag; public Ts... items; ]
+type Twice<type... Ts> [ public Ts... first; public Ts... second; ]
+type Zip<type... Ks, type... Vs> [ public Ks... keys; public Vs... values; ]
+type Pointers<type... Ts> [ public Tuple<...Ts*> targets; ]
+
+Tuple<...Ts> makeTuple<type... Ts>(~Ts... values) => [...values];
+bool equal<type... Ts>(Tuple<...Ts> a, Tuple<...Ts> b) => ...&&(a.items == b.items);
+usize count<type... Ts>(Ts... values) => values:len;
+i32 sum<type... Ts>(Ts... values) => ...+(values as i32);
+void consume<type... Ts>(~Ts... values) {}
+
+u32! trace = 0;
+type Digit {
+    public u32 n;
+    ~self { trace = trace * 10 + self.n; }
+}
+Digit digit(u32 n) => {n = n};
+
+i32 describe<type T>(T obj) {
+    i32! total = 0;
+    for auto f in T:type:fields {
+        if f:is_public {
+            if f:is_named {
+                if f:name == "tag" { total += 10; }
+            } else { total += f:index as i32; }
+            total += obj.(f) as i32;
+        }
+    }
+    return total;
+}
+
+type Other { public u16 items; }
+i32 collect(Other... xs) => sum(...xs.items);
+
+bool test(bool value) => value;
+
+i32 main() {
+    auto empty = Tuple<> [];
+    if empty.items:len != 0 || Tuple<>:type:size != 0 || count(...empty.items) != 0 { return 1; }
+    auto! pair = makeTuple(2u8, 4u16);
+    if pair.items:len != 2 || sum(...pair.items) != 6 || sum(...(pair.items + 1)) != 8 { return 2; }
+    auto saved = dup pair;
+    for auto! item in pair.items! { item += 1; }
+    if pair.items[0] != 3 || pair.items[1] != 5 || equal(pair, saved) { return 3; }
+    Tuple<u8, u16> copy = {... = pair};
+    Tuple<u8, u16> changed = [7, ... = copy];
+    auto [a, b] = changed;
+    if a != 7 || b != 5 || !equal(pair, copy) { return 4; }
+    Mixed<u16, u32>! mixed = [8, 9, 10];
+    if mixed.(Mixed<u16, u32>:type:fields[2]) != 10 { return 5; }
+    if test(Mixed<u16, u32>:type:fields:len != 3) || Mixed<u16, u32>:type:fields[1]:is_named { return 6; }
+    if test(!Mixed<u16, u32>:type:fields[0]:is_named) || Mixed<u16, u32>:type:fields[2]:index != 2 { return 7; }
+    type High = Mixed<u16, u32>:type:fields[2]:Type;
+    if test(High != u32) || Mixed<u16, u32>:type:fields[2]:offset != 4 { return 8; }
+    Twice<u8, u16> twice = [1, 2, 3, 4];
+    if twice.first[1] != 2 || twice.second[1] != 4 { return 9; }
+    Zip<Ks := u8; u16, Vs := u32> zip = [5, 6, 7];
+    if zip.keys[1] != 6 || zip.values[0] != 7 || sum(values := 2u8; 4u16) != 6 { return 10; }
+    Pointers<u8, u16> p = [[&a, &b]];
+    if *p.targets.items[0] != 7 || *p.targets.items[1] != 5 { return 11; }
+    Tuple<u8, u16>* pointer = &pair;
+    if pointer->items[1] != 5 { return 12; }
+    {
+        Tuple<Digit, Digit> digits = [digit(1), digit(2)];
+        consume(...(~digits.items));
+    }
+    if trace != 21 { return 13; }
+    if describe(mixed) != 40 { return 14; }
+    i32! total = 0;
+    for auto item in mixed.items {
+        auto savedItem = item;
+        total += savedItem as i32;
+    }
+    if total != 19 { return 15; }
+    Other x {items = 6};
+    if collect(x, x) != 12 { return 16; }
+    return 0;
+}

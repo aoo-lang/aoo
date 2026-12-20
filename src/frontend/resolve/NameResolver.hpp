@@ -1,5 +1,7 @@
 #pragma once
 
+#include "reflection.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <optional>
@@ -187,7 +189,10 @@ namespace AOO::Frontend {
 
         inline void bindSelection(std::size_t index, const std::optional<SpelledName>& label, bool whole) {
             const auto kind = result.uses[index].target.kind;
-            const bool pack = kind == "pack" || kind == "reflection-pack";
+            // A member selection is provisional until the receiver type is known.
+            const auto& name = result.uses[index].name;
+            const bool pack = kind == "pack" || kind == "reflection-pack"
+                || (kind == "member" && name && this->index.fieldPackNames.contains(*name));
             if (!label && (!pack || whole || expansions.empty())) return;
             auto boundary = expansions.rbegin();
             if (label) {
@@ -320,17 +325,13 @@ namespace AOO::Frontend {
                 return {NameStatus::Error};
             }
             if (base.kind == "field" || base.kind == "variant" || base.kind == "method") {
-                const bool reflection = (word == "type" && base.kind == "method")
-                    || (
-                        base.kind == "field"
-                        && (word == "Type" || word == "name" || word == "index" || word == "offset" || word == "is_public")
-                    )
-                    || (base.kind == "variant" && (word == "PayloadType" || word == "tag" || word == "name"));
+                const auto kind = base.kind == "field" ? HandleKind::Field : HandleKind::Variant;
+                const bool reflection = base.kind == "method" ? word == "type" : reflectionHandleItem(kind, word) != nullptr;
                 if (reflection) return {NameStatus::Deferred, "reflection"};
                 error(name.at.source, "resolve.member-path", "A " + std::string(base.kind) + " has no declaration named " + diagnosticCode(spelling(name.symbol)) + ".");
                 return {NameStatus::Error};
             }
-            if (word == "type" || word == "trait" || word == "enum" || base.kind == "reflection")
+            if (reflectionSpace(word) || base.kind == "reflection" || base.kind == "reflection-pack")
                 return {NameStatus::Deferred, "reflection"};
             if (base.identity && std::holds_alternative<DeclarationRef>(*base.identity)) {
                 const auto ref = std::get<DeclarationRef>(*base.identity);
@@ -355,44 +356,6 @@ namespace AOO::Frontend {
                 }
             }
             return {NameStatus::Deferred, "type-dependent"};
-        }
-
-        static inline bool typeReflectionItem(std::string_view name) {
-            static constexpr std::string_view items[] = {
-                "size",
-                "align",
-                "dup_auto",
-                "dup_void",
-                "needs_destroy",
-                "is_named",
-                "name",
-                "module",
-                "args",
-                "is_mutable",
-                "is_nullable",
-                "is_array",
-                "is_slice",
-                "is_pointer",
-                "is_enum",
-                "is_compound",
-                "is_closure",
-                "is_function",
-                "is_iterator",
-                "is_trait_pointer",
-                "is_range",
-                "is_inclusive",
-                "ElementType",
-                "len",
-                "fields",
-                "ReturnType",
-                "is_noreturn",
-                "params",
-                "captures",
-                "YieldType",
-                "ElementTrait",
-                "is_element_mutable"
-            };
-            return std::ranges::find(items, name) != std::end(items);
         }
 
         inline void missingRoot(SourceRange at, Symbol key, const char* code) {
@@ -424,19 +387,26 @@ namespace AOO::Frontend {
                         missingRoot(base.range, *base.name, "resolve.path-start");
                         target = {NameStatus::Error};
                     }
-                    else if (
-                        base.target.kind == "reflection"
-                        && base.name
-                        && interner.text(*base.name) == "type"
-                        && !typeReflectionItem(interner.text(value.segment.name->symbol))
-                    ) {
-                        error(value.segment.name->at.source, "resolve.reflection-item", "The type reflection namespace has no item named " + diagnosticCode(spelling(value.segment.name->symbol)) + ".");
-                        target = {NameStatus::Error};
+                    else if (base.target.kind == "reflection-namespace" && base.name) {
+                        const auto space = reflectionSpace(interner.text(*base.name));
+                        const auto* item = reflectionItem(*space, interner.text(value.segment.name->symbol));
+                        if (item) {
+                            target = {NameStatus::Deferred, item->kind == ReflectionKind::Pack ? "reflection-pack" : "reflection"};
+                            target.reflection = item;
+                        } else {
+                            error(value.segment.name->at.source, "resolve.reflection-item", "The reflection namespace has no item named "
+                                + diagnosticCode(spelling(value.segment.name->symbol)) + ".");
+                            target = {NameStatus::Error};
+                        }
                     }
-                    else target = follow(base.target, *value.segment.name);
-                    if (base.target.kind == "reflection" && base.name && interner.text(*base.name) == "type"
-                        && interner.text(value.segment.name->symbol) == "fields")
-                        target = {NameStatus::Deferred, "reflection-pack"};
+                    else {
+                        const bool groupedVariant = base.target.kind == "variant" && std::visit([&](auto id) {
+                            if constexpr (std::is_same_v<decltype(id), ExprID>)
+                                return std::holds_alternative<GroupExpr>(file.ast.exprs[id.index].syntax);
+                            else return std::holds_alternative<GroupType>(file.ast.types[id.index].syntax);
+                        }, value.base);
+                        if (!groupedVariant) target = follow(base.target, *value.segment.name);
+                    }
                     if (target.kind == "reflection-pack") {
                         for (std::size_t i = firstUse; i < result.uses.size(); ++i) {
                             const auto dependency = result.uses[i].expansion;
@@ -444,6 +414,12 @@ namespace AOO::Frontend {
                                 reflectionDependencies[result.uses.size()].push_back(*dependency);
                         }
                     }
+                }
+                if (reflectionSpace(interner.text(value.segment.name->symbol)) && target.status != NameStatus::Error) {
+                    const auto prior = entry(value.base);
+                    const auto barePack = prior && (result.uses[*prior].target.kind == "pack"
+                        || result.uses[*prior].target.kind == "reflection-pack") && !result.uses[*prior].expansion;
+                    if (!barePack) target = {NameStatus::Deferred, "reflection-namespace"};
                 }
                 primary(*value.segment.name, target);
             }
@@ -756,6 +732,14 @@ namespace AOO::Frontend {
                 owner = outer;
             } else walkPackOperand(head.iterable, true);
             bind(head.name, head.category ? "comptime-parameter" : "loop-variable");
+            if (head.name) if (const auto item = entry(head.iterable)) {
+                const auto& use = result.uses[*item];
+                const auto bound = lookup(head.name->symbol).binding;
+                if (bound == head.name->at.source && use.target.reflection)
+                    if (const auto kind = reflectionPackKind(use.target.reflection->name))
+                        result.reflectionBindings.emplace(bound->begin, ReflectionBinding{*bound,
+                            file.ast.exprs[head.iterable.index].source, *kind});
+            }
         }
         inline void walk(const ConditionHead& head) {
             walk(head.type);
@@ -779,6 +763,7 @@ namespace AOO::Frontend {
             labeled(expr.label, "match-label", [&] { walk(expr.body); });
         }
         inline const SpelledName* payload(ExprID expr) {
+            while (const auto* group = std::get_if<GroupExpr>(&file.ast.exprs[expr.index].syntax)) expr = group->expression;
             const auto* call = std::get_if<CallExpr>(&file.ast.exprs[expr.index].syntax);
             if (!call || call->arguments.items.size() != 1) return nullptr;
             const auto& arg = call->arguments.items.front();

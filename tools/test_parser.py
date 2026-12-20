@@ -393,13 +393,12 @@ def check_module_imports_and_enum_members(executable: Path) -> None:
         "import module geo as earth;\n"
         "import module geo:flat as plane;\n"
         "import module geo:*;\n"
-        "import module geo:**;\n"
-        "import module geo:{flat, solid as space, extra:**};\n"
+        "import module geo:{flat, solid as space, extra:*};\n"
     )
     tree, codes, _ = literal(executable, source)
     check(not codes, f"module imports reported {codes}")
     imports = [child for child in tree.nodes[tree.root].children if tree.nodes[child].kind == "ImportDecl"]
-    check(len(imports) == 5, "expected one declaration for each module import")
+    check(len(imports) == 4, "expected one declaration for each module import")
     spelling = source.encode()
     for node_id in imports:
         words = [spelling[slice(*leaf.span)] for child in tree.nodes[node_id].children
@@ -409,12 +408,15 @@ def check_module_imports_and_enum_members(executable: Path) -> None:
     names = [spelling[slice(*leaf.span)] for child in tree.nodes[branch].children
              if (leaf := tree.nodes[child].leaf) is not None]
     check(names == [b"flat", b"as", b"plane"], "module alias is outside its import branch")
-    for count, decl in enumerate(imports[2:4], 1):
+    for count, decl in enumerate(imports[2:3], 1):
         wildcard = child_of_kind(tree, decl, "ImportWildcard")
         check(len(tree.nodes[wildcard].children) == count, "wildcard did not preserve its star tokens")
-    group = child_of_kind(tree, imports[4], "ImportList")
+    group = child_of_kind(tree, imports[3], "ImportList")
     check(sum(tree.nodes[node].kind == "ImportBranch" for node in tree.nodes[group].children) == 3,
           "module import list lost a branch")
+
+    _, codes, _ = literal(executable, "import module geo:**;")
+    check("parse.expected-token" in codes, f"removed recursive wildcard reported {codes}")
 
     tree, codes, _ = literal(executable, "import module geo:* as shapes; u8 following = 1;")
     check(codes == ["parse.wildcard-alias"], f"wildcard alias reported {codes}")

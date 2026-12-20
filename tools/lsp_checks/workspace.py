@@ -125,7 +125,8 @@ def performance_logs(compiler: Path, root: Path) -> None:
     check(lines.count("Request received textDocument/hover") == 3, lines)
     check(lines.count("Analysis #") >= 4 and lines.count(" started trigger=") == 2, lines)
     for message in ("phase=source files", "phase=parse and lower AST", "phase=modules and names",
-                    "phase=types", "phase=MIR", "phase=editor diagnostics", "phase=navigation and editor hints",
+                    "phase=types", "phase=MIR", "phase=editor diagnostics", "phase=name navigation",
+                    "phase=typed navigation", "phase=editor hints",
                     "Snapshot reused for textDocument/hover", "Snapshot invalidated by textDocument/didChange",
                     "Ignored workspace/didChangeWatchedFiles: no affected snapshot",
                     'Queued $/cancelRequest id="cancelled-hover"'):

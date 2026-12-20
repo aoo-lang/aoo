@@ -4,6 +4,7 @@
 #include <exception>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -80,12 +81,15 @@ namespace AOO::LSP {
         }
     };
 
+    using NavigationMap = std::map<std::string, Navigation>;
+
     struct Analysis {
         std::size_t files = 0;
         std::size_t identities = 0, directoryScans = 0;
         WatchedInputs inputs;
         Diagnostics diagnostics;
-        std::map<std::string, Navigation> navigation;
+        std::shared_ptr<const NavigationMap> navigation = std::make_shared<NavigationMap>();
+        std::map<std::string, std::vector<Navigation::InlayHint>> hints;
         std::map<Frontend::SourceRange, std::map<Frontend::SourceRange, SourceLocations::Location>> references;
         std::vector<std::string> runFiles;
         std::string error;
@@ -95,7 +99,8 @@ namespace AOO::LSP {
 
     inline Analysis analyze(const Program& program, const WorkspaceInputs& frozen,
         const std::vector<std::string>& documents, const std::filesystem::path& executable,
-        bool markdown, Boot::HeaderCache& headers, AnalysisLog* log, llvm::function_ref<bool()> obsolete) {
+        bool markdown, Boot::HeaderCache& headers, AnalysisLog* log, llvm::function_ref<bool()> obsolete,
+        llvm::function_ref<void(Boot::Stage, std::shared_ptr<const NavigationMap>)> publish) {
         auto phase = [&](const char* name) {
             if (obsolete()) throw AnalysisObsolete{};
             if (log) log->stage(name);
@@ -124,20 +129,17 @@ namespace AOO::LSP {
                 workspace.edits, &headers, &identities, check, loaded);
             result.files = session.inputs.size();
             result.directoryScans = session.paths.directoryScans - program.input->paths.directoryScans;
-            session.analyze(Boot::Stage::MIR, false, true, phase);
-            phase("editor diagnostics");
-            result.inputs.add(session, identities);
-            Boot::PathIndex<bool> runInputs;
-            for (const auto* list : {&session.paths.files, &session.paths.headers, &session.paths.standardHeaders, &session.paths.objects})
-                for (const auto& path : *list) runInputs.add(identities.get(path), true);
-            for (const auto& [uri, doc] : workspace.documents)
-                if (doc.identity && (runInputs.find(*doc.identity) || result.inputs.headerIncluded(*doc.identity)))
-                    result.runFiles.push_back(uri);
             SourceLocations locations{workspace, session, primary, identities, std::move(openSources)};
-            result.diagnostics = DiagnosticWriter{locations}.write();
-            if (session.index) {
-                phase("navigation and editor hints");
-                Declarations declarations(session);
+            std::optional<Declarations> index;
+            std::map<std::string, std::unique_ptr<NavigationBuilder>> builders;
+            std::shared_ptr<const NavigationMap> names;
+            auto ready = [&](Boot::Stage stage) {
+                check();
+                auto snapshot = std::make_shared<NavigationMap>();
+                if (stage == Boot::Stage::Names) {
+                    phase("name navigation");
+                    index.emplace(session);
+                } else phase("typed navigation");
                 const auto pointerBits = llvm::Triple(program.options.target).getArchPointerBitWidth();
                 for (const auto& syntax : session.syntax) {
                     if (obsolete()) throw AnalysisObsolete{};
@@ -149,14 +151,45 @@ namespace AOO::LSP {
                     if (group == owned.end()) continue;
                     for (const auto& target : group->second) {
                         if (*workspace.documents.at(target).text != syntax.source.bytes()) continue;
-                        if (!result.navigation.contains(target))
-                            result.navigation.emplace(target, NavigationBuilder(declarations, locations, syntax, markdown, pointerBits).build());
+                        if (snapshot->contains(target)) continue;
+                        if (stage == Boot::Stage::Names) {
+                            snapshot->emplace(target, ResolvedNavigation(*index, locations, syntax, markdown).ordinaryNames());
+                        } else {
+                            auto& builder = builders[target];
+                            builder = std::make_unique<NavigationBuilder>(*index, locations, syntax, markdown, pointerBits);
+                            snapshot->emplace(target, builder->build(names->at(target)));
+                        }
                     }
                 }
-
+                if (stage == Boot::Stage::Names) names = snapshot;
+                else {
+                    result.navigation = snapshot;
+                    names.reset();
+                }
+                check();
+                if (!snapshot->empty()) publish(stage, std::move(snapshot));
+            };
+            session.analyze(Boot::Stage::MIR, false, true, phase, ready);
+            phase("editor diagnostics");
+            result.inputs.add(session, identities);
+            Boot::PathIndex<bool> runInputs;
+            for (const auto* list : {&session.paths.files, &session.paths.headers, &session.paths.standardHeaders, &session.paths.objects})
+                for (const auto& path : *list) runInputs.add(identities.get(path), true);
+            for (const auto& [uri, doc] : workspace.documents)
+                if (doc.identity && (runInputs.find(*doc.identity) || result.inputs.headerIncluded(*doc.identity)))
+                    result.runFiles.push_back(uri);
+            result.diagnostics = DiagnosticWriter{locations}.write();
+            if (index) {
+                const auto& declarations = *index;
+                phase("editor hints");
+                for (auto& [uri, builder] : builders) {
+                    check();
+                    builder->hints(result.hints[uri]);
+                }
+                builders.clear();
                 phase("editor references");
                 std::map<Frontend::SourceRange, std::set<Frontend::SourceRange>> sites;
-                for (const auto& [uri, navigation] : result.navigation)
+                for (const auto& [uri, navigation] : *result.navigation)
                     for (const auto* indexed : {&navigation.referenceSites, &navigation.referenceBindings})
                         for (const auto& [offset, occurrence] : *indexed)
                             for (auto target : occurrence.targets) {

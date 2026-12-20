@@ -21,6 +21,7 @@ namespace AOO::Frontend {
         std::vector<std::optional<bool>>& literalSubtrees;
         TypedExpansion* expansion = nullptr;
         bool shortCircuited = false;
+        bool* explainedError = nullptr;
 
         inline bool fits(ExprID id, SemanticTypeID target) {
             auto at = ast.exprs[id.index].source;
@@ -63,8 +64,7 @@ namespace AOO::Frontend {
                     record(id).unevaluatedConstant = true;
                     return target;
                 }
-                program.diagnostics.push_back({.code = err.code, .message = err.message, .range = at, .help = err.help});
-                return TypeTable::error;
+                return report(err, at);
             }
         }
 
@@ -74,8 +74,7 @@ namespace AOO::Frontend {
                 auto value = evaluate(id, at);
                 return materialize(id, value, program.table.primitive(value.floating ? "f64" : "i32"));
             } catch (const ExactNumber::Error& err) {
-                program.diagnostics.push_back({.code = err.code, .message = err.message, .range = at, .help = err.help});
-                return TypeTable::error;
+                return report(err, at);
             }
         }
 
@@ -92,8 +91,7 @@ namespace AOO::Frontend {
                     record(id).unevaluatedConstant = true;
                     return program.table.primitive("bool");
                 }
-                program.diagnostics.push_back({.code = err.code, .message = err.message, .range = at, .help = err.help});
-                return TypeTable::error;
+                return report(err, at);
             }
         }
 
@@ -121,12 +119,16 @@ namespace AOO::Frontend {
                 }
                 throw ExactNumber::Error{"type.literal-range", "No integer type can hold both range bounds."};
             } catch (const ExactNumber::Error& err) {
-                program.diagnostics.push_back({.code = err.code, .message = err.message, .range = at, .help = err.help});
-                return TypeTable::error;
+                return report(err, at);
             }
         }
 
     private:
+        inline SemanticTypeID report(const ExactNumber::Error& issue, SourceRange at) {
+            if (explainedError) *explainedError = true;
+            program.diagnostics.push_back({.code = issue.code, .message = issue.message, .range = at, .help = issue.help});
+            return TypeTable::error;
+        }
         static inline bool arithmeticFailure(const ExactNumber::Error& error) {
             return error.code == "type.literal-zero" || error.code == "type.literal-shift";
         }

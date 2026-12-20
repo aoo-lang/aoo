@@ -22,6 +22,8 @@
         "status": {"enum": ["none", "local", "declaration", "import", "builtin", "deferred", "error"]},
         "inDeclarator": {"type": "integer"},
         "kind": {"type": "string"},
+        "reflectionNamespace": {"enum": ["type", "enum", "trait"]},
+        "reflectionKind": {"enum": ["value", "type", "trait", "pack", "function"]},
         "binding": {"$ref": "#/$defs/location"},
         "expansion": {"$ref": "#/$defs/location"},
         "outsideLambda": {"$ref": "#/$defs/location"},

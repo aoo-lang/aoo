@@ -43,6 +43,8 @@ class Use(TypedDict):
     binding: NotRequired[Binding]
     declaration: NotRequired[Declaration]
     outsideLambda: NotRequired[Binding]
+    reflectionNamespace: NotRequired[str]
+    reflectionKind: NotRequired[str]
 
 
 class Dump(TypedDict):
@@ -224,10 +226,10 @@ def check_design(executable: Path, root: Path) -> None:
     for file in sorted(PROGRAM.glob("*.aoo")):
         inputs = [file]
         group = file.stem.partition("-")[0]
-        if group in {"paths", "re_exports", "top_level_visibility"}:
+        if group in {"paths", "re_exports", "export_facade", "top_level_visibility"}:
             inputs.extend(p for p in sorted(PROGRAM.glob(f"{group}-*.aoo")) if p != file)
         result = run(executable, "--emit", "mir", *inputs, "--no-std", *standard_fixtures(file), fixtures)
-        families = ("resolve.", "parse.", "type.", "own.") if group == "top_level_visibility" else ("resolve.", "parse.")
+        families = ("resolve.", "parse.", "type.", "own.") if group in {"top_level_visibility", "export_facade"} else ("resolve.", "parse.")
         errors = {line for path, line, _, _, _, code in diagnostics(result)
                   if Path(path) == file and code.startswith(families) and code != "parse.hole"}
         seen: set[str] = set()
@@ -269,6 +271,18 @@ def check_c_headers(executable: Path, root: Path) -> None:
     check(invalid.returncode and f"{malformed}:2:" in invalid.stderr.decode(), "Clang error lost its header location")
 
 
+def check_reflection_names(executable: Path) -> None:
+    source = ("type P { public u32 x; } enum E { A } trait Draw {} "
+              "usize n = P:type:fields:len; auto f = E:enum:tag_of; "
+              "auto s = Draw:trait:name; type Tag = E:enum:TagType;")
+    file, = names(executable, source)
+    for word, namespace, kind in (("fields", "type", "pack"), ("tag_of", "enum", "function"),
+                                  ("name", "trait", "value"), ("TagType", "enum", "type")):
+        use, = uses(file, word)
+        check(use.get("reflectionNamespace") == namespace and use.get("reflectionKind") == kind
+              and "declaration" not in use, repr(use))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -278,6 +292,7 @@ def main() -> None:
     checks = CheckRunner(options.jobs)
     checks.run([
         task(check_scopes, executable),
+        task(check_reflection_names, executable),
         isolated(check_c_headers, executable),
         isolated(check_paths, executable),
         isolated(check_ambiguous_paths, executable),

@@ -15,10 +15,12 @@ namespace AOO::Frontend {
         std::vector<Diagnostic>& diagnostics;
         SourceRange site;
         TypedExpression& record;
+        bool* explainedError = nullptr;
 
         enum struct Use { Value, Probe, ConstantProbe };
 
         inline SemanticTypeID fail(std::string code, std::string message) const {
+            if (explainedError) *explainedError = true;
             diagnostics.push_back({std::move(code), std::move(message), site});
             return TypeTable::error;
         }

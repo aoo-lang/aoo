@@ -47,7 +47,7 @@ namespace AOO::Frontend::MIR {
         bool iterationView{};
         std::optional<DeclarationRef> global{};
         std::vector<Place> contract{};
-        std::optional<LocalID> packElementView{};
+        std::optional<Place> packElementView{};
     };
     enum struct InstructionKind { Live, Dead, Destroy, Assign, Void, Observe };
     struct Instruction {

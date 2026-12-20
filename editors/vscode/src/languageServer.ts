@@ -81,7 +81,16 @@ export class AooLanguageClient extends LanguageClient {
                 provideDocumentSemanticTokens: (document, token, next) =>
                     this.edits.request(document, "tokens", token, shared => next(document, shared)),
                 provideFoldingRanges: (document, context, token, next) =>
-                    this.edits.request(document, "folding", token, shared => next(document, context, shared)),
+                    this.edits.request(document, "folding", token, async shared => {
+                        const ranges = await next(document, context, shared);
+                        const lastEnd = document.lineCount - 2;
+                        if (!ranges || ranges.every(range => range.end <= lastEnd)) return ranges;
+                        // VS Code's sticky scroll also validates the line after a fold.
+                        return ranges.flatMap(range => {
+                            if (range.end <= lastEnd) return [range];
+                            return range.start < lastEnd ? [new vscode.FoldingRange(range.start, lastEnd, range.kind)] : [];
+                        });
+                    }),
                 provideDocumentHighlights: async (document, position, token, next) => {
                     const version = document.version;
                     const result = await this.edits.request(document, `highlights:${position.line}:${position.character}`,

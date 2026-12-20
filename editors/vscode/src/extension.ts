@@ -1,7 +1,7 @@
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 
 import * as vscode from "vscode";
-import { State } from "vscode-languageclient/node";
+import { FoldingRangeRequest, State } from "vscode-languageclient/node";
 
 import { AooLanguageClient, type LogLevel } from "./languageServer";
 
@@ -101,7 +101,21 @@ export function activate(context: vscode.ExtensionContext) {
             server.onDidChangeState(event => {
                 if (client !== server) return;
                 if (event.newState !== State.Running) status.hide();
-                else void server.start().then(refresh, () => status.hide());
+                else void server.start().then(() => {
+                    if (client !== server || server.state !== State.Running) return;
+                    // Running precedes provider registration. Once ready, invalidate
+                    // sticky scroll's initial indentation model for all visible editors.
+                    for (const { document } of vscode.window.visibleTextEditors) {
+                        if (document.languageId !== "aoo") continue;
+                        const provider = server.getFeature(FoldingRangeRequest.method).getProvider(document);
+                        if (!provider) continue;
+                        provider.onDidChangeFoldingRange.fire();
+                        break;
+                    }
+                    return refresh();
+                }, () => {
+                    if (client === server) status.hide();
+                });
             });
             void server.start().catch(error => {
                 if (client !== server) return;

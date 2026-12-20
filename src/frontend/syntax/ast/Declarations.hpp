@@ -8,10 +8,12 @@ namespace AOO::Frontend {
     struct TopLevelVisibilityDecl {
         static inline constexpr std::string_view kind = "TopLevelVisibilityDecl";
         std::optional<Symbol> visibility;
+        Symbol effectiveVisibility;
         DeclID declaration;
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
             visit("visibility", visibility);
+            visit("effectiveVisibility", effectiveVisibility);
             visit("declaration", declaration);
         }
     };
@@ -33,6 +35,7 @@ namespace AOO::Frontend {
         bool module;
         bool reexport;
         bool cImport;
+        bool ownExport;
         std::vector<SpelledName> root;
         std::optional<SpelledName> alias;
         std::optional<ImportBranch> tail;
@@ -42,6 +45,7 @@ namespace AOO::Frontend {
             visit("module", module);
             visit("reexport", reexport);
             visit("cImport", cImport);
+            visit("ownExport", ownExport);
             visit("root", root);
             visit("alias", alias);
             visit("tail", tail);
@@ -108,11 +112,13 @@ namespace AOO::Frontend {
         static inline constexpr std::string_view kind = "FieldDecl";
         TypeID type;
         std::vector<FieldBinding> fields;
+        bool pack = false;
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
             visit("type", type);
             visit("fields", fields);
+            if (pack) visit("pack", pack);
         }
     };
 

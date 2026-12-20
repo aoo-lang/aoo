@@ -1,0 +1,113 @@
+enum E as u16 { A = 9, B = 13 }
+type Empty {}
+type Point { public u16 x; }
+type Record { public Point point; }
+type Outer { public Record record; }
+type Rows<type... Ts> [ public Ts... items; ]
+type Word = u16;
+
+u8! calls = 0;
+Point make(u16 x) { calls += 1; return {x = x}; }
+Record get() { calls += 1; return {point = {x = 4}}; }
+type FromCall = make(7):x:Type;
+type Explicit = type(make(7)):x:Type;
+type Function = make(7):x:Type(u8);
+type ReflectedFunction = Word(u8):type:ReturnType;
+type ReflectedClosure = []Word(u8):type:ReturnType;
+type ReflectedPoint = Point(u16):type:ReturnType;
+type FromChain = get().point:x:Type[2];
+type Wrapped = (Word[2]*):type:ElementType;
+
+u16 inType<type T>() {
+    u16! sum = 0;
+    for auto v in T:enum:variants {
+        type Tag = ((v)):enum:TagType;
+        (v):enum:TagType n = v:tag;
+        type ExplicitTag = type((v)):enum:TagType;
+        type IndexedTag = (T:enum:variants[0]):enum:TagType;
+        Tag a = n;
+        ExplicitTag b = a;
+        IndexedTag c = b;
+        sum += c;
+    }
+    return sum;
+}
+
+u16 add(u16 a, u16 b) => a + b;
+u16 inEnum<enum T>() {
+    return add(...'v(T:enum:variants'v:tag + (0u8 as ((T:enum:variants'v)):enum:TagType)));
+}
+
+u16 ordinary() {
+    u16! sum = 0;
+    for auto v in E:enum:variants {
+        ((v)):enum:TagType n = v:tag;
+        sum += n;
+    }
+    for auto field in Empty:type:fields { auto bad = E:enum:variants[2]:tag; }
+    return sum;
+}
+
+u16 dependent<type T>() {
+    usize i = T:type:size;
+    return E:enum:variants[i]:tag;
+}
+
+usize packLoops<type T>(Point p) {
+    usize! total = 0;
+    for auto f in T:type:fields {
+        for auto v in Empty:type:fields { auto bad = E:enum:variants[2]:tag; }
+        total += f:index + 1;
+    }
+    for auto f in Empty:type:fields { auto bad = E:enum:variants[2]:tag; }
+    usize i = 0;
+    type X = type(p):type:fields[1 - 1]:Type;
+    X x = p.x;
+    return total + p:type:fields[i]:index + x as usize;
+}
+
+u16 fieldPack<type... Ts>(Rows<...Ts> row) {
+    Rows<> empty = [];
+    for auto item in empty.items { auto bad = E:enum:variants[2]:tag; }
+    u16! total = 0;
+    for auto item in row.items { total += item as u16; }
+    return total;
+}
+
+u16 read(Outer source) {
+    type Part = source.record.point:x:Type;
+    type Grouped = (source.record.point):x:Type;
+    type ExplicitPart = type(source.record.point):x:Type;
+    Part a = source.record.point.x;
+    Grouped b = a;
+    ExplicitPart c = b;
+    return c;
+}
+
+u16 readArray(Point[1] array, u16 n) {
+    type Item = array[0]:x:Type;
+    type Grouped = ((make(n))):x:Type;
+    Grouped x = array[0].x;
+    Item y = x;
+    return y;
+}
+
+i32 main() {
+    Outer input = {record = {point = {x = 17}}};
+    FromCall a = 8;
+    Explicit b = a;
+    ReflectedFunction c = b;
+    ReflectedClosure d = c;
+    FromChain values = [7, 8];
+    ReflectedPoint p = {x = 18};
+    Point[1] array = [p];
+    if d + values[1] != 16 || read(input) != 17 || readArray(array, 19) != 18 { return 1; }
+    if inType<E>() != 22 || inEnum<E>() != 22 || ordinary() != 22 { return 2; }
+    if dependent<u8>() != 13 || packLoops<Empty>(input.record.point) != 17 || packLoops<Point>(input.record.point) != 18 { return 3; }
+    if fieldPack(Rows<> []) != 0 || fieldPack(Rows<u8, u32> [3, 5]) != 8 { return 5; }
+    bool identical = FromCall == Word && Explicit == Word && ReflectedFunction == Word && ReflectedClosure == Word;
+    bool callable = Function == u16(u8) && Wrapped == u16[2];
+    bool expression = make(7):x:Type == Word && input.record.point:x:Type == Word;
+    if !identical || !callable || !expression { return 4; }
+    return calls as i32;
+}

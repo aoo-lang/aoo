@@ -1,0 +1,436 @@
+#pragma once
+
+#include "PackChecker.hpp"
+
+namespace AOO::Frontend {
+    template<typename Derived>
+    struct TypeSpecialization : PackChecker<TypeChecker> {
+        using PackChecker<TypeChecker>::PackChecker;
+
+    protected:
+        inline Derived& checker() { return static_cast<Derived&>(*this); }
+
+        inline ID nominal(DeclarationRef ref, const SpelledName& name) {
+            if (
+                auto record = index.cImports.recordIdentity.find({ref.file, ref.declaration.index});
+                record != index.cImports.recordIdentity.end()
+                && record->second != ref
+            ) return checker().declarationType(record->second);
+            const auto module = index.graph.files.at(ref.file).module;
+            ref = index.graph.blockOwner(ref);
+            std::string spelling(interner.text(name.symbol));
+            auto ancestor = module;
+            while (index.graph.modules[ancestor.index].parent) {
+                const auto& part = index.graph.modules[ancestor.index];
+                spelling = std::string(interner.text(*part.name)) + ":" + spelling;
+                ancestor = *part.parent;
+            }
+            return result.table.intern({TypeForm::Nominal, std::move(spelling), {}, {}, Site{ref.file, ref.declaration.index}});
+        }
+
+        inline ID signature(FileID file, TypeID returns, const Parameters& params, TypeForm form, ID receiverType = deferred,
+            SignatureSource source = SignatureSource::Declaration) {
+            struct SignatureScope {
+                std::vector<std::map<Site, ID>>& bindings;
+                ~SignatureScope() { bindings.pop_back(); }
+            };
+            signatureBindings.emplace_back();
+            const SignatureScope pending{signatureBindings};
+            if (receiverType != deferred) for (const auto& p : params.items)
+                    if (p.receiver) bind(p.name, bindingType({receiverType, ownerPattern(receiverType)}, p.mutableReceiver));
+            SemanticType shape{form, {}, {checker().type(file, returns)}};
+            if (source != SignatureSource::Lambda && requireWrittenCallableType(file, returns, shape.parts.front(), true) == error) return error;
+            const bool writtenType = source == SignatureSource::WrittenType;
+            if (valueTypeAt(shape.parts.front(), ast(file).types[returns.index].source) == error) return error;
+            if (result.table.inferredArray(shape.parts.front())) return fail(ast(file).types[returns.index].source, "type.array-length", "A return type needs a fixed array length.");
+            for (const auto& param : params.items) {
+                if (!param.type && !param.receiver) return deferred;
+                const auto pack = std::exchange(readingPackPattern, param.pack);
+                const auto parameter = param.receiver ? receiverType : checker().type(file, *param.type);
+                readingPackPattern = pack;
+                if (param.receiver && parameter == deferred) return deferred;
+                if (param.type && requireWrittenCallableType(file, *param.type, parameter, false) == error) return error;
+                if (result.table.inferredArray(parameter)) return fail(param.at.source, "type.array-length", "A runtime parameter needs a fixed array length.");
+                if (!param.receiver && valueTypeAt(parameter, param.at.source) == error) return error;
+                const bool mut = writtenType && param.type ? callableMutableType(file, *param.type) : mutableParameter(file, param);
+                if (writtenType && param.transfer && mut)
+                    return fail(param.at.source, "type.callable-transfer-mutability", "A transfer parameter type cannot have a top-level !.");
+                const auto binding = bindingType(parameter, !param.transfer && mut);
+                shape.parts.push_back(binding);
+                shape.transfers.push_back(param.transfer);
+                if (param.name && !param.receiver && !param.pack)
+                    signatureBindings.back().emplace(Site{file, param.name->at.source.begin}, binding);
+            }
+            return callableType(std::move(shape));
+        }
+
+        inline ID ownerType(FileID file, DeclID id) {
+            if (const auto impl = implementationOwners.find({file, id.index}); impl != implementationOwners.end()) return impl->second;
+            const auto it = owners.find({file, id.index});
+            return it == owners.end() ? deferred : checker().declarationType({it->second.first, DeclID{it->second.second}});
+        }
+
+        inline ID substitute(const GenericFunction& generic, ID pattern, const std::vector<ID>& arguments,
+            const TypeExpansion* expansion = nullptr, bool keepUnbound = false) {
+            auto& table = result.table;
+            const auto& parameters = generic.parameters;
+            const auto found = std::ranges::find(parameters, pattern);
+            if (found != parameters.end()) {
+                const auto argument = arguments[found - parameters.begin()];
+                return keepUnbound && (argument == deferred || argument == inferred) ? pattern : argument;
+            }
+            const auto& original = table[pattern];
+            // The identity of self is bound as a whole. Unknown arguments of
+            // its trait do not make the receiver itself an unknown value.
+            if (original.form == TypeForm::TraitSelf || (original.parts.empty() && original.captures.empty() && !original.dependentExpression)) return pattern;
+            auto shape = original;
+            if (shape.packPatternParameter) {
+                const auto parameter = *shape.packPatternParameter;
+                const auto pack = substitute(generic, parameter, arguments, expansion, true);
+                if (table[pack].form == TypeForm::Pack) {
+                    GenericFunction projection{deferred, {parameter}};
+                    std::vector<ID> mapped;
+                    for (const auto item : table[pack].parts)
+                        mapped.push_back(substitute(projection, shape.parts.front(), {item}, expansion));
+                    return table.pack(std::move(mapped));
+                }
+                shape.packPatternParameter = pack;
+            }
+            if (shape.form == TypeForm::DependentType) {
+                auto& expression = *shape.dependentExpression;
+                if (expression.kind == DependentExpression::Kind::Element) {
+                    auto& subject = shape.parts.front();
+                    subject = substitute(generic, subject, arguments, expansion, true);
+                    if (subject == error || concreteType(subject)) return checker().elementType(subject, expression.elementSite);
+                }
+                else {
+                    bool complete = true;
+                    const auto update = [&](ID& argument) {
+                        argument = substitute(generic, argument, arguments, expansion, true);
+                        complete &= concreteType(argument);
+                        return argument != error;
+                    };
+                    for (auto& [site, argument] : expression.bindings) if (!update(argument)) return error;
+                    if (expression.owner && !update(*expression.owner)) return error;
+                    if (expression.trait && !update(*expression.trait)) return error;
+                    if (complete) return checker().evaluateDependent(expression);
+                }
+                return shape == original ? pattern : table.intern(std::move(shape));
+            }
+            if (shape.lengthParameter) {
+                const auto bound = substitute(generic, *shape.lengthParameter, arguments, expansion, keepUnbound);
+                if (bound == TypeTable::deferred || bound == TypeTable::error) return bound;
+                if (table[bound].bits) {
+                    shape.length = table[bound].bits;
+                    shape.lengthParameter.reset();
+                }
+                else shape.lengthParameter = bound;
+            }
+            if (shape.dependentExpression) {
+                bool concrete = true;
+                for (auto& [site, argument] : shape.dependentExpression->bindings) {
+                    argument = substitute(generic, argument, arguments, expansion, keepUnbound);
+                    if (argument.index <= inferred.index) return argument;
+                    concrete &= concreteType(argument);
+                }
+                if (shape.form == TypeForm::ValueExpression) {
+                    auto& want = shape.parts.front();
+                    want = substitute(generic, want, arguments, expansion, keepUnbound);
+                    if (want.index <= inferred.index) return want;
+                    if (concrete && concreteType(want)) return checker().evaluateDependent(*shape.dependentExpression, want);
+                    return shape == original ? pattern : table.intern(std::move(shape));
+                }
+                if (concrete) {
+                    const auto bound = checker().evaluateDependent(*shape.dependentExpression);
+                    if (bound.index <= inferred.index) return bound;
+                    shape.length = table[bound].bits;
+                    shape.dependentExpression.reset();
+                }
+            }
+            const bool callable = shape.form == TypeForm::Closure || shape.form == TypeForm::Function;
+            for (std::size_t i = 0; i < shape.parts.size(); ++i) {
+                auto& part = shape.parts[i];
+                part = substitute(generic, part, arguments, expansion, keepUnbound);
+                if (part == TypeTable::deferred || part == TypeTable::error) return part;
+                // The signature already records which parameters were declared mutable.
+                if (callable && i != 0 && table[original.parts[i]].form != TypeForm::Mutable) part = table.valueType(part);
+            }
+            for (std::size_t i = 0; i < shape.captures.size(); ++i) {
+                auto& capture = shape.captures[i];
+                capture = substitute(generic, capture, arguments, expansion, keepUnbound);
+                if (capture == TypeTable::deferred || capture == TypeTable::error) return capture;
+                if (table[original.captures[i]].form != TypeForm::Mutable) capture = table.valueType(capture);
+            }
+            if (shape.form == TypeForm::PackElement && table[shape.parts.front()].form == TypeForm::Pack && shape.length) {
+                const auto& elements = table[shape.parts.front()].parts;
+                if (*shape.length < elements.size()) return elements[*shape.length];
+                return fail(*shape.packIndexSource, "type.pack-index", "The index is outside this parameter pack.");
+            }
+            if (shape == original) return pattern;
+            if (shape.form == TypeForm::Nominal && shape.declaration) {
+                if (expansion) return instantiateComponent(std::move(shape), *expansion);
+                const auto [file, decl] = *shape.declaration;
+                const auto at = instantiationSites.find(pattern);
+                return internType(std::move(shape), at == instantiationSites.end() ? ast(file).decls[decl].source : at->second);
+            }
+            return table.intern(std::move(shape));
+        }
+
+        inline ID specializeType(ID owner, ID pattern, std::optional<SourceRange> site = {}) {
+            const auto& shape = result.table[owner];
+            if (shape.parts.empty() || !shape.declaration || !typeParameters.contains(*shape.declaration)) return pattern;
+            const auto& generic = typeParameters.at(*shape.declaration);
+            if (!site) return substitute(generic, pattern, shape.parts);
+            const TypeExpansion expansion{owner, *site};
+            return substitute(generic, pattern, shape.parts, &expansion);
+        }
+
+        inline ID fieldPackType(ID owner, Symbol name) const {
+            const auto* members = membersOf(owner);
+            if (!members) return deferred;
+            const auto slot = members->fieldPacks.find(name);
+            const auto& parts = result.table[owner].parts;
+            if (slot == members->fieldPacks.end() || slot->second >= parts.size()) return deferred;
+            return parts[slot->second];
+        }
+
+        inline ID concreteField(ID owner, DeclarationRef field, std::optional<SourceRange> site = {}) {
+            if (!field.fieldElement) return specializeType(owner, checker().declarationType(field), site);
+            const auto& pack = result.table[fieldPackType(owner, fieldBinding(field).name->symbol)];
+            if (pack.form != TypeForm::Pack || *field.fieldElement >= pack.parts.size()) return deferred;
+            return pack.parts[*field.fieldElement];
+        }
+
+        inline Expected memberTypes(Expected owner, ID declared) {
+            return {specializeType(owner.type, declared), specializeType(owner.pattern, declared)};
+        }
+
+        inline ID callablePattern(FileID file, TypeID output, const Parameters& parameters, ID actual) {
+            auto shape = result.table[actual];
+            if (shape.parts.size() != parameters.items.size() + 1) return deferred;
+            shape.parts.front() = writtenPattern(file, output, shape.parts.front());
+            for (std::size_t i = 0; i < parameters.items.size(); ++i) {
+                const auto& p = parameters.items[i];
+                if (p.type) shape.parts[i + 1] = writtenPattern(file, *p.type, shape.parts[i + 1]);
+            }
+            return result.table.intern(std::move(shape));
+        }
+
+        inline ID writtenPattern(FileID file, TypeOrExpr operand, ID actual) {
+            if (!current || actual.index <= inferred.index) return actual;
+            const NameUse* entry = nullptr;
+            const ComptimeArgumentList* args = nullptr;
+            std::optional<TypeOrExpr> element;
+            if (const auto* id = std::get_if<TypeID>(&operand)) {
+                const auto& node = ast(file).types[id->index];
+                if (const auto it = global.syntaxTypes.find({file, id->index}); it != global.syntaxTypes.end() && it->second.index > inferred.index)
+                    return it->second;
+                if (const auto* group = std::get_if<GroupType>(&node.syntax)) return writtenPattern(file, group->type, actual);
+                if (const auto* fn = std::get_if<FunctionType>(&node.syntax)) return callablePattern(file, fn->result, fn->parameters, actual);
+                if (const auto* fn = std::get_if<ClosureType>(&node.syntax)) {
+                    auto shape = result.table[callablePattern(file, fn->result, fn->parameters, actual)];
+                    for (std::size_t i = 0; i < fn->captures.size() && i < shape.captures.size(); ++i)
+                        shape.captures[i] = writtenPattern(file, fn->captures[i], shape.captures[i]);
+                    return result.table.intern(std::move(shape));
+                }
+                if (const auto* iter = std::get_if<IteratorType>(&node.syntax); iter && result.table[actual].parts.size() == 2) {
+                    auto shape = result.table[actual];
+                    shape.parts.front() = writtenPattern(file, iter->yielded, shape.parts.front());
+                    shape.parts.back() = writtenPattern(file, iter->returned, shape.parts.back());
+                    return result.table.intern(std::move(shape));
+                }
+                if (const auto* range = std::get_if<RangeType>(&node.syntax)) element = range->first;
+                if (const auto* q = std::get_if<QualifierType>(&node.syntax)) {
+                    // A transfer parameter's binding mutability isn't part of its signature.
+                    if (interner.text(q->qualifier) == "!" && result.table[actual].form != TypeForm::Mutable) {
+                        const auto base = writtenPattern(file, q->type, actual);
+                        // Substituting void erases a mutable qualifier that is
+                        // still significant in the type pattern.
+                        return result.table[actual].name == "void" ? result.table.wrap(TypeForm::Mutable, base) : base;
+                    }
+                    element = q->type;
+                }
+                if (const auto* array = std::get_if<ArrayType>(&node.syntax); array && result.table[actual].form == TypeForm::Array) {
+                    auto shape = result.table[actual];
+                    const auto item = writtenPattern(file, array->element, shape.parts.front());
+                    if (array->length && dependsOnParameter(ast(file).exprs[array->length->index].source))
+                        return checker().arrayType(file, item, *array->length, true);
+                    shape.parts.front() = item;
+                    return result.table.intern(std::move(shape));
+                }
+                if (const auto* s = std::get_if<SliceType>(&node.syntax)) element = s->element;
+                if (const auto* n = std::get_if<NamedType>(&node.syntax); n && n->arguments) args = &*n->arguments;
+                if (const auto* p = std::get_if<PathType>(&node.syntax); p && p->segment.arguments) args = &*p->segment.arguments;
+                if (const auto* of = std::get_if<TypeOf>(&node.syntax)) return expressionPattern(file, of->expression);
+                entry = use(file, *id);
+            }
+            else {
+                const auto expr = ungroup(file, std::get<ExprID>(operand));
+                const auto& syntax = ast(file).exprs[expr.index].syntax;
+                if (const auto* wrap = std::get_if<TypeOperandExpr>(&syntax)) return writtenPattern(file, wrap->type, actual);
+                if (const auto* q = std::get_if<PostfixExpr>(&syntax)) {
+                    if (interner.text(q->operation) == "!" && result.table[actual].form != TypeForm::Mutable) return writtenPattern(file, q->operand, actual);
+                    element = q->operand;
+                }
+                if (const auto* a = std::get_if<IndexExpr>(&syntax)) element = a->operand;
+                if (const auto* fn = std::get_if<CallExpr>(&syntax); fn && result.table[actual].form == TypeForm::Function) {
+                    auto shape = result.table[actual];
+                    if (shape.parts.size() != fn->arguments.items.size() + 1) return deferred;
+                    shape.parts.front() = writtenPattern(file, fn->callee, shape.parts.front());
+                    for (std::size_t i = 0; i < fn->arguments.items.size(); ++i) {
+                        const auto& arg = fn->arguments.items[i];
+                        if (!arg.value) continue;
+                        auto value = *arg.value;
+                        if (const auto* pre = std::get_if<PrefixExpr>(&ast(file).exprs[value.index].syntax); pre && interner.text(pre->operation) == "~")
+                            value = pre->operand;
+                        shape.parts[i + 1] = writtenPattern(file, value, shape.parts[i + 1]);
+                    }
+                    return result.table.intern(std::move(shape));
+                }
+                args = typeArguments(file, expr);
+                entry = use(file, expr);
+            }
+            if (element && !result.table[actual].parts.empty()) {
+                auto shape = result.table[actual];
+                shape.parts.front() = writtenPattern(file, *element, shape.parts.front());
+                return result.table.intern(std::move(shape));
+            }
+            if (args) {
+                const auto found = local.applicationPatterns.find(patternSite(file, args->at.source.begin));
+                if (found != local.applicationPatterns.end()) return found->second;
+            }
+            return bindingPattern(entry, actual);
+        }
+
+        inline ID expressionPattern(FileID file, ExprID id) {
+            id = ungroup(file, id);
+            const auto& checked = record(file, id);
+            const auto actual = checked.type;
+            if (!current || actual.index <= inferred.index) return actual;
+            if (const auto it = local.expressionPatterns.find(patternSite(file, id.index)); it != local.expressionPatterns.end()) return it->second;
+            const auto& syntax = ast(file).exprs[id.index].syntax;
+            if (const auto* member = std::get_if<MemberExpr>(&syntax)) {
+                const auto receiver = checked.traitReceiver.value_or(member->operand);
+                auto owner = expressionPattern(file, receiver);
+                auto concrete = record(file, receiver).type;
+                if (member->dereference) {
+                    owner = elementPattern(owner);
+                    concrete = elementPattern(concrete);
+                }
+                if (result.table[owner].form != result.table[concrete].form
+                    || result.table[owner].declaration != result.table[concrete].declaration) return deferred;
+                if (checked.target && checked.receiver.empty()) {
+                    if (const auto* field = std::get_if<FieldDecl>(&syntaxOf(*checked.target))) {
+                        if (field->pack) return actual;
+                        return specializeType(owner, checker().type(checked.target->file, field->type));
+                    }
+                    if (std::holds_alternative<EnumDecl>(syntaxOf(*checked.target))) {
+                        const auto& payload = variantItem(*checked.target).payload;
+                        if (payload) return specializeType(owner, checker().type(checked.target->file, *payload));
+                    }
+                }
+                if (checked.builtin == "start" || checked.builtin == "end") return elementPattern(owner);
+                if (checked.builtin == "ptr") {
+                    auto signature = result.table[actual];
+                    signature.parts.front() = result.table.wrap(TypeForm::Pointer, result.table[owner].parts.front());
+                    return result.table.intern(std::move(signature));
+                }
+                if (owner != concrete && checked.builtin != "len") return deferred;
+            }
+            if (checked.target) {
+                const auto ref = *checked.target;
+                if (const auto* op = std::get_if<OperatorDecl>(&syntaxOf(ref)); op && op->result && !op->comptimeParameters) {
+                    if (const auto* path = std::get_if<PathExpr>(&syntax); path && checked.pathOwner) {
+                        const auto owner = *checked.pathOwner;
+                        const auto pattern = writtenPattern(file, path->base, owner);
+                        if (pattern != owner)
+                            return specializeType(pattern, memberSignature(ref, *op->result, op->parameters, owner));
+                    }
+                }
+            }
+            if (const auto* index = std::get_if<IndexExpr>(&syntax)) {
+                auto owner = expressionPattern(file, index->operand);
+                const auto key = expressionPattern(file, index->index);
+                if (!index->slice && (key == deferred || result.table[key].form == TypeForm::Parameter)) return deferred;
+                if (checked.target && std::holds_alternative<OperatorDecl>(syntaxOf(*checked.target))) {
+                    const auto& value = operatorDecl(*checked.target).result;
+                    if (owner != record(file, index->operand).type) return deferred;
+                    if (value) owner = specializeType(owner, checker().type(checked.target->file, *value));
+                }
+                const auto form = result.table[record(file, index->index).type].form;
+                if (index->slice || checked.rangeType != deferred || form == TypeForm::Range || form == TypeForm::InclusiveRange) {
+                    const auto& slice = result.table[actual];
+                    if (slice.form != TypeForm::Slice) return owner;
+                    auto element = elementPattern(owner);
+                    if (result.table[slice.parts.front()].form == TypeForm::Mutable) element = result.table.wrap(TypeForm::Mutable, element);
+                    return result.table.wrap(TypeForm::Slice, element);
+                }
+                return elementPattern(owner);
+            }
+            if (const auto* post = std::get_if<PostfixExpr>(&syntax)) {
+                const auto operand = expressionPattern(file, post->operand);
+                const auto op = interner.text(post->operation);
+                if (op == "??") return elementPattern(operand);
+                if (op == "!") return operand;
+                return operand == record(file, post->operand).type ? actual : deferred;
+            }
+            if (const auto* pre = std::get_if<PrefixExpr>(&syntax)) {
+                const auto op = interner.text(pre->operation);
+                if (op == "*") return elementPattern(expressionPattern(file, pre->operand));
+                if (op == "&" && result.table[actual].form == TypeForm::Pointer) {
+                    auto element = expressionPattern(file, pre->operand);
+                    const auto* access = std::get_if<PostfixExpr>(&ast(file).exprs[ungroup(file, pre->operand).index].syntax);
+                    if (access && interner.text(access->operation) == "!") element = result.table.wrap(TypeForm::Mutable, element);
+                    return result.table.wrap(TypeForm::Pointer, element);
+                }
+                const auto operand = expressionPattern(file, pre->operand);
+                if (op == "dup") return operand;
+                return operand == record(file, pre->operand).type ? actual : deferred;
+            }
+            if (const auto* binary = std::get_if<BinaryExpr>(&syntax)) {
+                const auto op = interner.text(binary->operation);
+                if (op == "&&" || op == "||") return actual;
+                // Built-in arithmetic and overload selection can both change
+                // when a concrete operand happens to have a numeric type.
+                if (expressionPattern(file, binary->left) != record(file, binary->left).type
+                    || expressionPattern(file, binary->right) != record(file, binary->right).type) return deferred;
+                return actual;
+            }
+            if (const auto* ctor = std::get_if<ConstructionExpr>(&syntax)) return writtenPattern(file, ctor->constructor, actual);
+            return result.table.valueType(bindingPattern(use(file, id), actual));
+        }
+
+        inline ID receiverPattern(FileID file, ExprID callee, ID owner) {
+            if (!current) return owner;
+            const auto& syntax = ast(file).exprs[callee.index].syntax;
+            if (const auto* path = std::get_if<PathExpr>(&syntax)) return writtenPattern(file, path->base, owner);
+            if (const auto* member = std::get_if<MemberExpr>(&syntax)) {
+                const auto base = expressionPattern(file, member->operand);
+                return member->dereference ? elementPattern(base) : base;
+            }
+            return owner;
+        }
+
+        inline ID memberSignature(DeclarationRef ref, TypeID output, const Parameters& parameters, ID owner) {
+            auto* caller = std::exchange(current, nullptr);
+            const auto sig = signature(ref.file, output, parameters, TypeForm::Closure, ownerPattern(owner));
+            current = caller;
+            return sig;
+        }
+
+        inline ID instantiateMethod(FileID file, ExprID id, SourceRange at, DeclarationRef ref, const FunctionDecl& fn, ID owner) {
+            const auto sig = memberSignature(ref, fn.result, fn.parameters, owner);
+            const auto method = specializeType(owner, sig);
+            if (method.index <= inferred.index || validatingDefault()) return method;
+            if (checkingDefinitions && !concreteType(owner)) return method;
+            const auto pattern = receiverPattern(file, id, owner);
+            if (pattern != owner) local.expressionPatterns[patternSite(file, id.index)] = specializeType(pattern, sig);
+            auto& checked = record(file, id);
+            // Call-site types retain the abstract self, but the method body
+            // belongs to the actual instantiation of the containing type.
+            const auto concrete = checker().runtimeType(owner);
+            checked.instance = checker().functionInstance(at, ref, result.table[concrete].parts, checker().runtimeType(method), concrete);
+            return checked.instance ? method : error;
+        }
+    };
+} // namespace AOO::Frontend

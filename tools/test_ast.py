@@ -300,6 +300,9 @@ def validate_file(
             lo, hi = node.span
             check(0 <= lo <= hi <= len(source), f"{context}: invalid byte range {node.span}")
             matches = expected is not None and origin.kind in expected
+            if not matches and node.kind == "TopLevelVisibilityDecl" and node.fields.get("visibility") is None:
+                child = ast.resolve(read_reference(node.fields["declaration"]))
+                matches = child.origin == node.origin and interned(ast, node.fields.get("effectiveVisibility")) in {"public", "private"}
             if not matches and node.kind.startswith("Error"):
                 first_line = source.count(b"\n", 0, lo) + 1
                 last_line = first_line + source.count(b"\n", lo, hi)
@@ -406,7 +409,7 @@ def check_declarations(executable: Path) -> None:
     ast = literal(executable, """
         module ping:pong;
         import module pkg:sub as alias;
-        import module pkg:**;
+        import module pkg:*;
         export i32 main(i32 number := 2) { return number + 0x2 * 3; }
     """)
     segments = array_field(object_fields(ast.module).get("segments"))
@@ -421,7 +424,7 @@ def check_declarations(executable: Path) -> None:
     check([name(ast, segment) for segment in [*root, *array_field(alias_branch.get("path"))]] == ["pkg", "sub"],
           "import path was not preserved")
     tail = object_fields(wildcard.fields.get("tail"))
-    check(object_fields(tail.get("syntax")).get("recursive") is True, "recursive import became a shallow wildcard")
+    check("recursive" not in object_fields(tail.get("syntax")), "wildcard retained a recursive field")
     function = resolve_as(ast, export.fields.get("declaration"), "Decl", "FunctionDecl")
     check(name(ast, function.fields.get("name")) == "main", "function name missing")
     parameter = items(function.fields.get("parameters"))[0]
@@ -444,6 +447,29 @@ def check_declarations(executable: Path) -> None:
     integer = resolve_as(ast, multiply.fields.get("left"), "Expr", "LiteralExpr")
     check(interned(ast, multiply.fields.get("operation")) == "*"
           and interned(ast, integer.fields.get("spelling")) == "0x2", "precedence or scalar spelling changed")
+
+
+    sections = literal(executable, """
+        module test;
+        public:
+        type Point {}
+        private i32 hidden() => 0;
+        export module:Point as Position;
+        export module:Point value = {};
+        private:
+        i32 final() => 1;
+    """)
+    items_ = [sections.resolve(declaration) for declaration in sections.declarations]
+    check([item.kind for item in items_] == [
+          "VisibilityDecl", "TopLevelVisibilityDecl", "TopLevelVisibilityDecl", "ExportDecl",
+          "ExportDecl", "VisibilityDecl", "TopLevelVisibilityDecl"], "incorrect top-level forms")
+    for index, written, effective in ((1, None, "public"), (2, "private", "private"), (6, None, "private")):
+        fields = items_[index].fields
+        check((interned(sections, fields["visibility"]) if fields["visibility"] else None) == written
+              and interned(sections, fields["effectiveVisibility"]) == effective, "visibility was not preserved")
+    own = resolve_as(sections, items_[3].fields["declaration"], "Decl", "ImportDecl")
+    value = resolve_as(sections, items_[4].fields["declaration"], "Decl", "VariableDecl")
+    check(own.fields["ownExport"] is True and bool(value.fields["declarators"]), "module path confused with a declaration")
 
 
 def check_expression_forms(executable: Path) -> None:
@@ -490,6 +516,22 @@ def check_type_or_value(executable: Path) -> None:
     check(len(arguments) == len(expected), "compile-time argument count changed")
     for argument, (category, kind) in zip(arguments, expected):
         resolve_as(ast, argument.get("value"), category, kind)
+
+    paths = literal(executable, """
+        type FromCall = make(1):x:Type;
+        type FromMember = r.p:x:Type;
+        type FromIndex = a[0]:x:Type;
+        type FromCallable = P(u8):type:ReturnType;
+        type Callable = P(u8);
+    """)
+    aliases = {name(paths, node.fields.get("name")): node.fields.get("target")
+               for node in paths.arenas["Decl"] if node.kind == "AliasDecl"}
+    for alias, kind in (("FromCall", "CallExpr"), ("FromMember", "MemberExpr"), ("FromIndex", "IndexExpr"),
+                        ("FromCallable", "CallExpr")):
+        result = resolve_as(paths, aliases[alias], "Type", "PathType")
+        handle = resolve_as(paths, result.fields.get("base"), "Type", "PathType")
+        resolve_as(paths, handle.fields.get("base"), "Expr", kind)
+    resolve_as(paths, aliases["Callable"], "Type", "FunctionType")
 
 
 def check_scope_shapes(executable: Path) -> None:

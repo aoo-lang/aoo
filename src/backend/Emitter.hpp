@@ -1,10 +1,10 @@
 #pragma once
 
-#include "ValueEmitter.hpp"
+#include "GeneratorEmitter.hpp"
 
 namespace AOO::Backend {
-    struct Emitter : private ValueEmitter {
-        using ValueEmitter::ValueEmitter;
+    struct Emitter : private GeneratorEmitter {
+        using GeneratorEmitter::GeneratorEmitter;
 
     private:
         std::map<std::pair<Frontend::FileID, std::size_t>, std::size_t> constants;
@@ -318,7 +318,7 @@ namespace AOO::Backend {
                 if (op == "dup") drop(p.type, address(p), true, {}, false, true);
                 v = cast(load(p), p.type, id);
             }
-            else if (op == "enum-tag") v = read(T, address(args.at(0).place));
+            else if (op == "enum-tag") v = enumTagValue(ir, T, address(args.at(0).place));
             else if (op == "bitcast") v = ir.CreateBitCast(load(args.at(0).place), T);
             else if (op == "success") {
                 const auto& source = args.at(0).place;

@@ -88,9 +88,10 @@ i32 forward() { return module:shared() + secret(); }
         hover(client, uri, code, secret, "secret", "private i32 secret()")
         hover(client, uri, code, code.index("private"), "private", "private")
         semantic = token_map(client, uri, code)
-        for word in ("module:", "private"):
+        for word, kind in (("module:", "keyword"), ("private", "aooVisibility")):
             pos = point(code, code.rindex(word))
-            check(semantic[pos["line"], pos["character"]] == Token(word.rstrip(":"), "keyword", False), repr(semantic))
+            check(semantic[pos["line"], pos["character"]] == Token(word.rstrip(":"), kind, False), repr(semantic))
+        check(Token("public", "aooVisibility", False) in tokens(client, first.as_uri(), source), "missing public modifier")
         shared_uses = [{"uri": uri, "range": span(code, shared, "shared")}]
         for snippet, word in (("shared as", "shared"), ("get;", "get"), ("shared()", "shared"), ("get()", "get")):
             shared_uses.append({"uri": third.as_uri(), "range": span(unopened, unopened.index(snippet), word)})

@@ -202,6 +202,15 @@ test("only compile-time angle delimiters participate in native bracket matching"
     }
 });
 
+test("visibility sections and declarations share the semantic modifier scope", () => {
+    assert.deepEqual(scopes.aooVisibility, ["storage.modifier"]);
+    for (const word of ["public", "private"]) {
+        for (const line of [word, word + ":", word + " type Box {}", word + " i32 get(self)"]) {
+            scan(line)(word, scopes.aooVisibility[0]);
+        }
+    }
+});
+
 test("module paths in hovers use the namespace scope of source declarations", () => {
     const has = scan("module std:json");
     has("module", "keyword.other");

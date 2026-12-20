@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "modules.hpp"
+#include "reflection.hpp"
 
 namespace AOO::Frontend {
     enum struct NameStatus { None, Local, Declaration, Import, Builtin, Deferred, Error };
@@ -16,6 +17,7 @@ namespace AOO::Frontend {
         std::optional<ModuleBinding> identity{};
         std::optional<SourceRange> binding{};
         std::optional<SourceRange> outsideLambda{};
+        const ReflectionItem* reflection = nullptr;
     };
 
     struct NameUse {
@@ -27,6 +29,12 @@ namespace AOO::Frontend {
         std::optional<SourceRange> expansion{};
     };
 
+    struct ReflectionBinding {
+        SourceRange binding;
+        SourceRange pack;
+        HandleKind kind;
+    };
+
     struct FileNames {
         std::vector<NameUse> uses;
         std::vector<std::vector<std::size_t>> expressions;
@@ -34,5 +42,6 @@ namespace AOO::Frontend {
         std::vector<Diagnostic> diagnostics;
         std::map<std::size_t, std::size_t> shorthandFields;
         std::map<std::size_t, std::vector<std::size_t>> expansionUses;
+        std::map<std::size_t, ReflectionBinding> reflectionBindings;
     };
 } // namespace AOO::Frontend

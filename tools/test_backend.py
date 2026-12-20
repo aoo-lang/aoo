@@ -19,6 +19,7 @@ from test_mir import functions as mir_functions
 
 CASES = Path(__file__).resolve().parent / "run"
 EXITS = {
+    "dependent_types": 20,
     "type_aliases": 42,
     "minimal": 7, "calls": 42, "floating": 42, "layout": 42, "pointer": 42,
     "array": 15, "range": 13, "slice": 12, "tagged": 42, "untagged": 86, "literal": 100,
@@ -523,6 +524,7 @@ def pack_and_format_runs(compiler: Path, cwd: Path) -> int:
         (CASES / "format_without_std.aoo", ("--no-std",), b"", b""),
         (CASES / "parameter_packs.aoo", ("--no-std",), b"", b""),
         (CASES / "pack_call_distribution.aoo", ("--no-std",), b"", b""),
+        (CASES / "field_packs.aoo", ("--no-std",), b"", b""),
         (CASES / "pack_ownership.aoo", ("--no-std",), b"", b""),
         (CASES / "pack_expansion.aoo", ("--no-std",), b"", b""),
         (CASES / "pack_folds.aoo", ("--no-std",), b"", b""),
@@ -695,6 +697,37 @@ i32 main() {
     return 4
 
 
+def reexport_runs(compiler: Path, cwd: Path) -> int:
+    declarations = cwd / "shapes.aoo"
+    declarations.write_text("""module shapes;
+public:
+type Point { public i32 x; }
+i32 original(module:Point point) => point.x;
+""", encoding="utf-8")
+    facade = cwd / "facade.aoo"
+    facade.write_text("""module shapes;
+export module:{Point as Position, original as measure};
+export module:Position as Location;
+""", encoding="utf-8")
+    client = cwd / "client.aoo"
+    client.write_text("""import shapes:{Location, measure};
+import std:io:{print as say, *};
+bool originalName() => Location:type:name == "Point";
+i32 main() {
+    if (!originalName()) return 1;
+    say("renamed");
+    Location point = {x = 42};
+    return measure(point);
+}
+""", encoding="utf-8")
+    for inputs in ((facade, declarations, client), (client, declarations, facade)):
+        image = cwd / "reexport.exe"
+        compile_ok(compiler, cwd, *inputs, "-o", image)
+        program = invoke(image, cwd=cwd)
+        check(program.returncode == 42 and program.stdout == b"renamed" and not program.stderr, repr(program))
+    return 2
+
+
 def allocator_runs(compiler: Path, cwd: Path) -> int:
     allocator = allocation_shim(cwd)
     return callable_runs(compiler, cwd, allocator) + iterator_runs(compiler, cwd, allocator)
@@ -710,6 +743,52 @@ def trait_order(compiler: Path, cwd: Path) -> None:
             program = invoke(image, cwd=cwd)
             check(program.returncode == 6 and not program.stdout and not program.stderr,
                   f"trait constraints {inputs} {flags}: {program}")
+
+
+def reflection_runs(compiler: Path, cwd: Path) -> int:
+    header = CASES.parent / "fixtures/c-interop.h"
+    runtime = CASES / "reflection_runtime.aoo"
+    fixes = CASES / "reflection_fixes.aoo"
+    paths = CASES / "reflection_paths.aoo"
+    library = CASES / "reflection_origin_library.aoo"
+    facade = CASES / "reflection_origin_facade.aoo"
+    module = CASES / "reflection_origin_c.aoo"
+    origins = CASES / "reflection_origins.aoo"
+    cases: tuple[tuple[tuple[Path | str, ...], bytes], ...] = (
+        ((CASES / "reflection_items.aoo", "--no-std"), b""),
+        ((runtime,), b"active=1\nid=44\nbalance=-7\nlead=7\n[1]=8\n[2]=9\n"),
+        ((fixes, "--no-std"), b""),
+        ((paths, "--no-std"), b""),
+        ((origins, library, facade, module, header, "--no-std"), b""),
+        ((origins, module, facade, library, header, "--no-std"), b""),
+    )
+    for inputs, stdout in cases:
+        for flags in ((), ("-O2",)):
+            image = cwd / "reflection.exe"
+            mir = cwd / "reflection.jsonl"
+            compiled = invoke(compiler, *inputs, *flags, "--emit", f"mir={mir}", "--emit", f"exe={image}", cwd=cwd)
+            warnings = {
+                runtime: (("factory():type:size", "type.unevaluated-path"), ("result = match input", "flow.unreachable")),
+                fixes: (("point():x:name", "type.unevaluated-path"), ("return false;", "flow.unreachable"),
+                        ("match e { (v)", "flow.unreachable"), ("if !plainType", "flow.unreachable"),
+                        ("if !indexValue", "flow.unreachable")),
+                paths: (("make(7):x:Type;", "type.unevaluated-path"), ("make(7):x:Type(u8)", "type.unevaluated-path"),
+                        ("get().point:x:Type", "type.unevaluated-path"), ("((make(n))):x:Type", "type.unevaluated-path"),
+                        ("make(7):x:Type ==", "type.unevaluated-path"), ("return 4;", "flow.unreachable")),
+            }
+            text = Path(inputs[0]).read_text(encoding="utf-8")
+            expected_warnings: set[tuple[int, str]] = {
+                (text[:text.index(marker)].count("\n") + 1, code)
+                for marker, code in warnings.get(Path(inputs[0]), ())
+            }
+            actual = {(int(match[2]), match[7]) for match, _ in diagnostic_messages(compiled)}
+            check(compiled.returncode == 0 and actual == expected_warnings, compiled.stderr.decode())
+            bodies = records("mir", mir.read_bytes())
+            check(bodies and all(row["complete"] for row in bodies), f"{inputs}: incomplete MIR")
+            program = invoke(image, cwd=cwd)
+            check(program.returncode == 0 and not program.stderr and program.stdout.replace(b"\r\n", b"\n") == stdout,
+                  f"{inputs} {flags}: exit {program.returncode}, stdout {program.stdout!r}, stderr {program.stderr!r}")
+    return 2 * len(cases)
 
 
 def main() -> int:
@@ -744,6 +823,8 @@ def main() -> int:
         yield isolated(pack_and_format_errors, compiler)
         yield isolated(pack_and_format_runs, compiler)
         yield isolated(visibility_runs, compiler)
+        yield isolated(reexport_runs, compiler)
+        yield isolated(reflection_runs, compiler)
         yield isolated(shorthand_conversions, compiler)
         yield isolated(branch_conversions, compiler)
         yield from (native(name, expected) for name, expected in EXITS.items())

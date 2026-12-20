@@ -1,0 +1,3 @@
+module geometry:shapes;
+export type Donnée { public u32 id; }
+export trait Drawable {}

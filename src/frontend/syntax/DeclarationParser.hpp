@@ -263,10 +263,10 @@ namespace AOO::Frontend::detail {
             const auto start = mark();
             if (!reexport) expect("import");
             if (at("module") && text(1) == ":") {
-                error("parse.current-module-import", "An import or re-export must use the module's full path instead of `module:`.");
+                if (!reexport) error("parse.current-module-import", "An import must use the module's full path instead of `module:`.");
                 bump();
                 importSeparator();
-                importTail(reexport, false);
+                importTail(false);
                 expect(";");
                 finish(start, reexport ? CSTKind::ReExport : CSTKind::ImportDecl);
                 return;
@@ -288,10 +288,10 @@ namespace AOO::Frontend::detail {
             }
             else if (!module || at(":")) {
                 importSeparator();
-                importTail(reexport, fromC);
+                importTail(fromC);
             }
             else {
-                importAlias(false);
+                importAlias();
             }
             if (at(":")) {
                 const auto recovery = mark();
@@ -318,15 +318,11 @@ namespace AOO::Frontend::detail {
             expect(":");
         }
 
-        inline void importTail(bool reexport, bool fromC) {
+        inline void importTail(bool fromC) {
             const auto start = mark();
             if (at("*")) {
-                if (fromC) error("parse.c-wildcard", "C declarations cannot be imported with `*` or `**`.");
+                if (fromC) error("parse.c-wildcard", "C declarations cannot be imported with `*`.");
                 bump();
-                if (at("*") && adjacent()) {
-                    if (reexport) error("parse.recursive-reexport", "A re-export cannot use `**`.");
-                    bump();
-                }
                 if (at("as")) {
                     const auto alias = mark();
                     error("parse.wildcard-alias", "A wildcard import cannot have an `as` alias.");
@@ -344,11 +340,10 @@ namespace AOO::Frontend::detail {
                 while (!eof() && !at("}") && !at(";")) {
                     const auto before = position();
                     if (at("*")) {
-                        error("parse.wildcard-branch", "An import list branch must start with a name.");
-                        importTail(reexport, fromC);
+                        importTail(fromC);
                     }
                     else {
-                        importNamedBranch(reexport, fromC);
+                        importNamedBranch(fromC);
                     }
                     ++count;
                     if (!eat(",")) break;
@@ -359,10 +354,10 @@ namespace AOO::Frontend::detail {
                 nesting.finish(CSTKind::ImportList);
                 return;
             }
-            importNamedBranch(reexport, fromC);
+            importNamedBranch(fromC);
         }
 
-        inline void importNamedBranch(bool reexport, bool fromC) {
+        inline void importNamedBranch(bool fromC) {
             const auto start = mark();
             if (identifier()) {
                 while (at(":") && kind(1) == TokenKind::Identifier) {
@@ -371,20 +366,19 @@ namespace AOO::Frontend::detail {
                 }
                 if (at(":")) {
                     importSeparator();
-                    importTail(reexport, fromC);
+                    importTail(fromC);
                 }
                 else {
-                    importAlias(reexport);
+                    importAlias();
                 }
             }
             finish(start, CSTKind::ImportBranch);
         }
 
-        inline void importAlias(bool reexport) {
+        inline void importAlias() {
             if (!at("as")) return;
-            if (reexport) error("parse.reexport-alias", "A re-export must keep the original name.");
             bump();
-            declarationName();
+            if (!eat("void")) declarationName();
         }
 
         inline void parameterList(ReceiverPosition receiverPosition) {

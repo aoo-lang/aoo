@@ -139,3 +139,24 @@ def check_pack_calls(executable: Path) -> None:
           repr(comptime_packs))
     check(comptime_packs.get(("u8[1] [120]",)) == [{"slot": 0, "start": 0, "length": 1}, {"slot": 1, "start": 1, "length": 0}],
           repr(comptime_packs))
+
+
+def check_field_packs(executable: Path) -> None:
+    header = "type Tuple<type... Ts> [ public Ts... items; ] "
+    cases = (
+        ("void f(Tuple<u8>! t) { for auto i in t.items { i = 7; } }", "own.immutable"),
+        ("void f(Tuple<u8>! t) { for auto i in t.items { ~i; } }", "own.not-owned"),
+        ("void f(Tuple<u8> t) { for auto! i in t.items! {} }", "type.pack-iteration"),
+        ("void f(Tuple<u8>* p) { p->items[0] = 7; }", "own.immutable"),
+        ("void f(Tuple<u8> t, usize i) { auto x = t.items[i]; }", "type.pack-index"),
+        ("void f(Tuple<> t) { auto x = t.items[0]; }", "type.pack-index"),
+        ("void f(Tuple<u8> t) { auto x = Tuple<u8>:items; }", "type.field-pack-path"),
+        ("void f(~Tuple<u8, u16> t) { ~t.items[0]; u8 x = t.(Tuple<u8, u16>:type:fields[0]); }", "own.use-void"),
+        ("void f(Tuple<u8> t, Tuple<u8, u16> u) { bool same = ...&&(t.items == u.items); }", "type.pack-length"),
+        ("void g(u8... x) {} void f() { g(x := 1; true); }", "type.mismatch"),
+        ("void g(u8... x) {} void f() { g(x := 1, x := 2); }", "type.duplicate-argument"),
+    )
+    for source, expected in cases:
+        result = run(executable, "--no-std", "--emit", "mir", "--literal-code", header + source)
+        check(result.returncode == 1 and [item[-1] for item in diagnostics(result)] == [expected],
+              f"{source}\n{result.stderr.decode()}")
