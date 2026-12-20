@@ -55,7 +55,7 @@ The `type` items are:
 | `is_inclusive` | `bool` | range types | Whether the range includes its end, as `T..=T` does. |
 | `ElementType` | a type | arrays, slices, pointers, range types | The element type of an array or a slice, the pointee type of a pointer, or the type of the bounds of a range type, with its type attributes, so `u8![]:type:ElementType` is `u8!`, and for `type Digits = u8..=u8;`, `Digits:type:ElementType` is `u8`. |
 | `len` | `usize` | arrays | The number of elements ([Arrays](types.md#arrays)). The length of a slice isn't part of its type, so a slice has no `len` item; call `len()` on the slice instead ([Slices](types.md#slices)). |
-| `fields` | a pack of field handles | compound types | Every field of the type, including private ones ([Visibility](types.md#visibility)), in declaration order ([Fields](types.md#fields)). |
+| `fields` | a pack of field handles | compound types | Every field of the type, including private ones ([Visibility](types.md#visibility)), in declaration order ([Fields](types.md#fields)). Each element of a field pack is a field of its own here, at the position of the field pack ([Field packs](types.md#field-packs)). |
 | `ReturnType` | a type | closure, function and iterator types | The return type, with its type attributes. For an iterator type `Y~>R` it's `R`, the type the iterator finishes with, not the result of resuming it, which is `std:iterator:Step<Y, R>`, or `Y` if `R` is `^` ([Iterator values](types.md#iterator-values)). It doesn't exist if the return type is `^`, because `^` isn't a type that a comptime argument can be ([NoReturn type](types.md#noreturn-type)); `is_noreturn` tells this case apart. |
 | `is_noreturn` | `bool` | closure, function and iterator types | Whether the return type is `^`, as for `[]^()` and `u32*~>^`. |
 | `params` | a pack of parameter handles | closure and function types | The parameters of the signature in order ([Parameter lists of callable types](types.md#parameter-lists-of-callable-types)). It's empty for an empty parameter list. |
@@ -95,7 +95,7 @@ The `trait` items are:
 
 ## Reflection handles
 
-A reflection handle, or a handle for short, is a compile-time value that stands for a member of a type, such as a field or a variant ([Compound types](types.md#compound-types)), for a comptime argument of a type or a trait, or for a parameter or a capture of a callable type ([Callable types](types.md#callable-types)). A field `x` of a type `T` and a variant `V` of an enum `E` are named by their paths `T:x` and `E:V`, and the members and arguments can also be reached through the packs `T:type:fields`, `E:enum:variants` and `T:type:args`. Parameters and captures have no paths, so they are only reached through the packs `F:type:params` and `F:type:captures`. Reflection can name every member, including private ones ([Visibility](types.md#visibility)); visibility only restricts reaching a member's value.
+A reflection handle, or a handle for short, is a compile-time value that stands for a member of a type, such as a field or a variant ([Compound types](types.md#compound-types)), for a comptime argument of a type or a trait, or for a parameter or a capture of a callable type ([Callable types](types.md#callable-types)). A field `x` of a type `T` and a variant `V` of an enum `E` are named by their paths `T:x` and `E:V`, except the elements of a field pack, which have no paths ([Field packs](types.md#field-packs)), and the members and arguments can also be reached through the packs `T:type:fields`, `E:enum:variants` and `T:type:args`. Parameters and captures have no paths, so they are only reached through the packs `F:type:params` and `F:type:captures`. Reflection can name every member, including private ones ([Visibility](types.md#visibility)); visibility only restricts reaching a member's value.
 
 A handle has no members of its own ([Compound types](types.md#compound-types)), so its items are written directly after it without a namespace, as in `T:x:offset` or `E:V:tag`. Writing a namespace after a handle is a compile error.
 
@@ -107,9 +107,10 @@ The items of each kind of handle are listed below as the fields of a built-in ty
 
 ```
 #field {                 // A field x of a compound type T, written T:x or taken from T:type:fields.
-    type Type;           // The declared type of x ([Fields](types.md#fields)).
-    u8[N] name;          // The name of x, like "x".
-    usize index;         // The position of x in declaration order, starting from 0.
+    type Type;           // The declared type of x ([Fields](types.md#fields)). For an element of a field pack, it's the element's type in the pack.
+    bool is_named;       // Whether x has a name. It's false for the elements of a field pack ([Field packs](types.md#field-packs)).
+    u8[N] name;          // The name of x, like "x". Exists only if is_named is true.
+    usize index;         // The position of x among all fields in declaration order, with each element of a field pack counted, starting from 0.
     usize offset;        // The distance in bytes from the start of a value of T to x ([Layout](types.md#layout)).
     bool is_public;      // Whether x is public ([Visibility](types.md#visibility)).
 }
@@ -199,7 +200,12 @@ bool parse<enum E>(u8[] text, E! out) {
 void printFields<type T>(T obj) if T:type:is_compound {
     for auto f in T:type:fields {
         if f:is_public { // Resolved at compile time, so `obj.(f)` is only checked for public fields.
-            print(f:name);
+            if f:is_named {
+                print(f:name);
+            }
+            else { // An element of a field pack has no name.
+                print(f:index);
+            }
             print(obj.(f));
         }
     }

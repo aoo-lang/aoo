@@ -1,0 +1,138 @@
+type Tuple<type... Ts> [
+public:
+    Ts... items;
+]
+
+type Twice<type... Ts> [
+public:
+    Ts... first;
+    Ts... second;
+]
+
+type Mixed<type... Ts> [
+public:
+    u8 tag;
+    Ts... items;
+]
+
+type Hidden<type... Ts> [
+    Ts... items;
+]
+
+type Pointers<type... Ts> [
+public:
+    Tuple<...Ts*> targets; // OK: One pointer for each type in `Ts`.
+]
+
+type Braced<type... Ts> {
+    Ts... items; // Error: A field pack is only declared in a positional type.
+}
+
+type Patterns<type... Ts> [
+    Ts*... targets; // Error: The element type of a field pack must be a type parameter pack of the type. Write `Tuple<...Ts*> targets;`.
+]
+
+type Homogeneous [
+    u8... bytes; // Error: Nothing decides how many elements `bytes` has.
+]
+
+type NotPack<type T> [
+    T... items; // Error: `T` isn't a parameter pack.
+]
+
+type Attributes<type... Ts> [
+    Ts!... items; // Error: The element type of a field pack is written without type attributes.
+]
+
+type TwoNames<type... Ts> [
+    Ts... a, b; // Error: A field pack declaration declares exactly one field pack.
+]
+
+type Defaults<type... Ts> [
+    Ts... items = 0; // Error: A field pack has no default value.
+]
+
+type Clash<type... Ts> [
+    Ts... items;
+    u8 items; // Error: `items` is already declared in `Clash`.
+]
+
+trait HasItems {
+    u8 items;
+}
+
+type Requirement<type... Ts> [
+public:
+    Ts... items;
+    trait HasItems {} // Error: A field pack never meets the field requirement `items`.
+]
+
+void sink<type... Ts>(Ts... values) {}
+void consumeAll<type... Ts>(~Ts... values) {}
+
+void access(Tuple<u8, u16> t, Tuple<u8, u16>! m, Tuple<u8, u16>* p) {
+    u8 first = t.items[0]; // OK
+    u16 second = t.items[1]; // OK
+    auto third = t.items[2]; // Error: Index out of range.
+    usize count = t.items:len; // OK: `count` is 2.
+    sink(...t.items); // OK: Passes `t.items[0]` and `t.items[1]`.
+    sink(...(t.items + 1)); // OK: Passes `t.items[0] + 1` and `t.items[1] + 1`.
+    auto all = t.items; // Error: A pack isn't a single value.
+    t.items[0] = 2; // Error: `t` is immutable.
+    m.items[0] = 2; // OK
+    for auto item in t.items {} // OK: Unrolled once per element.
+    for auto! item in m.items! {} // OK
+    for auto! item in t.items! {} // Error: `t` is an immutable view.
+    u8 pointed = p->items[0]; // OK: The same as `(*p).items[0]`.
+}
+
+void owned(~Tuple<u8, u16> t) {
+    consumeAll(...(~t.items)); // OK: Voids both elements of `t`.
+    u8 again = t.items[0]; // Error: `t.items[0]` is voided.
+}
+
+void construct() {
+    Tuple<u8, u16> pair = [1, 2]; // OK: Each value initializes one element.
+    Tuple<u8, u16> short = [1]; // Error: `Tuple<u8, u16>` has 2 fields.
+    auto empty = Tuple<> []; // OK: A type without fields.
+    usize size = Tuple<>:type:size; // OK: `size` is 0.
+    Twice<u8, u16> twice = [1, 2, 3, 4]; // OK: `first` receives 1 and 2, and `second` receives 3 and 4.
+    Mixed<u16, u32> mixed = [0, 1, 2]; // OK: `tag` is 0.
+    Tuple<u8, u16> named = {items = [1, 2]}; // Error: The named syntax has no name for the elements of a field pack.
+    Tuple<u8, u16> copied = {... = pair}; // OK: The spread gives both elements.
+    Tuple<u8, u16> changed = [5, ... = pair]; // OK: The first element is 5, and the spread gives the second.
+}
+
+Tuple<...Ts> makeTuple<type... Ts>(~Ts... values) => [...values]; // OK: Initializes the elements in order.
+bool equal<type... Ts>(Tuple<...Ts> a, Tuple<...Ts> b) => ...&&(a.items == b.items); // OK: Compares the elements pairwise.
+
+void nested(Tuple<u8, u16>... ts) {
+    sink(...'t(ts't.items:len)); // OK: The number of elements of each tuple.
+    sink(...(ts.items[0])); // OK: The first element of each tuple.
+}
+
+void destructure(Tuple<u8, u16> t, Mixed<u16, u32> m) {
+    auto [a, b] = t; // OK: Each element is a field of its own.
+    auto [tag, low, high] = m; // OK
+    auto [only] = t; // Error: `Tuple<u8, u16>` has 2 fields.
+    auto {items} = t; // Error: A field pack can't be named in named destructuring.
+}
+
+void hidden(Hidden<u8> h) {
+    u8 x = h.items[0]; // Error: `items` is private.
+    auto [y] = h; // Error: `Hidden<u8>` has a private field, so it can't be destructured by position outside of its body.
+}
+
+void takeFirst(Tuple<u8, u16> t) ~t.items {} // Error: A partial void contract can't name a field pack.
+
+usize fieldCount = Mixed<u16, u32>:type:fields:len; // OK: 3, `tag` and the two elements.
+bool tagNamed = Mixed<u16, u32>:type:fields[0]:is_named; // OK: true
+bool elementNamed = Mixed<u16, u32>:type:fields[1]:is_named; // OK: false
+usize elementIndex = Mixed<u16, u32>:type:fields[2]:index; // OK: 2
+type ElementType = Mixed<u16, u32>:type:fields[2]:Type; // OK: u32
+auto elementName = Mixed<u16, u32>:type:fields[1]:name; // Error: An element of a field pack has no name.
+usize packOffset = Mixed<u16, u32>:items:offset; // Error: A field pack has no path.
+
+void byHandle(Mixed<u16, u32> m) {
+    u32 high = m.(Mixed<u16, u32>:type:fields[2]); // OK: The same place as `m.items[1]`.
+}

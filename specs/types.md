@@ -249,6 +249,46 @@ Mutable type attribute is not allowed in field declarations. All fields' mutabil
 
 How a value of a compound type is constructed is defined in [Value construction](expressions.md#value-construction), and how it's laid out in memory in [Layout](#layout).
 
+### Field packs
+
+A positional type with a type parameter pack ([Parameter packs](compile-time.md#parameter-packs)) can hold one value of each type in the pack in a field pack, declared with `Ts... name;`, as in `type Tuple<type... Ts> [ public Ts... items; ]`. `Ts` must be a comptime parameter pack of the type itself, declared with `type...` or `enum...`, and written without type attributes. Any other element type is a compile error: `u8... bytes`, because nothing decides how many elements it has, and patterns such as `Ts*... pointers`, which are written as one field whose type expands the pack instead, as in `Tuple<...Ts*> pointers;` ([List expansion](compile-time.md#list-expansion)). A field pack declaration declares exactly one field pack and has no default value, so `Ts... a, b;` and `Ts... items = 0;` are compile errors. Its name is unique in the type like the name of a field. A field pack in a type declared with braces is a compile error, because its elements have no names and are only initialized by position.
+
+A type can declare several field packs. In each instantiation of the type, every field pack is replaced by one field for each element of its pack, in order, at the position of the field pack in the declaration order. These fields are the elements of the field pack. So `Tuple<u8, String>` has a field of type `u8` followed by a field of type `String`, and `Tuple<>` has no fields, which makes it a type of size `0` ([Layout](#layout)). The elements have no names and have the visibility of the field pack declaration ([Visibility](#visibility)). Otherwise they're fields like the others, so the rules that go through the fields in declaration order cover them: the layout, the positional syntax and spreads ([Value construction](expressions.md#value-construction)), positional destructuring ([Destructuring](statements.md#destructuring)), implicit `dup` ([`dup`](ownership.md#dup)), destruction ([Destruction](ownership.md#destruction)) and the field handles of `T:type:fields` ([Reflection items](reflection.md#reflection-items)). The named syntax of an initializer list can give the elements only through a spread, and named destructuring can't name a field pack, because neither names fields by position.
+
+`value.name`, where `name` is a field pack of the type of `value`, is a value pack whose elements are the elements of the field pack in `value`, each a place like a field of `value` ([Places and prvalues](expressions.md#places-and-prvalues)). It's used like a value pack of runtime parameters, through expansion, indexing, iteration with `for ... in` and `:len`, and never as a single value ([Parameter packs](compile-time.md#parameter-packs)). So `value.items[0]` is the place of the first element, `value.items:len` is the number of elements, and `sink(...value.items)` passes every element. The elements are mutable when `value` is ([Mutability](ownership.md#mutability)), and each one is moved out and voided like any other field, as in `consumeAll(...(~value.items))` for a named place `value` ([Moving and voiding](ownership.md#moving-and-voiding)). `p->items` is the same as `(*p).items`.
+
+A field pack isn't itself a field. It never meets a field requirement ([Field requirements](traits.md#field-requirements)), a partial void contract can't name it ([Void contracts](functions.md#void-contracts)), and it has no path, so `T:items` is a compile error. Its elements have no paths either, and reflection reaches them only through `T:type:fields`, where they're field handles that aren't named ([Reflection handles](reflection.md#reflection-handles)).
+
+```aoo
+type Tuple<type... Ts> [
+public:
+    Ts... items;
+]
+
+type Named<type... Ts> {
+    Ts... items; // Error: A field pack is only declared in a positional type.
+}
+
+type Pointers<type... Ts> [
+    Ts*... targets; // Error: Write the field as `Tuple<...Ts*> targets;`.
+    u8... bytes; // Error: The element type of a field pack must be a type parameter pack of the type.
+]
+
+void sink<type... Ts>(Ts... values) {}
+
+void tuples(Tuple<u8, u16> t, Tuple<u8, u16>! m) {
+    u8 first = t.items[0]; // OK
+    usize count = t.items:len; // OK: `count` is 2.
+    sink(...t.items); // OK: Passes `t.items[0]` and `t.items[1]`.
+    auto all = t.items; // Error: A pack isn't a single value.
+    t.items[1] = 2; // Error: `t` is immutable.
+    m.items[1] = 2; // OK
+    Tuple<u8, u16> built = [1, 2]; // OK: Each value initializes one element.
+    auto empty = Tuple<> []; // OK: A type without fields.
+    usize offset = Tuple<u8, u16>:items:offset; // Error: A field pack has no path.
+}
+```
+
 ## Visibility
 
 Every field and member function declared in a compound type has `private` visibility by default. Every member function declared in an enum, and every field requirement and member function declared in a trait, has `public` visibility by default. An enum has no fields to protect and its variants are always public, so its member functions are usually written for other code to call; a helper that shouldn't be called from outside is declared `private`.

@@ -166,7 +166,8 @@ TypeMember      = Visibility ":"
                 | DupDecl
                 | Destructor ;
 Visibility      = "public" | "private" ;
-FieldDecl       = Type FieldName ( "," FieldName )* ";" ;
+FieldDecl       = Type FieldName ( "," FieldName )* ";"
+                | Type · "..." IDENT ";" ;              (* a field pack *)
 FieldName       = IDENT ( "=" Expr )? ;
 DupDecl         = "dup" "=" ( "auto" | "void" ) DeclCondition? ";" ;
 Destructor      = "~" · "self" ( · "!" )? Block ;
