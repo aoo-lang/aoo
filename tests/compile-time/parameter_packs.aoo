@@ -185,3 +185,14 @@ void repeatAccess<type... Ts>(Ts!... xs) {
 void overlapping(u8! x) {
     repeatAccess(x!); // Error: The two expansions in `repeatAccess` both grant mutable access to `x`.
 }
+
+type Zip<type... Ks, type... Vs> {}
+
+void adjacentTypePacks() {
+    usize a = Zip<u8, u16, u32>:type:size; // Error: Both packs can receive every argument. Name the arguments of one of them.
+    usize b = Zip<u8, u16, Vs := u32; u64>:type:size; // OK: `Ks` receives `u8` and `u16`.
+    usize c = Zip<Ks := u8; u16, Vs := u32>:type:size; // OK
+    usize d = Zip<Vs := u32>:type:size; // OK: `Ks` is empty.
+    usize e = Zip<Ks := u8; u16>:type:size; // OK: `Vs` is empty.
+    usize f = Zip<Vs := u32, u8>:type:size; // Error: A positional type follows a named argument.
+}

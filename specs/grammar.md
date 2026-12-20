@@ -248,6 +248,7 @@ ComptimeDefault = ComptimeArg ( ";" ComptimeArg )* ;     (* several values only 
 
 ComptimeArgs    = ARGS_LT List(ComptimeArgItem)? ARGS_GT ;
 ComptimeArgItem = ( IDENT ":=" )? ( ComptimeArg | "auto" )
+                | IDENT ":=" ComptimeArg ( ";" ComptimeArg )+  (* several elements only for a pack *)
                 | ComptimeExpansion ;
 ComptimeArg     = TraitExpr | Expr ;
 ```
@@ -445,6 +446,7 @@ PrimaryExpr     = INT | FLOAT | STRING | CHAR | ValueFold
 PathRoot        = IDENT | ModuleItem | C_ROOT | HASH_IDENT ;
 
 Argument        = ( IDENT ":=" )? ( IfLevel | "auto" )
+                | IDENT ":=" IfLevel ( ";" IfLevel )+   (* several elements only for a pack *)
                 | ValueExpansion
                 | FSTRING ;
 ```

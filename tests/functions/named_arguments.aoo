@@ -88,6 +88,18 @@ void total(u32 value) {}
 void forwarded(u32... xs) {
     log(...xs, newline := false); // OK
     log(newline := false, ...xs); // Error: A list expansion is positional even when empty.
-    log(values := ...xs); // Error: A named argument supplies one item.
+    log(values := ...xs); // Error: A list expansion is positional.
     total(value := ...+(xs)); // OK: A fold is one expression.
+}
+
+void defaults(u8... values := 1; 2) {}
+
+void namedPacks(u8 x) {
+    log(values := "ready"; 1u8); // OK: `values` receives two elements.
+    log(values := "ready"; x, newline := false); // OK
+    log(values := 1u8); // OK: A single element.
+    log(newline := false; true); // Error: Only a pack can receive several elements.
+    defaults(values := 3; auto); // Error: `auto` must be the only element.
+    defaults(values := auto); // OK: Both default values.
+    defaults(values := 3; 4; 5); // OK: The literals get the type `u8`.
 }
