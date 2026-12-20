@@ -1,0 +1,9 @@
+module app;
+
+export module:{Point, Polygon as Shape}; // OK
+export module:Shape as Outline; // OK
+export module:Polygon as Shape; // Error: This alias already exports Polygon.
+export module:Hidden; // Error: A private declaration is out of reach.
+export module:exposed as first; // Error: Its result type is not exported.
+export module:exposed as second; // Error: Its result type is not exported.
+export module:a; // OK

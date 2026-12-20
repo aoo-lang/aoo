@@ -1,0 +1,12 @@
+module app;
+
+public: // OK
+type Point {} // OK
+type Polygon {} // OK
+type Internal {} // OK
+Internal exposed() => {}; // OK
+i32 a = 1, b = 2; // OK
+
+private: // OK
+type Hidden {} // OK
+type Point {} // Error: The two blocks have different visibility.

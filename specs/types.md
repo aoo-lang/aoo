@@ -225,7 +225,7 @@ A type declared with `type` is a compound type.
 
 Type declaration blocks have the following syntax: `type TypeName { ... }` for regular types and `type TypeName [...]` for positional types.
 
-Multiple type declaration blocks naming the same type are merged, including member functions, in-type trait impls, and operators. The blocks of a public or exported type are merged across the module, and those of a private type across its file ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)). All blocks must use the same block syntax (curly or square) and have the same visibility, so a block written with `public` and one written with `export` are a compile error. A block without a visibility keyword is private, so in another file than the public blocks of a type, it declares a different, private type.
+Multiple type declaration blocks naming the same type are merged, including member functions, in-type trait impls, and operators. The blocks of a public or exported type are merged across the module, and those of a private type across its file ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)). All blocks must use the same block syntax (curly or square) and have the same visibility, so a block written with `public` and one written with `export` are a compile error. A block without a visibility keyword takes the visibility of its top-level section and is private before the first section. A private block in a different file from the public blocks of the same name declares a separate, private type.
 
 However, fields must all live in exactly one block. Adding a field in a second block is a compile error.
 
@@ -265,7 +265,7 @@ public:
     Type fieldName2;
 ```
 
-In this form, the visibility applies to all fields and member functions declared after it until the next visibility specifier or the end of the type/trait body.
+In this form, the visibility applies to all fields and member functions declared after it until the next visibility specifier or the end of the type/trait body. The top level of a file can have the same sections ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)).
 
 Every field and member function with `private` visibility is only accessible within the type body and the traits implemented for the type. Every field and member function with `public` visibility is accessible from anywhere, also in generic code that reaches the type through a comptime parameter. The type of a public member can't be less visible than the type that declares it ([Types in the interface of a declaration](program.md#types-in-the-interface-of-a-declaration)).
 

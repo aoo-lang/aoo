@@ -8,7 +8,7 @@ import "C":{malloc, free}; // OK
 import "C":size_t as Size; // OK
 import "C":{stat, struct_stat}; // OK: The tag `stat` is imported as `struct_stat`, so it doesn't collide with the function `stat`.
 import "C":*; // Error: C declarations can't be imported with `*`.
-import "C":**; // Error: C declarations can't be imported with `**`.
+import "C":{free as release, *}; // Error: A C import list cannot end in `*`.
 import module "C"; // Error: `"C"` isn't a module.
 import "C":EOF; // Error: `EOF` is a macro, and macros aren't imported.
 import "C":not_declared; // Error: The headers don't declare `not_declared`.

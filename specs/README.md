@@ -33,7 +33,7 @@ Rules are written in the present tense and describe AOO in its own terms. A prog
 
 Advice for implementers that doesn't change the meaning of a program is written as a note:
 
-> Note: The lexer doesn't have to read `**` as one token.
+> Note: The parser tells a re-export from an exported global variable by the token after the path.
 
 Examples are written in `aoo` code blocks. When an example marks what is expected of a line, a line that compiles ends with `// OK`, and a line that is a compile error ends with `// Error`, both optionally followed by `: ` and a reason.
 

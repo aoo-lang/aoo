@@ -1,6 +1,6 @@
 import std:io:*; // OK
 
-import std:io:**; // OK
+import std:io:{print as say, *}; // OK
 
 import std:container:Array as Arr; // OK
 
@@ -12,15 +12,15 @@ import std:io; // Error: `io` is a module. Use `import module std:io`.
 
 import module std:io; // OK
 
-import path:{item1 as alias1, item2, module1:{item3 as alias3, item4, module2:*, module3:**}};
+import path:{item1 as alias1, item2, module1:{item3 as alias3, item4, module2:*, module3:*}};
 
 import path:{error}; // Error: Only one item found in `{error}`. Remove the curly braces.
 
 import path:{path1, path2}:{item1, item2}; // Error: Curly braces are not allowed in the path part of an import statement.
 
-import path:{item1, *}; // Error: Wildcard imports cannot be combined with named imports in the same import statement.
+import path:{item1, *}; // Error: The preceding name must have an `as` clause.
 
-import path:{item1, **}; // Error: Recursive imports cannot be combined with named imports in the same import statement.
+import std:io:{print as say, print as void, *}; // Error: `print` is specified twice.
 
 // The lines below also assume the modules `geo:flat`, which exports `Point` and `area`, `geo:solid`, which exports another `Point` and `volume`, and `geo`, which only writes `export geo:flat:Point;`.
 
@@ -29,13 +29,13 @@ import geo:Point; // OK: The same declaration as `geo:flat:Point`, which `geo` r
 import geo:solid:Point; // Error: `Point` is already imported from `geo:flat`. Import this one with another name with `as`.
 import geo:solid:Point as SolidPoint; // OK
 import geo:flat:*; // OK: `Point` is the same declaration again, and `area` is new.
-import geo:**; // Error: It brings `geo:solid:Point` as `Point`, which is already `geo:flat:Point`.
+import geo:solid:*; // Error: It brings `geo:solid:Point` as `Point`, which is already `geo:flat:Point`.
 import module geo:*; // OK: Imports the modules `flat` and `solid`, and no item.
 import module geo:flat as plane; // OK
 import module geo:{flat, solid as space}; // OK: `flat` is the same module again.
-import module geo:**; // OK: Imports `flat` and `solid` again, which are the same modules.
+import module geo:{flat as void, solid as threeD, *}; // OK: This statement binds only `threeD`.
 import module std:io as stdio; // OK
 import module geo:flat:area; // Error: `area` isn't a module. Use `import geo:flat:area`.
 import geo:{module flat, Point}; // Error: `module` is only written directly after `import`.
-import geo:*:Point; // Error: Curly braces, `*` and `**` can only end an import path.
+import geo:*:Point; // Error: Curly braces and `*` can only end an import path.
 import module geo:* as shapes; // Error: `*` can't have an alias.

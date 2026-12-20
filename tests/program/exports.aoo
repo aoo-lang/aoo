@@ -5,9 +5,8 @@ import module std:container;
 export std:container:String; // OK
 export std:io:{print, read}; // OK
 export std:io:*; // OK
-export std:container:**; // Error: A re-export can't be recursive.
-export std:container:Array as Arr; // Error: A re-export keeps the name of its declaration.
-import std:container:String; // Error: `String` is already a top-level declaration of this file.
+export std:container:Array as Arr; // OK: The re-export adds `app:Arr`.
+import std:container:String; // OK: The re-export does not bind `String` in this file.
 export import std:io:write; // Error: An import can't be exported.
 
 bool same = String == container:String; // true: A re-export names the original declaration.
@@ -38,4 +37,4 @@ type Line {
     export u64 length; // Error: A member can't be exported. Use `public`.
 }
 
-import std:container:*; // OK: `String` is the declaration that this file re-exports, so the import doesn't bind it again.
+import std:container:*; // OK: `String` is the same declaration as the named import.

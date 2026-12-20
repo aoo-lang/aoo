@@ -57,4 +57,4 @@ void useNode(Node node) {
     module:helper(); // Error: `module:` only reaches public and exported declarations.
 }
 
-public: // Error: There are no visibility sections at the top level.
+public: // OK

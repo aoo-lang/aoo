@@ -1,0 +1,6 @@
+module client;
+
+import app:{Point, Shape, Outline, a}; // OK
+import app:Polygon; // Error: Only the aliases are exported.
+import app:b; // Error: Only the declarator a was exported.
+void use(Shape shape, Outline outline) {} // OK

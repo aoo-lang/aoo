@@ -115,6 +115,7 @@ ModulePath      = IDENT ( · ":" · IDENT )* ;
 
 TopLevelItem    = ImportDecl
                 | ReExport
+                | Visibility ":"                         (* a visibility section *)
                 | ( "export" | Visibility )? Declaration
                 | "export" C_ROOT FunctionDecl
                 | TraitImpl ;
@@ -134,18 +135,20 @@ See [Modules](program.md#modules), [Top-level declarations](program.md#top-level
 ```
 ImportDecl      = "import" "module" IDENT ( "as" IDENT )? ";"
                 | "import" "module"? ImportPath ";" ;
-ReExport        = "export" ImportPath ";" ;
+ReExport        = "export" ( ImportPath | OwnExport ) ";" ;
+OwnExport       = "module" · ":" · ( ExportName | "{" List(ExportName) "}" ) ;
+ExportName      = IDENT ( "as" IDENT )? ;
 ImportPath      = ImportRoot · ":" · ( IDENT · ":" · )* ImportTail ;
 ImportRoot      = IDENT | C_ROOT ;
 ImportTail      = IDENT ( "as" IDENT )?
                 | "*"
-                | "*" · "*"
                 | "{" List(ImportBranch) "}" ;
-ImportBranch    = IDENT ( "as" IDENT )?
+ImportBranch    = IDENT ( "as" ( IDENT | "void" ) )?
+                | "*"                                   (* only last, after names with `as` *)
                 | IDENT · ":" · ( IDENT · ":" · )* ImportTail ;
 ```
 
-See [Imports](program.md#imports) and [Re-exports](program.md#re-exports). With `module`, every name that an import binds is a module, and without it every name is an item. Braces around a single item, `export path:**;`, an alias in a re-export and `import module` with a `"C"` path are compile errors.
+See [Imports](program.md#imports) and [Re-exports](program.md#re-exports). With `module`, every name that an import binds is a module, and without it every name is an item. Braces around a single item, a re-export whose full path leads into the current module, an alias that repeats the name it re-exports, a final `*` in braces unless it follows distinct single names with `as`, `as void` outside such braces and `import module` with a `"C"` path are compile errors. A re-export and an exported global variable whose type is a path can start alike, as `export module:Point;` and `export module:Point origin = {};`: the token after the path tells them apart.
 
 ## Declarations
 
