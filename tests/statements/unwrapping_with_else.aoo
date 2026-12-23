@@ -40,13 +40,13 @@ Result<String, Error> readFile(String path) {...}
 Result<Table, SyntaxError> parseToml(String text) {...}
 Result<u16, Error> getInt(Table table, String key) {...}
 
-Result<Table, Error> forwardSameName(String path) {
-    String text = readFile(path) else return; // OK: Returns the failed `Err` as this function's `Err`.
+Result<Table, Error> forward(String path) {
+    String text = readFile(path) else return auto; // OK: Returns the failed `Err` as this function's `Err`.
     return Ok(Table {...});
 }
 
 ConfigResult parseConfig(String text) {
-    Table table = parseToml(text) else return; // Error: `ConfigResult` has no failure variant named `Err`. Write the value to return, or use `else match`.
+    Table table = parseToml(text) else return auto; // Error: `ConfigResult` isn't a `Result`, so the failure can't be forwarded. Write the value to return, or use `else match`.
     Table handled = parseToml(text) else match {
         Err(e) { return Syntax(~e); } // OK
     };
@@ -57,8 +57,13 @@ ConfigResult parseConfig(String text) {
     return Ok(Config {port});
 }
 
+Result<Table, Error> plainReturn(String path) {
+    String text = readFile(path) else return; // Error: `return;` needs a value and doesn't forward the failure. Write `return auto;`.
+    return Ok(Table {...});
+}
+
 Result<Config, Error> load(String path) {
-    String text = readFile(path) else return;
+    String text = readFile(path) else return auto;
     Config config = parseConfig(text) else match {
         Syntax(e) { return Err(Error {message = String:fromFormat(f"Syntax error: {e.message}")}); }
         Runtime(e) { return Err(Error {message = String:fromFormat(f"Runtime error: {e.message}")}); }
@@ -90,12 +95,61 @@ void handlers() {
 }
 
 u8 nonEnumReturn() {
-    u8 value = lookup(1) else return; // Error: `u8` has no failure variant named `None`. Write the value to return.
+    u8 value = lookup(1) else return; // Error: `return;` needs a value in a function returning `u8`.
+    u8 fallback = lookup(1) else return 0; // OK: The same as `else { return 0; }`.
+    u8 forwarded = lookup(1) else return auto; // Error: `u8` isn't an `Option`, so the failure can't be forwarded.
     return value;
 }
 
 void returnsNothing() {
-    u8 value = lookup(1) else return; // OK: Returns normally from a `void` function.
+    u8 value = lookup(1) else return; // OK: The same as `else { return; }`.
+    u8 forwarded = lookup(1) else return auto; // Error: A `void` function can't forward a failure. Write `else return;` to ignore it.
+}
+
+Result<Table, SyntaxError> forwardPayload(String path) {
+    String text = readFile(path) else return auto; // Error: The payload of `Err` is an `Error`, but this function needs a `SyntaxError`. Convert it with `else match`.
+    Table table = parseToml(text) else return auto; // OK
+    return Ok(~table); // OK
+}
+
+Result<u8, u8> narrowError() {...}
+
+Result<u16, u32> widenPayload() {
+    u8 value = narrowError() else return auto; // OK: The `u8` payload of `Err` converts to `u32` implicitly, as in `Result<u16, u32>:Err(~e)`.
+    return Ok(value); // OK
+}
+
+enum Cached {
+    Hit(u8),
+    None,
+}
+
+enum Lookup<type T> {
+    Found(T),
+else:
+    Missing,
+    Expired(u64),
+}
+
+Lookup<u8> find8(u8 key) {...}
+
+Lookup<String> forwardEveryVariant(u8 key) {
+    u8 found = find8(key) else return auto; // OK: Returns `Missing` or `Expired` with its payload.
+    return Found(String:new("found"));
+}
+
+Cached forwardOtherEnum(u8 key) {
+    u8 value = lookup(key) else return auto; // Error: `Cached` isn't an `Option`, even though it has a variant named `None`.
+    return Hit(value);
+}
+
+Result<u8, Error> autoPositions(String path) {
+    String a = readFile(path) else { return auto; }; // Error: `return auto;` must be the whole handler.
+    String b = readFile(path) else match {
+        Err(e) { return auto; } // Error: `return auto;` must be the whole handler. Write `return Err(~e);`.
+    };
+    String c = readFile(path) else return Err(auto); // Error: `auto` must be the whole value of the `return`.
+    return auto; // Error: `return auto;` is only a handler of `else`.
 }
 
 enum SaveResult {
@@ -117,6 +171,20 @@ void ownership() {
     String again = name else return; // Error: `name` cannot be used because it's voided.
 }
 
+enum Digit {
+    Value(u8),
+else:
+    Invalid,
+
+    dup = auto;
+}
+
+void implicitDup(~Digit digit) {
+    u8 a = digit else 0; // OK: `Digit` has implicit `dup`, so a copy is unwrapped.
+    if (u8 b = digit) {} // OK: `digit` is still usable.
+    Digit c = digit; // OK
+}
+
 void position() {
     u8 sum = 1 + (lookup(1) else return); // Error: `else` must be the whole initializer, assignment value or expression statement.
 }
@@ -134,8 +202,22 @@ void bracelessBody(bool cond, String text) {
 u8*? find(u8 key) {...}
 
 u8*? forwardNull(u8 key) {
-    u8* p = find(key) else return; // OK: Returns `void` as this function's null pointer.
+    u8* p = find(key) else return auto; // OK: Returns this function's null pointer.
+    u8* q = find(key) else return void; // OK: The same.
+    u8* r = find(key) else return; // Error: `return;` needs a value in a function returning `u8*?`.
     return p;
+}
+
+[]void()?! callback = void;
+
+[]void()? forwardNullClosure(u8 key) {
+    u8* p = find(key) else return auto; // OK: Null is forwarded between nullable pointer types and nullable closure types.
+    return callback;
+}
+
+u16*? forwardNullPointer() {
+    auto call = callback else return auto; // OK
+    return void;
 }
 
 void pointerHandlers(u8*? q, u8* fallback) {
@@ -148,7 +230,7 @@ void pointerHandlers(u8*? q, u8* fallback) {
 }
 
 u8 pointerReturnsValue(u8*? q) {
-    u8* p = q else return; // Error: `u8` isn't a nullable pointer type. Write the value to return.
+    u8* p = q else return auto; // Error: `u8` isn't a nullable type, so null can't be forwarded. Write the value to return.
     return *p;
 }
 

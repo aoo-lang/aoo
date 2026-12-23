@@ -193,6 +193,7 @@ else:
 void finish() {}
 Outcome<void, u8> succeed() => Ok; // OK: `T` is `void`, so the payload of `Ok` holds nothing.
 Outcome<void, u8> succeedWith() => Ok(finish()); // OK: The payload is a `void` expression.
+Outcome<void, u8> succeedWithVoid() => Ok(void); // OK: `void` is the value of `void`, the expected type of the payload.
 Outcome<void, u8> wrongPayload() => Ok(); // Error: `Ok(...)` needs a `void` expression as its payload.
 Outcome<void, u8> wrongValue() => Ok(1u8); // Error: The payload of `Ok` in `Outcome<void, u8>` is `void`, not `u8`.
 
@@ -207,7 +208,9 @@ T read<type T>(Slot<T> slot) => slot.value; // OK: For `Slot<void>`, `read` retu
 void slots() {
     Slot<void> empty = {id = 1}; // OK: A `void` field can be left out.
     Slot<void> filled = {value = finish(), id = 2}; // OK
+    Slot<void> written = {value = void, id = 3}; // OK: `void` is the value of `void`.
     read(empty); // OK
+    auto unknown = void; // Error: Nothing gives `void` an expected type.
     void direct = finish(); // Error: A variable can't be declared with the type `void`.
 }
 

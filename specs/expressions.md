@@ -44,8 +44,8 @@ The expected type decides these constructs:
 1. A variant name written without its enum ([Enum variant construction](#enum-variant-construction)).
 2. An initializer list without a type name ([Value construction](#value-construction)).
 3. The type of a numeric literal without a type suffix ([Types of numeric literals](lexical.md#types-of-numeric-literals)).
-4. The encoding of a string or character literal ([Encoding](lexical.md#encoding)).
-5. `void` as the null value of a nullable pointer or a nullable closure type ([Nullable pointers](types.md#nullable-pointers), [Nullable closure types](types.md#nullable-closure-types)).
+4. The encoding of a string or character literal, for which knowing the element type is enough ([Encoding](lexical.md#encoding)).
+5. `void` as the null value of a nullable pointer or a nullable closure type ([Nullable pointers](types.md#nullable-pointers), [Nullable closure types](types.md#nullable-closure-types)), or as the value of `void` ([The value of `void`](types.md#the-value-of-void)).
 6. The slice operator that is called ([Slice operators](#slice-operators)).
 7. The comptime arguments that are deduced from the return type of a call ([Deduction order](compile-time.md#deduction-order)).
 

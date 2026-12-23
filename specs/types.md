@@ -23,7 +23,7 @@ A `bool` is one byte. The compiler always stores `false` as `0` and `true` as `1
 
 There is no character type. A character literal is an integer of the type of a code unit ([Character literals](lexical.md#character-literals)).
 
-The alignment of a primitive type depends on the target platform ([Layout](#layout)). `void` has no values ([Pointer types](#pointer-types)).
+The alignment of a primitive type depends on the target platform ([Layout](#layout)). `void` holds nothing. Its only value is written `void` ([The value of `void`](#the-value-of-void)).
 
 ### Floating-point constants and bit conversions
 
@@ -46,12 +46,18 @@ u32 bits = f32:fromBits(0x7fc00001).toBits(); // 0x7fc00001
 
 These constants and conversions can be used in [compile-time known expressions](compile-time.md#compile-time-known-expressions).
 
+### The value of `void`
+
+An expression of type `void` is a `void` expression, such as a call of a function returning `void`. Where the expected type is `void` ([Expected type](expressions.md#expected-type)), `void` itself can be written as a value and is a `void` expression that does nothing. This is mainly useful for an argument whose parameter type became `void` through a comptime parameter ([`void` through comptime parameters](#void-through-comptime-parameters)), as in `seen.insert(7, void)` for a `Map<u32, void> seen`. Where a nullable pointer or a nullable closure value is expected, `void` is the null value instead ([Nullable pointers](#nullable-pointers), [Nullable closure types](#nullable-closure-types)).
+
+Using `void` as a value anywhere else is a compile error, as in `auto x = void;`. Whether `void` is a type or a value never depends on anything but its position: a comptime argument is a type or a value according to its parameter ([Comptime parameters](compile-time.md#comptime-parameters)), an operand of `==` or `!=` is a type if the other operand is a type and null otherwise, so `v == void` for a `v` of type `void` is a compile error, and in place of a name in a pattern, a destructuring or a loop, `void` only says that nothing is bound ([Payload bindings](statements.md#payload-bindings), [Destructuring](statements.md#destructuring), [Loops](statements.md#loops)).
+
 ### `void` through comptime parameters
 
 Writing `void` as the type of a variable, a field, a parameter or an array element is a compile error, because such a declaration would hold nothing, like a payload written `Variant(void)` ([Payloads](#payloads)). A type that becomes `void` through a comptime parameter is allowed instead, as `T` in `Slot<void>` for a type `Slot<type T>` with a field `T value`, so that generic code works for `void` without a specialization:
 
 1. A variable, field, parameter or array element of type `void` has size `0` and holds nothing, and so does an array of them, such as `T[4]` for a `void` `T`.
-2. It's initialized or assigned with a `void` expression, such as a call of a function returning `void`, and reading it is a `void` expression, so `T v = make();` and `use(v)` work whatever `T` is. A field of type `void` can be left out of a value construction, as if it had a default value ([Value construction](expressions.md#value-construction)).
+2. It's initialized or assigned with a `void` expression, such as a call of a function returning `void` or `void` itself ([The value of `void`](#the-value-of-void)), and reading it is a `void` expression, so `T v = make();` and `use(v)` work whatever `T` is. A field of type `void` can be left out of a value construction, as if it had a default value ([Value construction](expressions.md#value-construction)).
 3. A parameter of type `void` stays in the parameter list, so a call passes the same number of arguments whatever `T` is, and its argument is a `void` expression.
 4. A function returning `void` can return such a value with `return expr;` or an expression body ([`return`](statements.md#return)), so `T get(self) => self.value;` works for a `void` `T`.
 
@@ -138,13 +144,13 @@ Adding a `*` to an existing concrete type makes a new type that is a non-nullabl
 
 The `*` must stick to the right side of the existing type with no trivia in between ([Postfix type constructs](#postfix-type-constructs)).
 
-`void` has no values, so `!` doesn't change it: `void!` is the same type as `void`, and `void!*` is the same type as `void*`. The compiler emits a warning for a `void!` written directly, but not for one that comes from a comptime parameter, as in `T!*` with `T` being `void`. A `void*` doesn't record whether its pointee is mutable, so converting a pointer to `void*` and back with `as` restores whatever mutability the user asserts ([`as`](expressions.md#as)).
+`void` holds nothing, so `!` doesn't change it: `void!` is the same type as `void`, and `void!*` is the same type as `void*`. The compiler emits a warning for a `void!` written directly, but not for one that comes from a comptime parameter, as in `T!*` with `T` being `void`. A `void*` doesn't record whether its pointee is mutable, so converting a pointer to `void*` and back with `as` restores whatever mutability the user asserts ([`as`](expressions.md#as)).
 
 ### Nullable pointers
 
 Adding `?` after a pointer type makes it nullable. For example, `Type*?` is a nullable pointer to `Type`. `?` can only be added directly after `*` with no trivia in between, or after a closure type without captures ([Nullable closure types](#nullable-closure-types)).
 
-Nullable pointers can hold the null value, which is represented with `void`. It can be assigned to any nullable pointer type as a value expression, and used to check if a nullable pointer is null using the syntax `ptr == void` or `ptr != void`. Using `void` as a value expression in any other context is a compile error.
+Nullable pointers can hold the null value, which is represented with `void`. It can be assigned to any nullable pointer type as a value expression, and used to check if a nullable pointer is null using the syntax `ptr == void` or `ptr != void`. The other uses of `void` as a value are defined in [The value of `void`](#the-value-of-void).
 
 A nullable pointer can also be used directly as the condition of an `if` or a `for` statement, as in `if ptr { ... }`, which is the same as `if ptr != void { ... }`. This follows the general rule for conditions ([Conditions](expressions.md#conditions)): every nullable pointer type has a built-in `op if` that returns `false` for null and `true` otherwise. A non-nullable pointer has no `op if` and can't be used as a condition, because it would always be `true`.
 
@@ -371,7 +377,7 @@ If two variants in the same enum have the same discriminant value, regardless of
 
 Variants in an enum can have an optional payload of the form `Variant(Type)`. The payload can be of any type but not `void`: writing `Variant(void)` is a compile error, and a variant without a payload is written without the parentheses.
 
-A payload type that becomes `void` through a comptime parameter, as `T` in `Ok(T)` of `Result<void, E>`, is allowed, and the payload holds nothing ([`void` through comptime parameters](#void-through-comptime-parameters)). The variant can be constructed, matched and unwrapped like a variant written without parentheses, as in `Ok`, and also with its payload like any other variant, as in `Ok(finish())` with a `void` expression and the pattern `Ok(v)`, so that generic code works for it ([Payload bindings](statements.md#payload-bindings)).
+A payload type that becomes `void` through a comptime parameter, as `T` in `Ok(T)` of `Result<void, E>`, is allowed, and the payload holds nothing ([`void` through comptime parameters](#void-through-comptime-parameters)). The variant can be constructed, matched and unwrapped like a variant written without parentheses, as in `Ok`, and also with its payload like any other variant, as in `Ok(finish())` or `Ok(void)` with a `void` expression and the pattern `Ok(v)`, so that generic code works for it ([Payload bindings](statements.md#payload-bindings)).
 
 ### Failure variants
 

@@ -364,7 +364,7 @@ UnwrapStatement = ( IfLevel AssignOp )? UnwrapExpr ";" ;
 UnwrapExpr      = IfLevel "else" Handler ;
 Handler         = Block
                 | "match" MatchBody
-                | "return" IfLevel?
+                | "return" ( IfLevel | "auto" )?
                 | "break" LABEL? IfLevel?
                 | "continue" LABEL?
                 | IfLevel ;
@@ -501,4 +501,4 @@ Pattern         = BitXorExpr ( ( ".." | "..=" ) BitXorExpr )? ;
 ArmBody         = "=>" Expr ";" | Block ;
 ```
 
-A pattern is read as an expression and must have one of the forms of [Patterns](statements.md#patterns): a variant name with an optional binding, as in `Number(value)`, a variant handle, as in `(v)(name)`, or a compile-time known integer or range. See [`match`](statements.md#match), [Payload bindings](statements.md#payload-bindings) and [Variant handles](reflection.md#variant-handles).
+A pattern is read as an expression and must have one of the forms of [Patterns](statements.md#patterns): a variant name with an optional binding, as in `Number(value)`, or with `void` in place of the binding, a variant handle, as in `(v)(name)`, or a compile-time known integer or range. See [`match`](statements.md#match), [Payload bindings](statements.md#payload-bindings) and [Variant handles](reflection.md#variant-handles).

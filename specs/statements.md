@@ -107,7 +107,7 @@ The head of an `if` can be a declaration `Type name = expr` instead of a conditi
 
 The declaration follows the rules of variable declarations ([Variable declarations](#variable-declarations)). `Type` is the type of the success payload, a type that it converts to implicitly ([Conversions](expressions.md#conversions)), or `auto`, which stands for the type of the success payload, and `Type!` declares a mutable binding. If the success variant has no payload, there's nothing to bind, so the declaration is a compile error; use `match` ([`match`](#match)) or `expr else handler` instead.
 
-The declaration consumes `expr` like `expr else handler`. The success payload is moved into `name`, and the failed value is destroyed before the `else` branch runs, or before the `if` ends if it has no `else` branch. A named place is written without `~` and is voided whichever branch runs ([Moving and voiding](ownership.md#moving-and-voiding)). A nullable pointer has implicit `dup` ([`dup`](ownership.md#dup)), so a place holding one isn't voided. To use the payload of a failure variant, use `match` instead.
+The declaration consumes `expr` like `expr else handler`. The success payload is moved into `name`, and the failed value is destroyed before the `else` branch runs, or before the `if` ends if it has no `else` branch. A named place is written without `~` and is voided whichever branch runs ([Moving and voiding](ownership.md#moving-and-voiding)), unless its type has implicit `dup`, as every nullable pointer type does, in which case it's duplicated ([`dup`](ownership.md#dup)). To use the payload of a failure variant, use `match` instead.
 
 A declaration head is neither a condition ([Conditions](expressions.md#conditions)) nor an expression. It has no value and can only be the whole head of an `if` or of a condition loop ([Loops](#loops)), so `if (!(auto node = parent))`, `if ((auto node = parent) && ready)` and a declaration as the condition of a C-style `for` loop are compile errors. Its initializer can't be `expr else handler`. A head is a declaration if it begins with a complete type expression followed by a declaration name, and a condition otherwise ([Grouping and disambiguation](types.md#grouping-and-disambiguation)).
 
@@ -200,7 +200,7 @@ A consuming `match ~value` voids the whole of `value` whichever arm runs: an arm
 
 The bindings of a consuming `match` are immutable. `!` can't be written after the matched expression of a consuming `match`, as in `match ~value! { ... }` or `match readFile(path)! { ... }`, because nothing is left to grant mutable access to. To modify an owned payload, move it into a mutable binding, as in `Text(text) { String! edited = text; ... }` ([Mutability](ownership.md#mutability)).
 
-If a variant has no payload, its pattern must not be followed by parentheses. A pattern with a payload can be written without parentheses when the arm doesn't use the payload, and then no binding is created. Writing `!` after the matched expression when no arm creates a binding is a compile error.
+If a variant has no payload, its pattern must not be followed by parentheses. A pattern with a payload can be written without parentheses when the arm doesn't use the payload, and then no binding is created. `void` can be written in place of the name with the same meaning, as in `Ok(void)`, like in destructuring ([Destructuring](#destructuring)). Writing `!` after the matched expression when no arm creates a binding is a compile error.
 
 ```aoo
 enum Token { Number(u8), Skip, End }
@@ -413,7 +413,7 @@ A statement label is introduced with `'name:` before a loop, a `match` or an `if
 
 `return expr;` moves `expr` out of the function, so it voids a named place, which the current scope must own ([Moving and voiding](ownership.md#moving-and-voiding)). If the type of `expr` has implicit `dup`, `expr` is duplicated instead and isn't voided, so it doesn't need to be owned ([`dup`](ownership.md#dup)).
 
-In a function returning `void`, `expr` can be a `void` expression, such as a call of a function returning `void` or a field of type `void` ([`void` through comptime parameters](types.md#void-through-comptime-parameters)), and `return expr;` evaluates it and returns. Reaching the end of the body of a function returning `void` returns from it as `return;` does. The same holds for `return expr;` in a generator function whose iterator returns `void` ([Generator functions](functions.md#generator-functions)).
+In a function returning `void`, `expr` can be a `void` expression, such as a call of a function returning `void`, a field of type `void` ([`void` through comptime parameters](types.md#void-through-comptime-parameters)) or `void` itself, and `return expr;` evaluates it and returns. Reaching the end of the body of a function returning `void` returns from it as `return;` does. The same holds for `return expr;` in a generator function whose iterator returns `void` ([Generator functions](functions.md#generator-functions)).
 
 In a function with any other return type, reaching the end of the body is a compile error. Every path through the body must leave it with `return` or end with an expression of type `^`, such as a call of `abort()`, which never reaches the end ([NoReturn type](types.md#noreturn-type)). A function returning `^` can't return at all, and a generator function finishes as defined in [Generator functions](functions.md#generator-functions).
 
@@ -423,15 +423,38 @@ For an expression `expr` of an enum with failure variants ([Failure variants](ty
 
 `handler` is a block `{ ... }`, `match { ... }` or an expression of the success payload type, or of `void` if the success variant has no payload. The value of the expression becomes the result. A handler that leaves, which is `return`, `break` or `continue` ([`break` and `continue`](#break-and-continue)) written as the handler, or a call to a function returning `^` like `abort()`, has type `^` ([NoReturn type](types.md#noreturn-type)), so it can be used whatever the success payload type is. For example, `u16 port = getInt(table, key) else 8080;` falls back to `8080`, `u8 value = lookup(i) else continue;` goes on with the next iteration, and `u8 value = lookup(i) else print("missing");` is a compile error, because `print` returns `void`, not `u8`. A `{` after `else` always begins a block handler, never an initializer list without a type name ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)), so `Config c = load() else {};` is a compile error, because the empty block produces no value. A fallback value is written with its type name, as in `Config c = load() else Config {};`.
 
-In a function returning `void`, the handler `return;` returns normally. In a function returning an enum that has a failure variant with the same name as the failed one, whose payload type is the same or implicitly convertible ([Implicit conversions](expressions.md#implicit-conversions)), `return;` returns that variant with the failed payload moved into it. For example, `Err(e)` is returned as the function's own `Err(e)`. In any other function, `return;` is a compile error asking for the value to return.
+The handlers `return;` and `return expr;` are short for the block handlers `{ return; }` and `{ return expr; }`. They return from the enclosing function as anywhere else ([`return`](#return)), and the failed value is destroyed. So in a function returning `u8`, the handler `return;` is a compile error, because the value to return is missing.
+
+The handler `return auto;` forwards the failure to the caller. Let `R` be the return type of the enclosing function, or the return type of its iterator in a generator function ([Generator functions](functions.md#generator-functions)):
+
+1. If `expr` is an enum value, `R` must be a type of the same enum declaration, but its comptime arguments can be different. The handler is then short for a `match` handler with one arm for each failure variant: `V(e) { return R:V(~e); }` for a variant `V` with a payload, and `V { return R:V; }` for one without. The payload follows the rules of [enum variant construction](expressions.md#enum-variant-construction), so it must have the payload type of `V` in `R` or convert to it implicitly ([Implicit conversions](expressions.md#implicit-conversions)).
+2. If `expr` is a nullable pointer or a nullable closure value, `R` must be a nullable pointer type or a nullable closure type, and doesn't have to be the type of `expr`. The handler is then short for `{ return void; }`, which returns null.
+
+For any other `R`, such as `void` or a type of another enum declaration, `return auto;` is a compile error, even if the other enum has variants of the same names. For example, these two declarations of `text` mean the same:
+
+```aoo
+Result<Table, Error> parse(String path) {
+    String text = readFile(path) else return auto; // `readFile` returns a `Result<String, Error>`.
+    ...
+}
+
+Result<Table, Error> parseWritten(String path) {
+    String text = readFile(path) else match {
+        Err(e) { return Result<Table, Error>:Err(~e); }
+    };
+    ...
+}
+```
+
+`auto` can only be written here as the whole value of a `return` that is itself the handler. `return auto;` in a block, in a `match` arm or anywhere else is a compile error, and so is `return Err(auto);`. To do something before forwarding a failure, or to convert its payload explicitly, write a `match` handler, as in `else match { Err(e) { return Err(e as AppError); } }`.
 
 `match { ... }` matches the failed value with the rules of `match` ([`match`](#match)). It's a consuming `match`, so its bindings own the payloads and are immutable. It only covers the failure variants, and listing the success variant is a compile error. It's a value match whose result type is the success payload type, so each arm either leaves with `return`, `break`, `continue` or a call returning `^`, or produces a fallback value with `break value;` or `=> value;`.
 
 A block handler `{ ... }` runs statements when the failed value doesn't need to be matched, such as `u8 value = lookup(i) else { print("missing"); break 0; };`. It behaves like a `match` handler whose only arm is `else { ... }`, and it's the only way to write one, because a `match` whose only arm is `else` is a compile error ([`match`](#match)). The failed value is destroyed at the end of the block. If the success variant has a payload, every path through the block either leaves or produces a fallback value with `break value;`. Otherwise the block produces no value, and execution goes on after it, as in `save(path) else { print("save failed"); };`.
 
-`expr else handler` consumes `expr` like a consuming `match`: the success payload is moved into the result, and the failed value is moved into the handler. A named place is written directly, like `result else return;`, because `else` itself voids it, as `=` does. Afterwards the place is voided whichever path was taken. Writing `~result else return;` is a compile error ([Moving and voiding](ownership.md#moving-and-voiding)).
+`expr else handler` consumes `expr` like a consuming `match`: the success payload is moved into the result, and the failed value is moved into the handler. A named place is written directly, like `result else return;`, because `else` itself voids it, as `=` does. Afterwards the place is voided whichever path was taken. If its type has implicit `dup`, the place is duplicated and the copy is unwrapped instead, so the place isn't voided ([`dup`](ownership.md#dup)). Writing `~result else return;` is a compile error ([Moving and voiding](ownership.md#moving-and-voiding)).
 
-A nullable pointer can also be unwrapped with `expr else handler`, as if its type were an enum whose success variant holds the non-nullable pointer and whose only failure variant is null, with no payload. If `expr` isn't null, the result is `expr??` ([Nullable pointers](types.md#nullable-pointers)), for example, `T*` for an `expr` of type `T*?`. Otherwise `handler` runs, and a fallback is written as an expression, like `T* p = q else &fallback;`. In a function whose return type is a nullable pointer type, `return;` returns `void` ([Nullable pointers](types.md#nullable-pointers)). The `match` handler is a compile error for a nullable pointer, because null carries nothing to match, and a block handler is written instead, as in `T* p = q else { log(); abort(); };`. Pointers have implicit `dup` ([`dup`](ownership.md#dup)), so a named place isn't voided by `else`. A nullable closure value is unwrapped in the same way, and the result is the closure value ([Nullable closure types](types.md#nullable-closure-types)).
+A nullable pointer can also be unwrapped with `expr else handler`, as if its type were an enum whose success variant holds the non-nullable pointer and whose only failure variant is null, with no payload. If `expr` isn't null, the result is `expr??` ([Nullable pointers](types.md#nullable-pointers)), for example, `T*` for an `expr` of type `T*?`. Otherwise `handler` runs, and a fallback is written as an expression, like `T* p = q else &fallback;`. The `match` handler is a compile error for a nullable pointer, because null carries nothing to match, and a block handler is written instead, as in `T* p = q else { log(); abort(); };`. Pointers have implicit `dup`, so a named place isn't voided by `else`. A nullable closure value is unwrapped in the same way, and the result is the closure value ([Nullable closure types](types.md#nullable-closure-types)).
 
 An `if` can also unwrap a value with a declaration as its head, which runs one of two branches instead of a handler ([Unwrapping declarations](#unwrapping-declarations)).
 

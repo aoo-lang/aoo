@@ -158,7 +158,7 @@ Without the parentheses the element is still a handle. Its items are available, 
 
 The parentheses in `(v)` are part of the handle syntax, like those in `obj.(f)`. Additional [grouping parentheses](expressions.md#grouping-parentheses) preserve its meaning, so `((v))` means the same as `(v)`. For a field handle `f`, using `(f)` alone as a value is a compile error. Write `obj.(f)` or `p->(f)` ([Field handles](#field-handles)).
 
-In an expression, `(v)(payload)` and `(v)` follow [Enum variant construction](expressions.md#enum-variant-construction). In a [match pattern](statements.md#patterns), `(v)(name)` and `(v)` match the variant selected by the handle. It must belong to the matched enum and a payload binding requires a payload. A bare name in a pattern always looks up a variant of the matched enum, even if a handle of the same name is in scope. Thus `v(name)` matches a variant named `v`, while `(v)(name)` matches the variant selected by the handle.
+In an expression, `(v)(payload)` and `(v)` follow [Enum variant construction](expressions.md#enum-variant-construction). In a [match pattern](statements.md#patterns), `(v)(name)` and `(v)` match the variant selected by the handle. It must belong to the matched enum, and a payload binding, or `void` in its place, requires a payload. A bare name in a pattern always looks up a variant of the matched enum, even if a handle of the same name is in scope. Thus `v(name)` matches a variant named `v`, while `(v)(name)` matches the variant selected by the handle.
 
 ### Example
 
