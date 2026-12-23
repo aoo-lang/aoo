@@ -107,4 +107,14 @@ void exactEvaluation() {
     u8 flipped = !0; // Error: The complement depends on the width. Write `!0u8`.
     u8 all = !0u8; // OK: `255`.
     f64 infinite = 1 / 0; // Error: Division by zero.
+    i32 shiftedDown = -3 >> 1; // OK: `-2`. A right shift rounds down.
+    u8 masked = -1 & 0xFF; // OK: `255`.
+    u8 backwards = 8 >> -1; // Error: A shift amount can't be negative.
+}
+
+void zeroSigns() {
+    f64 negative = -0.0; // OK: A negative zero.
+    f64 product = 0.0 * -1.5; // OK: A negative zero.
+    f64 cancelled = 1.5 - 1.5; // OK: A positive zero.
+    f64 integer = -0; // OK: A positive zero, because an integer has no negative zero.
 }

@@ -58,6 +58,7 @@ bool same<type C, usize N>(C[N] a, C[N] b) {...}
 U apply<type T, type U>(T value, []U(T) f) {...}
 usize count<type... Ts>(Ts... values) => Ts:len;
 T zero<type T>() {...}
+usize units<usize N>(u16[N] text) => N;
 
 void deduction(u16 small, u32 large, u8! counter, u8![] bytes, u8[4] array, u16[2] wide, u8[] text, u8!* cursor) {
     max(small, 1); // OK: `T` is `u16` from `small`, and `1` is a `u16`.
@@ -81,6 +82,7 @@ void deduction(u16 small, u32 large, u8! counter, u8![] bytes, u8[4] array, u16[
     same(wide, "ab"); // OK: `C` is `u16` and `N` is `2` from `wide`, so `"ab"` is encoded in UTF-16.
     same("ab", wide); // OK: The same.
     same("ab", "cd"); // OK: `C` is `u8` and `N` is `2`, from the literals without an expected type.
+    units("ab"); // OK: The element type `u16` is known, so only `N` is deduced from the literal.
     u32 port = parse(text); // OK: `T` is `u32` from the expected type.
     auto size = parse(text); // OK: `T` is the default `u64`.
     u16 next = apply(small, [] u16 (u16 v) { return v + 1; }); // OK: `T` and `U` are `u16`.
@@ -126,6 +128,7 @@ void typeDeduction() {
 type Scaled<f64 Factor> {}
 type Device<u32!* Register> {}
 type Tagged<u8[auto] Name> {}
+type Path<u8* Text> {}
 type Sliced<u8[] Bytes> {} // Error: A slice can't be the type of a comptime value parameter.
 type Shared<u64(u64) F> {} // Error: A function type can't be the type of a comptime value parameter.
 u64 sortedBy<[]bool(u64, u64) Less>(u64 a, u64 b) => if (Less(a, b)) a else b;
@@ -142,6 +145,7 @@ void comptimeValues() {
     sortedBy<smaller>(1, 2); // OK: A closure value without captures.
     u32! local = 0;
     Device<&local!> wrong {}; // Error: `&local!` isn't an address constant.
+    Path<c"a"> text {}; // Error: A C string can't be a comptime argument. Use a `u8[auto]` parameter, as in `Tagged<"a">`.
 }
 
 usize countEnums<enum E>(E[] items) => items.len();

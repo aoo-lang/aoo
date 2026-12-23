@@ -23,7 +23,26 @@ void encodings() {
     u16[1] tooShort = "😀"; // Error: The literal has 2 UTF-16 code units, but the type has 1.
     u16[auto] counted = "😀"; // OK: `u16[2]`.
     i16[5] signed = "hello"; // Error: A string literal can only be encoded as `u8`, `u16` or `u32` elements.
-    bool same = "abc" == wide; // Error: Can't compare `u8[3]` with `u16[5]`.
+    bool same = "abc" == wide; // OK: `false`. The literal is encoded in UTF-16 like `wide`, and the lengths are different.
+    bool bytesAndWide = bytes == wide; // Error: The element types `u8` and `u16` are different.
+}
+
+void comparedLiterals(u8[] word, u16[] wideWord, i16[] signed, u32 letter, u16 unit, u8[1] single) {
+    bool narrow = word == "if"; // OK: UTF-8
+    bool wide = "if" == wideWord; // OK: UTF-16, whichever operand is the literal.
+    bool literals = "a" == "a"; // OK: `true`. Both are `u8[1]`.
+    bool wrongElements = signed == "if"; // Error: Can't compare `i16[]` with `u8[2]`.
+    bool middle = letter == '中'; // OK: The literal is a `u32`.
+    bool range = letter >= '一' && letter <= '龥'; // OK
+    bool tooLarge = unit == '😀'; // Error: `😀` takes 2 UTF-16 code units.
+    bool byte = unit == '\x41'; // Error: `\x` can only be used in a character literal of type `u8`.
+}
+
+usize units<usize N>(u16[N] text) => N;
+
+void deducedLength() {
+    usize one = units("中"); // OK: `N` is `1`, the number of UTF-16 code units.
+    usize two = units("😀"); // OK: `N` is `2`.
 }
 
 void takeText(u8[] text) {}
@@ -50,10 +69,14 @@ void cStrings() {
     u32* utf32 = c"text"; // OK: UTF-32, ending with a `u32` of value `0`.
     u16*? nullable = c"text"; // OK: UTF-16. The literal has the nullable type `u16*?`.
     auto hello = c"hello"; // OK: The bytes `h`, `e`, `l`, `l`, `o` and a `u8` of value `0`.
+    u8!* writable = c"text"; // Error: The code units of a literal can't be changed, so the pointee can't be mutable.
+    u8!* asserted = c"text" as u8!*; // OK: But writing through `asserted` is undefined behavior.
     auto zero = c"a\0b"; // Error: A C string can't contain `U+0000`.
     auto a = c"a\x00b"; // Error: A C string can't contain `U+0000`.
     auto b = c"a\u{0}b"; // Error: A C string can't contain `U+0000`.
 }
+
+u8* staticText() => c"text"; // OK: The code units are stored for the whole run of the program.
 
 void escapes() {
     auto a = "line\n\ttab\r\\\"\'"; // OK

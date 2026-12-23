@@ -7,6 +7,8 @@ export u64 limit = 1000; // OK: Other modules can import `limit`.
 u64 doubledLimit = limit * 2; // OK: `limit` is a compile-time known immutable binding.
 u8[4] magic = u8[4] [1, 2, 3, 4]; // OK
 u8[] motto = "less is more"; // OK: A string literal of a slice type is stored like an address constant.
+u8* dataPath = c"data.txt"; // OK: So is a C string.
+u8* pastPath = c"data.txt" + 1; // Error: An address constant can't be used in pointer arithmetic.
 
 type Config {
     public u16 port;

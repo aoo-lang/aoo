@@ -144,4 +144,8 @@ type Defaults<type T> {
     public usize size = T:type:size; // OK: Compile-time known for each instantiation.
     public u8 id = nextId(); // Error: A default value must be compile-time known. A function call is never compile-time known.
     public u8 current = counter; // Error: A default value must be compile-time known. A use of a mutable binding never is.
+    public u8[] title = "untitled"; // OK: A string literal of a slice type is treated like an address constant.
+    public u8* path = c"data.txt"; // OK
+    public u8* counterAddress = &counter; // OK: The address of a global variable is an address constant.
+    public bool isCounter = &counter == &counter; // Error: Comparing address constants is never compile-time known.
 }

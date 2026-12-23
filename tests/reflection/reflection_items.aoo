@@ -28,6 +28,19 @@ usize wrongLen = Shape:enum:variants:type:len; // Error: A pack has no namespace
 type Map = HashMap<u8, u64>;
 bool fromContainer = Map:type:module == "std:container"; // true: Compared at compile time.
 
+void takeText(u8[] text) {}
+void takeWide(u16[] text) {}
+void nameEncodings() {
+    auto plain = Point:type:name; // OK: `u8[5]` without an expected type.
+    u8[] text = Point:type:name; // OK: A name is encoded for its expected type like a string literal.
+    takeText(Point:type:name); // OK
+    takeWide(Point:type:name); // OK: UTF-16
+}
+
+u8[auto] nameOf<type T> = T:type:name; // OK: As an array, a name is compile-time known.
+u8[] textOf<type T> = T:type:name; // Error: As a slice, a name isn't compile-time known, like a string literal.
+u8[] shapeName = Shape:type:name; // OK: The initial value of a global variable can be a string literal of a slice type.
+
 usize sizeOf(Shape shape) => shape:type:size; // OK: Same as `Shape:type:size`. `shape` isn't evaluated.
 
 void packs<type T, type... Ts>(T value, Ts... args) {

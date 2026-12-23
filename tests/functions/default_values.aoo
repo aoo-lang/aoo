@@ -30,5 +30,20 @@ void trailingDefaults() {
     fn1(count!); // Error: `count!` is matched to `a` by position, and `b` has no default value. Write `fn1(auto, count!)`.
 }
 
+u8! level = 3;
+
+void greet(u8[] name := "world") {} // OK: A string literal of a slice type is treated like an address constant.
+void open(u8* path := c"data.txt") {} // OK: So is a C string.
+void raise(u8!* target := &level!) => *target += 1; // OK: `&level!` is an address constant.
+void current(u8 value := level) {} // Error: A use of a mutable global variable is never compile-time known.
+void shifted(u8* path := c"data.txt" + 1) {} // Error: An address constant can't be used in pointer arithmetic.
+void tagged<u8* Text := c"a">() {} // Error: A C string can't be a comptime argument, so it can't be the default value of a comptime parameter either.
+
+void addressDefaults() {
+    greet(); // OK
+    open(auto); // OK
+    raise(); // OK: `level` is now `4`.
+}
+
 void legacyDefault(u8 value = 10) {} // Error: Default parameter values use `:=`.
 void runtimeDefault(u8 value, u8 fallback := value) {} // Error: Default parameter values must be compile-time constants.
