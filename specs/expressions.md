@@ -38,6 +38,7 @@ An expression has an expected type when its context decides the type it must hav
 7. The index of an array, a slice or a value of a type that declares index operators, and a bound of a range written directly in a slicing of one of them, whose expected type is `usize` ([Indexing and slicing](#indexing-and-slicing), [Range bounds](#range-bounds)). The index and the bounds of a pointer have no expected type, because they can be `usize` or `isize` ([Pointer arithmetic](types.md#pointer-arithmetic)). A bound of a range written directly as the iterable of a `for ... in` loop whose loop variable has an explicit type, whose expected type is that type ([Loops](statements.md#loops)).
 8. A `break value;` or `=> value;` of a value match ([`match`](statements.md#match)), or a branch of a value `if` ([`if`](statements.md#if)), whose result type is already known from one of the places above.
 9. An integer pattern of a `match`, whose expected type is the type of the matched expression ([Patterns](statements.md#patterns)).
+10. An operand of a comparison, which gets its expected type from the other operand or from the parameter of an operator function, as defined in [Comparison operators](#comparison-operators).
 
 The expected type decides these constructs:
 
@@ -119,7 +120,7 @@ The name of an operator function can be followed directly by a comptime paramete
 
 ## Built-in operators
 
-After the implicit conversions ([Implicit conversions](#implicit-conversions)), built-in operators have the following operand and result types. For a binary primitive numeric operator, the operands must already have the same type, or exactly one operand type must be implicitly convertible to the other; the converted type is the common type. No other arithmetic promotion is performed.
+After the implicit conversions ([Implicit conversions](#implicit-conversions)), built-in operators have the following operand and result types. For a binary primitive numeric operator other than a shift, the operands must already have the same type, or exactly one operand type must be implicitly convertible to the other; the converted type is the common type. No other arithmetic promotion is performed.
 
 | Built-in operator | Required operands | Result and effect |
 | --- | --- | --- |
@@ -135,17 +136,18 @@ After the implicit conversions ([Implicit conversions](#implicit-conversions)), 
 | Postfix `++`, `--` | A mutable primitive numeric place | Adds or subtracts one in place and returns `void` |
 | Binary `+`, `-`, `*`, `/` | Primitive numeric values of a common type | A value of the common type |
 | Binary `%` | Primitive integer values of a common type | A value of the common type |
-| `<<`, `>>` | A primitive integer left operand and a primitive unsigned integer right operand | A value of the left operand's type |
+| `<<`, `>>` | A primitive integer left operand and a primitive unsigned integer right operand, which don't need a common type | A value of the left operand's type |
 | Binary `&`, `^`, `\|` | Primitive integer values of a common type | A value of the common type |
 | `<`, `<=`, `>`, `>=` | Primitive numeric values of a common type | A `bool` |
 | `==`, `!=` | Primitive numeric values of a common type | A `bool` |
 | `==`, `!=` | Two `bool` values | `==` is `true` exactly when both operands have the same logical value; `!=` is its inverse |
-| `==`, `!=` | Two arrays whose element types are the same primitive numeric type or `bool`, with any lengths, such as two string literals ([Encoding](lexical.md#encoding)) | `==` is `true` exactly when both operands have the same length and equal elements at every index; `!=` is its inverse |
+| `==`, `!=` | Two arrays, two slices, or an array and a slice, with any lengths, whose element types are the same type and support equality ([Equality of arrays, slices and enums](#equality-of-arrays-slices-and-enums)) | `==` is `true` exactly when both operands have the same length and equal elements at every index; `!=` is its inverse |
+| `==`, `!=` | Two values of type `void` ([The value of `void`](types.md#the-value-of-void)) | `==` is `true`, because `void` has only one value; `!=` is `false`. Both operands are still evaluated |
 | `==`, `!=` | Pointer values of a common pointer type | `==` is `true` exactly when both operands contain the same address; `!=` is its inverse; comparison between a nullable pointer and `void` follows [Nullable pointers](types.md#nullable-pointers) |
 | `==`, `!=` | Trait pointer values of a common trait pointer type | `==` is `true` exactly when both operands hold the same address of the value and the same dispatch table ([Trait pointers](traits.md#trait-pointers)); `!=` is its inverse; comparison between a nullable trait pointer and `void` follows [Nullable pointers](types.md#nullable-pointers) |
 | `==`, `!=` | Two closure values of a common closure type without captures, or of its nullable type | `==` is `true` exactly when both operands come from the same declaration or lambda expression ([Comparing closure and function values](types.md#comparing-closure-and-function-values)); `!=` is its inverse; comparison between a nullable closure value and `void` follows [Nullable closure types](types.md#nullable-closure-types) |
 | `==`, `!=` | Two function values of the same function type | `==` is `true` exactly when both operands are copies of the same function value ([Comparing closure and function values](types.md#comparing-closure-and-function-values)); `!=` is its inverse |
-| `==`, `!=` | Two values of the same enum type that has a tag ([Enums without a tag](types.md#enums-without-a-tag)), provided that the payload type of every payload-bearing variant supports equality | `==` is `true` exactly when both operands hold the same variant and either that variant has no payload or their payload values compare equal; `!=` is its inverse |
+| `==`, `!=` | Two values of the same enum type that has a tag ([Enums without a tag](types.md#enums-without-a-tag)), provided that the payload type of every payload-bearing variant supports equality ([Equality of arrays, slices and enums](#equality-of-arrays-slices-and-enums)) | `==` is `true` exactly when both operands hold the same variant and either that variant has no payload or their payload values compare equal; `!=` is its inverse |
 | `&&`, `\|\|` | Two conditions ([Conditions](#conditions)): `bool` values or values whose types have `op if` | A `bool` |
 
 Enums have no built-in relational operators. Applying `<`, `<=`, `>` or `>=` to enum values requires the applicable overloaded operators ([Operator overloading](#operator-overloading)).
@@ -255,8 +257,11 @@ The index and slice operators are defined in [Indexing and slicing](#indexing-an
 2. The comparisons `!=`, `<=` and `>=` can't be overloaded directly. They use the [comparison operators](#comparison-operators) below.
 3. Assignment operators aren't overloadable. A compound assignment is generated from the corresponding operator and assignment: `a += b` calls `op+` with the value of `a` and `b`, and then assigns the result to `a`, evaluating the place `a` only once ([Assignment](#assignment)).
 4. An explicit conversion operator `op T(~self)` is called only by `as` ([Conversions](#conversions)), so a path such as `Number:op i32` is a compile error.
-5. Apart from the `self!` receiver of `op++` and `op--` and the `~self` receiver of an explicit conversion operator, the receiver and the other parameter of an operator function are immutable view parameters ([View parameters](functions.md#view-parameters)), so writing them with `!` or `~`, as in `T op+(~self, U other)` or `T op+(self, ~U other)`, is a compile error. An operand of an operator is never a position that consumes a place ([Moving and voiding](ownership.md#moving-and-voiding)), so `a + b` can't void `a` without a visible marker, and `~a + b` stays a void expression. An operation that consumes or modifies an operand is declared as a member function, as in `String concat(~self, String* tail)`. The type of the parameter can still be a pointer with a mutable pointee, as in `T op+(self, u8!* out)`, because that's a type rather than a parameter marker.
+5. Apart from the `self!` receiver of `op++` and `op--` and the `~self` receiver of an explicit conversion operator, the receiver and the other parameter of an operator function in the table above are immutable view parameters ([View parameters](functions.md#view-parameters)), so writing them with `!` or `~`, as in `T op+(~self, U other)` or `T op+(self, ~U other)`, is a compile error. An operand of an operator is never a position that consumes a place ([Moving and voiding](ownership.md#moving-and-voiding)), so `a + b` can't void `a` without a visible marker, and `~a + b` stays a void expression. An operation that consumes or modifies an operand is declared as a member function, as in `String concat(~self, String* tail)`. The type of the parameter can still be a pointer with a mutable pointee, as in `T op+(self, u8!* out)`, because that's a type rather than a parameter marker.
 6. An operator function other than a conversion operator can have comptime parameters, as in `T op+<type V>(self, V other)`. An operator in an expression has no place to write their arguments, so they're deduced from the operands like in a call of a member function ([Comptime argument deduction](compile-time.md#comptime-argument-deduction)). They can be written when the operator function is called through a path, as in `Vec2:op+<u8>(a, 1)` ([The `<` token](#the--token-1)).
+7. The index operators `op[]` and `op[]!`, the slice operators and the iteration operators aren't in the table and take the receivers and parameters that their own sections define.
+
+The forms of one operator, which are the left form, the right form and for `-` also the unary form, are separate declarations, although they share one name, as in `Vec2:op-`. A type or a trait can declare each form once. A call through the path, such as `Vec2:op-(a, b)`, passes the arguments in the order of the declaration, and chooses the form like this: with one argument, it calls the unary form, and with two, it calls the left form if the arguments can be passed to it, and the right form otherwise. The path can only be used as a value, as in `auto negate = Vec2:op-;`, if there's a single form. Otherwise it's a compile error, and a lambda calls the form that is meant, as in `[] Vec2 (Vec2 v) => -v`.
 
 An operator written in an expression uses the operator of the type of its operand that the type has itself, declared or built-in ([Built-in operators](#built-in-operators)). Only if the type has no such operator is one taken from the traits implemented for the type that are in scope where the expression is written, like a method ([Method resolution](traits.md#method-resolution)), and finding it in more than one of them is an ambiguity error. The condition operator `op if` is never taken from a trait ([Condition operator](#condition-operator)).
 
@@ -268,7 +273,15 @@ If a type declares a right form whose `U` is the type itself and has a left form
 
 ### Comparison operators
 
-A comparison that has a [built-in meaning](#built-in-operators) keeps that meaning. Otherwise, the compiler looks for an operator function on each operand's type. Each lookup follows the usual rule for operators of the type itself and of traits in scope.
+A comparison that has a [built-in meaning](#built-in-operators) keeps that meaning. If the type of one operand depends on an expected type, the other operand gives it in these cases:
+
+1. If the other operand is an enum value, its type is the expected type of a variant of that enum written without the enum name ([Enum variant construction](#enum-variant-construction)), as in `color == Red` or `Red != color`.
+2. If the other operand is a primitive numeric value, it gives its type to a numeric literal without a type suffix ([Types of numeric literals](lexical.md#types-of-numeric-literals)), and if that type is `u8`, `u16` or `u32`, also to a character literal ([Character literals](lexical.md#character-literals)).
+3. If the other operand is an array or a slice of `u8`, `u16` or `u32` elements, it gives its element type, but not its length, to a string literal ([Encoding](lexical.md#encoding)).
+
+These cases also apply to the branches of a value `if` or a value `match`, as in `color == (if (flag) Red else Blue)`. If the types of both operands depend on an expected type, neither gives one to the other, so `Red == Blue` is a compile error, and in `"a" == "b"` both literals are `u8[1]`.
+
+If the comparison has no built-in meaning, the compiler looks for an operator function on each operand's type. Each lookup follows the usual rule for operators of the type itself and of traits in scope.
 
 | Expression | On the type of `a`, with `a` as `self` | On the type of `b`, with `b` as `self` |
 |---|---|---|
@@ -294,6 +307,35 @@ type Number {
 For two `Number` values, `a > b` uses `b` as the receiver of `op<`. Adding `bool op>(self, Number other)` would make both `a < b` and `a > b` ambiguous. For distinct types `A` and `B`, an `op<(self, B)` on `A` gives both `a < b` and `b > a`. The other pair, `a > b` and `b < a`, can use a separate `op>(self, B)` on `A`.
 
 The compiler resolves `a != b` as `!(a == b)`, `a <= b` as `a < b || a == b` and `a >= b` as `a > b || a == b`. Both parts of an inclusive comparison must resolve for the same pair of operand types. Each selects its own function and receiver. The operands are [evaluated](#evaluation-order) once each, left to right, whichever operand becomes the receiver. The strict comparison runs first and equality runs on those same operands only if the strict comparison returns `false`.
+
+### Equality of arrays, slices and enums
+
+A type supports equality if two values of it can be compared with `==`, which can have a built-in meaning ([Built-in operators](#built-in-operators)) or call an operator function ([Comparison operators](#comparison-operators)). A compound type never gets an `==` automatically, so it supports equality only through an operator function. `void` supports equality, so a generic type such as `Result<T, E>` can also be compared when `T` is `void`.
+
+The built-in `==` of arrays and slices takes an array or a slice on either side, as in `name == "main"` for a `u8[] name`. Their element types must be the same type, apart from a `!` at the outermost level, and support equality. Otherwise the built-in `==` can't take these operands, and the comparison looks for an operator function like any other ([Comparison operators](#comparison-operators)), which can come from a trait implemented for the array or slice type. If there's none, it's a compile error that names the element types. The lengths are compared first. If they're equal, the elements are compared with `==` in order, starting at index `0`, and the comparison stops at the first pair that isn't equal.
+
+This compares the elements and not where they're stored, so two slices of different arrays can be equal. An element that is a pointer is compared like any pointer, by its address, and an element that is a slice is compared by its own elements. To check whether two slices start at the same place, compare `a.ptr()` with `b.ptr()` ([Slices](types.md#slices)).
+
+An enum can contain itself through a slice, as `Json` does below. When checking whether a type supports equality reaches that same type again, it's assumed to support equality there, so only the other parts decide. `Json` therefore supports equality, and comparing two values of it compares their nested values recursively at runtime.
+
+```aoo
+enum Json {
+    Null,
+    Number(f64),
+    List(Json[]),
+}
+
+type Plain {
+    public u8 value;
+}
+
+void equality(String[] names, String[] others, u8[] word, Json a, Json b, Plain[] plains) {
+    bool sameNames = names == others; // OK: Compares the elements with the `op==` of `String`.
+    bool isIf = word == "if"; // OK: A slice and an array.
+    bool sameJson = a == b; // OK
+    bool samePlains = plains == plains; // Error: `Plain` declares no `op==`, and no trait gives `Plain[]` one.
+}
+```
 
 ## Member access
 
@@ -540,7 +582,7 @@ In the positional syntax, as in `Type [value1, ... = existingValue, value2]`, `.
 
 ## Enum variant construction
 
-An enum value is constructed with `EnumName:Variant(payload)`, or `EnumName:Variant` for a variant without a payload, for example `Result<Config, Error>:Ok(config)`. The payload is moved into the new value, so a named place must be written with the void marker, like `Result<Config, Error>:Err(~error)` ([Moving and voiding](ownership.md#moving-and-voiding)). A prvalue payload doesn't need it ([Places and prvalues](#places-and-prvalues)).
+An enum value is constructed with `EnumName:Variant(payload)`, or `EnumName:Variant` for a variant without a payload, for example `Result<Config, Error>:Ok(config)`. The payload is moved into the new value, so a named place must be written with the void marker, like `Result<Config, Error>:Err(~error)` ([Moving and voiding](ownership.md#moving-and-voiding)). As for an argument for a void contract parameter ([Void contracts](functions.md#void-contracts)), a named place whose type has implicit `dup` can be written without the marker, in which case it's duplicated, and a prvalue doesn't need the marker ([Places and prvalues](#places-and-prvalues)).
 
 The payload has the payload type of the variant as its expected type ([Expected type](#expected-type)), so an initializer list in it can leave out its type name, and a numeric literal in it takes the payload type: `Person:Alice({age = 30})` is `Person:Alice(AliceData {age = 30})`, and in `Result<u8, Error>:Ok(1)`, `1` is a `u8`. This also holds for a variant name resolved through the expected type, as in `Person! a = Alice({age = 30});`, and for a variant handle, as in `(v)({age = 30})`.
 
@@ -600,7 +642,7 @@ A simple assignment moves the right-hand side into the left-hand side, which voi
 
 A compound assignment `a op= b` evaluates the place `a` once, then evaluates `b`, computes `a op b` with the value held by that place ([Operator overloading](#operator-overloading)), and assigns the result to the same place. It's like `a = a op b`, except that `a` isn't evaluated a second time: `x[next()] += 1` calls `next()` once, and when `x` has index operators, it calls only `op[]!`, once ([Index operators](#index-operators)). The assignment voids `a op b`, which is a prvalue, not `b`. Using a voided `a` in a compound assignment is a compile error, because `a op b` uses it.
 
-If the left-hand side and the right-hand side of an assignment are the same variable, the assignment does nothing, and the compiler emits a warning.
+If the left-hand side and the right-hand side of a simple assignment are the same variable, as in `x = x;`, the assignment does nothing, and the compiler emits a warning. This doesn't apply to a compound assignment, so `x += x;` doubles `x`.
 
 An assignment produces `void`, so assignments can't be chained, as in `x = y = z`, and an assignment can't be used as a condition by mistake for a comparison.
 

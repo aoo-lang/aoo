@@ -32,6 +32,10 @@ Result<u8, Error> moveErrorExplicitly(~Error error) {
     return Err(~error); // OK
 }
 
+Result<u8, Error> copyPayload(u8 value) {
+    return Ok(value); // OK: `u8` has implicit `dup`, so the view `value` is duplicated.
+}
+
 Result<u8, Error> fromTemporary() {
     return Err(Error {message = String:new("bad")}); // OK: A prvalue payload doesn't need `~`.
 }

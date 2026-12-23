@@ -15,9 +15,9 @@ type Number {
     void op--(self!) => self.value--;
 
     Number op<<(self, u8 amount) => Number {value = self.value << amount};
-    Number op<<(u8 value, self) => Number {value = value << self.value};
+    Number op<<(u32 value, self) => Number {value = (value << self.value as u32) as i32};
     Number op>>(self, u8 amount) => Number {value = self.value >> amount};
-    Number op>>(u8 value, self) => Number {value = value >> self.value};
+    Number op>>(u32 value, self) => Number {value = (value >> self.value as u32) as i32};
 
     Number op|(self, Number other) => Number {value = self.value | other.value};
     Number op&(self, Number other) => Number {value = self.value & other.value};
@@ -370,4 +370,109 @@ void contextualOperands(ContextualOperand value, bool flag, u8 key) {
     i32 length = value / "ab"; // OK: The parameter supplies the slice type.
     bool equal = value == (if (flag) Red else Blue); // OK: Both branches get the enum type.
     bool different = (match key { 0 => Red; else => Blue; }) != value; // OK: The left operand gets the same context.
+}
+
+void builtInEnumEquality(OperatorColor color, bool flag) {
+    bool red = color == Red; // OK: The other operand gives the enum type.
+    bool notBlue = Blue != color; // OK: In either order.
+    bool chosen = color == (if (flag) Red else Blue); // OK: Both branches get the enum type.
+    bool unknown = color == Green; // Error: `OperatorColor` has no variant named `Green`.
+    bool nothing = Red == Blue; // Error: Neither operand has a type, so neither gives one to the other.
+}
+
+type Signed {
+    public i32 value;
+
+    Signed op-(self) => Signed {value = -self.value};
+    Signed op-(self, Signed other) => Signed {value = self.value - other.value};
+    Signed op-(i32 other, self) => Signed {value = other - self.value};
+    Signed op-(Signed other) => other; // Error: `op-` must have a `self` receiver.
+}
+
+type OneForm {
+    OneForm op-(self) => OneForm {};
+}
+
+type RightForm {
+    RightForm op-(i32 n, self) => RightForm {};
+}
+
+void operatorForms(Signed a, Signed b, i32 n) {
+    Signed negated = Signed:op-(a); // OK: The unary form.
+    Signed left = Signed:op-(a, b); // OK: The left form.
+    Signed right = Signed:op-(n, b); // OK: `n` can't be the receiver of the left form, so this is the right form.
+    Signed neither = Signed:op-(a, n); // Error: No form of `op-` takes a `Signed` and an `i32` in this order.
+    auto subtract = Signed:op-; // Error: `op-` has three forms. Write a lambda, as in `[] Signed (Signed x, Signed y) => x - y`.
+    auto negate = OneForm:op-; // OK: `[]OneForm(OneForm)`.
+    []RightForm(i32, RightForm) flipped = RightForm:op-; // OK: The receiver keeps its declared position.
+    flipped(1, RightForm {}); // OK
+}
+
+type Tag {
+    public u8 id;
+
+    bool op==(self, Tag other) => self.id == other.id;
+}
+
+type NoEquality {
+    public u8 id;
+}
+
+enum Tree {
+    Leaf(u8),
+    Branch(Tree[]),
+}
+
+enum Holder {
+    One(NoEquality),
+    Many(Holder[]),
+}
+
+void sequenceEquality(u8[] a, u8![] b, u8[3] fixed, u16[] wide, Tag[] tags, Tag[2] pair, u8[][] words, u8*[] pointers) {
+    bool slices = a == b; // OK: The `!` of the elements doesn't matter.
+    bool mixed = a == fixed; // OK: `false` if `a` doesn't have 3 elements.
+    bool reversed = fixed != a; // OK
+    bool elements = tags == pair; // OK: Calls `Tag:op==` for each pair of elements if the lengths are equal.
+    bool nested = words == words; // OK: The inner slices are compared by their elements.
+    bool addresses = pointers == pointers; // OK: Pointers are compared by their addresses.
+    bool widths = a == wide; // Error: The element types `u8` and `u16` are different.
+    bool less = a < b; // Error: Slices have no relational operators.
+}
+
+trait CompareWide {
+    bool op==(self, u16[] other);
+}
+
+trait CompareWide in u8[] {
+    bool op==(self, u16[] other) => self.len() == other.len();
+}
+
+bool traitEquality(u8[] a, u16[] b) => a == b; // OK: The built-in `==` needs equal element types, so `CompareWide` supplies the comparison.
+
+enum Outcome<type T> {
+    Done(T),
+else:
+    Failed(u8),
+}
+
+void nothing() {}
+
+void voidEquality<type T>(T x, T y, Outcome<void> a, Outcome<void> b) {
+    bool outcomes = a == b; // OK: `void` payloads are always equal.
+    bool calls = nothing() == nothing(); // OK: `true`. Both calls run.
+    bool same = x == y; // OK for a `void` `T`: `true`.
+    bool literal = nothing() == void; // Error: `void` here is null, which can't be compared with a `void` expression.
+}
+
+void unsupportedEquality(NoEquality[] items, Tree x, Tree y, Holder p, Holder q) {
+    bool same = items == items; // Error: `NoEquality` declares no `op==`.
+    bool trees = x == y; // OK: `Tree` contains itself only through a slice, so nothing keeps it from supporting equality.
+    bool holders = p == q; // Error: The payload type `NoEquality` of `One` declares no `op==`.
+}
+
+void shiftAmounts(i32 value, u8 small, u64 large, i32 negative) {
+    i32 a = value >> 1; // OK: The operands of a shift don't need a common type.
+    i32 b = value << small; // OK
+    i32 c = value << large; // OK
+    i32 d = value << negative; // Error: The amount must be an unsigned integer.
 }

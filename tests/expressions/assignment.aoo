@@ -46,4 +46,5 @@ void selfAssignment(u8 x) {
     local = 2; // OK: The whole variable was voided.
     u8! writable = 3;
     writable = writable; // OK: Emits a warning and leaves the value alone.
+    writable += writable; // OK: `6`. Only a simple assignment to the same variable does nothing.
 }

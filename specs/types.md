@@ -184,7 +184,7 @@ Pointer arithmetic, indexing and slicing need a pointee type with a known size t
 
 ## Slices
 
-A slice is a view into a contiguous sequence of elements. The syntax for slice type is `Type[]`, where `Type` is the type of the elements in the slice.
+A slice is a view into a contiguous sequence of elements. The syntax for slice type is `Type[]`, where `Type` is the type of the elements in the slice. `==` compares the elements of two slices, not their addresses ([Equality of arrays, slices and enums](expressions.md#equality-of-arrays-slices-and-enums)).
 
 A slice is made of two parts, laid out in this order like fields ([Layout](#layout)):
 
@@ -444,7 +444,7 @@ Each parameter in the parameter list of a closure type or a function type is wri
 
 A call through a closure value or a function value is written and checked like a direct call of a function with those parameters: an argument for `T!` that is a place is written with `!` and must be mutable, while a prvalue grants mutable access without `!` ([Places and prvalues](expressions.md#places-and-prvalues)), an argument for `~T` that is a named place is written with `~` and is voided ([Moving and voiding](ownership.md#moving-and-voiding)), unless `T` has implicit `dup` and the argument is written without `~`, in which case it's duplicated ([Void contracts](functions.md#void-contracts)), and the arguments follow [Access overlap](ownership.md#access-overlap). Parameter names and default values aren't part of the type, so a call through a closure value or a function value passes every argument positionally ([Named arguments](functions.md#named-arguments), [Default values](functions.md#default-values)).
 
-A function declaration or a lambda used as a value has the parameters of its declaration in its type. A member function used as a value through its path, as in `auto bump = Counter:bump;`, has its receiver as its first parameter: a `self` receiver becomes `T`, `self!` becomes `T!`, and `~self` becomes `~T` ([Methods and receivers](functions.md#methods-and-receivers)). A function with a partial void contract ([Void contracts](functions.md#void-contracts)) can't be used as a value, because a closure type or a function type can't say which fields it voids. A lambda that takes the whole value, as in `[] void (~Pair p) => takeFirst(~p)`, can be used instead.
+A function declaration or a lambda used as a value has the parameters of its declaration in its type. A member function used as a value through its path, as in `auto bump = Counter:bump;`, has its receiver as a parameter at the position where it's declared: a `self` receiver becomes `T`, `self!` becomes `T!`, and `~self` becomes `~T` ([Methods and receivers](functions.md#methods-and-receivers)). That's the first parameter, except in the right form of an operator function, so `V op-(i32 n, self)` in a type `V` gives `[]V(i32, V)` ([Operator overloading](expressions.md#operator-overloading)). A function with a partial void contract ([Void contracts](functions.md#void-contracts)) can't be used as a value, because a closure type or a function type can't say which fields it voids. A lambda that takes the whole value, as in `[] void (~Pair p) => takeFirst(~p)`, can be used instead.
 
 ### Closure and function values
 
