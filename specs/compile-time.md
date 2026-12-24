@@ -198,7 +198,7 @@ Expand the items before [distributing arguments](#distributing-arguments) or ass
 
 Each list expansion and each fold introduces a boundary. Resolve every occurrence of a pack independently, using the following rules:
 
-1. An explicit suffix label, as in `xs'outer`, selects the element for that enclosing boundary. The label touches the pack. The selected element retains its kind and, for a runtime parameter or an element of a field pack, its identity as a place and its access rights. Selection never copies or moves it. Further operations apply to that element.
+1. An explicit suffix label, as in `xs'outer`, selects the element for that enclosing boundary. The label touches the pack. The selected element retains its kind and, for a runtime parameter or an element of a field pack, its access rights and whether it's a place or a prvalue. Selection never copies or moves it. Further operations apply to that element.
 2. A pack immediately followed by a path step `:` or a directly attached `[` is the whole pack. This holds for every bracket form, including an index, a slice, `[]` and `[auto]`. Grouping the operand makes no difference. If the operation doesn't exist on the pack, the use is an error even if every element supports it. A positional initializer list separated by trivia is a different construct. A pack used as the sequence of a [pack loop](#iterating-a-pack) also denotes the whole pack.
 3. Every other pack occurrence in a pattern selects the current element of the **nearest** enclosing boundary, even if that boundary has a label. A pack can be a path such as `T:type:fields`, or the field pack access `value.items` ([Field packs](types.md#field-packs)). Outside an expansion there is no current element.
 

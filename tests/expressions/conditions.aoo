@@ -12,7 +12,7 @@ type Counter {
 }
 
 type File {
-    u64 descriptor;
+    public u64 descriptor;
 
     bool op if(self) => self.descriptor != 0; // OK
     ~self {}
@@ -28,6 +28,9 @@ void conditions(Handle handle, Counter counter, bool ready, File! file) {
 
     if file {} // OK: `dup` is disabled for `File`, but a condition only views it.
     if open("a.txt") {} // OK: The prvalue is destroyed after the condition is evaluated.
+    if (open("a.txt").descriptor > 2) {} // OK: The `File` is destroyed before the branch runs.
+    if (open("a.txt") && open("b.txt")) {} // OK: The first `File` is destroyed before the second one is opened.
+    bool both = open("a.txt") && !open("b.txt"); // OK: The same applies outside of an `if`.
 
     bool fromConversion = counter as bool; // Error: `as` voids its operand, and `counter` is a view parameter.
     bool fromHandle = handle as bool; // Error: `Handle` doesn't declare `op bool`.
@@ -72,4 +75,33 @@ type BothMeanings {
 
 trait Testable {
     bool op if(self); // Error: `op if` can only be declared in a type or an enum body.
+}
+
+bool! closed = false;
+
+type Probe {
+    public u8 id;
+
+    ~self {
+        closed = true;
+    }
+}
+
+bool isValid(Probe probe) => probe.id != 0;
+u8*? find(Probe probe) {...}
+
+bool closedInBranch() {
+    closed = false;
+    if (isValid(Probe {id = 1})) {
+        return closed; // `true`: The `Probe` is destroyed as soon as the condition has been evaluated.
+    }
+    return false;
+}
+
+bool closedInUnwrapping() {
+    closed = false;
+    if (auto found = find(Probe {id = 1})) {
+        return closed; // `true`: The `Probe` is destroyed after `found` is bound and before the branch runs.
+    }
+    return false;
 }

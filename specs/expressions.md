@@ -6,9 +6,10 @@ This chapter defines what expressions produce and how they're parsed: places and
 
 A place is an expression that refers to storage: a variable, a field or element of a place, or a place reached through a dereference, such as `*p` or `p->field`. A prvalue is a value that isn't a place, such as a literal, the result of a call or an operator, an initializer list, a lambda or a range like `0..n`. Nothing else can refer to a prvalue, so the language fixes how it's used:
 
-1. Every construct that can take ownership of a prvalue takes it: an initialization or assignment ([Assignment](#assignment)), a returned value ([`return`](statements.md#return)), an argument for a void contract parameter ([Void contracts](functions.md#void-contracts)), a `~self` receiver ([Methods and receivers](functions.md#methods-and-receivers)), a variant payload ([Enum variant construction](#enum-variant-construction)), the matched expression of a `match`, which makes it a consuming `match` whose bindings own the payload ([`match`](statements.md#match)), and the expression of `expr else handler` ([Unwrapping with `else`](statements.md#unwrapping-with-else)). A construct that only views its operand, such as an argument for a view parameter, a `self` receiver or the iterable of a `for ... in` loop, views the prvalue, which is destroyed when the construct ends: at the end of the statement, and for the iterable of a loop, when the loop ends ([Loops](statements.md#loops)). The other prvalues created while evaluating the iterable of a loop, such as the result of `makeBag()` in `for auto x in makeBag().items()`, are destroyed at the same time, after the iterable, so the iterator can keep a pointer to them ([Parameters of generator functions](functions.md#parameters-of-generator-functions)).
+1. Every construct that can take ownership of a prvalue takes it: an initialization or assignment ([Assignment](#assignment)), a returned value ([`return`](statements.md#return)), an argument for a void contract parameter ([Void contracts](functions.md#void-contracts)), a `~self` receiver ([Methods and receivers](functions.md#methods-and-receivers)), a variant payload ([Enum variant construction](#enum-variant-construction)), the matched expression of a `match`, which makes it a consuming `match` whose bindings own the payload ([`match`](statements.md#match)), and the expression of `expr else handler` ([Unwrapping with `else`](statements.md#unwrapping-with-else)). A construct that only views its operand, such as an argument for a view parameter, a `self` receiver or the iterable of a `for ... in` loop, views the prvalue, which is destroyed when the construct ends: at the end of the statement, in a condition, when the condition has been evaluated ([Evaluation order](#evaluation-order)), and for the iterable of a loop, when the loop ends ([Loops](statements.md#loops)). The other prvalues created while evaluating the iterable of a loop, such as the result of `makeBag()` in `for auto x in makeBag().items()`, are destroyed at the same time, after the iterable, so the iterator can keep a pointer to them ([Parameters of generator functions](functions.md#parameters-of-generator-functions)).
 2. A prvalue is mutable, and it grants mutable access implicitly wherever it's needed, because no one else can observe the change. It can be an argument for a mutable view parameter, as in `bump(makeCounter())` ([View parameters](functions.md#view-parameters)), the receiver of a method with a `self!` receiver, as in `makeCounter().add(1)`, the iterable of a `for ... in` loop with a mutable view, as in `for auto! item in makeItems()` ([Loops](statements.md#loops)), and a called closure value whose closure type has a mutable capture ([Lambdas and captures](functions.md#lambdas-and-captures)). The bindings of a `match` over a prvalue still own the payload and are immutable, because the `match` is consuming ([`match`](statements.md#match)).
 3. A prvalue can't be written with the void marker `~` or the postfix `!`. Neither is needed: rule 1 already voids a prvalue wherever it can be voided, and rule 2 already grants mutable access wherever it's needed. For example, `consume(~makeText())`, `bump(makeCounter()!)` and `match readFile(path)! { ... }` are compile errors.
+4. A field of a prvalue and an element of a prvalue array are prvalues too, as `makePair().first` and `makeNames()[0]` are, unless they're reached through a dereference. A construct that takes ownership of one moves only that field or element out, or duplicates it if its type has implicit `dup`, and the rest of the original prvalue is destroyed at its usual time, like in a destructuring ([Destructuring](statements.md#destructuring)). The rules for moving a field or an element out of a place apply here as well: the index of the element must be compile-time known ([Moving and voiding](ownership.md#moving-and-voiding)), and a field can't be moved out of a value whose type has a destructor ([Taking apart a type with a destructor](ownership.md#taking-apart-a-type-with-a-destructor)).
 
 ```aoo
 Counter makeCounter() => Counter {value = 1};
@@ -23,6 +24,12 @@ void prvalues() {
     bump(makeCounter()); // OK: A prvalue grants mutable access without `!`.
     bump(makeCounter()!); // Error: `!` can't be written on a prvalue.
 }
+
+type Pair { public Text first; public Text second; }
+type Logger { public Text name; ~self {} }
+
+Text firstOf() => makePair().first; // OK: `first` is moved out, and `second` is destroyed.
+Text nameOf() => makeLogger().name; // Error: `Logger` has a destructor, so its field can't be moved out.
 ```
 
 ## Expected type
@@ -198,7 +205,7 @@ A condition is a value whose type has the condition operator `op if`. `bool` has
 
 A type declares how its values are tested as conditions with the condition operator `bool op if(self)`, as in `bool op if(self) { ... }` or `bool op if(self) => expr;`. It must return `bool`, and its only parameter is the receiver `self`.
 
-`self` is an immutable view of the value being tested ([Methods and receivers](functions.md#methods-and-receivers)). Like the receivers of most operator functions, it can't be written `self!` or `~self` ([Operator overloading](#operator-overloading)), so testing a value never modifies or voids it. Using a value as a condition passes it to `op if` as a view, so the value isn't duplicated or voided, whatever its `dup` mode ([`dup`](ownership.md#dup)). A prvalue used as a condition is destroyed after the condition is evaluated ([Places and prvalues](#places-and-prvalues)).
+`self` is an immutable view of the value being tested ([Methods and receivers](functions.md#methods-and-receivers)). Like the receivers of most operator functions, it can't be written `self!` or `~self` ([Operator overloading](#operator-overloading)), so testing a value never modifies or voids it. Using a value as a condition passes it to `op if` as a view, so the value isn't duplicated or voided, whatever its `dup` mode ([`dup`](ownership.md#dup)). A prvalue used as a condition, like every other prvalue created while a condition is evaluated, is destroyed right after that ([Evaluation order](#evaluation-order)).
 
 Like every operator function, `op if` is a member function and has no visibility ([Visibility](types.md#visibility)). Unlike the other operator functions, it can only be declared in a type body or an enum body: declaring it in a trait or in a trait implementation is a compile error ([Trait implementations](traits.md#trait-implementations)). So whether a value can be used as a condition, and what the condition means, is decided by its type alone, never by the traits in scope where the condition is written ([Method resolution](traits.md#method-resolution)).
 
@@ -497,9 +504,9 @@ void numeric(u16 big, i8 negative, f64 huge, f64 fraction, bool flag) {
 
 #### Changing type attributes
 
-A conversion by rule 2 of `as` keeps the bits of the value and only changes the operations allowed on it. It can change several attributes at once, as in `maybe as u8!*` from a `u8*?`, and it never voids its operand, because pointers, slices and arrays of them have implicit `dup`.
+A conversion by rule 2 of `as` keeps the bits of the value and only changes the operations allowed on it. It can change several attributes at once, as in `maybe as u8!*` from a `u8*?`. It doesn't void a pointer, a slice or an array of them, because they have implicit `dup`. An array can also have elements without implicit `dup`, as when a `Text![2]` is converted with `texts as Text[2]`. Then the array is moved into the result and voided, like the operand of any other `as`, so every element still has one owner.
 
-The levels of a type are counted from the outside. The outermost level is the converted value itself, including the elements of an array, because `as` copies the array. The pointee of a pointer and the elements of a slice are one level deeper than the pointer or the slice.
+The levels of a type are counted from the outside. The outermost level is the converted value itself, including the elements of an array, because the result of `as` is an array of its own. The pointee of a pointer and the elements of a slice are one level deeper than the pointer or the slice.
 
 A change is safe if it can't lead to undefined behavior by itself:
 
@@ -524,6 +531,24 @@ All of these come from two rules: modifying an immutable object is undefined beh
 A value of a compound type ([Compound types](types.md#compound-types)) is constructed with an initializer list. The named syntax is `Type {fieldName1 = value1, fieldName2 = value2}`, which produces a prvalue of `Type` ([Places and prvalues](#places-and-prvalues)). A declaration that is initialized with it can be shortened to `Type name {fieldName1 = value1, fieldName2 = value2};`.
 
 Each field initializer moves its value into the field like an assignment, so it voids a named place, or duplicates it if its type has implicit `dup` ([Assignment](#assignment), [`dup`](ownership.md#dup)).
+
+Control can leave a value construction before it's complete, for example with `return` in an arm of a `match` that gives one of its values. Then the fields that are already initialized are destroyed, in the reverse order of their initialization, and the destructor of the type doesn't run, because there's no complete value that it could be run for. A named place that was moved into such a field stays voided. This differs from an argument of a call that isn't made ([Void contracts](functions.md#void-contracts)), because each field takes over its value as soon as it's initialized. The elements of an array are treated in the same way.
+
+```aoo
+type Session {
+    public Text user;
+    public u8 level;
+
+    ~self {}
+}
+
+void open(~Text user, u8 mode) {
+    Session session = {user, level = match mode {
+        0 { return; } // Destroys the field `user`. The destructor of `Session` doesn't run.
+        else => 1;
+    }};
+}
+```
 
 In the named syntax, a field initializer consisting of a single identifier `name` is a shorthand for `name = name`: the field `name` is initialized from the variable `name` resolved in the enclosing scope, not from the type's fields. For example, `Config {port, host = h}` is the same as `Config {port = port, host = h}`, and it voids `port` or duplicates it in the same way. Only a bare identifier can be shortened; an initializer like `{self.port}` or `{other.port}` is a compile error, and an explicit copy is written in full as `{port = dup port}`. The shorthand can be mixed with full field initializers and with spreads ([Expanding a value](#expanding-a-value)), and it's also allowed in the reassigning form `instance = {port};`. Function calls have no such shorthand: `func(port)` is always a positional argument, and a named argument is always written in full as `func(port := port)` ([Named arguments](functions.md#named-arguments)).
 
@@ -640,7 +665,16 @@ An assignment is a simple assignment like `a = b` or a compound assignment like 
 
 A simple assignment moves the right-hand side into the left-hand side, which voids it if it's a named place ([Moving and voiding](ownership.md#moving-and-voiding)). If the type of the right-hand side has implicit `dup`, it's duplicated instead and isn't voided ([`dup`](ownership.md#dup)). Using a voided place afterwards is a compile error, and so is a discrepancy when control flow merges ([Merging control flow](ownership.md#merging-control-flow)). The left-hand side can be a voided place, which the assignment makes usable again.
 
-A compound assignment `a op= b` evaluates the place `a` once, then evaluates `b`, computes `a op b` with the value held by that place ([Operator overloading](#operator-overloading)), and assigns the result to the same place. It's like `a = a op b`, except that `a` isn't evaluated a second time: `x[next()] += 1` calls `next()` once, and when `x` has index operators, it calls only `op[]!`, once ([Index operators](#index-operators)). The assignment voids `a op b`, which is a prvalue, not `b`. Using a voided `a` in a compound assignment is a compile error, because `a op b` uses it.
+A simple assignment `a = b` runs in these steps:
+
+1. The place `a` is evaluated, including the indices and pointers in it.
+2. `b` is evaluated.
+3. The value that `a` holds at this point is destroyed ([Destruction](ownership.md#destruction)). If `a` is partially voided, its remaining fields are destroyed, and if it's voided, nothing is.
+4. The value of `b` is written into `a`.
+
+So `b` can still use the previous value, as in `counter = Counter {value = counter.value + 1};`, and in `file = open("b");`, the previous file is closed only after the new one has been opened. `b` can also move the previous value, as in `tree = Tree:join(~tree, other)`. Then nothing is destroyed in step 3, and the assignment initializes `a` again, so `a` doesn't need to be mutable. Whether `a` is voided is therefore decided after step 2.
+
+A compound assignment `a op= b` evaluates the place `a` once, then evaluates `b`, computes `a op b` with the value held by that place ([Operator overloading](#operator-overloading)), and assigns the result to the same place, destroying the previous value like steps 3 and 4 above. It's like `a = a op b`, except that `a` isn't evaluated a second time: `x[next()] += 1` calls `next()` once, and when `x` has index operators, it calls only `op[]!`, once ([Index operators](#index-operators)). The assignment voids `a op b`, which is a prvalue, not `b`. Using a voided `a` in a compound assignment is a compile error, because `a op b` uses it.
 
 If the left-hand side and the right-hand side of a simple assignment are the same variable, as in `x = x;`, the assignment does nothing, and the compiler emits a warning. This doesn't apply to a compound assignment, so `x += x;` doubles `x`.
 
@@ -653,9 +687,18 @@ The `=` in other syntax isn't an assignment, such as in a field declaration with
 An expression evaluates its parts from left to right in the order they're written, and each part exactly once. This holds for every construct, including these:
 
 1. The operands of a built-in operator ([Built-in operators](#built-in-operators)) and of an overloaded operator, whose left operand is evaluated before its right operand even when the right operand is the receiver ([Operator overloading](#operator-overloading)). `&&` and `||` keep their own rules for whether the right operand is evaluated at all.
-2. A call evaluates the called closure value or function value if there is one, then the receiver of a member function, then the arguments in the order they're written in the call, which differs from the order of the parameters when named arguments are used ([Named arguments](functions.md#named-arguments)), and then calls the function.
+2. A call evaluates the called closure value or function value if there is one, then the receiver of a member function that is called with `.` or `->`, then the arguments in the order they're written in the call, which differs from the order of the parameters when named arguments are used ([Named arguments](functions.md#named-arguments)), and then calls the function. In a call through a path, the receiver is one of the arguments and has no order of its own, so `Vec2:op-(left(), right())` evaluates `left()` first, even if it calls a right form, whose receiver is the second argument.
 3. Indexing and slicing evaluate the indexed value before the index, and a range evaluates its start before its end ([Indexing and slicing](#indexing-and-slicing), [Ranges](#ranges)).
 4. A value construction and an initializer list evaluate their values in the order they're written, not in the order of the fields, and the default values of the fields left out afterwards, in the order of the field declarations ([Value construction](#value-construction)).
-5. A simple assignment `a = b` evaluates the place `a` before `b`, like a compound assignment ([Assignment](#assignment)). So in `x[next()] = make();`, `next()` is called before `make()`.
+5. A simple assignment `a = b` evaluates the place `a` before `b`, like a compound assignment ([Assignment](#assignment)). So in `x[next()] = make();`, `next()` is called before `make()`. A transfer `a := b` evaluates its sides in the same order ([Transfers](ownership.md#transfers)).
 
-The prvalues created while a statement is evaluated that no construct takes ownership of are destroyed at the end of the statement, in the reverse order of their creation ([Places and prvalues](#places-and-prvalues), [Destruction](ownership.md#destruction)).
+The prvalues created while a statement is evaluated that no construct takes ownership of are destroyed at the end of the statement, in the reverse order of their creation ([Places and prvalues](#places-and-prvalues), [Destruction](ownership.md#destruction)). If control leaves the statement before its end, the ones created so far are destroyed at that point.
+
+Conditions and the heads of `if` and of loops are evaluated on their own, so the prvalues created in them don't live until the end of the whole statement:
+
+1. The prvalues created while evaluating a condition ([Conditions](#conditions)) are destroyed as soon as the condition has been evaluated: for the condition of an `if` or of a loop, before a branch or the body runs, and each time a loop evaluates its condition. Each operand of `&&` and `||` and the operand of a logical `!` is a condition of its own, wherever the operator is written. So in `openFile() && isReady()`, the result of `openFile()` is destroyed before `isReady` is called. Nothing can refer to these prvalues afterwards, because a condition only produces a `bool`.
+2. The prvalues created while evaluating a declaration head are destroyed after its name is bound, before the branch or the body runs ([Unwrapping declarations](statements.md#unwrapping-declarations)).
+3. `init` and each evaluation of `post` of a C-style loop end like a statement ([Loops](statements.md#loops)).
+4. The iterable of a loop is kept until the loop ends ([Places and prvalues](#places-and-prvalues)).
+
+So in `if (isReady(makeBag())) { ... }`, the `Bag` is destroyed before the branch runs. In `if (auto first = makeBag().firstItem()) { ... }`, where `firstItem` returns a nullable pointer into the `Bag`, `first` dangles in the branch, which isn't checked ([Pointer safety](ownership.md#pointer-safety)). To keep the `Bag`, declare a variable for it before the `if`.

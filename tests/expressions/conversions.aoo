@@ -143,6 +143,16 @@ void explicitConversions() {
     void!* ptr20 = ptr17; // OK: Emits a warning, because `void!` is the same type as `void`.
 }
 
+type Text {
+    ~self {}
+}
+
+void arrayAttributes(~Text![2] texts, u8!*[2] pointers) {
+    Text[2] moved = texts as Text[2]; // OK: `Text` has no implicit `dup`, so the array is moved.
+    Text![2] again = texts; // Error: `texts` is voided.
+    u8*[2] copied = pointers as u8*[2]; // OK: Pointers have implicit `dup`, so `pointers` isn't voided.
+}
+
 void numeric(u16 big, i8 negative, f64 huge, f64 fraction, f64 missing, bool flag) {
     u8 low = big as u8; // OK: Keeps the low 8 bits, so `0x1234` becomes `0x34`.
     u16 extended = negative as u16; // OK: Extends the sign bit, so `-1` becomes `0xFFFF`.

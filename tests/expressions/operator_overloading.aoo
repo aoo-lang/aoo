@@ -476,3 +476,25 @@ void shiftAmounts(i32 value, u8 small, u64 large, i32 negative) {
     i32 c = value << large; // OK
     i32 d = value << negative; // Error: The amount must be an unsigned integer.
 }
+
+type Offset {
+    public u8 value;
+
+    u8 op-(u8 left, self) => left;
+}
+
+u8! evaluated = 0;
+
+u8 leftOperand() {
+    evaluated += 1;
+    return evaluated;
+}
+
+Offset rightOperand() {
+    evaluated += 1;
+    return Offset {value = evaluated};
+}
+
+void pathEvaluationOrder() {
+    u8 first = Offset:op-(leftOperand(), rightOperand()); // `1`: The arguments are evaluated from left to right, although `self` is the second one.
+}

@@ -48,3 +48,27 @@ void selfAssignment(u8 x) {
     writable = writable; // OK: Emits a warning and leaves the value alone.
     writable += writable; // OK: `6`. Only a simple assignment to the same variable does nothing.
 }
+
+u8! destroyed = 0;
+
+type Counted {
+    public u8 id;
+
+    ~self {
+        destroyed = self.id;
+    }
+}
+
+Counted increased(~Counted old) => Counted {id = old.id + 1};
+Counted created() => Counted {id = destroyed + 10};
+
+void previousValue() {
+    Counted! a = Counted {id = 1};
+    a = Counted {id = a.id + 1}; // OK: The right-hand side reads the previous value, which is destroyed afterwards.
+    u8 first = destroyed; // 1
+    a = created(); // OK: `created` still sees `1`, because `a` is destroyed after the call. `a.id` is `11`.
+    u8 second = destroyed; // 2
+    Counted b = Counted {id = 20};
+    b = increased(~b); // OK: The right-hand side voids `b`, so this initializes it again, and `b` doesn't need to be mutable.
+    b = Counted {id = 30}; // Error: `b` is immutable and still holds a value.
+}

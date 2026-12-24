@@ -182,3 +182,32 @@ void mixed(Triple base) {
     Triple some = mix(base, 1, 2); // OK: The spread supplies the last field.
     Triple many = mix(base, 1, 2, 3, 4); // Error: Too many explicit fields.
 }
+
+type Part {
+    public u8 id;
+
+    ~self {
+        print(self.id);
+    }
+}
+
+type Machine {
+    public Part first;
+    public Part second;
+    public u8 speed;
+
+    ~self {
+        print("machine");
+    }
+}
+
+void leaveHalfway(~Part first, u8 mode) {
+    for {
+        Machine machine = {first, second = Part {id = 2}, speed = match mode {
+            0 { break; } // Prints `2`, then the id of `first`. The destructor of `Machine` doesn't run.
+            else => 1;
+        }};
+        return;
+    }
+    u8 id = first.id; // Error: `first` was moved into the field before the construction was left.
+}

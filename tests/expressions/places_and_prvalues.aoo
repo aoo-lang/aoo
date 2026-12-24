@@ -53,3 +53,31 @@ void prvalues() {
         Text | Quit {}
     };
 }
+
+type Names {
+    public String first;
+    public String second;
+    public u32 count;
+}
+
+type Logger {
+    public String name;
+    public u32 id;
+
+    ~self {}
+}
+
+Names makeNames() {...}
+String[2] makeArray() {...}
+Logger makeLogger() {...}
+
+void partsOfPrvalues(usize i) {
+    String first = makeNames().first; // OK: `first` is moved out, and `second` is destroyed at the end of the statement.
+    consume(makeNames().second); // OK: A field of a prvalue is a prvalue, so it needs no marker.
+    consume(~makeNames().second); // Error: `~` can't be written on a prvalue.
+    usize length = makeNames().first.len(); // OK: `first` is only viewed.
+    String element = makeArray()[0]; // OK: The other element is destroyed at the end of the statement.
+    String chosen = makeArray()[i]; // Error: The index isn't compile-time known, so the element can't be moved out.
+    u32 id = makeLogger().id; // OK: `u32` has implicit `dup`.
+    String name = makeLogger().name; // Error: `Logger` has a destructor, so its field `name` can't be moved out.
+}
