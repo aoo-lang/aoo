@@ -120,7 +120,7 @@ void moveOutPointee(Logger* p) {
 
 void pointeeFields(Pair!* pair, Logger* logger) {
     ~pair->first; // OK: Destroys only `first`.
-    ~logger->name; // Error: `Logger` has a destructor, so its field `name` can't be voided outside of the destructor.
+    ~logger->name; // Error: `Logger` has a destructor, so only its own functions can void its field `name`.
 }
 
 void bitwise() {

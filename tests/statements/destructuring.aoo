@@ -50,7 +50,7 @@ void fromView(Pair pair) {
 
 void guarded(~Guard guard) {
     auto {id} = guard; // OK: `id` has implicit `dup`, so no field is voided.
-    auto {label} = guard; // Error: `Guard` has a destructor, so its fields can't be voided outside of it.
+    auto {label} = guard; // Error: `Guard` has a destructor, so only its own functions can void its fields.
 }
 
 void skipped(~Pair pair) {

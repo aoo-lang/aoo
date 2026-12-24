@@ -1,4 +1,4 @@
-import std:{io:print, container:String};
+import std:{io:print, container:String, mem:free};
 
 type Logger {
     public String name;
@@ -53,7 +53,7 @@ void callDestructor(~Logger logger) {
 }
 
 void takeField(~Logger logger) {
-    String name = logger.name; // Error: `Logger` has a destructor, so its field `name` can't be voided outside of the destructor.
+    String name = logger.name; // Error: `Logger` has a destructor, so only its own functions can void its field `name`.
     String copy = logger.name.clone(); // OK: `String` has `dup` disabled, so it's copied with `clone`.
 }
 
@@ -96,3 +96,127 @@ void temporaries() {
     both(named("x"), named("y")); // Prints "y closed", then "x closed": temporaries are destroyed in reverse order of creation.
     Logger[2] row = Logger[2] [named("0"), named("1")];
 } // Prints "1 closed", then "0 closed": array elements are destroyed from the last to the first.
+
+type Box<type T> {
+    public T!* pointer;
+
+    public T into(~self) {
+        T value := *self.pointer;
+        free(self.pointer);
+        ~self.pointer; // OK: `self` isn't whole any more, so the destructor doesn't run.
+        return value;
+    }
+
+    public void discard(~self) {} // OK: The destructor runs, because `self` is whole.
+
+    public void unevenly(~self, bool keep) {
+        if keep {
+            ~self.pointer;
+        } // Error: `self.pointer` is voided on one path but not on the other.
+    }
+
+    public T merge(~self, ~Box<T> other) {
+        ~other.pointer; // Error: Only `self` can be taken apart, even in a function of the type.
+        return self.into(); // OK
+    }
+
+    ~self {
+        ~*self.pointer;
+        free(self.pointer);
+    }
+}
+
+type Session {
+    public String user;
+    public Logger log;
+
+    public String logout(~self) => self.user; // OK: Prints only the message of `log`, because the destructor of `Session` doesn't run.
+
+    public void rename(~self!, ~String user) {
+        ~self.user;
+        self.user = user;
+    } // OK: Prints "session ended", because `self` is whole again.
+
+    ~self {
+        print("session ended");
+    }
+}
+
+trait IntoUser {
+    String intoUser(~self);
+}
+
+trait IntoUser in Session {
+    String intoUser(~self) => self.user; // OK: A trait implementation for the type can take `self` apart too.
+}
+
+void takeApart(~Box<u8> box, ~Session session) {
+    u8!* pointer = box.pointer; // OK: Pointers have implicit `dup`, so `box` stays whole.
+    ~box.pointer; // Error: `Box` has a destructor, so only its own functions can void its field `pointer`.
+    auto {user} = session; // Error: `Session` has a destructor, so only its own functions can move its field `user` out.
+}
+
+enum Connection {
+    Open(String),
+else:
+    Closed(Logger),
+
+    public String intoName(~self) => match ~self {
+        Open(name) => name; // OK: The payload is moved out, so the destructor doesn't run.
+        Closed => String:new("closed"); // OK: `self` is still whole, so the destructor runs at the end of the `match`.
+    };
+
+    public String nameOrNone(~self) {
+        String name = self else String:new("none"); // OK: The destructor runs only if `self` is `Closed`.
+        return name;
+    }
+
+    ~self {
+        print("connection ended");
+    }
+}
+
+void unwrapConnections(~Connection a, ~Connection b, ~Connection c, ~Connection d) {
+    String name = a else return; // Error: `Connection` has a destructor, so it can't be unwrapped here.
+    if (auto open = b) {} // Error: `Connection` has a destructor, so it can't be unwrapped here.
+    match ~c {
+        Open(text) {} // Error: `Connection` has a destructor, so its payload can't be moved out here.
+        Closed {}
+    };
+    match ~d {
+        Open {} // OK: Nothing is moved out, so `d` is destroyed as a whole.
+        Closed {}
+    };
+}
+
+void captureOrder() {
+    auto f = [Logger a = named("a"), Logger b = named("b")] void () {};
+} // Prints "b closed", then "a closed": captures are destroyed in the reverse order of the capture list.
+
+enum Stream {
+    Active(String),
+    Ended,
+
+    public void finish(~self) {}
+
+    ~self {
+        match ~self {
+            Active(name) => print(name); // OK: The payload is moved out.
+            Ended {} // OK: The destructor is already running, so it doesn't run again.
+        };
+    }
+}
+
+type Token {
+    public void finish(~self) {}
+
+    ~self {
+        self.finish(); // Error: `finish` would run the destructor again.
+    }
+}
+
+type Ticket {
+    ~self {
+        Ticket other = self; // Error: `other` would run the destructor again.
+    }
+}

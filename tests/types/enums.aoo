@@ -253,6 +253,18 @@ enum Holding as void {
     owned(Owned), // Error: Every payload of an enum without a tag must have implicit `dup`.
 }
 
+enum Closing as void {
+    raw(u32),
+
+    ~self {} // Error: An enum without a tag can't have a destructor.
+}
+
+enum Single as void {
+    raw(u32),
+
+    dup = void; // Error: An enum without a tag always has implicit `dup`.
+}
+
 void bits(Shape shape) {
     Bits! b = whole(0x0001'0002); // OK
     u16[2] parts = b.halves; // OK: The bytes of `whole`, read as `u16[2]`.

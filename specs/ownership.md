@@ -49,7 +49,7 @@ Outside of the marker positions, `~place` is a void expression, so writing it wh
 
 A place whose type has implicit `dup` is duplicated instead in those positions ([`dup`](#dup)). It's voided only by the void expression, as in `u8 b = a; ~a;`, or by the void marker of a consuming argument, as in `takeByte(~a)` ([Void contracts](functions.md#void-contracts)).
 
-For a place that can be reached without a dereference, voiding follows the ordinary rules. The current scope must own the place, so views, captured variables and global variables ([Global variables](program.md#global-variables)) can't be voided. Address-exposed places can't be voided ([Pointer safety](#pointer-safety)), and fields of a type with a destructor can't be voided outside of that destructor ([Destruction](#destruction)). Afterwards the place is voided and can be initialized again by assignment.
+For a place that can be reached without a dereference, voiding follows the ordinary rules. The current scope must own the place, so views, captured variables and global variables ([Global variables](program.md#global-variables)) can't be voided. Address-exposed places can't be voided ([Pointer safety](#pointer-safety)), and fields of a type with a destructor can be voided only in the destructor and in the type's own consuming functions ([Taking apart a type with a destructor](#taking-apart-a-type-with-a-destructor)). Afterwards the place is voided and can be initialized again by assignment.
 
 An element of an array is reached without a dereference, so it's checked like a field. When the index is a compile-time known expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), the element is tracked on its own: `~a[2];` voids only that element and leaves `a` partially voided ([Void contracts](functions.md#void-contracts)), so `a[0]` can still be used, and `a[2]` can't until it's initialized again by assignment. While `a` is partially voided, an element reached with an index that isn't compile-time known can't be used, because it might be the voided one. When the index isn't compile-time known, the compiler can't tell which element is meant, so the element can't be voided or moved out: `~a[i];`, the void marker `~a[i]`, and an initialization, assignment or `return` that would move `a[i]` out are compile errors. Assigning to the element, as in `a[i] = value;`, is valid, because it destroys the previous value and leaves the element holding a value, and an element whose type has implicit `dup` is duplicated rather than moved, so it can be read. Tracking which element was voided at run time would cost a flag for every element, so an element chosen at run time is voided through a slice of the array instead, as in `T![] s = a[..]; ~s[i];` or `T value := s[i];`, which aren't checked ([Voiding through a pointer](#voiding-through-a-pointer), [Transfers](#transfers)). The array still destroys every element when it's destroyed, so the program must give such an element a value again, as by `s[i] := value;`, before the element is used or the array is destroyed.
 
@@ -57,7 +57,7 @@ Voiding is the only meaning of the prefix `~`. The bitwise complement of an inte
 
 ### Voiding through a pointer
 
-A place reached through a dereference, such as `*p`, `p->field`, `(*p).a.b` or an element `s[i]` of a slice or a pointer `s`, is destroyed with the void expression, as in `~*p;`, and moved out with a transfer, as in `T value := *p;`, which leaves the pointee holding no value ([Transfers](#transfers)). Neither is checked. The program asserts that the pointee currently holds a value and that no one else will destroy it. The pointee doesn't need to be mutable, because voiding requires ownership rather than mutability ([Mutability](#mutability)). The rule that fields of a type with a destructor can't be voided still applies, because it only depends on the type. The void marker can't be applied to a place reached through a dereference; the value is moved out with a transfer first, as in `Text text := *p; consume(~text);`.
+A place reached through a dereference, such as `*p`, `p->field`, `(*p).a.b` or an element `s[i]` of a slice or a pointer `s`, is destroyed with the void expression, as in `~*p;`, and moved out with a transfer, as in `T value := *p;`, which leaves the pointee holding no value ([Transfers](#transfers)). Neither is checked. The program asserts that the pointee currently holds a value and that no one else will destroy it. The pointee doesn't need to be mutable, because voiding requires ownership rather than mutability ([Mutability](#mutability)). The rule that fields of a type with a destructor can't be voided still applies, because it only depends on the type, and its exceptions are only for `self` ([Taking apart a type with a destructor](#taking-apart-a-type-with-a-destructor)). The void marker can't be applied to a place reached through a dereference; the value is moved out with a transfer first, as in `Text text := *p; consume(~text);`.
 
 Afterwards the pointee holds no value. The compiler doesn't track this, so avoiding a later use or a second destruction of the pointee, for example by the local variable that owns its storage, is the programmer's responsibility. Neither `~*p;` nor a transfer releases the pointee's storage; releasing memory is up to whoever allocated it.
 
@@ -145,11 +145,53 @@ A type can declare custom destruction code with a destructor block in its type b
 
 A destructor isn't a member function. It has no name, can't be called, has no reflection item, and can't be turned into a callable value ([Closure and function values](types.md#closure-and-function-values)). It only runs when a value of its type is destroyed, either at the end of the value's scope or by the void expression `~place` ([Moving and voiding](#moving-and-voiding)).
 
-Destroying a value runs its type's destructor first, if there is one, then destroys its remaining fields in the reverse order of their declarations. Destroying an enum value destroys the payload of its active variant. Destroying an array destroys its elements from the last to the first. Destroying a primitive value, a pointer or a slice does nothing to other storage, because pointers and slices don't own what they point to ([Pointer safety](#pointer-safety)). Destroying a closure value destroys its capture group, and destroying a function value releases its shared block ([Callable types](types.md#callable-types)).
-
-Fields and payloads of a value whose type has a destructor can't be voided outside of that destructor: they can't be moved out, consumed by a void contract, bound by a consuming `match` ([`match`](statements.md#match)), or voided with `~place;`. Otherwise the destructor could read a field that has already been voided. The value as a whole can still be moved or voided.
+Destroying a value runs its type's destructor first, if there is one, then destroys its remaining fields in the reverse order of their declarations. Destroying an enum value destroys the payload of its active variant. Destroying an array destroys its elements from the last to the first. Destroying a primitive value, a pointer or a slice does nothing to other storage, because pointers and slices don't own what they point to ([Pointer safety](#pointer-safety)). Destroying a closure value destroys its captures in the reverse order of its capture list, like fields. Destroying a function value releases its shared block, and destroying its last copy destroys the captures in the block in the same order ([Callable types](types.md#callable-types)).
 
 There's no trait for destruction, and generic code doesn't need to check whether a type has a destructor before destroying a value of it, because every value can be destroyed with `~place;`.
+
+### Taking apart a type with a destructor
+
+A destructor relies on a complete value, so other code can't take apart a value whose type declares one. Each of these is a compile error for such a value:
+
+1. Voiding one of its fields: moving it out, passing it to a void contract parameter ([Void contracts](functions.md#void-contracts)) or destroying it with `~place;`.
+2. Binding its payload in a consuming `match` ([Payload bindings](statements.md#payload-bindings)).
+3. Unwrapping it with `expr else handler` or a declaration head ([Unwrapping with `else`](statements.md#unwrapping-with-else), [Unwrapping declarations](statements.md#unwrapping-declarations)).
+
+The value as a whole can still be moved or voided, and a field whose type has implicit `dup` can still be read, because it's duplicated ([`dup`](#dup)). Only a type that declares a destructor itself is protected this way. An `Option<String>` can be unwrapped, although its payload needs to be destroyed, because `Option` has no destructor that could see it without the payload.
+
+The type's own code knows what the destructor relies on, so it can take `self` apart, and only `self`, in these places:
+
+1. In the destructor block.
+2. In a function with a `~self` or `~self!` receiver that is a member function of the type, one of its conversion operators, or a function of a trait implementation for the type. These are the functions that can also access the private members of the type ([Visibility](types.md#visibility)).
+
+This lets a type hand over what it holds, as `into` does below. In such a function, the destructor runs for `self` only if `self` is whole where it's destroyed. If a field is voided there, the destructor doesn't run, and only the remaining fields are destroyed, in the reverse order of their declarations. If every voided field has been initialized again, `self` is whole and is destroyed as usual. Control flow paths that merge must agree on what is voided ([Merging control flow](#merging-control-flow)), so whether the destructor runs is known at compile time for each exit of the function. For an enum, a `match ~self` whose arm binds the payload and a `self else handler` move the payload out of `self`, so the destructor doesn't run on that path. Where no payload is bound or moved into a result, the value is still whole, so it's destroyed with its destructor.
+
+In the destructor block, the destructor is already running, so it never runs again for the same value. `~self;`, a `match ~self` and a `self else handler` there destroy only what is left of `self`, whether or not a payload is moved out. Handing over `self` as a whole, by moving it into another place, passing it to a void contract parameter or calling a method with a `~self` receiver on it, is a compile error there, because the new owner would run the destructor a second time.
+
+```aoo
+type Box<type T> {
+    public T!* pointer;
+
+    public T into(~self) {
+        T value := *self.pointer;
+        free(self.pointer);
+        ~self.pointer; // OK: `self` isn't whole any more, so the destructor doesn't run.
+        return value;
+    }
+
+    public void discard(~self) {} // OK: The destructor runs, because `self` is whole.
+
+    ~self {
+        ~*self.pointer;
+        free(self.pointer);
+    }
+}
+
+void outside(~Box<u8> box) {
+    u8!* pointer = box.pointer; // OK: Pointers have implicit `dup`, so `box` stays whole.
+    ~box.pointer; // Error: `Box` has a destructor, so other code can't void its field `pointer`.
+}
+```
 
 ## Pointer safety
 

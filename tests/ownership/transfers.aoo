@@ -53,7 +53,7 @@ void relocate(Text!* from, Text!* to, usize n) {
 void fields(Pair!* pair, Logger* logger) {
     Text first := pair->first; // OK: Only `first` of the pointee holds no value afterwards.
     pair->first := first; // OK
-    String name := logger->name; // Error: `Logger` has a destructor, so its field `name` can't be voided outside of the destructor.
+    String name := logger->name; // Error: `Logger` has a destructor, so only its own functions can void its field `name`.
 }
 
 void notValues(Text!* p, ~Text a) {

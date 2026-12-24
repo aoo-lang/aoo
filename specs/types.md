@@ -397,7 +397,7 @@ An enum with an `else:` section must have exactly one success variant and at lea
 
 An enum whose tag type is `void`, as in `enum Bits as void { whole(u32), halves(u16[2]) }`, has no tag ([Tag type](#tag-type)). A value of it doesn't record which variant it holds: the program has to know. Its tag has size `0`, so its payload storage starts at the beginning of the value ([Layout](#layout)), and the payloads of all of its variants overlap there, like the members of a C union ([Unions](c-interop.md#unions)).
 
-Every variant of an enum without a tag must have a payload, and the type of every payload must have implicit `dup`. The enum has implicit `dup` too ([`dup`](ownership.md#dup)), so moving, duplicating and destroying a value never depend on which variant it holds.
+Every variant of an enum without a tag must have a payload, and the type of every payload must have implicit `dup`. The enum has implicit `dup` too ([`dup`](ownership.md#dup)), so moving, duplicating and destroying a value never depend on which variant it holds. Declaring a destructor or `dup = void;`, with or without a condition, would take the implicit `dup` away, so either is a compile error in such an enum.
 
 Every operation that reads the tag is a compile error on an enum without a tag: matching it with `match` ([`match`](statements.md#match)), unwrapping it with `else` ([Unwrapping with `else`](statements.md#unwrapping-with-else)), comparing it with `==` or `!=` ([Built-in operators](expressions.md#built-in-operators)) and reading it with the reflection item `E:enum:tag_of`, which such an enum doesn't have ([`enum` items](reflection.md#enum-items)). So are a discriminant and an `else:` section in its declaration ([Discriminants](#discriminants), [Failure variants](#failure-variants)).
 
@@ -414,6 +414,12 @@ enum Bits as void {
 enum Mixed as void {
     count(u32),
     empty, // Error: A variant of an enum without a tag must have a payload.
+}
+
+enum Closing as void {
+    raw(u32),
+
+    ~self {} // Error: An enum without a tag can't have a destructor.
 }
 
 void bits() {
