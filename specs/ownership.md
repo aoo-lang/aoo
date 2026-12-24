@@ -25,7 +25,7 @@ There is no postfix value operator for removing mutability. Mutable to immutable
 A value held by an immutable binding is never modified, and the compiler relies on it. Modifying an immutable object through a pointer is undefined behavior. An object is immutable if it's:
 
 1. The storage of an immutable binding, including its fields and elements, but not what its pointers point to, because immutability is shallow over pointers. This includes immutable global variables ([Global variables](program.md#global-variables)).
-2. The object seen through an immutable view, such as an immutable view parameter or a binding of `match value`, while the view exists, because the view may be a copy of the original object ([View parameters](functions.md#view-parameters)). Modifying it through a pointer taken from the view is undefined behavior even if the original object is mutable.
+2. The object seen through an immutable view, such as an immutable view parameter or a binding of `match value`, for a pointer taken from the view, while the view exists, because the view may be a copy of the original object ([View parameters](functions.md#view-parameters)). So modifying it through such a pointer is undefined behavior even if the original object is mutable. Other paths to the original object aren't restricted: if it's mutable, writing to it through a pointer taken from its own binding is valid while the view exists, and the view observes the change.
 3. The data of a literal, such as a string literal ([String and character literals](lexical.md#string-and-character-literals)).
 
 A modification is an assignment, a compound assignment, `++` or `--`, granting mutable access with `!`, calling a method with a `self!` receiver, or a transfer into a place reached through a dereference ([Transfers](#transfers)). Voiding isn't a modification, because it requires ownership rather than mutability ([Voiding through a pointer](#voiding-through-a-pointer)). Storage returned by an allocator isn't the storage of a binding, so it isn't immutable. A pointer with an immutable pointee can be converted to one with a mutable pointee with `as`, and writing through it is valid exactly when the object isn't immutable ([Changing type attributes](expressions.md#changing-type-attributes)).
@@ -201,7 +201,7 @@ Pointers don't own their pointees. A place reached through a dereference, such a
 
 After the address of a place is taken with `&`, the place is address-exposed until the end of the scope it's declared in. An address-exposed place, and any place containing it, can't be completely or partially voided, except by the normal destruction at the end of its scope. Fields that don't overlap the address-exposed place can still be voided. Mutating an address-exposed place is allowed.
 
-A pointer to a place in a temporary scope can't be returned from that scope, or stored into a place that outlives the scope, such as a global variable, a field of a returned value or a capture of a returned closure value or function value ([Lambdas and captures](functions.md#lambdas-and-captures)), when the compiler can see where the pointer comes from within the current function. This doesn't apply to a pointer taken from a `self` or `self!` receiver, whose object belongs to the caller ([Methods and receivers](functions.md#methods-and-receivers)).
+A pointer to a place in a temporary scope, such as a local variable or a parameter that the function owns, can't be returned from that scope, or stored into a place that outlives the scope, such as a global variable, a field of a returned value or a capture of a returned closure value or function value ([Lambdas and captures](functions.md#lambdas-and-captures)), when the compiler can see where the pointer comes from within the current function. This doesn't apply to a pointer taken from a `self` or `self!` receiver or from a mutable view parameter, whose object belongs to the caller, unless it points into a field that the function owns through a partial void contract ([Methods and receivers](functions.md#methods-and-receivers)).
 
 A call that returns an iterator is treated as taking the address of what its frame may keep a pointer to, because the frame keeps such a pointer without `&` being written ([Parameters of generator functions](functions.md#parameters-of-generator-functions)):
 
@@ -218,9 +218,11 @@ During a call, the accesses kept alive by its arguments must not overlap a mutab
 
 An argument grants mutable access if it's a place written with `!` for a mutable view parameter, the receiver of a method with a `self!` receiver, or a pointer with a mutable pointee. An argument voids a place if it's a named place written with the void marker for a void contract parameter ([Void contracts](functions.md#void-contracts)), or the receiver of a method with a `~self` receiver. A partial void contract voids only the fields the contract lists and keeps a view of the remaining fields alive. An argument keeps an access alive if it's a view of a place ([View parameters](functions.md#view-parameters)), a pointer, or a value containing a pointer, such as a slice. An argument whose evaluation produces an independent value, such as the result of `v.len()` or `dup x`, keeps no access alive. It can still void a place while it's evaluated, for example through the void marker of an argument of a nested call, or as the receiver of a nested call to a method with a `~self` receiver. Such an argument voids that place like an argument written with the void marker, even though the value it passes is independent. Because arguments are evaluated in order ([Named arguments](functions.md#named-arguments)), this conflicts with the accesses kept alive by earlier arguments; a later argument that uses the place already uses a voided place.
 
+A closure value or a function value that is called takes part in the check like a receiver: the call keeps a view of it alive, or grants mutable access to it if its closure type has a mutable capture ([Lambdas and captures](functions.md#lambdas-and-captures)). So `fn(consume(~fn))` is a compile error, because evaluating the argument would destroy the captures that the call is about to use. For the same reason, the arguments can't assign to the called value, or to a place that contains it, or grant mutable access to either with `!`. An argument or a receiver that is a view isn't restricted this way: its storage stays valid when a later argument assigns to the place, and the function sees the new value.
+
 A voided place can't overlap an access kept alive by another argument, because the callee owns the value and may destroy it while the other argument still refers to it. An unmarked argument whose type has implicit `dup` is duplicated for a full or immutable partial void contract, so no part of the original object is voided ([Void contracts](functions.md#void-contracts)).
 
-Two accesses overlap if they refer to the same place, or one of the places is a field or element of the other. Distinct fields of the same object don't overlap.
+Two accesses overlap if they refer to the same place, or one of the places is a field or element of the other. Distinct fields of the same object don't overlap. Distinct elements of an array or a slice don't overlap either, and [Overlapping elements](#overlapping-elements) defines how elements are compared.
 
 The compiler checks an overlap only when the relation is evident within the current function: the arguments name the same place, or a pointer or slice argument was produced from that place by `&` or built-in slicing, directly or through local variables that haven't been reassigned since. Other overlaps through pointers aren't checked ([Pointer safety](#pointer-safety)).
 
@@ -233,3 +235,40 @@ A `for ... in` loop ([Loops](statements.md#loops)) holds its iterable like an ar
 The bindings of a `match value` or `match value!` are views of the payload stored in `value` ([Payload bindings](statements.md#payload-bindings)), so in an arm they can be used only until the arm changes `value`. Under `match value`, once the arm assigns to `value` or to a place that contains it, voids it, grants mutable access to it, or calls a method with a `self!` or `~self` receiver on it, the bindings of the arm end, and using them afterwards is a compile error. Under `match value!`, any use of `value` other than through the bindings, including reading it, ends them, like the rule for `in items!` above. Ending a binding destroys nothing, because a view owns nothing. If a binding has ended on some of the paths that merge, it can't be used after the merge. So `Text(s) { m = Message:Quit; print(s); }` is a compile error, while `Running(job) { if job.done() { state = State:Idle; } }` is valid, because `job` isn't used after the assignment. Unlike a loop, which keeps iterating over `items` after its body, an arm never returns to `value`, so only the uses after such a change are rejected. A consuming `match` owns its bindings, so changing `value` doesn't affect them. The check follows the rules above, so it applies only when the relation is evident within the current function.
 
 An iterator doesn't hold the arguments of the call that created it, because it never holds a view ([Parameters of generator functions](functions.md#parameters-of-generator-functions)). Resuming an iterator is a mutable access to it, even though an immutable iterator can be resumed ([Iterator values](types.md#iterator-values)). So while a loop holds an iterator place, the iterator can only be resumed by the loop, and `for auto x in numbers { numbers(); }` is a compile error, because the loop holds `numbers`, and resuming it could release storage in its frame that `x` points to.
+
+### Overlapping elements
+
+Two arguments of a call can access elements of the same array or slice, as in `swap(xs[i]!, xs[j]!)`. If they would conflict by the rules above when the two elements are the same one, their indices are compared. This applies to the built-in indexing of arrays and slices ([Indexing and slicing](expressions.md#indexing-and-slicing)), and two indices are compared by the first of these rules that applies:
+
+1. If both are compile-time known ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), their values are compared at compile time.
+2. If both are the same local variable or parameter, and no argument of the call assigns to it or grants mutable access to it, they're equal.
+3. Otherwise, they're compared at run time.
+
+Two accesses can go through several indices and fields, as `xs[i][k]` and `xs[j][l]` do. Then their paths are compared step by step, as far as the shorter one goes:
+
+1. If the paths name different fields at some step, or two indices are known to be different at compile time, the accesses don't overlap, and nothing is checked at run time.
+2. If every pair of indices is known to be equal at compile time, the accesses overlap, which is a compile error.
+3. Otherwise, the pairs that aren't known at compile time are compared after all the arguments have been evaluated and before the function is called. If all of them are equal, the call panics.
+
+An argument can also void an element while it's evaluated, as `release(~xs[0])` does in `observe(xs[i], release(~xs[0]))`. The element is then destroyed before the function is called, so a comparison at that point would come too late. If an earlier argument refers to an element of the same array and the indices aren't known to be different at compile time, it's a compile error, just as `xs[i]` can't be used after `~xs[0];` ([Moving and voiding](#moving-and-voiding)).
+
+So no argument ever refers to an element that another argument of the same call can modify or voids. The comparison costs about as much as checking an index against the length, which is always done too.
+
+Run-time indices are compared only for the arguments and the receiver of a call that are such places themselves. They aren't compared, so an overlap is found only if it's known at compile time, in these cases:
+
+1. An argument whose value is a pointer or a slice that leads to the element, as in `swapAt(&xs[i]!, &xs[j]!)`, because overlaps through pointers are the programmer's responsibility ([Pointer safety](#pointer-safety)). An element that itself holds a pointer or a slice is compared like any other element, so `swap(ps[i]!, ps[j]!)` for a `u8*[4]! ps` is checked.
+2. An element that is held by a `for ... in` loop or viewed by the bindings of a `match`.
+
+An element reached by indexing a pointer, or through an index operator that a type declares, which returns a pointer ([Index operators](expressions.md#index-operators)), is never compared by its index.
+
+```aoo
+void swap<type T>(T! a, T! b) {...}
+
+void elements(u8[4]! xs, u8[4][4]! grid, usize i, usize j) {
+    swap(xs[0]!, xs[1]!); // OK: The indices are known to be different.
+    swap(xs[i]!, xs[i]!); // Error: Both arguments are the same element.
+    swap(xs[i]!, xs[j]!); // OK: Panics if `i == j`.
+    swap(grid[i][0]!, grid[j][1]!); // OK: The second indices are known to be different, so nothing is checked.
+    swap(grid[i][j]!, grid[j][i]!); // OK: Panics if `i == j`, because then both indices are equal.
+}
+```

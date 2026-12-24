@@ -13,7 +13,7 @@ type Node {
     Node* address(self) => &self; // OK: The object belongs to the caller.
     u8* valueAddress(self) => &self.value; // OK
     Draw* asDraw(self) => &self as Draw*; // OK
-    bool same(self, Node other) => &self == &other; // Error: Only `self` can have its address taken. Make `other` a pointer parameter.
+    bool same(self, Node other) => &self == &other; // Error: `other` is an immutable view, so its address can't be taken. Make it a pointer parameter.
 
     void adopt(self!, Node! child) {
         child.parent = &self!; // OK
@@ -43,6 +43,10 @@ type Counter {
     public u64 get(self) => self.value; // OK
     public void add(self!, u64 amount) => self.value += amount; // OK
     public u64 finish(~self) => self.value; // OK
+    public u64 finishNext(~self!) { // OK: Like `~self`, but the body can modify `self`.
+        self.value += 1;
+        return self.value;
+    }
     public u64 scaled(u64 factor, self) => self.value * factor; // Error: The receiver must be the first parameter.
     public u64 both(self, self) => 0; // Error: A function has at most one receiver.
     public Counter fresh() => Counter:zero(); // OK
@@ -64,6 +68,9 @@ void count() {
     u64 wrong = Counter:finish(c); // Error: Through a path, the receiver is an ordinary argument. Write `~c`.
     u64 last = Counter:finish(~c); // OK: Voids `c`.
     u64 other = d.finish(); // OK: Voids `d` without a marker.
+    Counter e = Counter:zero();
+    u64 next = e.finishNext(); // OK: `e` doesn't need to be mutable, because it's moved.
+    []u64(~Counter) same = Counter:finishNext; // OK: The type is the same as for `~self`.
 }
 
 type Ticket {

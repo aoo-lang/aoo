@@ -56,3 +56,18 @@ type Resource {
 void consume(~Resource resource) {
     resource.close(); // OK: A receiver doesn't need `~`. Passing an owned value to `~self!` moves it; the callee chooses the mutability.
 }
+
+u32! shared = 0;
+
+void changeShared() {
+    shared = 1;
+}
+
+u32 readAfterChange(u32 value) {
+    changeShared();
+    return value;
+}
+
+void viewsObserveChanges() {
+    u32 seen = readAfterChange(shared); // 1: `shared` is mutable, so changing it through another path is valid, and the view observes it.
+}

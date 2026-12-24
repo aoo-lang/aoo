@@ -6,3 +6,23 @@ i32 add(i32 a, i32 b) {
 void add3(i32 a, i32! b) {
     b = a + b;
 }
+
+type Pair {
+    public i32 left;
+    public i32 right;
+}
+
+void exchange<type T>(T!* a, T!* b) {
+    T old := *a;
+    *a := *b;
+    *b := old;
+}
+
+void exchangePairs(Pair! a, Pair! b) {
+    exchange(&a!, &b!); // OK: A mutable view is always passed by reference, so its address can be taken.
+    exchange(&a.left!, &b.right!); // OK: The same applies to its fields.
+}
+
+i32* leftOf(Pair! pair) => &pair.left; // OK: The object belongs to the caller.
+
+Pair* addressOf(Pair pair) => &pair; // Error: An immutable view may be passed by value. Take a pointer parameter instead.

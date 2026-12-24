@@ -62,3 +62,35 @@ void storesLocal() {
 void unchecked(Text* p) {
     inspect(*p); // Not checked: Keeping the pointee of `p` alive is the caller's responsibility.
 }
+
+Text!* returnsParameter(Text! text) => &text!; // OK: The object belongs to the caller.
+
+void notExposedByView(~Text! text) {
+    Text!* p = returnsParameter(text!);
+    consume(~text); // OK: Taking the address of a view doesn't make the caller's place address-exposed. Keeping `p` valid is the programmer's responsibility.
+}
+
+void ownedParameter(~Text! text) {
+    Text!* p = &text!; // OK: The function owns `text`, so it's treated like a local variable.
+    inspect(*p);
+}
+
+void exposedParameter(~Text text) {
+    Text* p = &text;
+    consume(~text); // Error: `text` cannot be voided because its address has been taken.
+}
+
+void immutableParameter(~Text text) {
+    Text!* p = &text!; // Error: `text` is immutable. Declare it as `~Text! text`.
+}
+
+Text* returnsOwnedParameter(~Text text) => &text; // Error: Returning a pointer to the parameter `text`, which the function owns.
+
+u8 countCopy(~u8! count) {
+    u8!* p = &count!; // OK: `p` points to the function's copy, not to the caller's object.
+    *p += 1;
+    return count; // OK: `u8` has implicit `dup`, so `count` is duplicated and isn't voided.
+}
+
+Text* returnsViewedField(TextPair! pair) ~pair.first => &pair.second; // OK: `pair.second` belongs to the caller.
+Text* returnsContractField(TextPair! pair) ~pair.first => &pair.first; // Error: The function owns `pair.first`.

@@ -135,3 +135,33 @@ Person returnPartiallyVoidedObject_restored2() {
         name = String:new("")
     };
 }
+
+type Team {
+public:
+    Person lead;
+    u8 size;
+}
+
+void takeLead(Team team) ~team.lead.name, ~team.lead.age {} // OK: The paths don't overlap.
+void takeTwice(Team team) ~team.lead, ~team.lead.name {} // Error: `team.lead.name` is a part of `team.lead`, which is already listed.
+void repeatPath(Team team) ~team.size, ~team.size {} // Error: `team.size` is listed twice.
+
+void send(~String note, u8 retries) {}
+
+void sendUnlessZero(~String note, u8 mode) {
+    for {
+        send(~note, match mode {
+            0 { break; }
+            else => 3;
+        });
+        return;
+    }
+    ~note; // OK: This is only reached if `send` wasn't called, so `note` still holds its value.
+}
+
+void useAfterMarker(~String note) {
+    send(~note, match note.len() { // Error: An earlier argument already hands `note` over.
+        0 => 1;
+        else => 3;
+    });
+}

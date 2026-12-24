@@ -78,3 +78,60 @@ void overlaps() {
     Labeled other {items = Array<usize>:new(), id = 2};
     viewItemsTakeItems(other.items, ~other); // Error: `other.items` is passed as an immutable view while `~other` voids it in the same call.
 }
+
+void exchange(u8! a, u8! b) {}
+void exchangeAt(u8!* a, u8!* b) {}
+void readWhile(u8 a, u8! b) {}
+void exchangeRows(u8[4]! a, u8[4]! b) {}
+usize pick() {...}
+
+void elements(u8[4]! xs, u8[4][4]! grid, u8![] slice, Pair[4]! pairs, usize i, usize j) {
+    exchange(xs[0]!, xs[1]!); // OK: The indices are known to be different.
+    exchange(xs[1]!, xs[1]!); // Error: Both arguments are the same element.
+    exchange(xs[i]!, xs[i]!); // Error: Both arguments are the same element.
+    exchange(xs[i]!, xs[j]!); // OK: Panics if `i == j`.
+    exchange(xs[i]!, xs[i + 1]!); // OK: Compared at run time.
+    exchange(xs[pick()]!, xs[pick()]!); // OK: Compared at run time, and `pick` is called twice.
+    exchange(slice[i]!, slice[j]!); // OK: Panics if `i == j`.
+    readWhile(xs[i], xs[j]!); // OK: Panics if `i == j`.
+    readWhile(dup xs[i], xs[j]!); // OK: Never panics for `i == j`, because the copy keeps no access alive.
+    exchange(grid[i][0]!, grid[j][1]!); // OK: The second indices are known to be different, so nothing is checked.
+    exchange(grid[i][j]!, grid[j][i]!); // OK: Panics if `i == j`.
+    exchange(pairs[i].left!, pairs[j].right!); // OK: Different fields never overlap.
+    exchange(pairs[i].left!, pairs[j].left!); // OK: Panics if `i == j`.
+    exchangeRows(grid[i]!, grid[j]!); // OK: Panics if `i == j`.
+    readWhile(grid[i][2], grid[i][2]!); // Error: Both arguments are the same element.
+    exchangeAt(&xs[i]!, &xs[j]!); // OK: Overlaps through pointers that are only known at run time aren't checked.
+}
+
+u8 consumeCallable(~u8(u8) callable) => 1;
+
+void readBoth(u8 a, u8 b) {}
+
+void callables() {
+    u8(u8) fn = ([u8 n = 1] u8 (u8 v) => n + v) as u8(u8);
+    fn(consumeCallable(~fn)); // Error: `fn` is being called while the argument voids it.
+    fn(fn(1)); // OK: The inner call produces an independent value.
+}
+
+void replacedCallable(u8(u8)! fn, u8(u8) other, u8! count, bool flag) {
+    fn(if (flag) {
+        fn = dup other; // Error: `fn` is being called, so an argument can't change it.
+        break 1;
+    } else 2);
+    readBoth(count, if (flag) {
+        count = 9; // OK: The view of `count` sees the new value.
+        break 1;
+    } else 2);
+}
+
+void exchangeSlots(u8*! a, u8*! b) {}
+
+void pointerElements(u8*[4]! ps, usize i, usize j) {
+    exchangeSlots(ps[i]!, ps[j]!); // OK: Panics if `i == j`, because the arguments are the elements, not what they point to.
+}
+
+void nestedVoid(~Pair[2] xs, ~Pair[2] ys, usize i) {
+    observe(xs[i], release(~xs[0])); // Error: `xs[0]` is destroyed before `observe` is called, and `xs[i]` may be the same element.
+    observe(ys[1], release(~ys[0])); // OK: The indices are known to be different.
+}

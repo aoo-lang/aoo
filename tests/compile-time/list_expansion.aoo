@@ -21,6 +21,10 @@ void patterns(i32... xs) {
     sink(...next()); // Error: No pack participates.
 }
 
+void ownedPatterns(~i32... xs) {
+    sink(...(&xs)); // OK: The function owns the elements.
+}
+
 void noCalls(i32... xs) { sink(...combine(xs, next())); }
 
 void pieces<u8[auto] Piece, type T>(T value) {}

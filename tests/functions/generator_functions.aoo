@@ -119,6 +119,10 @@ u64 total(u32*~>void numbers) {
 
 void keep(~u32*~>void numbers) {}
 
+u32*~>void yieldParameter(~u32 item) {
+    yield &item; // OK: The frame owns `item`.
+}
+
 u32*~>void leak(Bag<u32> bag) => bag.items(); // OK: `bag` refers to the caller's object.
 
 u32*~>void leakLocal() {
@@ -257,4 +261,17 @@ Label makeLabel() {...}
 
 usize~>void lengths() {
     yield makeLabel().length; // OK: The `Label` is destroyed before the iterator is suspended.
+}
+
+type Tagged {
+    public Label label;
+    public u32 id;
+
+    public u32~>void takeLabel(self) ~self.label { // Error: A generator function can't have a partial void contract.
+        yield self.id;
+    }
+
+    public u32~>void takeAll(~self) { // OK: The frame owns the whole receiver.
+        yield self.id;
+    }
 }
