@@ -41,7 +41,7 @@ type PrivateStorage {
 void privateStorage() {
     PrivateStorage private_storage {};
 
-    private_storage.value; // Error: Field `value` is private in type `PrivateStorage`.
+    u8 private_value = private_storage.value; // Error: Field `value` is private in type `PrivateStorage`.
     u8 value_through_public_trait = (PublicView in private_storage).value; // 3: Trait visibility is independent from type visibility.
 }
 

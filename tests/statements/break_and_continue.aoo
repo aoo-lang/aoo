@@ -45,3 +45,21 @@ void nestedLabels() {
     'b: for 0..3 {}
     'b: for 0..3 {} // OK: The two loops don't nest.
 }
+
+void lambdaTargets(u8 mode) {
+    'outer: for 0..3 {
+        auto a = [] void () {
+            break 'outer; // Error: The label `'outer` isn't visible in the body of the lambda.
+        };
+        auto b = [] void () {
+            continue; // Error: There's no loop in the lambda.
+        };
+        auto c = [] void () {
+            'outer: for { break 'outer; } // OK: Targets the loop in the lambda.
+        };
+        auto d = [u8 start = match mode {
+            0 { continue 'outer; } // OK: The initial value of a capture is evaluated outside the body.
+            else => mode;
+        }] u8 () => start;
+    }
+}

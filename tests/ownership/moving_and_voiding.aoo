@@ -131,3 +131,22 @@ void bitwise() {
     u8! toggled = 0b1010;
     toggled = !toggled; // There's no compound form for prefix operators. `toggled != toggled` is a comparison.
 }
+
+bool take(~Logger logger) => true;
+
+void shortCircuits(bool ready, ~Logger a, ~Logger b, ~Logger c, ~Logger d) {
+    bool first = ready && take(~a); // Error: `a` is voided only if `ready` is `true`.
+    bool second = ready || take(~b); // Error: `b` is voided only if `ready` is `false`.
+    bool third = false && take(~c); // OK: Never evaluated, so `c` isn't voided.
+    print(c.name); // OK
+    bool fourth = true && take(~d); // OK: Always evaluated.
+    print(d.name); // Error: `d` is voided.
+}
+
+void leavingBranch(bool ready, ~Logger logger) {
+    if ready {
+        ~logger;
+        return;
+    }
+    print(logger.name); // OK: The path that voids `logger` doesn't reach this point.
+}

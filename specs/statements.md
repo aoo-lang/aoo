@@ -4,7 +4,7 @@ This chapter defines declarations and blocks, and the statements that choose, re
 
 ## Variable declarations
 
-A variable is declared with `Type name = initialValue;`. The initial value is mandatory. Several variables of the same type can be declared together, as in `Type name1 = initialValue1, name2 = initialValue2;`. `Type` applies to every variable with all of its attributes, so in `u8* a = p, b = q;`, both `a` and `b` are `u8*`. `Type!` declares mutable variables ([Mutability](ownership.md#mutability)), and a declaration initialized with a value construction can be shortened to `Type name {...};` ([Value construction](expressions.md#value-construction)).
+A variable is declared with `Type name = initialValue;`. The initial value is mandatory. Several variables of the same type can be declared together, as in `Type name1 = initialValue1, name2 = initialValue2;`. `Type` applies to every variable with all of its attributes, so in `u8* a = p, b = q;`, both `a` and `b` are `u8*`. The variables are declared one after another. Each name is visible from the end of its own initializer, so `u8 a = 1, b = a;` is valid and `u8 b = a, a = 1;` isn't, and the variables are destroyed in the reverse order, like those of separate declarations ([Destruction](ownership.md#destruction)). `Type!` declares mutable variables ([Mutability](ownership.md#mutability)), and a declaration initialized with a value construction can be shortened to `Type name {...};` ([Value construction](expressions.md#value-construction)).
 
 A variable can also be declared with a transfer, as in `Type name := *p;`, which moves the value out of a pointee and leaves the pointee holding no value ([Transfers](ownership.md#transfers)). The initializer must be a place reached through a dereference.
 
@@ -53,6 +53,8 @@ void named(~Pair pair) {
 
 A `;` alone isn't a statement, so `if (ready);` and `f();;` are compile errors.
 
+An expression followed by `;` is a statement, and its value is discarded. If the expression is only a place ([Places and prvalues](expressions.md#places-and-prvalues)), like `text;`, `p->count;` or `(items[i]);`, it's a compile error, because the statement would do nothing. The error suggests `~text;`, in case the value was meant to be destroyed ([Moving and voiding](ownership.md#moving-and-voiding)). The same applies wherever else the value of an expression is discarded: after `=>` in an arm of a statement match ([Arm bodies](#arm-bodies)), and in `init` and `post` of a C-style loop ([Loops](#loops)).
+
 A block `{ statements }` is a sequence of statements in a scope of its own, which can access the variables of the enclosing scopes. A block can be written as the body of a function, a lambda, a loop or a `match` arm, as a branch of an `if`, as the handler of `expr else` ([Unwrapping with `else`](#unwrapping-with-else)), and as a statement. A block isn't an expression and has no value, so a `{` where only an expression can be written begins an initializer list ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)).
 
 ## `if`
@@ -67,6 +69,8 @@ An `if` runs its first branch if its condition is true, and its `else` branch ot
 
 The `else` branch is written either as a block, `else { statements }`, or as a single statement without braces, `else statement`. `else if ...` is the second form, whose statement is another `if`. An `else` belongs to the nearest preceding `if` that doesn't have one yet, so in `if (a) if (b) f(); else g();` it belongs to `if (b)`. A statement containing `expr else handler` can't be a branch without braces ([Unwrapping with `else`](#unwrapping-with-else)).
 
+A single statement without braces, as a branch of an `if` or as the body of a loop, is in a scope of its own, as it would be in a block. It can't be a declaration, which includes a destructuring and a type or trait alias, because the declared name could never be used: the scope ends right after it. So `if (ready) u8 x = 1;` is a compile error.
+
 An `if` that stands alone as a statement is a statement `if`. Every other `if` is a value `if`, whose result is used, for example, as an initializer, an argument, an operand or a function's expression body, like a value match ([`match`](#match)). A value `if` must have an `else` branch, and each of its branches produces a value:
 
 1. A branch without braces is an expression, and its value is the result, as in `if (a > b) a else b`. `return`, `break` and `continue` are statements, so they can't be such a branch; write `else { return; }` instead.
@@ -74,7 +78,7 @@ An `if` that stands alone as a statement is a statement `if`. Every other `if` i
 
 Whether a branch is a block, or a single statement or expression, is decided only by whether it's written with braces. Both kinds can be mixed in one `if`, as in `if (ready) cached else { refresh(); break load(); }`.
 
-Only the chosen branch is evaluated. The values of all branches must have the same type or be implicitly convertible to the same type ([Implicit conversions](expressions.md#implicit-conversions)). A branch that leaves the `if` on every path, with `return`, with a `break` or `continue` targeting something outside of the `if`, or with a call returning `^`, has type `^` ([NoReturn type](types.md#noreturn-type)). Value matches use the same rules for their arms ([`match`](#match)).
+Only the chosen branch is evaluated. If the `if` has an expected type ([Expected type](expressions.md#expected-type)), the value of each branch must have that type or be implicitly convertible to it ([Implicit conversions](expressions.md#implicit-conversions)). Otherwise, the type of the `if` is the type of one of its branches, to which the values of all the other branches must be implicitly convertible. The compiler never chooses a type that no branch has. So for a `u8!*? a` and a `u8* b`, `auto p = if (ready) a else b;` is a compile error, although both would convert to `u8*?`, and `u8*? p = if (ready) a else b;` is valid. A branch that leaves the `if` on every path, with `return`, with a `break` or `continue` targeting something outside of the `if`, or with a call returning `^`, has type `^` ([NoReturn type](types.md#noreturn-type)) and doesn't take part in this choice. Value matches use the same rules for their arms ([`match`](#match)).
 
 A value `if` has the lowest precedence of the value expressions except assignment ([Operator precedence](expressions.md#operator-precedence)). Its `else` branch extends as far to the right as possible, so `if (c) a else b + 1` is `if (c) a else (b + 1)`, and `if (c) a else if (d) b else e` is a chain. An `else` inside a branch of a value `if` always belongs to an `if`, because `expr else handler` can't be a part of a larger expression ([Unwrapping with `else`](#unwrapping-with-else)).
 
@@ -107,7 +111,7 @@ The head of an `if` can be a declaration `Type name = expr` instead of a conditi
 
 The declaration follows the rules of variable declarations ([Variable declarations](#variable-declarations)). `Type` is the type of the success payload, a type that it converts to implicitly ([Conversions](expressions.md#conversions)), or `auto`, which stands for the type of the success payload, and `Type!` declares a mutable binding. If the success variant has no payload, there's nothing to bind, so the declaration is a compile error; use `match` ([`match`](#match)) or `expr else handler` instead.
 
-The declaration consumes `expr` like `expr else handler`. The success payload is moved into `name`, and the failed value is destroyed before the `else` branch runs, or before the `if` ends if it has no `else` branch. A named place is written without `~` and is voided whichever branch runs ([Moving and voiding](ownership.md#moving-and-voiding)), unless its type has implicit `dup`, as every nullable pointer type does, in which case it's duplicated ([`dup`](ownership.md#dup)). To use the payload of a failure variant, use `match` instead.
+The declaration consumes `expr` like `expr else handler`. The success payload is moved into `name`, the other prvalues created while evaluating `expr` are destroyed before the branch runs ([Evaluation order](expressions.md#evaluation-order)), and the failed value is destroyed before the `else` branch runs, or before the `if` ends if it has no `else` branch. A named place is written without `~` and is voided whichever branch runs ([Moving and voiding](ownership.md#moving-and-voiding)), unless its type has implicit `dup`, as every nullable pointer type does, in which case it's duplicated ([`dup`](ownership.md#dup)). To use the payload of a failure variant, use `match` instead.
 
 A declaration head is neither a condition ([Conditions](expressions.md#conditions)) nor an expression. It has no value and can only be the whole head of an `if` or of a condition loop ([Loops](#loops)), so `if (!(auto node = parent))`, `if ((auto node = parent) && ready)` and a declaration as the condition of a C-style `for` loop are compile errors. Its initializer can't be `expr else handler`. A head is a declaration if it begins with a complete type expression followed by a declaration name, and a condition otherwise ([Grouping and disambiguation](types.md#grouping-and-disambiguation)).
 
@@ -177,12 +181,12 @@ An arm body is either a block `{ ... }` or `=> expression;`, which is a block co
 
 A `match` that stands alone as an expression statement, like `match expr { ... };`, is a statement match. Every other `match` is a value match, whose result is used, for example, as an initializer, an argument, or a function's expression body. The two kinds differ only in how an arm produces a value:
 
-1. In a value match, an arm produces its value with `break value;`, and `=> expression;` is short for `{ break expression; }`. Every path through an arm must produce a value or leave the `match`. The values of all arms must have the same type or be implicitly convertible to the same type, following the same rule as the branches of a value `if` ([`if`](#if)).
+1. In a value match, an arm produces its value with `break value;`, and `=> expression;` is short for `{ break expression; }`. Every path through an arm must produce a value or leave the `match`. The type of the match and the conversions of the arm values follow the same rules as for the branches of a value `if` ([`if`](#if)).
 2. In a statement match, arms don't produce values. An arm ends at the end of its block, and the value of `=> expression;` is discarded.
 
 `return` always returns from the enclosing function ([`return`](#return)), including inside a value match. `break;` and `continue;` without a value always target the nearest enclosing loop, and `break value;` always targets the nearest enclosing value match or value `if` ([`break` and `continue`](#break-and-continue)). A `match` can be labeled like a loop, as in `'name: match expr { ... }`, so that `break 'name;` or `break 'name value;` targets it. For example, `break 'name;` ends an arm of a labeled statement match early.
 
-An arm that leaves the `match` on every path, with `return` or with a `break` or `continue` targeting something outside of the `match`, has type `^` ([NoReturn type](types.md#noreturn-type)). When control leaves a value match this way, the rest of the enclosing expression isn't evaluated. Temporaries that were already created are destroyed, and calls that weren't made don't apply their void contracts. `=> expression;` can't be used for `return`, `break` or `continue`, because they're statements. Write `Pattern { break; }` instead.
+An arm that leaves the `match` on every path, with `return` or with a `break` or `continue` targeting something outside of the `match`, has type `^` ([NoReturn type](types.md#noreturn-type)). When control leaves a value match this way, the rest of the enclosing expression isn't evaluated. Prvalues that were already created are destroyed ([Evaluation order](expressions.md#evaluation-order)), and so are the initialized fields of a value construction that isn't complete ([Value construction](expressions.md#value-construction)). Calls that weren't made don't apply their void contracts ([Void contracts](functions.md#void-contracts)). `=> expression;` can't be used for `return`, `break` or `continue`, because they're statements. Write `Pattern { break; }` instead.
 
 ### Payload bindings
 
@@ -406,6 +410,22 @@ A label can't be declared on a loop, a `match` or an `if` inside one that has th
 The target is decided by the form of the statement alone: a `break` without a value never targets a `match` or an `if` unless it names its label, and a `break` with a value never targets a loop.
 
 A statement label is introduced with `'name:` before a loop, a `match` or an `if`, and `break` and `continue` name it with the `'` as well ([Labels](lexical.md#labels)). An identifier after `continue` is a compile error, which tells the user that it isn't a label and suggests adding `'` before it. After `break`, an identifier begins the value of `break value;`, as in `break c - '0';`, so the same suggestion is given when such a `break` has no value match or value `if` to target.
+
+`break` and `continue` never leave a function. The body of a lambda can run after the statements around the lambda have ended, so nothing outside the lambda can be targeted from its body, and the statement labels outside aren't visible there ([Lambdas and captures](functions.md#lambdas-and-captures)). The lambda can use the same label for a statement of its own. The labels of expansions stay visible in the body, because they're resolved at compile time ([Binding pack elements](compile-time.md#binding-pack-elements)). The initial values of the captures are evaluated outside the body, so they aren't affected.
+
+```aoo
+void lambdaTargets() {
+    'outer: for {
+        auto f = [] void () {
+            break 'outer; // Error: `'outer` isn't visible in the body of the lambda.
+        };
+        auto g = [] void () {
+            'outer: for { break 'outer; } // OK: Targets the loop in the lambda.
+        };
+        break; // OK
+    }
+}
+```
 
 ## `return`
 

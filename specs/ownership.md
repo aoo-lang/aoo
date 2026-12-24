@@ -65,7 +65,27 @@ Assigning to a place reached through a dereference, such as `*p = value;` or `p-
 
 ### Merging control flow
 
-When control flow paths merge, such as after the branches of an `if`, a variable that has been voided on one path but not on the other is a compile error about a discrepancy in merging control flow. This prevents accidentally using a voided value after a merge without realizing it.
+When control flow paths merge, such as after the branches of an `if`, a variable that has been voided on one path but not on the other is a compile error about a discrepancy in merging control flow. This prevents accidentally using a voided value after a merge without realizing it. Only the paths that reach the merge count, so a branch that leaves with `return`, `break` or `continue`, or that never finishes, can void a variable that the other branch keeps.
+
+The same rule applies where paths merge inside an expression or a loop:
+
+1. At the end of `a && b` or `a || b`, the path that evaluated `b` merges with the path that skipped it. So `ready && take(~text)` is a compile error, wherever its result is used. If `a` is compile-time known ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), only one of the two paths exists: `false && take(~text)` never voids `text`, and `true && take(~text)` always does. The compiler never infers the value of any other `a`.
+2. At the start of each iteration of a loop, the path that comes back from the previous iteration merges with the path that enters the loop. `continue` comes back like reaching the end of the body, and in a C-style loop both run `post` first ([Loops](statements.md#loops)). So a variable from outside the loop that the body voids must hold a value again when the next iteration starts, and `post` can give it one.
+3. After a loop, the paths that leave it with `break` merge with the path on which its condition is false or its iterator has finished. A path that leaves the loop doesn't take part in rule 2, so a body can void a variable and then `break`.
+
+```aoo
+void merges(bool ready, ~Text a, ~Text b, ~Text c, ~Text d) {
+    bool first = ready && take(~a); // Error: `a` is voided only if `ready` is `true`.
+    bool second = false && take(~b); // OK: `take(~b)` is never evaluated, so `b` still holds its value.
+    for (; ready; c = makeText()) {
+        ~c;
+        continue; // OK: `post` gives `c` a value again before the next iteration.
+    }
+    for ready {
+        ~d; // Error: `d` is voided when the next iteration starts.
+    }
+}
+```
 
 ### Transfers
 

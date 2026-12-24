@@ -1,0 +1,13 @@
+type Text {
+    ~self {}
+}
+
+Text makeText() {...}
+
+void several(u8* p, u8* q) {
+    u8* a = p, b = q; // OK: Both variables are `u8*`.
+    u8 c = 1, d = c + 1; // OK: `c` is visible from the end of its own initializer.
+    u8 e = f, f = 1; // Error: `f` isn't declared yet.
+    u8 g = g; // Error: `g` isn't visible in its own initializer.
+    Text first = makeText(), second = first; // OK: `first` is moved into `second`.
+}

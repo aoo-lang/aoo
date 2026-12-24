@@ -17,7 +17,7 @@ void slices() {
     u8[] none = a[2..2]; // Empty.
     u8* none_start = none.ptr(); // OK: Not null, but must not be dereferenced.
 
-    a[1.5]; // Error: Type `u8[4]` does not define `op[]` for an index of type `f64`.
+    u8 fraction = a[1.5]; // Error: Type `u8[4]` does not define `op[]` for an index of type `f64`.
 
     u8! mutable_element = 1;
     u8![] mutable_elements = (&mutable_element!)[..1]; // OK: Slicing a `u8!*` gives a `u8![]` (specs/types.md#pointer-arithmetic).

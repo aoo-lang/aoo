@@ -1,0 +1,28 @@
+type Node {
+    public u32 value;
+}
+
+Node makeNode() {...}
+void work() {}
+
+enum Mode { On, Off }
+
+void expressionStatements(~Node node, Node* p, u32[4] items, usize i, Mode mode) {
+    work(); // OK
+    makeNode(); // OK: The value is destroyed at the end of the statement.
+    node; // Error: The statement does nothing. Write `~node;` to destroy the value.
+    (node); // Error: Grouping parentheses don't change that.
+    node.value; // Error: The statement does nothing.
+    p->value; // Error: The statement does nothing.
+    *p; // Error: The statement does nothing.
+    items[i]; // Error: The statement does nothing.
+    match mode {
+        On => node; // Error: An arm of a statement match discards its value, so this does nothing.
+        Off => work(); // OK
+    };
+    ~node; // OK
+}
+
+void emptyStatements(bool ready) {
+    if (ready); // Error: A `;` alone isn't a statement.
+}

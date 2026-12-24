@@ -60,7 +60,7 @@ void indexing(u8* p, u8!* q) {
     u8 previous = p[-1]; // OK: Same as `*(p - 1)`. Not checked.
     q[0] = 7; // OK: The pointee is mutable.
     p[0] = 7; // Error: Cannot assign to an immutable `u8` element.
-    p[1.5]; // Error: A pointer can only be indexed with a `usize` or an `isize`.
+    u8 fraction = p[1.5]; // Error: A pointer can only be indexed with a `usize` or an `isize`.
 }
 
 void slicing(u8* p, u8!* q) {
@@ -76,11 +76,11 @@ void slicing(u8* p, u8!* q) {
 }
 
 void unsupported(void* raw, Draw* drawable, u8*? maybe) {
-    raw + 1; // Error: The size of `void` is `0`.
-    raw[0]; // Error: The size of `void` is `0`.
-    drawable + 1; // Error: The size of the pointee of a trait pointer isn't known.
-    drawable[..1]; // Error: The size of the pointee of a trait pointer isn't known.
-    maybe + 1; // Error: `maybe` is nullable. Write `maybe?? + 1` or unwrap it with `else` first.
-    maybe[0]; // Error: `maybe` is nullable. Write `maybe??[0]` or unwrap it with `else` first.
-    maybe[..1]; // Error: `maybe` is nullable. Write `maybe??[..1]` or unwrap it with `else` first.
+    auto a = raw + 1; // Error: The size of `void` is `0`.
+    auto b = raw[0]; // Error: The size of `void` is `0`.
+    auto c = drawable + 1; // Error: The size of the pointee of a trait pointer isn't known.
+    auto d = drawable[..1]; // Error: The size of the pointee of a trait pointer isn't known.
+    auto e = maybe + 1; // Error: `maybe` is nullable. Write `maybe?? + 1` or unwrap it with `else` first.
+    auto f = maybe[0]; // Error: `maybe` is nullable. Write `maybe??[0]` or unwrap it with `else` first.
+    auto g = maybe[..1]; // Error: `maybe` is nullable. Write `maybe??[..1]` or unwrap it with `else` first.
 }

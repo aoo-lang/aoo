@@ -44,6 +44,19 @@ void values(u8 a, u8 b, bool flag) {
     } else 0; // OK: `break 'outer a;` targets the labeled value `if`.
 }
 
+void resultTypes(bool flag, u8!* a, u8*? b, u8!*? c, u8* d, u16 wide, u8 small) {
+    auto x = if (flag) a else b; // OK: `u8!*` converts to `u8*?`, the type of `b`.
+    auto y = if (flag) c else d; // Error: Neither branch converts to the type of the other one. Declare the type of `y`.
+    u8*? z = if (flag) c else d; // OK: Both branches convert to the expected type.
+    auto w = if (flag) small else wide; // OK: `u16`, the type of `wide`.
+}
+
+void declarationBranches(bool flag) {
+    if (flag) u8 x = 1; // Error: A declaration can't be a branch without braces.
+    if (flag) { u8 x = 1; } else { u8 x = 2; } // OK
+    u8 x = 3; // OK: The variables in the branches aren't visible here.
+}
+
 u8 leaves(bool flag) {
     u8 v = if (flag) 1 else { return 0; }; // OK: The `else` branch has type `^`.
     u8 w = if (flag) 1 else return 0; // Error: `return` is a statement. Write `else { return 0; }`.

@@ -309,7 +309,7 @@ Statement       = Block
                 | Expr ";" ;
 ```
 
-See [Blocks](statements.md#blocks), [`return`](statements.md#return), [Generator functions](functions.md#generator-functions) and [`break` and `continue`](statements.md#break-and-continue).
+An expression statement can't consist only of a place. See [Blocks](statements.md#blocks), [`return`](statements.md#return), [Generator functions](functions.md#generator-functions) and [`break` and `continue`](statements.md#break-and-continue).
 
 ### Declarations in blocks
 
@@ -335,7 +335,7 @@ IfHead          = DeclHead | Expr ;
 DeclHead        = Type IDENT "=" Expr ;
 ```
 
-An `else` belongs to the nearest `if` without one. A statement that contains `expr else handler` can't be a branch written without braces. See [`if`](statements.md#if) and [Unwrapping declarations](statements.md#unwrapping-declarations).
+An `else` belongs to the nearest `if` without one. A declaration, an alias and a statement that contains `expr else handler` can't be a branch written without braces, or the body of a loop written without braces. See [`if`](statements.md#if) and [Unwrapping declarations](statements.md#unwrapping-declarations).
 
 ### Loops
 

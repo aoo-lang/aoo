@@ -1,34 +1,36 @@
 import std:container:Array;
 
+void visit(u8 value) {}
+
 void loops() {
     u8 a = 10;
 
     for (u8! i = 0; i < a; i++) {
-        a;
+        visit(a);
     }
 
-    for (u8! i = 0; i < a; i++) a;
+    for (u8! i = 0; i < a; i++) visit(a);
 
     for u8! i = 0; i < a; i++ { // OK: The parentheses of a C-style loop can be left out.
-        a;
+        visit(a);
     }
 
-    for u8! i = 0; i < a; i++ a; // Error: Expected `{`. Without parentheses, the body must be a block.
+    for u8! i = 0; i < a; i++ visit(a); // Error: Expected `{`. Without parentheses, the body must be a block.
 
     for (auto i in 0..a) {
-        a;
+        visit(a);
     }
 
     for auto i in 0..a {
-        a;
+        visit(a);
     }
 
-    for (auto i in 0..a) a;
+    for (auto i in 0..a) visit(a);
 
-    for auto i in 0..a a; // Error: Expected `{`.
+    for auto i in 0..a visit(a); // Error: Expected `{`.
 
     for u8 i in 0..a {
-        a;
+        visit(a);
     }
 
     for auto! i in 0..a {
@@ -38,28 +40,28 @@ void loops() {
     for auto! i in (0..a)! {} // Error: `!` can't be written on a prvalue.
 
     for auto i! in 0..a { // Error: `!` is never written after a declared name. Use `auto! i`.
-        a;
+        visit(a);
     }
 
     for i in 0..a { // Error: The loop variable needs a type. Use `auto i`.
-        a;
+        visit(a);
     }
 
     for (0..a) {
-        a;
+        visit(a);
     }
 
     for a-1..a+10 {
-        a;
+        visit(a);
     }
 
-    for (0..a) a;
+    for (0..a) visit(a);
 
-    for a-1..a+10 a; // Error: Expected `{`.
+    for a-1..a+10 visit(a); // Error: Expected `{`.
 
-    for { a; }
+    for { visit(a); }
 
-    for a; // Error: Expected `{`.
+    for visit(a); // Error: Expected `{`.
 
     Array<u8>! items = Array<u8>:new();
 
@@ -367,4 +369,43 @@ void conditionLoops(u32 n, Node*? head) {
 void traitConditions<type T>(bool ready) {
     for ready && (Shape in T) { break; } // OK: The trait query is in grouping parentheses.
     for Shape in T {} // Error: A top-level `in` is never a trait query, so `Shape` is a loop variable without a type.
+}
+
+type Token {
+    public u32 id;
+
+    ~self {}
+}
+
+Token makeToken() {...}
+void consume(~Token token) {}
+bool isReady(Token token) => token.id != 0;
+
+void voidedInLoops(bool ready, u32 count, ~Token a, ~Token b, ~Token c, ~Token d) {
+    for ready {
+        ~a; // Error: `a` is still voided when the next iteration starts.
+    }
+    for (; ready; b = makeToken()) {
+        consume(~b);
+        continue; // OK: `continue` runs `post`, which gives `b` a value again.
+    }
+    for ready {
+        consume(~c);
+        if (count > 3) continue; // Error: `c` is voided on this path to the next iteration.
+        c = makeToken(); // OK
+    }
+    for {
+        consume(~d);
+        break; // OK: This path never starts another iteration.
+    }
+    u32 last = d.id; // Error: `d` is voided by the loop.
+}
+
+void loopTemporaries() {
+    for isReady(makeToken()) {} // OK: Each `Token` is destroyed before the body runs.
+}
+
+void declarationBodies(bool ready) {
+    for (ready) u8 x = 1; // Error: A declaration can't be a body without braces.
+    for (ready) { u8 x = 1; } // OK
 }
