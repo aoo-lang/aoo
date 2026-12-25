@@ -13,6 +13,7 @@ export "C" i32 compareViews(void*? a, void*? b) {...} // Error: A function expor
 export "C" T first<type T>(~T* values) {...} // Error: A function exported to C can't have comptime parameters.
 export "C" usize total(~u8[] bytes) {...} // Error: A slice isn't C-compatible.
 export "C" f64 norm(~Point p) {...} // Error: `Point` isn't C-compatible. Pass a pointer.
+export "C" u32 checksum(~u8[4] data) {...} // Error: An array isn't C-compatible. Pass a pointer.
 export "C" u32*~>void numbers(~u32 n) {...} // Error: A generator function can't be exported to C.
 export "C" u64 limit = 10; // Error: `export "C"` can only be written before a function.
 export "C" type Pair {...} // Error: `export "C"` can only be written before a function.

@@ -68,3 +68,11 @@ void variadic(f32 ratio, u8 small, bool flag) {
     printf(c"%s\n", c"text"); // OK
     auto print = printf; // Error: A variadic C function can't be used as a value.
 }
+
+trait Draw {}
+
+void variadicPointers(Draw* drawn, u8* bytes) {
+    printf(c"%p\n", bytes); // OK
+    printf(c"%p\n", drawn); // Error: A trait pointer isn't a C pointer. Write `drawn as void*`.
+    printf(c"%p\n", drawn as void*); // OK
+}

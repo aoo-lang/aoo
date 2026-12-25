@@ -9,11 +9,15 @@
 //     extern int counter;
 //     extern const int limit;
 //     long double precise(void);
+//     union Mode { unsigned fast : 1; unsigned level : 3; struct { int low; }; };
+//     struct Logger { int level; int (*log)(const char* format, ...); };
 
 import "C":{FILE, fopen, struct_stat, size_t, ptrdiff_t, Vector2, union_Value, struct_Flags, struct_Tagged, struct_Packed};
 import "C":{enum_Color, RED, GREEN, counter, limit};
 import "C":precise; // Error: `long double` has no translation, so `precise` can't be imported.
 import "C":{int, unsigned_long, char};
+import "C":union_Mode; // OK
+import "C":struct_Logger; // Error: A pointer to a variadic function has no translation, so `struct Logger` can't be imported.
 import "C":unsigned long; // Error: The words of a C keyword type are joined by `_`. Write `"C":unsigned_long`.
 
 void primitives(usize size, isize offset) {
@@ -73,4 +77,10 @@ void reflection() {
     bool fileEnum = FILE:type:is_enum; // false
     bool fileCompound = FILE:type:is_compound; // false: An incomplete type has no fields.
     usize fileFields = FILE:type:fields:len; // Error: `FILE` isn't a compound type, so it has no `fields`.
+}
+
+void unionMembers(union_Mode mode) {
+    u32 fast = mode.bits0 & 1; // OK: Each bit-field of a union is a variant of its own.
+    u32 level = mode.bits1 & 7; // OK: It starts at the same bit as `fast`.
+    i32 low = mode.anonymous0.low; // OK
 }
