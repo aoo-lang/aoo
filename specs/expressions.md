@@ -183,7 +183,7 @@ A wrapped result is defined, so it's never undefined behavior. Division and rema
 
 The check of a wrappable operation is turned off:
 
-1. Inside `#arith:wrapping(expr)`, an optional compiler identifier ([Compiler identifiers](lexical.md#compiler-identifiers)). It has the type and the value of `expr`, and every wrappable operation written in `expr` wraps, also when it's evaluated at compile time. An operation in the body of a function that `expr` calls, including an overloaded operator ([Operator overloading](#operator-overloading)) or a lambda written in `expr`, keeps its check. `#arith:wrapping(expr)` is compile-time known if `expr` is ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)).
+1. Inside `#arith:wrapping(expr)`, an optional compiler identifier ([`#arith:wrapping`](compiler-identifiers.md#arithwrapping)). It has the type and the value of `expr`, and every wrappable operation written in `expr` wraps, also when it's evaluated at compile time. An operation in the body of a function that `expr` calls, including an overloaded operator ([Operator overloading](#operator-overloading)) or a lambda written in `expr`, keeps its check. `#arith:wrapping(expr)` is compile-time known if `expr` is ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)).
 2. When the program is compiled without the checks of wrappable operations. A compiler doesn't have to offer this, and it decides how it's chosen. Then every wrappable operation evaluated at runtime wraps. An operation evaluated at compile time outside of `#arith:wrapping` is still checked, so its failure is still a compile error.
 
 ```aoo

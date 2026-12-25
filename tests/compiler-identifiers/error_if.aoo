@@ -1,0 +1,25 @@
+type Header {
+    u32 magic;
+    u32 size;
+}
+
+#error_if(Header:type:size != 8, "`Header` must have 8 bytes."); // OK: The condition is `false`. It can use the names of the file.
+#error_if(Header:type:size == 8, "size: ", Header:type:size); // Error: The condition is `true`.
+#error_if(Header:type:align != 8); // Error: The error reports the condition.
+#error_if(false, Missing:type:size); // OK: The pieces aren't checked if the condition is `false`.
+#error_if(Missing:type:size != 8); // Error: `Missing` isn't declared. The condition is always checked.
+
+trait Clone {
+    type(self) clone(self);
+}
+
+void store<type T>(T value) {
+    #error_if(!(Clone in T), T, " doesn't implement `Clone`."); // Error for `store<bool>`.
+    #error_if(T:type:is_array, "arrays of ", T:type:ElementType); // OK for `bool`: The pieces aren't checked if the condition is `false`.
+}
+
+void uses(bool flag) {
+    store(flag);
+    #error_if(flag, "text"); // Error: The condition must be compile-time known.
+    #error_if(); // Error: The condition is missing.
+}

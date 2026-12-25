@@ -30,7 +30,7 @@ The lexer divides the source text into tokens by reading the longest token at ea
 | Class | Tokens | Defined in |
 |---|---|---|
 | `IDENT` | An identifier that isn't a keyword. Built-in names such as `u8` and `true` are identifiers. | [Identifiers](lexical.md#identifiers) |
-| `HASH_IDENT` | A compiler identifier, a `#` directly followed by an identifier, as in `#arith`. | [Compiler identifiers](lexical.md#compiler-identifiers) |
+| `HASH_IDENT` | A compiler identifier, a `#` directly followed by an identifier, as in `#arith`. | [Compiler identifiers](compiler-identifiers.md) |
 | `INT` | An integer literal, with an optional integer suffix. | [Numeric literals](lexical.md#numeric-literals) |
 | `FLOAT` | A floating-point literal with an optional floating-point suffix, or a decimal integer literal with a floating-point suffix, as in `1f32`. | [Numeric literals](lexical.md#numeric-literals) |
 | `STRING` | A string literal without the prefix `f`: `"..."`, `c"..."`, `r"..."` and `cr"..."`. | [String and character literals](lexical.md#string-and-character-literals) |
@@ -118,7 +118,11 @@ TopLevelItem    = ImportDecl
                 | Visibility ":"                         (* a visibility section *)
                 | ( "export" | Visibility )? Declaration
                 | "export" C_ROOT FunctionDecl
-                | TraitImpl ;
+                | TraitImpl
+                | TopLevelIf
+                | HASH_IDENT · "(" List(Argument)? ")" ";" ;  (* only #error and #error_if *)
+TopLevelIf      = "if" Expr TopLevelBlock ( "else" ( TopLevelIf | TopLevelBlock ) )? ;
+TopLevelBlock   = "{" TopLevelItem* "}" ;
 Declaration     = TypeDecl
                 | EnumDecl
                 | TraitDecl
@@ -128,7 +132,7 @@ Declaration     = TypeDecl
                 | VariableDecl ;                        (* global variables and parametric constants *)
 ```
 
-See [Modules](program.md#modules), [Top-level declarations](program.md#top-level-declarations), [Visibility of top-level declarations](program.md#visibility-of-top-level-declarations), [Exports](program.md#exports) and [Exporting functions to C](c-interop.md#exporting-functions-to-c).
+See [Modules](program.md#modules), [Top-level declarations](program.md#top-level-declarations), [Top-level `if`](program.md#top-level-if), [Visibility of top-level declarations](program.md#visibility-of-top-level-declarations), [Exports](program.md#exports) and [Exporting functions to C](c-interop.md#exporting-functions-to-c).
 
 ### Imports and re-exports
 
@@ -151,6 +155,14 @@ ImportBranch    = IDENT ( "as" ( IDENT | "void" ) )?
 See [Imports](program.md#imports) and [Re-exports](program.md#re-exports). With `module`, every name that an import binds is a module, and without it every name is an item. Braces around a single item, a re-export whose full path leads into the current module, an alias that repeats the name it re-exports, a final `*` in braces unless it follows distinct single names with `as`, `as void` outside such braces and `import module` with a `"C"` path are compile errors. A re-export and an exported global variable whose type is a path can start alike, as `export module:Point;` and `export module:Point origin = {};`: the token after the path tells them apart.
 
 ## Declarations
+
+### Modifiers
+
+```
+Modifier        = HASH_IDENT ( · ":" · IDENT )* ( · "(" List(Argument)? ")" )? ;
+```
+
+Any number of `Modifier`s can be written before a `TopLevelItem`, a `TypeMember`, a `TraitMember`, a `Variant`, a `Param`, a `Capture` and a `Statement`. The productions don't repeat this. See [Forms and positions](compiler-identifiers.md#forms-and-positions).
 
 ### Types
 
@@ -277,7 +289,7 @@ TypeAtom        = TypePathRoot ( · ComptimeArgs )?
                 | "(" Type ")"
                 | "(" TraitExpr ")"                     (* an intersection of traits as the pointee of a trait pointer *)
                 | ClosureType ;
-TypePathRoot    = IDENT | ModuleItem | C_ROOT ;
+TypePathRoot    = IDENT | ModuleItem | C_ROOT | HASH_IDENT ;
 ModuleItem      = "module" · ":" · IDENT ;           (* a declaration of the file's own module *)
 PathPart        = IDENT | "type" | "enum" | "trait" ;
 ClosureType     = "[" List(Type)? "]" ClosureReturn · "(" List(CallableParam)? ")" ;
@@ -451,7 +463,8 @@ PathRoot        = IDENT | ModuleItem | C_ROOT | HASH_IDENT ;
 Argument        = ( IDENT ":=" )? ( IfLevel | "auto" )
                 | IDENT ":=" IfLevel ( ";" IfLevel )+   (* several elements only for a pack *)
                 | ValueExpansion
-                | FSTRING ;
+                | FSTRING
+                | Type ;                                (* only for a compiler identifier that takes types *)
 ```
 
 See [Member access](expressions.md#member-access), [Indexing and slicing](expressions.md#indexing-and-slicing), [Paths](program.md#paths), [Operator overloading](expressions.md#operator-overloading), [Reflection items](reflection.md#reflection-items), [Field handles](reflection.md#field-handles), [Mutability](ownership.md#mutability), [Nullable pointers](types.md#nullable-pointers), [Named arguments](functions.md#named-arguments), [Formatted string arguments](functions.md#formatted-string-arguments) and [Expansion](compile-time.md#expansion).

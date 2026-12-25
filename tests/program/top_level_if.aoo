@@ -1,0 +1,59 @@
+// The build gives this module the header <errno.h> of the target.
+module app:platform;
+
+import std:io:print;
+
+if #target:c_library == Ucrt { // OK: `Ucrt` is looked up in `#target:CLibrary`.
+    import "C":_errno;
+    i32 errno() => *_errno()??;
+} else {
+    import "C":__errno_location; // OK: Not resolved where the other branch is taken.
+    i32 errno() => *__errno_location()??;
+}
+
+if (#target:os == #target:Os:Windows && !#build:option("portable")) { // OK
+    public:
+    u8 separator = 92;
+} else if #target:os == Linux {
+    public u8 separator = 47;
+
+    if #target:arch == X86_64 { // OK: A top-level `if` can contain another one.
+        usize cacheLine = 64;
+    } else {
+        usize cacheLine = 128;
+    }
+}
+
+u8 local = 1; // Private: The section in the branch above ends with the branch.
+
+i32 current() => errno(); // OK: The declarations of the taken branch are visible in the whole file.
+
+bool enabled = true;
+usize limit<usize N> = N;
+
+if enabled { // Error: The condition can't use a name of the file.
+    void traced() {}
+}
+
+if limit<4> == 4 { // Error: The condition can't use a name of the file.
+    void limited() {}
+}
+
+if #target:os == Solaris { // Error: `#target:Os` has no variant `Solaris`.
+    void solaris() {}
+}
+
+if #target:arch { // Error: The condition isn't a `bool`.
+    void anyArch() {}
+}
+
+if #target:os == Windows
+    void unbraced() {} // Error: The branch of a top-level `if` is written in braces.
+
+if #target:os == Windows {
+    module app:windows; // Error: A module declaration can only be written at the start of a file.
+}
+
+if #target:os == Windows {
+    print("windows"); // Error: Statements can only be written in a function body.
+}

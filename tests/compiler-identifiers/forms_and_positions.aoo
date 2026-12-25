@@ -1,0 +1,22 @@
+// No compiler provides `#nothing:here`, and this specification doesn't define any modifier yet.
+void unknownModifier(#nothing:here u8* pointer) {} // Error: The compiler doesn't provide `#nothing:here`.
+
+u32 spaced(u32 x) => #arith:wrapping (x + 1); // Error: The argument list must directly follow `#arith:wrapping`.
+u32 named(u32 x) => #arith:wrapping(expr := x + 1); // Error: The arguments of a compiler identifier can't be named.
+void typed(#target:os u8 x) {} // Error: `#target:os` is a value, not a modifier.
+
+void discarded(u8* pointer) {
+    if false { #nothing:here u8* copy = pointer; } // OK: The branch is discarded.
+    if false { #nothing:here unroll 4 -> (pointer); } // OK: Only the tokens and the brackets are checked.
+    if false { #nothing:here (pointer; } // Error: The brackets don't match.
+    if false { pointer pointer; } // Error: Without an unknown compiler identifier, the branch must be syntactically valid.
+    if true { #nothing:here u8* copy = pointer; } // Error: The branch is compiled.
+}
+
+void perInstance<type T>(T value) {
+    if T:type:is_array { #nothing:here(4) unroll(value); } // OK as long as no instantiation takes the branch.
+}
+
+if #build:option("never-set") {
+    #nothing:here export u8 flag = 1; // OK if the build doesn't set the option.
+}

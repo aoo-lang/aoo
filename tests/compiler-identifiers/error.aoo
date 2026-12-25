@@ -1,0 +1,55 @@
+trait Hash {
+    u64 hash(self);
+}
+
+trait Hash in u8 {
+    u64 hash(self) => self as u64;
+}
+
+u64 hashOf<type T>(T value) {
+    if Hash in T { return value.hash(); }
+    else { #error(T, " doesn't implement `Hash`."); } // Error for `hashOf<bool>`.
+}
+
+void neverInstantiated<type T>() {
+    #error("Not reported."); // OK: No instantiation contains it.
+}
+
+void uses(u8 byte, bool flag) {
+    hashOf(byte); // OK: The branch with the error is discarded.
+    hashOf(flag);
+}
+
+u8[auto] message = "unsupported";
+
+void reached(bool flag, u8[] text) {
+    if false { #error("Discarded."); } // OK
+    if flag { #error(message); } // Error: `unsupported`.
+    #error(text); // Error: `text` isn't compile-time known.
+    u8 value = if (true) 1 else #error("Discarded."); // OK: `#error` has the type `^`.
+}
+
+enum Level { Low, High }
+
+void pieces<type T, usize N, type... Ts>() {
+    #error(); // Error: A message can be empty.
+    #error("size ", N, ", ", true, ", ", Level:High); // Error: The message contains `size`, the value of `N`, `true` and `High`.
+    #error(T, u8*, Hash); // Error: Types and traits are written by their names.
+    #error(f"{T} has {N} items"); // Error: The same as `T, " has ", N, " items"`.
+    #error("unsupported: ", ...Ts); // Error: Every element of `Ts` is a piece.
+    #error(message := "text"); // Error: The arguments of a compiler identifier can't be named.
+}
+
+void usePieces() {
+    pieces<bool, 4, u8, u16>();
+}
+
+auto kept = #error; // Error: `#error` is written with its argument list and can't be used as a value.
+
+if #target:arch == X86_64 {
+    u8 wordSize = 8;
+} else if #target:arch == Aarch64 {
+    u8 wordSize = 8;
+} else {
+    #error("Unsupported architecture: ", #target:arch); // OK: Only reported if this branch is taken.
+}

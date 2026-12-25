@@ -101,15 +101,7 @@ u32 if = 3; // Error: `if` is a keyword.
 
 ## Compiler identifiers
 
-An identifier that starts with `#` is a compiler identifier. It names something that the compiler itself provides, not a declaration of a module.
-
-The compiler identifiers that this specification defines are written as paths whose first part starts with `#`, as in `#arith:wrapping` ([Paths](program.md#paths)). The first part names a compiler module, which groups related compiler identifiers, and the part after it names a member of that module. Each of them is either required or optional. A compiler must provide every required compiler identifier and may leave out an optional one, and a compiler that provides one of them must give it exactly the meaning that this specification defines.
-
-Every other compiler identifier is an extension of a compiler. A compiler doesn't have to provide any extension, and it decides what an extension means. Using a compiler identifier that the compiler doesn't provide is a compile error.
-
-| Compiler identifier | Kind | Definition |
-|---|---|---|
-| `#arith:wrapping` | Optional | [Wrappable operations](expressions.md#wrappable-operations) |
+A `#` directly followed by an identifier, as in `#arith`, begins a compiler identifier, which is a path such as `#arith:wrapping` ([Paths](program.md#paths)). It names something that the compiler itself provides, not a declaration of a module. The compiler identifiers and their meanings are defined in [Compiler identifiers](compiler-identifiers.md).
 
 ## Numeric literals
 
@@ -288,7 +280,7 @@ Each piece is a string literal of its own. Escapes are processed in the pieces o
 
 In an interpolation, the lexer reads ordinary tokens up to the `}` that matches the opening `{`, counting the braces of the expression itself, such as those of an initializer list. String literals, formatted strings included, can be written in an interpolation, and their quotes don't end the enclosing formatted string. Comments can't be written in an interpolation, and a line break can be written in an interpolation only in a raw formatted string. A `:` in an interpolation belongs to the expression, as in `{T:type:len}`, because there are no format specifiers.
 
-A formatted string isn't an expression and has no type. It can only be written as an argument of a call ([Formatted string arguments](functions.md#formatted-string-arguments)).
+A formatted string isn't an expression and has no type. It can only be written as an argument of a call ([Formatted string arguments](functions.md#formatted-string-arguments)) or as a piece of the message of `#error` or `#error_if` ([`#error`](compiler-identifiers.md#error)).
 
 ```aoo
 print(f"x={x}, y={y}"); // The pieces "x=", ", y=" and "", and the interpolations `x` and `y`.

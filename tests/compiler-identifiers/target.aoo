@@ -1,0 +1,14 @@
+usize pageSize() {
+    if #target:os == Windows { return 4096; } // OK
+    else { return 16384; }
+}
+
+u8 archId() => match #target:arch { // OK
+    X86_64 => 1;
+    Aarch64 => 2;
+};
+
+void onlyLinux() if #target:os == Linux {} // Error where the target isn't Linux: The condition is `false`.
+
+#target:CLibrary library = #target:c_library; // OK: The enums are used like enums of the program.
+bool misspelled = #target:os == Window; // Error: `#target:Os` has no variant `Window`.

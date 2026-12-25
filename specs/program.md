@@ -46,7 +46,7 @@ i32 main() { // OK
 
 ## Top-level declarations
 
-The top level of a file can contain a module declaration, imports, re-exports, visibility sections, types, enums, traits, trait implementations, functions, aliases, parametric constants and global variables ([Global variables](#global-variables)). Statements, such as an assignment, a call, a loop or voiding a place with `~place;`, can only be written in a function body.
+The top level of a file can contain a module declaration, imports, re-exports, visibility sections, types, enums, traits, trait implementations, functions, aliases, parametric constants, global variables ([Global variables](#global-variables)), top-level `if`s ([Top-level `if`](#top-level-if)), and `#error` and `#error_if` ([`#error`](compiler-identifiers.md#error), [`#error_if`](compiler-identifiers.md#error_if)). Other statements, such as an assignment, a call, a loop or voiding a place with `~place;`, can only be written in a function body.
 
 A name declared at the top level or bound by an import is visible throughout the file, even before the declaration or import. A visibility section affects which other files can use a declaration, as described below.
 
@@ -133,6 +133,28 @@ import math:first; // OK
 import math:shared; // Error: `shared` is public, so it can be used only in `math`. Only exported declarations can be imported by other modules.
 ```
 
+### Top-level `if`
+
+An `if` at the top level of a file chooses which declarations the file contains, for example depending on the target platform. It's written like an `if` statement whose branches are blocks, with an optional `else`, which can be followed by another `if` ([`if`](statements.md#if)). A branch can contain everything that the top level can, including imports, re-exports, trait implementations, other top-level `if`s and `#error`, which reports a target that the file doesn't support, but not a module declaration.
+
+```aoo
+module app:c;
+
+if #target:c_library == Ucrt {
+    import "C":_errno;
+    public i32 errno() => *_errno()??;
+} else {
+    import "C":__errno_location;
+    public i32 errno() => *__errno_location()??;
+}
+```
+
+The condition is made only of compiler identifiers ([Compiler identifiers](compiler-identifiers.md)), literals, operators and grouping parentheses, and must be a compile-time known `bool` ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)). It can't use any other name, because the names of the file are only known once its declarations are chosen. The only exception is a variant written without its enum in a comparison, like `Ucrt` above, which is always looked up in the enum and never in the file ([Comparison operators](expressions.md#comparison-operators)).
+
+The declarations of the taken branch belong to the file as if they were written in place of the `if`, so they're visible throughout the file. The other branches only need to be syntactically valid: their declarations don't exist, and their imports aren't resolved, so they can name modules and C declarations that the target doesn't have. They can also contain compiler identifiers that the compiler doesn't provide ([Identifiers in discarded branches](compiler-identifiers.md#identifiers-in-discarded-branches)). Different branches can therefore declare the same name.
+
+The section that applies before an `if` also applies at the start of each branch ([Visibility of top-level declarations](#visibility-of-top-level-declarations)). A section written in a branch ends with the branch.
+
 ### Types in the interface of a declaration
 
 A top-level declaration can't expose a type or a trait that is less visible than the declaration itself, where `private` is less visible than `public` and `public` less than `export`. So the interface of a public declaration can't mention a private type or trait, and the interface of an exported one can mention only exported ones. Otherwise, code could get values of a type that it can't name. The interface of a declaration is made of:
@@ -218,6 +240,8 @@ A single colon `:` is the declaration traverser, while `.` is the member access 
 A path in code starts from a name in scope ([Scopes](#scopes)): a local name, a top-level declaration of the file, an imported declaration, or a module imported with `import module`, from which the path continues through its submodules and their declarations ([Imports](#imports)). A full module path is written only in a module declaration, an import and a re-export, so nothing in another module can be reached without an import. After `import module std:container;`, the type `String` of `std:container` is written `container:String`, and `std:container:String` in code is a compile error, unless the file also imports the module `std`. Declarations of C headers are reached the same way, through an import ([Importing C declarations](c-interop.md#importing-c-declarations)).
 
 A path in code can also start with `module:`, written without trivia, which stands for the module of the file. `module:name` reaches the public or exported declaration `name` of that module, including a re-exported one, whichever file it's in, and the path can continue from it, as in `module:Pair:new` ([Visibility of top-level declarations](#visibility-of-top-level-declarations)). It means the same in every file of the module: it never reaches a private declaration, not even one of the file itself. It doesn't reach a submodule either, which needs an import like any other module. Outside code, `module:name` is written only in a re-export ([Re-exports](#re-exports)), so `import module:name;` is a compile error.
+
+A path can also start with a compiler identifier, such as `#target:Os`, and continue from the type or the value that it gives, as in `#target:Os:Windows` ([Compiler identifiers](compiler-identifiers.md#names-and-modules)).
 
 A module and a declaration can have the same path ([Imports](#imports)). When a step of a path from a module reaches both a submodule and a declaration of that module with the same name, the step is an ambiguity error, whatever follows it. A path from a module reaches only the declarations that the file could import from it, so a private declaration is never one of the two, nor is a public one outside its module ([Visibility of top-level declarations](#visibility-of-top-level-declarations)). The compiler doesn't prefer either one, because then adding a submodule or an export would silently change what an existing path means. The target is chosen with an import and an alias instead, as in `import app:stats as counter;` for the declaration and `import module app:stats as flags;` for the module.
 

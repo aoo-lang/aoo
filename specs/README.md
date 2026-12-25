@@ -16,6 +16,7 @@ This directory is the specification of AOO. It defines the syntax and the meanin
 10. [Compile-time evaluation and parametric declarations](compile-time.md)
 11. [Reflection](reflection.md)
 12. [C interoperability](c-interop.md)
+13. [Compiler identifiers](compiler-identifiers.md)
 
 Appendix: [Grammar](grammar.md), a summary of the syntax that isn't normative.
 

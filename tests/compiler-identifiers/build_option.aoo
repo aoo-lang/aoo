@@ -1,0 +1,8 @@
+bool tracing = #build:option("tracing"); // OK: `false` unless the build sets the option.
+
+void trace(u8[] name) {
+    if #build:option("tracing") { record(name); } // Only compiled if the option is set.
+    #build:option(name); // Error: `name` isn't compile-time known.
+}
+
+void record(u8[] name) {}

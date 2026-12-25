@@ -1,0 +1,11 @@
+type Os = #target:Os; // OK: The alias names the type that the member gives.
+bool onWindows = #target:os == Os:Windows; // OK
+bool longer = #target:os == #target:Os:Windows; // OK: The path continues from the type `#target:Os`.
+usize osSize = #target:Os:type:size; // OK
+
+type Alias = #target; // Error: `#target` is a compiler module, not a type.
+import #target:os; // Error: A compiler module can't be imported.
+bool missing = #target:endian == 0; // Error: The compiler doesn't provide `#target:endian`.
+
+u32 wrap(u32 x) => #arith:wrapping(x * 31); // OK if the compiler provides the optional `#arith:wrapping`.
+auto wrapper = #arith:wrapping; // Error: `#arith:wrapping` is written with its argument list and can't be used as a value.
