@@ -291,7 +291,8 @@ TypeAtom        = TypePathRoot ( · ComptimeArgs )?
                 | ClosureType ;
 TypePathRoot    = IDENT | ModuleItem | C_ROOT | HASH_IDENT ;
 ModuleItem      = "module" · ":" · IDENT ;           (* a declaration of the file's own module *)
-PathPart        = IDENT | "type" | "enum" | "trait" ;
+PathPart        = IDENT | "type" | "enum" | "trait"
+                | "module" ;                            (* only the reflection item, as in T:type:module *)
 ClosureType     = "[" List(Type)? "]" ClosureReturn · "(" List(CallableParam)? ")" ;
 ClosureReturn   = TypeAtom ReturnConstruct* ;           (* every TypeConstruct except · "(" ... ")" *)
 CallableParam   = ( "~" · )? Type

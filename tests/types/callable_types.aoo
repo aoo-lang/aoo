@@ -246,3 +246,20 @@ void notDeduced(void(u8) callback) {
     deducedParameters<u8>(callback); // OK
     deducedParameters(callback); // Error: `Args` isn't deduced from a parameter list, so it's empty, and `void(u8)` isn't `void()`.
 }
+
+usize distinct<type... Ts>() {
+    []usize()?! previous = void;
+    usize! changes = 0;
+    for type T in Ts {
+        []usize() current = [] usize () => T:type:size; // OK: The loop variable is used without a capture.
+        if (previous != void) {
+            if (previous?? != current) { changes += 1; } // OK: Always different, even if two elements are the same type.
+        }
+        previous = current;
+    }
+    return changes;
+}
+
+void perElement() {
+    usize changes = distinct<u8, u8, u16>(); // `2`
+}

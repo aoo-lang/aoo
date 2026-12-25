@@ -50,3 +50,69 @@ void indexes(u8[] slice) {
     type FromSlice = u8[slice[0]]; // Error: Indexing a slice is never compile-time known.
     type Outside = u8[primes[3]]; // Error: The index `3` is out of range at compile time.
 }
+
+type Window<u8..u8 R> {}
+type Narrow = Window<1..3>; // OK: Both bounds are compile-time known.
+type Inclusive = Window<1..=3>; // Error: `1..=3` is a `u8..=u8`.
+
+void ranges(u8 limit) {
+    type Runtime = Window<1..limit>; // Error: `limit` is a runtime parameter.
+    u8..u8 span = 2..5;
+    type Bytes = u8[span.end]; // OK: `5`.
+}
+
+void onEvent() {}
+void onError() {}
+[]void() choose(bool failed) => if (failed) onError else onEvent;
+void install<[]void() F>() {}
+
+void closureSources(bool failed) {
+    install<onEvent>(); // OK
+    install<([] void () {})>(); // OK
+    install<choose(failed)>(); // Error: The result of a call is never compile-time known.
+}
+
+void discardedBranch() {
+    bool ready = true;
+    if ready {} else {
+        bool* pointer = &ready; // Never compiled, so `ready` isn't address-exposed.
+    }
+    type Known = u8[if (ready) 1 else 2]; // OK
+}
+
+void laterCode() {
+    usize size = 4;
+    type Before = u8[size]; // OK: The address is only taken after this use.
+    usize* pointer = &size;
+    type After = u8[size]; // Error: `size` is address-exposed.
+}
+
+void loopCode() {
+    usize size = 4;
+    for 0..2 {
+        type Inside = u8[size]; // Error: The loop takes the address of `size`, and this use can run after it.
+        usize* pointer = &size;
+    }
+}
+
+enum Mode { Fast, Small }
+
+enum Setting {
+    Level(u8),
+    Off,
+}
+
+enum Label {
+    Text(u8[]),
+    None,
+}
+
+Mode mode = Fast;
+Setting setting = Level(3);
+Label label = None;
+
+void enumComparisons() {
+    type First = u8[if (mode == Fast) 1 else 2]; // OK: An enum without payloads.
+    type Second = u8[if (setting == Level(3)) 1 else 2]; // OK: The payloads have primitive types.
+    type Third = u8[if (label == None) 1 else 2]; // Error: Comparing the payload of `Text` can read through a slice.
+}

@@ -139,7 +139,9 @@ type Digits = u8..=u8;
 bool digitsIsRange = Digits:type:is_range; // true
 bool digitsInclusive = Digits:type:is_inclusive; // true
 type Bound = Digits:type:ElementType; // u8
-usize digitsFields = Digits:type:fields:len; // Error: `u8..=u8` isn't a compound type, so it has no `fields`.
+usize digitsFields = Digits:type:fields:len; // 2
+auto digitsFirst = Digits:type:fields[0]:name; // "start"
+bool digitsCompound = Digits:type:is_compound; // false
 bool byteInclusive = u8:type:is_inclusive; // Error: `u8` isn't a range type, so it has no `is_inclusive`.
 
 type Abort = []^();

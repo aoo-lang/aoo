@@ -197,3 +197,14 @@ void describe<type F>() if F:type:is_closure || F:type:is_function {
         else { print("view"); }
     } // OK: `~`, `!` and plain views are told apart.
 }
+
+type Zip<type... Ks, type... Vs> {}
+type Split = Zip<Ks := u8, Vs := u16>;
+type Joined = Zip<Ks := u8; u16>;
+usize splitSecond = Split:type:args[1]:parameter_index; // 1: `u16` belongs to `Vs`.
+usize joinedSecond = Joined:type:args[1]:parameter_index; // 0: `u16` belongs to `Ks`.
+usize joinedIndex = Joined:type:args[1]:index; // 1
+
+void rangeFields(u8..u8 range) {
+    u8 start = range.((u8..u8):type:fields[0]); // OK: The same as `range.start`.
+}

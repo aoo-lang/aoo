@@ -180,3 +180,36 @@ void earlierDefaults() {
     auto a = transform([] u16 (u8 v) => v as u16, 5u8); // OK: `U` is the default `u16`, because nothing else gives it a type.
     transform([] ^ (u8 v) { for {} }, 5u8); // OK: `U` is the default `^`.
 }
+
+u8 left = 1;
+u8 right = 2;
+
+type Ref {
+    public u8* target;
+    public u8 id = 0;
+}
+
+type Key<Ref R> {
+    public u8* pointer = R.target; // OK: The address is only stored.
+    public u8[R.id] bytes; // OK: `id` holds no address, so it's compile-time known.
+}
+
+type Port<u8* P> {
+    public u8* pointer = P; // OK
+    public u8* again = Port<P>:type:args[0]:value; // OK: Still an address constant.
+    public usize where = P as usize; // Error: An address constant can't be converted with `as`.
+}
+
+void addressArguments() {
+    bool equalKeys = Key<(Ref {target = &left})> == Key<(Ref {target = &left})>; // OK: `true`.
+    bool otherKeys = Key<(Ref {target = &left})> == Key<(Ref {target = &right})>; // OK: `false`.
+    bool samePorts = Port<&left> == Port<&right>; // OK: `false`.
+}
+
+u8 identifier<Ref R> = R.id;
+u8* address<Ref R> = R.target;
+
+void addressConstants() {
+    type Bytes = u8[identifier<(Ref {target = &left, id = 4})>]; // OK: `u8[4]`. The address isn't used.
+    u8* pointer = address<(Ref {target = &left})>; // Error: The initializer isn't compile-time known for this argument.
+}
