@@ -1,0 +1,123 @@
+trait Hash {
+    u64 hash(self);
+}
+
+trait Hash in u8 {
+    u64 hash(self) => self as u64;
+}
+
+trait Hash in type T[] if Hash in T { // OK: For the slices of every `T` that implements `Hash`.
+    u64 hash(self) {
+        u64! result = 0;
+        for auto item in self { result = result * 31 + (Hash in item).hash(); }
+        return result;
+    }
+}
+
+trait Hash in u8[usize N] { // OK: For the `u8` arrays of every length.
+    u64 hash(self) => self[..].hash();
+}
+
+void hashes(u8[] text, u8![] buffer, u16[] wide, u8[][] lines) {
+    u64 a = text.hash(); // OK: `T` is `u8`.
+    u64 b = buffer.hash(); // OK: `T` is `u8!`, and `u8` implements `Hash`.
+    u64 c = "ab".hash(); // OK: `"ab"` is a `u8[2]`.
+    u64 d = lines.hash(); // OK: `T` is `u8[]`.
+    u64 e = wide.hash(); // Error: The condition `Hash in T` is `false` for `u16`.
+    bool pointers = Hash in u8*; // OK: `false`.
+}
+
+trait Depth {
+    usize depth();
+}
+
+trait Depth in type T* { usize depth() => 1; } // OK
+trait Depth in type T*? { usize depth() => 2; } // OK: Nullable pointers are other types.
+trait Depth in type T[usize N] { usize depth() => N; } // OK: Both parts are parameters.
+
+trait Shape {}
+
+void depths() {
+    usize a = (Depth in u8*):depth(); // OK: `1`.
+    usize b = (Depth in u8*?):depth(); // OK: `2`.
+    usize c = (Depth in u8[4]):depth(); // OK: `4`.
+    bool dynamic = Depth in Shape*; // OK: `false`. `Shape` is a trait, not a type.
+}
+
+trait Finish {
+    u64 countAll(~self);
+}
+
+trait Finish in type Y~>type R {
+    u64 countAll(~self) {
+        u64! count = 0;
+        for auto item in self { count++; }
+        return count;
+    }
+}
+
+void iterators(~u32~>void numbers, ~u8*~>bool bytes, u8[3] array) {
+    u64 a = numbers.countAll(); // OK: `Y` is `u32` and `R` is `void`.
+    u64 b = bytes.countAll(); // OK: `Y` is `u8*` and `R` is `bool`.
+    u64 c = (in array).countAll(); // OK: `Y` is `u8*` and `R` is `void`.
+}
+
+trait Same {}
+trait Same in type Y~>type R if Y == R {} // OK: Equal parts are selected with a condition.
+trait Same in type T~>T {} // Error: A parameter can only be declared in the implemented type, not used in another position.
+
+trait Refused {}
+trait Refused in type T {} // Error: A trait can't be implemented for every type at once.
+trait Refused in type R(type A) {} // Error: A parameter can't be declared inside a function type.
+trait Refused in [type C]void() {} // Error: A parameter can't be declared inside a closure type.
+trait Refused in type T..T {} // Error: A parameter can't be declared inside a range type.
+trait Refused in u8[u32 N] {} // Error: The length of an array is a `usize`.
+trait Refused in Hash T[] {} // Error: A parameter of an element is declared with `type`. Write `type T[]` with the condition `Hash in T`.
+
+trait Number = u8 | u16 | u32 | u64;
+
+type Box<type T> {
+    T value;
+}
+
+trait Kind {
+    u8 kind();
+}
+
+trait Kind in Box<type T> if Number in T { u8 kind() => 1; }
+trait Kind in Box<type T> if !(Number in T) { u8 kind() => 2; } // OK: The conditions are never `true` together.
+
+trait Size {
+    usize bytes();
+}
+
+trait Size in Box<type T> if Number in T { usize bytes() => 1; }
+trait Size in Box<type T> if T:type:size == 1 { usize bytes() => 2; }
+
+void overlapping() {
+    u8 a = (Kind in Box<u8>):kind(); // OK: `1`.
+    u8 b = (Kind in Box<bool>):kind(); // OK: `2`.
+    usize c = (Size in Box<u16>):bytes(); // OK: Only the first implementation covers `Box<u16>`.
+    usize d = (Size in Box<u8>):bytes(); // Error: Both implementations of `Size` cover `Box<u8>`.
+}
+
+trait Twice {}
+trait Twice in type T[] {}
+trait Twice in type U[] {} // Error: `Twice` is already implemented for every slice.
+
+trait Odd {}
+trait Odd in Box<type T> if !(Odd in Box<T>) {}
+trait Ping {}
+trait Pong {}
+trait Ping in Box<type T> if Pong in Box<T> {}
+trait Pong in Box<type T> if Ping in Box<T> {}
+trait Nested in Box<type T> if Nested in T {} // OK: Each query is about a smaller type.
+trait Nested {}
+trait Nested in u8 {}
+
+void cycles() {
+    bool odd = Odd in Box<u8>; // Error: The condition of the implementation depends on its own answer.
+    bool ping = Ping in Box<u8>; // Error: `Ping` and `Pong` depend on each other for `Box<u8>`.
+    bool skipped = false && Odd in Box<u8>; // OK: The query isn't evaluated.
+    bool nested = Nested in Box<Box<u8>>; // OK: `true`.
+}

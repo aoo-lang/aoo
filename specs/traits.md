@@ -6,7 +6,7 @@ This chapter defines how types meet traits, how trait members are reached, and h
 
 A trait is declared with `trait Name { ... }`, optionally with comptime parameters, as in `trait Into<type T> { ... }`. Its body can contain field requirements ([Field requirements](#field-requirements)), member functions, operator functions other than `op if` ([Condition operator](expressions.md#condition-operator)) and visibility specifiers ([Visibility](types.md#visibility)), and nothing else. Its members are public by default.
 
-The receiver of a member function of a trait follows [Methods and receivers](functions.md#methods-and-receivers), and its type is the type that implements the trait, `type(self)`. A member function written with `;` instead of a body is required: every implementation of the trait must define it. A member function written with a body is a default implementation, which every implementation of the trait gets unless it defines the function itself. A default implementation can only use what the trait declares, such as its field requirements and its other member functions, because it doesn't know the type that implements the trait.
+The receiver of a member function of a trait follows [Methods and receivers](functions.md#methods-and-receivers), and its type is the type that implements the trait, `type(self)`. A member function written with `;` instead of a body is required: every implementation of the trait must define it, unless its condition is `false` for the implementation ([Signatures of implementations](#signatures-of-implementations)). A member function written with a body is a default implementation, which every implementation of the trait gets unless it defines the function itself. A default implementation can only use what the trait declares, such as its field requirements and its other member functions, because it doesn't know the type that implements the trait.
 
 ```aoo
 trait HasBuffer {
@@ -47,7 +47,7 @@ A type meets a trait through an implementation, which is written in one of two w
 1. In the body of the type, as `trait Trait { ... }`, which implements the trait for the type being declared.
 2. Out of line, at the top level of a file, as `trait Trait in Type { ... }`.
 
-The body of an implementation defines the member functions of the trait for the type: every required function, and any function with a default implementation that the type replaces. A field requirement is met by the field of the type with the same name, so it isn't written in the implementation, and an implementation with nothing to define is written `trait Trait {}`. Defining a function that the trait doesn't declare is a compile error. A type has at most one implementation of a trait. Each instantiation of a parametric trait is a trait of its own ([Type identity](types.md#type-identity)), so a type can implement both `Into<u8>` and `Into<u16>`, with at most one implementation of each.
+The body of an implementation defines the member functions of the trait for the type: every required function, and any function with a default implementation that the type replaces. A field requirement is met by the field of the type with the same name, so it isn't written in the implementation, and an implementation with nothing to define is written `trait Trait {}`. Defining a function that the trait doesn't declare is a compile error. Each function must have the signature that the trait declares ([Signatures of implementations](#signatures-of-implementations)). A type has at most one implementation of a trait. Each instantiation of a parametric trait is a trait of its own ([Type identity](types.md#type-identity)), so a type can implement both `Into<u8>` and `Into<u16>`, with at most one implementation of each.
 
 A function defined by an implementation can name its parameters differently from the trait, but these names are only used in its own body. A call of the function uses the parameter names and the default values of the trait's declaration ([Named arguments](functions.md#named-arguments), [Default values](functions.md#default-values)), however the call is written: on an instance, through a trait implementation object ([Trait queries](#trait-queries)) or through a trait pointer ([Trait pointers](#trait-pointers)). So the meaning of a call that only relies on the trait doesn't depend on the type that implements it. A parameter in an implementation can't have a default value, and writing one is a compile error. These rules apply to runtime and comptime parameters.
 
@@ -70,9 +70,11 @@ i32 same(Square square) => square.scaled(); // OK: `factor` is `1`.
 
 Either form can have a condition, as in `trait Clone if Clone in T { ... }`, and then it exists only if the condition is `true` ([Conditional declarations](compile-time.md#conditional-declarations)).
 
-An out-of-line implementation for a parametric type declares the comptime parameters of the type where the type is named, as in `trait Clone in Vec<type T> if Clone in T { ... }`, which implements `Clone` for every `Vec<T>` that meets the condition. The parameters can be used in the condition and in the body. A comptime parameter written as the whole type, as in `trait Show in type T if Display in T { ... }`, would implement the trait for every type that meets the condition, and is a compile error. In the same way, the comptime arguments of the trait can't be comptime parameters declared by the implementation, as in `trait Into<type U> in Celsius { ... }`, which would implement every instantiation of `Into` at once and is a compile error. They can use the parameters declared for the type, as in `trait Into<T> in Wrapper<type T> { ... }`, which implements one instantiation of `Into` for each `Wrapper<T>`.
+An out-of-line implementation for a parametric type declares the comptime parameters of the type where the type is named, as in `trait Clone in Vec<type T> if Clone in T { ... }`, which implements `Clone` for every `Vec<T>` that meets the condition. An implementation for the types that a type construct builds declares its parameters inside the construct in the same way ([Implementations for constructed types](#implementations-for-constructed-types)). The parameters can be used in the condition and in the body. A comptime parameter written as the whole type, as in `trait Show in type T if Display in T { ... }`, would implement the trait for every type that meets the condition, and is a compile error. In the same way, the comptime arguments of the trait can't be comptime parameters declared by the implementation, as in `trait Into<type U> in Celsius { ... }`, which would implement every instantiation of `Into` at once and is a compile error. They can use the parameters declared for the type, as in `trait Into<T> in Wrapper<type T> { ... }`, which implements one instantiation of `Into` for each `Wrapper<T>`.
 
-An out-of-line implementation must be written in the module that declares the trait or in the module that declares the type. Writing it in any other module is a compile error. A type has at most one implementation of a trait in the whole program, so a second one is a compile error, whether the two are inline or out of line and whichever files they're in.
+An out-of-line implementation must be written in the module that declares the trait or in the module that declares the type. Writing it in any other module is a compile error. A primitive type and a type built by a type construct, such as `u8[]` or `Point*`, aren't declared by any module, so an implementation for one of them is written in the module of the trait.
+
+A type has at most one implementation of a trait in the whole program, whether the implementations are inline or out of line and whichever files they're in. This is checked for concrete types: if two implementations of a trait cover the same concrete type and the conditions of both are `true` for it, checking the type against the trait is a compile error that reports both. So `trait Show in Box<type T> if Number in T` and `trait Show in Box<type T> if !(Number in T)` can both exist. Two implementations without a condition are always a compile error if their implemented types are the same apart from the names of the parameters.
 
 An implementation has no visibility, and `private`, `public` and `export` can't be written before it. It holds in the whole program, also in code where the trait or the type can't be named. The visibility of the trait and of the type only limits which code can name them ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)). So generic code in another module uses the implementations of a private type that it's instantiated with, and `Trait in T` has the same value wherever it's written. An implementation that only a part of the program should use is written for a trait or a type that only this part can name.
 
@@ -111,6 +113,86 @@ type Packet {
 
 trait HasBuffer in Vec<type T> if T == u8 {...} // OK in the module of `HasBuffer` or of `Vec`.
 trait Show in type T {...} // Error: A trait can't be implemented for every type at once.
+```
+
+### Signatures of implementations
+
+A function in an implementation must have the signature that the trait declares, after `type(self)` is replaced with the implementing type and the comptime parameters of the trait with their arguments. The callers of the function only know the trait, so these parts must be the same:
+
+1. The receiver, or that there is none.
+2. The number, the kinds and the requirements of the comptime parameters.
+3. The number, the order and the types of the runtime parameters, and whether each one is an immutable view, a mutable view or a void contract parameter ([View parameters](functions.md#view-parameters), [Void contracts](functions.md#void-contracts)).
+4. The fields listed by a partial void contract.
+5. The return type.
+
+Only what a caller can't observe can differ: the names of the parameters, and whether the function can modify a parameter or a receiver that it owns, so `~Text! text` implements `~Text text` and `~self!` implements `~self`. A function in an implementation can't have a condition of its own ([Conditional declarations](compile-time.md#conditional-declarations)). If the trait declares one for the function, it applies without being repeated.
+
+A required function whose condition is `false` for the comptime arguments of the trait and the implementing type doesn't exist for that type, so an implementation doesn't have to define it. An implementation can still define it, for example because it covers other types for which the condition is `true`, and the body then isn't type-checked for the types for which it's `false`. A condition that uses comptime parameters of the function itself doesn't make the function optional, because its value isn't known until the function is called.
+
+```aoo
+trait Store {
+    void put(self!, ~Text text);
+    void show(self, Text text);
+}
+
+type Log {
+    trait Store {
+        void put(self!, ~Text! line) {} // OK: Only the name and the mutability of an owned parameter differ.
+        void show(self, ~Text text) {} // Error: `Store` declares `text` as an immutable view.
+    }
+}
+
+trait Gate<type T> {
+    void open(self) if T == u8;
+}
+
+type Door {
+    trait Gate<u8> { void open(self) {} } // `open` is required.
+    trait Gate<u16> {} // OK: `open` doesn't exist for `Gate<u16>`.
+}
+```
+
+### Implementations for constructed types
+
+An out-of-line implementation can cover all types that a type construct builds, by declaring comptime parameters inside the implemented type. A parameter can be declared in these positions, at any depth:
+
+1. As the pointee of a pointer type or the element type of a slice or an array, as in `trait Show in type T[] if Show in T { ... }` and `trait Same in type T* { ... }`.
+2. As the length of an array type, as in `trait Hash in u8[usize N] { ... }`. Its type must be `usize`.
+3. As the yield type or the return type of an iterator type, as in `trait Adapters in type Y~>type R { ... }` ([Iterator types](types.md#iterator-types)).
+4. As a comptime argument of a named type, as in `trait Clone in Vec<type T> { ... }`.
+
+A parameter in the first or the third position is declared with `type`, and any requirement on it is written in the condition. A parameter can't be used in another position of the implemented type, so types whose parts must be equal are selected with a condition too, as in `trait Pipe in type Y~>type R if Y == R { ... }`. A parameter can't be declared inside a closure type, a function type or a range type, so `trait Run in type R(type A) { ... }` is a compile error.
+
+A type is covered if it matches the implemented type part by part, as in deduction ([Comptime argument deduction](compile-time.md#comptime-argument-deduction)). In particular, a pointee or an element declared without `!` gets the `!` of the type, so `type T[]` covers `u8![]` with `T` as `u8!`, and `type T*` doesn't cover a `u8*?`. A trait isn't a type, so `type T*` doesn't cover trait pointers either. `type(self)` is the whole covered type.
+
+```aoo
+trait Hash {
+    u64 hash(self);
+}
+
+trait Hash in u8 {...}
+trait Hash in type T[] if Hash in T {...} // OK: For `u8[]`, `u8![]`, `u8[][]` and so on.
+trait Hash in u8[usize N] {
+    u64 hash(self) => self[..].hash(); // OK: `N` is part of the type, and `self` is a `u8[N]`.
+}
+
+trait Counted {
+    u64 count(~self);
+}
+
+trait Counted in type Y~>type R {
+    u64 count(~self) {
+        u64! n = 0;
+        for auto item in self { n++; }
+        return n;
+    }
+}
+
+void hashes(u8[] text, ~u32~>void numbers) {
+    u64 a = "ab".hash(); // OK: `"ab"` is a `u8[2]`, so `N` is `2`.
+    u64 b = text.hash(); // OK
+    u64 c = numbers.count(); // OK: `Y` is `u32` and `R` is `void`.
+}
 ```
 
 An enum can meet traits by forwarding to its payloads with the `for` syntax, written after `as` if both are present, as in `enum Person as u8 for Greets & Ages { ... }` ([Tag type](types.md#tag-type)). `for` takes one concrete trait ([Comptime parameters](compile-time.md#comptime-parameters)) or several joined with `&`, and meets each of them. A union, or a type written in place of a trait, can't be met this way, and writing one after `for` is a compile error ([Unions and intersections](#unions-and-intersections)).

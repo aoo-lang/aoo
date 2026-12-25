@@ -1,0 +1,95 @@
+type Text {
+    ~self {}
+}
+
+type Pair {
+    public Text first;
+    public Text second;
+}
+
+trait Store {
+    void put(self!, ~Text text);
+    void show(self, Text text);
+    void edit(self, Text! text);
+    void finish(~self);
+    u32 count(self);
+    T read<type T>(self, usize index);
+    void takeFirst(self, Pair pair) ~pair.first;
+}
+
+type Log {
+    trait Store {
+        void put(self!, ~Text! line) {} // OK: Only the name and the mutability of an owned parameter differ.
+        void show(self, Text line) {} // OK: Only the name differs.
+        void edit(self, Text! line) {} // OK
+        void finish(~self!) {} // OK: Callers can't observe whether the function modifies a receiver that it owns.
+        u32 count(self) => 0; // OK
+        U read<type U>(self, usize position) {...} // OK: The names of comptime parameters can differ too.
+        void takeFirst(self, Pair both) ~both.first {} // OK: The same field.
+    }
+}
+
+type Wrong {
+    trait Store {
+        void put(self, ~Text text) {} // Error: `Store` declares the receiver as `self!`.
+        void show(self, ~Text text) {} // Error: `Store` declares `text` as an immutable view.
+        void edit(self, Text text) {} // Error: `Store` declares `text` as a mutable view.
+        void finish(self) {} // Error: `Store` declares the receiver as `~self`.
+        u64 count(self) => 0; // Error: `Store` declares the return type `u32`.
+        T read<type T, type U>(self, usize index) {...} // Error: `Store` declares one comptime parameter.
+        void takeFirst(self, Pair pair) ~pair.second {} // Error: `Store` voids `pair.first`.
+    }
+}
+
+trait Combine<type T> {
+    type(self) combine(self, T other);
+}
+
+type Total {
+    trait Combine<u8> {
+        Total combine(self, u8 other) => {}; // OK: `type(self)` is `Total`, and `T` is `u8`.
+    }
+
+    trait Combine<u16> {
+        Total combine(self, u8 other) => {}; // Error: `T` is `u16`.
+    }
+}
+
+trait Gate<type T> {
+    void open(self) if T == u8;
+    void pass<usize N>(self) if N > 0;
+}
+
+type Door {
+    trait Gate<u8> {
+        void open(self) {} // OK: The condition is `true`, so `open` is required.
+        void pass<usize N>(self) {} // OK
+    }
+
+    trait Gate<u16> {
+        void pass<usize N>(self) {} // OK: The condition of `open` is `false`, so `open` can be left out.
+    }
+
+    trait Gate<u32> {
+        void open(self) {} // OK: `open` can still be defined, but it doesn't exist for `Gate<u32>`.
+        void pass<usize N>(self) {} // OK
+    }
+
+    trait Gate<u64> {} // Error: `pass` is missing. Its condition depends on its own parameter, so it's always required.
+}
+
+void gates(Door door) {
+    (Gate<u8> in door).open(); // OK
+    (Gate<u16> in door).open(); // Error: The condition `T == u8` is `false`.
+    (Gate<u32> in door).open(); // Error: The condition `T == u8` is `false`.
+}
+
+trait Reset {
+    void reset(self!);
+}
+
+type Slot<type T> {
+    trait Reset {
+        void reset(self!) if T:type:size > 0 {} // Error: A function in an implementation can't have a condition. Write it on the implementation.
+    }
+}

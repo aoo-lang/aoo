@@ -206,7 +206,7 @@ TraitRef        = ( IDENT | ModuleItem ) ( · ComptimeArgs )? ( · ":" · IDENT 
 ImplBody        = "{" ( "..." | ( FunctionDecl | OperatorDecl )* ) "}" ;
 ```
 
-In the `Type` of a `TraitImpl`, a comptime argument can be a `ComptimeParam`, as in `trait Clone in Vec<type T> { ... }`. See [Trait declarations](traits.md#trait-declarations), [Trait implementations](traits.md#trait-implementations) and [Trait aliases](traits.md#trait-aliases).
+In the `Type` of a `TraitImpl`, a comptime argument can be a `ComptimeParam`, as in `trait Clone in Vec<type T> { ... }`. `"type" IDENT` can also be written as the `TypeAtom` of a pointee, an element type, a yield type or a return type of an iterator type, as in `type T[]` and `type Y~>type R`, and `"usize" IDENT` as the length of an array type, as in `u8[usize N]` ([Implementations for constructed types](traits.md#implementations-for-constructed-types)). See [Trait declarations](traits.md#trait-declarations), [Trait implementations](traits.md#trait-implementations) and [Trait aliases](traits.md#trait-aliases).
 
 ### Functions
 

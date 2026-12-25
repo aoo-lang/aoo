@@ -306,7 +306,15 @@ In an `else if` chain, this applies to each condition in order until one of them
 
 A function, type or enum declaration can have a condition, written as `if condition` directly before its body: `ReturnType name<comptimeParams>(runtimeParams) if condition { ... }` for a function, and `type Name<comptimeParams> if condition { ... }` or `enum Name<comptimeParams> if condition { ... }` for a type or an enum. For a function, the condition follows partial void contracts ([Void contracts](functions.md#void-contracts)) and precedes the body, including an expression body `=> expr;`. For an enum, it follows the tag type and the traits, as in `enum Name<type T> as u8 for Trait if condition { ... }` ([Enum declarations](types.md#enum-declarations)), because an `as` after the condition would be read as a conversion in it ([`as`](expressions.md#as)). The `condition` is a compile-time known condition ([Compile-time known expressions](#compile-time-known-expressions)), such as `(u64(u64) in F)`, and can use the comptime parameters of the declaration, but not its runtime parameters.
 
+A member function of a trait can have a condition too, which every implementation of the trait inherits ([Signatures of implementations](traits.md#signatures-of-implementations)).
+
 A trait implementation can have a condition in the same way, written as `trait Trait in Type if condition { ... }`. Its condition, such as `Clone in T`, can use the comptime parameters that the implementation declares where the type is named ([Trait implementations](traits.md#trait-implementations)). If the condition evaluates to `true`, the implementation is included in the program, otherwise it's excluded.
+
+Whether a type implements a trait is decided when it's needed, by evaluating the conditions of the implementations that cover the type. If evaluating a condition needs the answer to the same query again, directly or through other conditions, it's a compile error that reports the cycle, because the query would depend on its own answer. Only the queries that are actually evaluated count, so the right operand of `&&` doesn't if the left one is `false`. A query about another type isn't the same query, so `trait Show in Box<type T> if Show in T` has no cycle for `Box<Box<u8>>`.
+
+```aoo
+trait Plain in Box<type T> if !(Plain in Box<T>) {} // Error for every `Box<T>` that is checked against `Plain`: The condition depends on its own answer.
+```
 
 A function, type or enum declaration only exists for comptime arguments for which the condition is `true`, like a conditional trait implementation. Using the declaration directly with other arguments, such as calling the function or naming the type, is a compile error that reports the condition. When a [comparison](expressions.md#comparison-operators) looks up an operator on each operand, a declaration whose condition is `false` doesn't apply. If the other operand supplies an applicable operator, the comparison uses it. The body of an instantiation whose condition is `false` isn't type-checked.
 
