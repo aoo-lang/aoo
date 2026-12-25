@@ -83,8 +83,35 @@ type BadIndexReturn {
     u8 op[](self, usize index) => 0; // Error: `op[]` must return a non-nullable pointer.
 }
 
-type BadIndexParameter {
-    u8* op[](self, i32 index) {...} // Error: The index parameter of `op[]` must be a `usize`.
+type ErasedIndex {
+    void* op[](self, usize index) {...} // Error: A `void*` can't be dereferenced.
+}
+
+type Signed {
+    u8* op[](self, i32 index) {...} // OK: An index can have any type except a range type.
+}
+
+type Ages {
+    u32* op[](self, u8[] name) {...}
+    u32!* op[]!(self!, u8[] name) {...}
+}
+
+type AnyKey {
+    u32* op[]<type Q>(self, Q key) {...}
+}
+
+void keys(Ages! ages, AnyKey any, Signed signed, u8 small) {
+    u32 age = ages["Ada"]; // OK: The expected type of the index is `u8[]`.
+    ages["Ada"] += 1; // OK: Calls `op[]!`.
+    ages[0] = 1; // Error: The index of `Ages` is a `u8[]`.
+    u32 found = any[small]; // OK: `Q` is `u8`.
+    u8 before = signed[-1]; // OK: `-1` is an `i32`.
+    u8 converted = signed[small]; // Error: The index is an argument of `op[]`, so it isn't converted implicitly.
+}
+
+type MismatchedKeys {
+    u8* op[](self, usize index) {...}
+    u8!* op[]!(self!, u8[] index) {...} // Error: The index parameters of `op[]` and `op[]!` must have the same type.
 }
 
 type BadMutableIndex {
@@ -103,5 +130,5 @@ type BadSliceParameter {
 }
 
 type OldSliceOperator {
-    u8[] op[](self, usize..usize range) {...} // Error: The index parameter of `op[]` must be a `usize`. Slicing is declared with `op[..]`.
+    u8[] op[](self, usize..usize range) {...} // Error: The index parameter of `op[]` can't have a range type. Slicing is declared with `op[..]`.
 }

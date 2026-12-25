@@ -17,6 +17,22 @@ type Config {
 Config defaults {port = 8080}; // OK: A value construction of a type without a destructor.
 Config*?! active = void; // OK: Set once the program starts.
 
+type Registry {
+    u8![] names = [];
+    public usize count = 0;
+
+    ~self {}
+}
+
+type Service {
+    public Registry registry;
+}
+
+Registry! registry = {}; // OK: A global variable is never destroyed, so its type can have a destructor.
+Service! service = {registry = {}}; // OK: The same for a value inside the initial value.
+usize dropped = (Registry {count = 2}).count; // Error: The rest of the `Registry` would have to be destroyed, which runs its destructor.
+Registry copied = registry; // Error: A use of a mutable binding is never compile-time known.
+
 u64 twice(u64 n) => n * 2;
 
 u64 computed = twice(4); // Error: A global variable needs a compile-time known initial value. A function call is never compile-time known.

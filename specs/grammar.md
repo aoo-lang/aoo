@@ -493,7 +493,10 @@ InitList        = "{" ( "..." | List(FieldInit) )? "}"
                 | "[" ( "..." | List(PositionalInit) )? "]" ;
 FieldInit       = IDENT "=" IfLevel
                 | IDENT
+                | HandleInit
+                | "..." · PatternOpen HandleInit ")"
                 | Spread ;
+HandleInit      = "." "(" Expr ")" "=" IfLevel ;       (* a field named by a handle *)
 PositionalInit  = ( IfLevel | "auto" ) ( ";" IfLevel )?
                 | Spread
                 | ValueExpansion ;

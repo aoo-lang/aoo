@@ -35,3 +35,24 @@ void slices() {
     ~whole; // Destroys only the slice. Slices don't own their elements, so `a` is untouched.
     u8 still_there = a[0]; // 'a'
 }
+
+type Buffer {
+    public u8![] storage = []; // OK: An empty slice is compile-time known.
+}
+
+u8[] nothing = []; // OK
+
+void takeBytes(u8[] bytes) {}
+void takeItems<type T>(T[] items) {}
+
+void emptySlices() {
+    Buffer buffer = {}; // OK
+    usize count = buffer.storage.len(); // `0`
+    takeBytes([]); // OK
+    takeItems([]); // Error: Nothing gives `T` a type.
+    takeItems<u8>([]); // OK
+    auto written = u8![] []; // OK
+    auto unknown = []; // Error: There's no expected type.
+    u8[] braces = {}; // Error: An empty slice is written `[]`.
+    u8[] filled = [1, 2]; // Error: An initializer list with elements can't make a slice. Declare an array and slice it.
+}

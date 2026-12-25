@@ -211,3 +211,48 @@ void leaveHalfway(~Part first, u8 mode) {
     }
     u8 id = first.id; // Error: `first` was moved into the field before the construction was left.
 }
+
+void duplicates(i32 x) {
+    Point named = {x = 1, x = 2}; // Error: `x` is initialized twice.
+    Point shorthand = {x, x = 2}; // Error: `x` is initialized twice.
+    Point spread = {x = 1, ... = named}; // OK: Only a spread can also give a value for `x`.
+}
+
+type Quad [
+    public u8 a = 10, b = 20, c = 30, d = 40;
+]
+
+void positionalOrder(Quad base) {
+    Quad front = [1, 2]; // OK: `a` is `1`, `b` is `2`, `c` is `30` and `d` is `40`.
+    Quad back = [... = base, 1, 2]; // OK: `c` is `1` and `d` is `2`.
+    Quad both = [1, ... = base, 2, 3]; // OK: `a` is `1`, `c` is `2` and `d` is `3`.
+    Quad repeated = [... = base, 7; 3]; // OK: `b`, `c` and `d` are `7`.
+    Quad full = [1, 2, ... = base, 3, 4]; // OK: The spread gives no field.
+    Quad excess = [1, 2, 3, ... = base, 4, 5]; // Error: There are more initializers than fields.
+}
+
+u8! calls = 0;
+
+u8 next() {
+    calls += 1;
+    return calls;
+}
+
+Triple repeatedCall() => [next(); 3]; // OK: `next` is called once, so the fields are equal.
+Quad repeatedDefaults() => [auto; 4]; // OK: Each field takes its own default value.
+
+T blank<type T>() {...}
+
+T build<type T>() => T {...'f(.(T:type:fields'f) = blank<T:type:fields'f:Type>())}; // Error for `Fields`: `private_defaulted` is private.
+T firstOnly<type T>(T:type:fields[0]:Type value) => T {.(T:type:fields[0]) = dup value}; // OK: The other fields need default values.
+
+void handles(Point old) {
+    Point built = build<Point>(); // OK: Every field is initialized through its handle.
+    Triple ordered = build<Triple>(); // OK: The named syntax also works for a positional type.
+    Point single = {.(Point:x) = 1}; // OK: The same as `{x = 1}`.
+    Point rest = {.(Point:x) = 1, ... = old}; // OK
+    Point twice = {x = 1, .(Point:x) = 2}; // Error: `x` is initialized twice.
+    Point foreign = {.(Payload:value) = 1}; // Error: `Payload:value` isn't a field of `Point`.
+    Point first = firstOnly<Point>(5); // OK: `y` takes its default value.
+    Fields hidden = build<Fields>();
+}
