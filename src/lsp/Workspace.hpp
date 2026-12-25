@@ -25,6 +25,7 @@ namespace AOO::LSP {
         std::string selection;
         bool isAOO;
         std::optional<Boot::PathIdentity> identity;
+        bool hasTypedNavigation = false;
 
         inline bool change(std::int64_t next, const json::Array& changes) {
             if (next <= version) return false;

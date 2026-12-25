@@ -38,6 +38,17 @@ function createClient(output = {}, level = "off", runtime = {}) {
             Object.assign(this, { start, end, kind });
         }
     }
+    class Position {
+        constructor(line, character) {
+            Object.assign(this, { line, character });
+        }
+    }
+    class InlayHint {
+        constructor(position, label) {
+            Object.assign(this, { position, label });
+        }
+    }
+    class CancellationError extends Error {}
     class LanguageClient {
         constructor(id, name, launch, options) {
             this.middleware = options.middleware;
@@ -53,9 +64,11 @@ function createClient(output = {}, level = "off", runtime = {}) {
         runInNewContext(outputText, {
             exports, performance, setTimeout, clearTimeout, ...runtime,
             require(name) {
-                if (name === "vscode") return { DiagnosticSeverity, CancellationTokenSource, FoldingRange, workspace };
+                if (name === "vscode") return { DiagnosticSeverity, CancellationTokenSource, CancellationError,
+                    FoldingRange, Position, InlayHint, workspace };
                 if (name === "vscode-languageclient/node") return { LanguageClient };
                 if (name === "./editRequests") return load("editRequests");
+                if (name === "./inlayCache") return load("inlayCache");
                 return require(name);
             }
         });
@@ -63,15 +76,15 @@ function createClient(output = {}, level = "off", runtime = {}) {
     }
     const { AooLanguageClient } = load("languageServer");
     return Object.assign(new AooLanguageClient("aoo", output, {}, level), {
-        change(document) {
+        change(document, contentChanges = [{}]) {
             ++document.version;
-            for (const callback of changes) callback({ document, contentChanges: [{}] });
+            for (const callback of changes) callback({ document, contentChanges });
         },
         close(document) {
             document.isClosed = true;
             for (const callback of closes) callback(document);
         },
-        CancellationTokenSource
+        CancellationTokenSource, CancellationError
     });
 }
 
@@ -164,7 +177,7 @@ function fakeTimers() {
 test("background providers coalesce duplicate requests and keep different viewports", async () => {
     const timers = fakeTimers();
     const client = createClient({}, "off", timers);
-    const document = { uri: "file:///test.aoo", languageId: "aoo", version: 1 };
+    const document = { uri: "file:///test.aoo", languageId: "aoo", version: 1, offsetAt: p => p.line };
     const first = new client.CancellationTokenSource(), second = new client.CancellationTokenSource();
     const calls = [];
     const range = line => ({ start: { line, character: 0 }, end: { line: line + 10, character: 0 } });
@@ -302,8 +315,93 @@ test("an edit cancels the shared transport and discards results for the earlier 
     client.change(document);
     assert.equal(transport.isCancellationRequested, true);
     finish({ data: "old version" });
-    assert.equal(await stale, undefined);
+    await assert.rejects(stale, client.CancellationError);
     const current = provide(document, token, () => ({ data: "new version" }));
     timers.advance(150);
     assert.deepEqual(await current, { data: "new version" });
+});
+
+function hintEditor(source) {
+    const timers = fakeTimers();
+    const client = createClient({}, "off", timers);
+    const { token } = new client.CancellationTokenSource();
+    const document = {
+        version: 1, languageId: "aoo",
+        positionAt(offset) {
+            const lines = source.slice(0, offset).split("\n");
+            return { line: lines.length - 1, character: lines.at(-1).length };
+        },
+        offsetAt({ line, character }) {
+            const lines = source.split("\n");
+            if (line >= lines.length) return source.length;
+            return lines.slice(0, line).reduce((sum, text) => sum + text.length + 1, 0) + character;
+        }
+    };
+    const range = (start, end) => ({ start: document.positionAt(start), end: document.positionAt(end) });
+    const request = (next, viewport = range(0, source.length), consumer = token) =>
+        client.middleware.provideInlayHints(document, viewport, consumer, next);
+    return {
+        client, document, range, request,
+        hint(start, end, label, prefix = false) {
+            const expression = range(start, end);
+            return { label, position: prefix ? expression.start : expression.end, data: { expression } };
+        },
+        edit(...edits) {
+            const changes = edits.map(([rangeOffset, rangeLength, text]) => ({ rangeOffset, rangeLength, text }));
+            for (const [offset, length, text] of edits.sort((a, b) => b[0] - a[0]))
+                source = source.slice(0, offset) + text + source.slice(offset + length);
+            client.change(document, changes);
+        },
+        async refresh(hints, viewport) {
+            const result = request(() => hints, viewport);
+            timers.advance(150);
+            assert.equal(await result, hints);
+        }
+    };
+}
+
+test("an interrupted hint request keeps shifted conversions but drops edited expressions", async () => {
+    const editor = hintEditor("return obj;\r\n");
+    const original = editor.hint(7, 10, " as T!*?");
+    await editor.refresh([original]);
+    editor.edit([0, 0, "    \r\n"]);
+    const pending = editor.request(() => assert.fail("obsolete request sent"));
+    editor.edit([6, 0, "/*😺*/ "], [0, 6, ""]);
+    const moved = await pending;
+    assert.deepEqual(Array.from(moved, hint => [hint.label, hint.position]), [
+        [" as T!*?", { line: 0, character: 17 }]
+    ]);
+    assert.deepEqual(original.position, { line: 0, character: 10 });
+
+    const changed = editor.request(() => assert.fail("obsolete request sent"));
+    editor.edit([14, 3, "other"]);
+    assert.equal((await changed).length, 0);
+    await editor.refresh([editor.hint(14, 19, " as u64")]);
+    editor.edit([0, 0, " "]);
+    const extended = editor.request(() => assert.fail("obsolete request sent"));
+    editor.edit([20, 0, "2"]);
+    assert.equal((await extended).length, 0);
+});
+
+test("partial hint refresh, explicit cancellation and multiline expression invalidation", async () => {
+    const e = hintEditor("a +\nb;\nx;\ny;\n");
+    const pair = [e.hint(0, 5, "(", true), e.hint(0, 5, ") as u64")];
+    await e.refresh([...pair, e.hint(7, 8, " as u32"), e.hint(10, 11, " as u8")]);
+    await e.refresh([], e.range(7, 11));
+    e.edit([0, 0, "\n"]);
+    const cancel = new e.client.CancellationTokenSource();
+    const cancelled = e.request(() => assert.fail(), undefined, cancel.token);
+    cancel.cancel();
+    assert.equal(await cancelled, undefined);
+    const moved = e.request(() => assert.fail());
+    e.edit([0, 0, "\n"]);
+    assert.deepEqual(Array.from(await moved, h => [h.label, h.position.line]), [
+        ["(", 2], [") as u64", 3], [" as u8", 5]
+    ]);
+    const edited = e.request(() => assert.fail());
+    e.edit([4, 1, "-"]);
+    assert.deepEqual(Array.from(await edited, h => h.label), [" as u8"]);
+    const closed = e.request(() => assert.fail());
+    e.client.close(e.document);
+    assert.equal(await closed, undefined);
 });

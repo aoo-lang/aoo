@@ -13,6 +13,9 @@ def hints(client: Client, path: Path, code: str, requested: Message | None = Non
     answer = client.request("textDocument/inlayHint", textDocument={"uri": path.as_uri()},
                             range=requested or span(code, 0, code))
     assert isinstance(answer, list), answer
+    for item in answer:
+        expression = item.pop("data")["expression"]
+        check(item["position"] in (expression["start"], expression["end"]), repr((item, expression)))
     return cast(list[Message], answer)
 
 

@@ -139,7 +139,36 @@ def staged_results(compiler: Path, root: Path) -> None:
                 responses[packet["id"]] = packet["result"]
         check(responses["early"]["data"] and responses["full"] == client.request(tokens, **at), "bad refresh")
         check(responses["implicit"] == client.request(hints, **at), "bad hint refresh")
-    check('Delivered id="early" stage=names' in log.read_text("utf-8"), "semantic tokens waited for types")
+        check(responses["implicit"][0]["data"]["expression"] == {
+            "start": {"line": 2, "character": 19}, "end": {"line": 2, "character": 20}
+        }, repr(responses["implicit"]))
+
+        # A whitespace edit must not temporarily replace typed tokens with names.
+        for version, text in ((2, "\n" + source), (3, source)):
+            client.edit(path, version, text)
+            key = f"edit-{version}"
+            client.send(tokens, at, key)
+            seen = set()
+            while len(seen) < 4:
+                packet = check_process.receive(client.inbox, client.timeout)
+                if isinstance(packet, Exception):
+                    raise packet
+                method = packet.get("method")
+                check(method not in seen, repr(packet))
+                seen.add(method)
+                if method == "textDocument/publishDiagnostics":
+                    check(packet["params"]["version"] == version and not packet["params"]["diagnostics"], repr(packet))
+                elif method:
+                    check(method in ("workspace/semanticTokens/refresh", "workspace/inlayHint/refresh"), repr(packet))
+                    client.reply(packet)
+                else:
+                    check(packet["id"] == key, repr(packet))
+                    edited = packet["result"]
+            check(edited == client.request(tokens, **at), "partial tokens after edit")
+    lines = log.read_text("utf-8")
+    check('Delivered id="early" stage=names' in lines, "semantic tokens waited for types")
+    for version in (2, 3):
+        check(f'Delivered id="edit-{version}" stage=types' in lines, lines)
 
 
 def main() -> None:

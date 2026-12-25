@@ -105,6 +105,7 @@ namespace AOO::LSP {
         struct InlayHint {
             std::size_t offset;
             std::string label;
+            Frontend::SourceRange expression;
         };
 
         Frontend::SourceFile source;
@@ -272,7 +273,8 @@ namespace AOO::LSP {
             if (!begin || !end || *begin >= *end) return result;
             auto it = std::ranges::lower_bound(hints, *begin, {}, &InlayHint::offset);
             for (; it != hints.end() && it->offset < *end; ++it)
-                result.push_back(json::Object{{"position", position(source, it->offset)}, {"label", json::fixUTF8(it->label)}});
+                result.push_back(json::Object{{"position", position(source, it->offset)}, {"label", json::fixUTF8(it->label)},
+                    {"data", json::Object{{"expression", range(source, it->expression.begin, it->expression.end)}}}});
             return result;
         }
 

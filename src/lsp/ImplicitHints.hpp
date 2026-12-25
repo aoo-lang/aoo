@@ -13,9 +13,7 @@ namespace AOO::LSP {
     struct ImplicitHints {
         using ID = Frontend::SemanticTypeID;
 
-        struct Hint : Navigation::InlayHint {
-            Frontend::SourceRange expression;
-        };
+        using Hint = Navigation::InlayHint;
 
         ExpressionHovers& details;
         const Frontend::AST& ast = details.ast;
@@ -39,7 +37,7 @@ namespace AOO::LSP {
         inline const auto& syntax(Frontend::ExprID id) const { return ast.exprs[id.index].syntax; }
 
         inline void hint(std::size_t offset, std::string label, Frontend::SourceRange at) {
-            hints.push_back({{offset, std::move(label)}, at});
+            hints.push_back({offset, std::move(label), at});
         }
 
         inline void collectDefinitions() {

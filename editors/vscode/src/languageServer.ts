@@ -6,6 +6,7 @@ import * as vscode from "vscode";
 import { CloseAction, ErrorAction, LanguageClient, Message, State, type LanguageClientOptions } from "vscode-languageclient/node";
 
 import { EditRequests } from "./editRequests";
+import { InlayCache } from "./inlayCache";
 
 export type LogLevel = "off" | "error" | "info" | "verbose";
 
@@ -62,6 +63,7 @@ export class AooLanguageClient extends LanguageClient {
     private monitor: RequestMonitor;
     private stopping = false;
     private readonly edits = new EditRequests();
+    private readonly hints = new InlayCache();
     private readonly documentEvents: vscode.Disposable[];
 
     constructor(command: string, output: vscode.OutputChannel, options: LanguageClientOptions, private level: LogLevel) {
@@ -75,11 +77,19 @@ export class AooLanguageClient extends LanguageClient {
                     const actions = await next(document, range, context, token);
                     return token.isCancellationRequested || document.isClosed || document.version !== version ? undefined : actions;
                 },
-                provideInlayHints: (document, range, token, next) =>
-                    this.edits.request(document, `hints:${range.start.line}:${range.start.character}:${range.end.line}:${range.end.character}`,
-                        token, shared => next(document, range, shared)),
-                provideDocumentSemanticTokens: (document, token, next) =>
-                    this.edits.request(document, "tokens", token, shared => next(document, shared)),
+                provideInlayHints: (document, range, token, next) => {
+                    const key = `hints:${range.start.line}:${range.start.character}:${range.end.line}:${range.end.character}`;
+                    return this.hints.request(document, range, token, () =>
+                        this.edits.request(document, key, token, shared => next(document, range, shared)));
+                },
+                provideDocumentSemanticTokens: async (document, token, next) => {
+                    const version = document.version;
+                    const result = await this.edits.request(document, "tokens", token, shared => next(document, shared));
+                    // An empty response would clear the editor's tracked tokens.
+                    if (!token.isCancellationRequested && !document.isClosed && version !== document.version)
+                        throw new vscode.CancellationError();
+                    return result;
+                },
                 provideFoldingRanges: (document, context, token, next) =>
                     this.edits.request(document, "folding", token, async shared => {
                         const ranges = await next(document, context, shared);
@@ -124,9 +134,14 @@ export class AooLanguageClient extends LanguageClient {
         this.monitor = new RequestMonitor(output);
         this.documentEvents = [
             vscode.workspace.onDidChangeTextDocument(event => {
-                if (event.contentChanges.length && event.document.languageId === "aoo") this.edits.change(event.document);
+                if (!event.contentChanges.length || event.document.languageId !== "aoo") return;
+                this.hints.change(event);
+                this.edits.change(event.document);
             }),
-            vscode.workspace.onDidCloseTextDocument(document => this.edits.close(document))
+            vscode.workspace.onDidCloseTextDocument(document => {
+                this.hints.close(document);
+                this.edits.close(document);
+            })
         ];
     }
 
@@ -193,6 +208,7 @@ export class AooLanguageClient extends LanguageClient {
     protected override async handleConnectionClosed() {
         this.monitor.clear();
         this.edits.clear();
+        this.hints.clear();
         await super.handleConnectionClosed();
     }
 
@@ -208,6 +224,7 @@ export class AooLanguageClient extends LanguageClient {
     async stopServer() {
         this.stopping = true;
         this.edits.clear();
+        this.hints.clear();
         for (const subscription of this.documentEvents) subscription.dispose();
         this.monitor.clear();
         const child = this.child;

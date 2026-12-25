@@ -676,7 +676,10 @@ namespace AOO::LSP {
             const auto& nav = file->second;
             const bool names = job.stage == Boot::Stage::Names;
             if (method == "textDocument/semanticTokens/full") {
-                if (!semanticRefresh || (names && nav.highlights.empty())) return false;
+                // Names are useful on first open, but would erase view and
+                // modification modifiers the editor already tracks across edits.
+                if (!semanticRefresh || (names && (nav.highlights.empty() || workspace.documents.at(uri).hasTypedNavigation)))
+                    return false;
                 if (names) job.partialTokens = true;
             } else if (method == "textDocument/definition" || method == "textDocument/documentHighlight") {
                 if (names && !nav.ordinary(params)) return false;
@@ -713,6 +716,8 @@ namespace AOO::LSP {
                 job->available = std::move(update.navigation);
                 job->stage = update.stage;
                 job->analysisID = update.id;
+                if (job->stage == Boot::Stage::Types)
+                    for (const auto& [uri, nav] : *job->available) workspace.documents.at(uri).hasTypedNavigation = true;
                 const auto answered = std::erase_if(job->waiters, [&](const auto& id) {
                     auto it = pending.find(id);
                     if (it == pending.end()) return false;
