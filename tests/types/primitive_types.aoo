@@ -20,3 +20,14 @@ void truth(u8!* byte) {
     bool read = *flag; // OK: A byte that isn't `0` reads as `true`.
     bool same = read == true; // OK: `true`, because `bool` values are compared by their truth.
 }
+
+trait Width { usize width(); }
+trait Width in usize { usize width() => 0; }
+trait Width in u64 { usize width() => 64; } // OK: `u64` and `usize` are different types on every target.
+
+void takeSize(usize size) {}
+
+void distinctTypes(u64 count) {
+    bool equal = usize == u64; // OK: `false`.
+    takeSize(count); // Error: `count` is a `u64`. Write `count as usize`.
+}

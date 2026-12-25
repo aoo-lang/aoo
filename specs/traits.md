@@ -366,7 +366,7 @@ A union or an intersection is identified by its members, whatever their order. M
 
 A trait alias is declared with `trait Name = TraitExpression;`, optionally with comptime parameters, as in `trait OneOf<type... Ts> = ...|(Ts);`. A trait expression is made of traits and types combined with `|` and `&` ([Unions and intersections](#unions-and-intersections)), folds of packs ([Parameter packs](compile-time.md#parameter-packs)) and grouping parentheses, as in `trait PrimitiveNumbers = u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64 | f32 | f64;`.
 
-A trait alias is another name for the trait it stands for, like a type alias for a type ([Type aliases](types.md#type-aliases)). It can be declared at the top level of a file, where its visibility is that of any top-level declaration ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)), or as a statement in a block, where it's visible from the end of its declaration statement to the end of the block, and it can use the comptime parameters of the enclosing declarations. It can't be declared in the body of a type or a trait.
+A trait alias is another name for the trait it stands for, like a type alias for a type, and it can't be defined with itself either ([Type aliases](types.md#type-aliases)). It can be declared at the top level of a file, where its visibility is that of any top-level declaration ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)), or as a statement in a block, where it's visible from the end of its declaration statement to the end of the block, and it can use the comptime parameters of the enclosing declarations. It can't be declared in the body of a type or a trait.
 
 ## Trait pointers
 

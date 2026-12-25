@@ -138,7 +138,7 @@ After the implicit conversions ([Implicit conversions](#implicit-conversions)), 
 | Prefix `!` | A primitive integer value | The bitwise complement of the same type |
 | Prefix `!` | A value whose type has `op if` ([Conditions](#conditions)), such as a nullable pointer or a trait check | A `bool` with the logical value of the condition inverted |
 | Prefix `~` | A place that can be voided | Destroys the value of the place and returns `void`. In a consuming position, it's the void marker instead ([Moving and voiding](ownership.md#moving-and-voiding)) |
-| Prefix `*` | A non-nullable pointer other than a trait pointer ([Trait pointers](traits.md#trait-pointers)) | A place of the pointee type |
+| Prefix `*` | A non-nullable pointer other than a trait pointer ([Trait pointers](traits.md#trait-pointers)) and a `void*`, unless it's a `void*` only through a comptime parameter ([Pointer types](types.md#pointer-types)) | A place of the pointee type |
 | Prefix `in` | An iterator, or a value whose type declares an iteration operator | The iterator for the operand ([Iteration](statements.md#iteration)) |
 | Prefix `&` | An addressable place | A non-nullable pointer to that place with an immutable pointee; `&place!` yields a pointer with a mutable pointee ([Mutability](ownership.md#mutability)). Taking an address makes the place address-exposed ([Pointer safety](ownership.md#pointer-safety)) |
 | Postfix `++`, `--` | A mutable primitive numeric place | Adds or subtracts one in place and returns `void` |
@@ -427,7 +427,7 @@ Pointers aren't sliced through this conversion, because a pointer has no length 
 
 A value is converted implicitly only in the following cases:
 
-1. From a smaller integer type to a larger integer type of the same signedness, for example, from `i32` to `i64`, or from `u8` to `usize`.
+1. From a smaller integer type to a larger integer type of the same signedness, for example, from `i32` to `i64`, or from `u8` to `usize`. Between integer types of the same size there's no implicit conversion, except in pointer arithmetic ([Pointer arithmetic](types.md#pointer-arithmetic)).
 2. From a smaller floating-point type to a larger floating-point type, for example, from `f32` to `f64`.
 3. From a non-nullable pointer type to the nullable pointer type with the same pointee type, for example, from `T*` to `T*?`, and from a closure type without captures to its nullable type, for example, from `[]u64(u64)` to `[]u64(u64)?` ([Nullable closure types](types.md#nullable-closure-types)).
 4. From a pointer with a mutable pointee to a pointer with an immutable pointee whose type is otherwise the same, for example, from `T!*` to `T*`, or from `T!*?` to `T*?`. Only the `!` of the pointee itself is removed, not one inside the pointee type: `u8!*!*` converts to `u8!**`, but not to `u8*!*`, because writing a `u8*` through the result would store a pointer to an immutable value into a `u8!*`.

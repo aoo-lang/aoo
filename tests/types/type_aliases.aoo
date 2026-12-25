@@ -58,3 +58,26 @@ void implementations(u16 value) {
     Checked<u16> valid {first = 1, second = 2}; // OK
     Checked<u32> invalid {first = 1, second = 2}; // Error: `u32` doesn't implement `Two`.
 }
+
+type Loop = Back*; // Error: `Loop` is defined with itself through `Back`.
+type Back = Loop*;
+type Nested<type T> = Tuple<T, Nested<T>>; // Error: `Nested` is defined with itself.
+type Link = Node*?; // OK: `Node` is a named type.
+type Node { public Link next; }
+
+type Bytewise = u8*;
+type Maybe = u8*?;
+
+void nullableAliases() {
+    Bytewise? pointer = void; // OK: The same type as `u8*?`.
+    (u8*)? grouped = pointer; // OK
+    Maybe? twice = void; // Error: `Maybe` is already nullable.
+    u32? number = void; // Error: Only a pointer type or a closure type without captures can be nullable.
+}
+
+T? empty<type T>() => void;
+
+void nullableParameters() {
+    u8*? none = empty<u8*>(); // OK: `T?` is `u8*?`.
+    empty<u8>(); // Error: `T?` applies `?` to `u8`.
+}

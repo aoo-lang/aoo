@@ -84,3 +84,25 @@ void unsupported(void* raw, Draw* drawable, u8*? maybe) {
     auto f = maybe[0]; // Error: `maybe` is nullable. Write `maybe??[0]` or unwrap it with `else` first.
     auto g = maybe[..1]; // Error: `maybe` is nullable. Write `maybe??[..1]` or unwrap it with `else` first.
 }
+
+T load<type T>(T* p) => *p;
+
+void* erased(u8* p) => p as void*;
+
+void voidPointers(void* raw) {
+    auto value = *raw; // Error: A `void*` can't be dereferenced. Convert it to a pointer to a concrete type first.
+    u32 number = *(raw as u32*); // OK: Not checked.
+    load(raw); // OK: `T` is `void`, so `*p` is a place of type `void`.
+}
+
+type Three {
+    public u8[3] bytes;
+}
+
+isize elementsApart(Three* a, Three* b) => a - b; // OK: Undefined behavior if the distance isn't a multiple of 3 bytes.
+
+void offsets(u8* p, u64 wide, usize size) {
+    u8* moved = p + wide; // OK on a 64-bit target: Only an offset can have the same size as `usize`.
+    u8 item = p[wide]; // OK on a 64-bit target.
+    usize converted = wide; // Error: `u64` and `usize` are different types. Write `wide as usize`.
+}

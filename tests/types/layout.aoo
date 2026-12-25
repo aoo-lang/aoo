@@ -1,0 +1,24 @@
+type Header {
+    u8 tag;
+    u32 size;
+}
+
+usize headerSize = Header:type:size; // 8: `size` is aligned to 4 bytes.
+usize arraySize = Header[3]:type:size; // 24
+
+type Huge = u64[0x1000000000000000usize]; // OK: Naming the type doesn't need its layout.
+usize hugeSize = Huge:type:size; // Error: The size is larger than the maximum value of `isize`.
+
+void huge(Huge* pointer) { // OK: Only a pointee.
+    Huge value = *pointer; // Error: The size is larger than the maximum value of `isize`.
+}
+
+type Endless {
+    u8 tag;
+    Endless next; // Error: `Endless` holds itself by value through `next`.
+}
+
+type Chain {
+    u8 tag;
+    Chain*? next; // OK
+}
