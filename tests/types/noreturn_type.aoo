@@ -51,4 +51,71 @@ type Holder<type T> {
     T value;
 }
 
-void holders(Holder<^>* h) {} // Error: `^` can't be a comptime argument.
+void holders(Holder<^>* h) {} // OK: `T` is `^`, so no `Holder<^>` can ever be constructed.
+void direct(^ value) {} // Error: `^` can't be written as the type of a parameter.
+
+type Pointing<type T> {
+    T* pointer;
+}
+
+void pointing(Pointing<^>* p) {} // Error: `T*` applies a type construct to `^`.
+
+trait Named {}
+
+void requiresNamed<Named T>() {}
+bool diverges<type R> = R == ^;
+
+void arguments() {
+    requiresNamed<^>(); // Error: `^` implements no trait.
+    bool yes = diverges<^>; // OK: `true`.
+    bool no = diverges<void>; // OK: `false`.
+}
+
+Y~>R skip<type Y, type R>(~(Y~>R) source, ~usize count) {
+    for (usize! i = 0; i < count; i++) {
+        match source() { // OK: A `Step<Y, R>`, even if `R` is `^`.
+            Yielded(item) {}
+            Returned(last) { return last; } // OK: Never runs if `R` is `^`.
+        };
+    }
+
+    for {
+        match source() {
+            Yielded(item) { yield item; }
+            Returned(last) { return last; }
+        };
+    }
+}
+
+void genericIterators() {
+    u32*~>^ rest = skip(naturals(), 10); // OK: `Y` is `u32*` and `R` is `^`.
+    u32* next = rest(); // OK: No comptime parameter is involved here, so this isn't a `Step`.
+}
+
+R run<type R>([]R() body) {
+    R result = body(); // OK: Never initialized if `R` is `^`.
+    return result;
+}
+
+T choose<type T>(bool flag, T a, T b) if T:type:dup_auto => if (flag) a else b;
+
+void divergingArguments(bool flag) {
+    u8 a = choose(flag, 1u8, abort()); // OK: `T` is `u8` from the other argument, and an expression of type `^` can be used as a `u8`.
+    run(abort); // OK: `R` is `^`.
+    take(abort()); // OK: Any parameter can receive an expression of type `^`.
+    fallback(1, abort()); // OK: `T` is the default `u64`, and `1` is a `u64`.
+    same("ab", abort()); // OK: `T` is `u8[2]`, because a literal is matched before an expression of type `^`.
+    split(abort()); // Error: Both packs can receive the argument.
+}
+
+void take(u8 value) {}
+void fallback<type T := u64>(T a, T b) {}
+void same<type T>(T a, T b) {}
+void split(u64... wide, u32... narrow) {}
+
+type Callback = ^(u8); // OK: The parameter list of a function type can follow `^`.
+void register<type R>(R(u8) callback) {}
+
+void registers(Callback callback) {
+    register(callback); // OK: `R` is `^`, and `R(u8)` is `^(u8)`.
+}

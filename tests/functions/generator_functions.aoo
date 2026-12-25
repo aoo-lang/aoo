@@ -275,3 +275,44 @@ type Tagged {
         yield self.id;
     }
 }
+
+enum State {
+    Ready,
+    Busy(u8),
+}
+
+type Summary {
+    public u64 total;
+}
+
+State~>Summary expectedTypes(~u8*? input) {
+    yield Ready; // OK: The expected type is `State`.
+    yield Busy(3); // OK
+    u8* sure = input else return {total = 0}; // OK: The expected type is `Summary`.
+    return {total = *sure}; // OK
+}
+
+u64~>u64 conversions(~u8 small) {
+    yield small; // OK: `u8` converts to `u64` implicitly.
+    yield 5; // OK: `5` is a `u64`.
+    return small; // OK
+}
+
+enum Outcome {
+    Done(u64),
+else:
+    Failed,
+}
+
+Outcome step() {...}
+
+u8~>Outcome forwarding() {
+    yield 1;
+    u64 value = step() else return auto; // OK: The iterator finishes with `Outcome:Failed`.
+    return Done(value); // OK
+}
+
+void~>void leaving(~u8*? input) {
+    yield;
+    u8* sure = input else return; // OK: `R` is `void`.
+}

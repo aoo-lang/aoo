@@ -272,7 +272,7 @@ TypeConstruct   = · LABEL
 TypeAtom        = TypePathRoot ( · ComptimeArgs )?
                 | "void"
                 | "auto"
-                | "^"                                   (* only as a direct return type *)
+                | "^"                                   (* only as a direct return type, a comptime argument or an operand of == and != *)
                 | "type" "(" Expr ")"
                 | "(" Type ")"
                 | ClosureType ;

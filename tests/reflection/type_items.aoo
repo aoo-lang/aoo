@@ -147,7 +147,8 @@ type Endless = u32*~>^;
 bool abortNoReturn = Abort:type:is_noreturn; // true
 bool endlessNoReturn = Endless:type:is_noreturn; // true
 type EndlessItem = Endless:type:YieldType; // u32*
-type Never = Abort:type:ReturnType; // Error: The return type is `^`, so there's no `ReturnType`. Check `is_noreturn` first.
+bool abortNever = Abort:type:ReturnType == ^; // true
+bool endlessNever = Endless:type:ReturnType == ^; // true
 
 type Quad = u8[4]!;
 bool quadMutable = Quad:type:is_mutable; // true

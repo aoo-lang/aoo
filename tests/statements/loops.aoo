@@ -409,3 +409,11 @@ void declarationBodies(bool ready) {
     for (ready) u8 x = 1; // Error: A declaration can't be a body without braces.
     for (ready) { u8 x = 1; } // OK
 }
+
+void builtInReturnTypes(u8[] bytes, u8![] buffer, u8[4]! array, usize n) {
+    u8*~>void a = in bytes; // OK: Every built-in iteration operator returns `void`.
+    u8!*~>void b = in buffer; // OK
+    u8!*~>void c = in array!; // OK
+    usize*~>void d = in 0..n; // OK
+    usize!*~>void e = in 0..n; // OK: A prvalue gives mutable access when the expected type needs it.
+}

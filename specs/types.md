@@ -132,9 +132,43 @@ A named function returning NoReturn is declared with syntax `^ functionName(...)
 
 An expression of type `^` can be used where an expression of any other type is expected because it never produces a value. No expression of another type can be converted or cast to `^`.
 
-The `^` spelling is only allowed as the direct return type of a named function, lambda, function type or closure type, and as the return type of an iterator type, as in `u32*~>^` ([Iterator types](#iterator-types)). It cannot be used as the type of a variable, field or parameter, or as a comptime argument, and postfix type constructs cannot be applied to it ([Postfix type constructs](#postfix-type-constructs)).
+The `^` spelling is only allowed as the direct return type of a named function, lambda, function type or closure type, as the return type of an iterator type, as in `u32*~>^` ([Iterator types](#iterator-types)), as the argument of a `type` comptime parameter, as in `Step<u32, ^>`, and as an operand of `==` and `!=`, as in `R == ^`. It cannot be written as the type of a variable, field, parameter or payload, and postfix type constructs cannot be applied to it, except for the parameter list of a function type, as in `^(u8)`, whose return type it is ([Postfix type constructs](#postfix-type-constructs)).
 
-In value expressions, `^` remains the binary bitwise-XOR operator. It denotes NoReturn only when the parser is expecting a direct function return type. `^=` remains the compound bitwise-XOR assignment operator and never denotes NoReturn.
+In value expressions, a `^` between two operands remains the binary bitwise-XOR operator. It denotes NoReturn only where a type or an operand begins. `^=` remains the compound bitwise-XOR assignment operator and never denotes NoReturn.
+
+### `^` through comptime parameters
+
+A type that becomes `^` through a comptime parameter is allowed where `^` can't be written directly, like `void` ([`void` through comptime parameters](#void-through-comptime-parameters)), so that generic code works for it without a specialization. For example, an adapter declared over `Y~>R` accepts a `u64~>^`. No value of type `^` exists, so the code that would need one is checked but never runs:
+
+1. A variable, field, parameter or payload can have the type `^`. It has size `0`. Evaluating its initial value or its argument never completes, so the variable is never initialized, the function is never called and a value with such a field is never constructed. Using a place of type `^` is an expression of type `^`, so `return r;` for such an `r` is valid in any function, including one that returns `^`.
+2. A variant whose payload type is `^` can never be constructed. Its pattern is still allowed, and its arm never runs. The variant is matched and unwrapped like any other variant with a payload, so a `match` still has to cover it.
+3. Where the return type of an iterator type is `^` only through a comptime parameter of the code that resumes the iterator, resuming it gives a `Step<Y, ^>`, whose variant `Returned` never occurs, rather than a `Y` directly ([Iterator values](#iterator-values)). This is also the case if the whole iterator type is the argument of the comptime parameter. So generic code is written in the same way whatever the return type is.
+4. Applying a postfix type construct to a comptime parameter that is `^`, as in `T*` or `T[]`, is a compile error in that instantiation, as it is for a `^` written directly. The parameter list of a function type is the exception here too, so `R(u8)` is `^(u8)` if `R` is `^`.
+
+`^` implements no trait, so it's only accepted by a comptime parameter declared with `type`.
+
+```aoo
+Y~>R skip<type Y, type R>(~(Y~>R) source, ~usize count) {
+    for (usize! i = 0; i < count; i++) {
+        match source() {
+            Yielded(item) {}
+            Returned(last) { return last; } // OK: Never runs if `R` is `^`.
+        };
+    }
+
+    for {
+        match source() {
+            Yielded(item) { yield item; }
+            Returned(last) { return last; }
+        };
+    }
+}
+
+void useSkip(~u64~>^ naturals) {
+    auto rest = skip(~naturals, 10); // OK: `R` is `^`, so `rest` is a `u64~>^`.
+    u64 next = rest(); // OK: No comptime parameter is involved here, so this is a `u64` rather than a `Step`.
+}
+```
 
 ## Pointers
 
@@ -590,7 +624,7 @@ An iterator type is written `YieldType~>ReturnType`, as in `u32*~>void`. A value
 
 An iterator holds a pointer to its frame, which stores the state of its generator function: its parameters, the local variables that are alive at a `yield`, and where to continue. The layout of a frame isn't specified.
 
-An iterator is resumed by calling it with an empty argument list, as in `g()`. The result is a value of the standard library enum `std:iterator:Step<Y, R>` ([Standard library](program.md#standard-library)), where `Y` is the yield type and `R` is the return type. Its success variant `Yielded(Y)` holds a produced value, or nothing if `Y` is `void`, and its failure variant `Returned(R)` holds the value the iterator finished with, or nothing if `R` is `void` ([Failure variants](#failure-variants), [Payloads](#payloads)). So `if (auto item = g()) { ... }` runs its branch with each produced value ([Unwrapping declarations](statements.md#unwrapping-declarations)). An iterator whose return type is `^` never finishes, so resuming it gives a value of the yield type directly instead of a `Step`, as in `u32 next = numbers();` for a `u32~>^`, because a `Step` whose failure variant can never be constructed holds exactly the values of its success variant. Calling an iterator that has finished panics, because there's no value to return a second time, while a loop over it runs zero times ([Iteration](statements.md#iteration)). Resuming an iterator whose body is running, for example from a function that its body calls, panics in both cases.
+An iterator is resumed by calling it with an empty argument list, as in `g()`. The result is a value of the standard library enum `std:iterator:Step<Y, R>` ([Standard library](program.md#standard-library)), where `Y` is the yield type and `R` is the return type. Its success variant `Yielded(Y)` holds a produced value, or nothing if `Y` is `void`, and its failure variant `Returned(R)` holds the value the iterator finished with, or nothing if `R` is `void` ([Failure variants](#failure-variants), [Payloads](#payloads)). So `if (auto item = g()) { ... }` runs its branch with each produced value ([Unwrapping declarations](statements.md#unwrapping-declarations)). An iterator whose return type is `^` never finishes, so resuming it gives a value of the yield type directly instead of a `Step`, as in `u32 next = numbers();` for a `u32~>^`, because a `Step` whose failure variant can never be constructed holds exactly the values of its success variant. Where the return type is `^` only through a comptime parameter, resuming still gives a `Step` ([`^` through comptime parameters](#-through-comptime-parameters)). Calling an iterator that has finished panics, because there's no value to return a second time, while a loop over it runs zero times ([Iteration](statements.md#iteration)). Resuming an iterator whose body is running, for example from a function that its body calls, panics in both cases.
 
 An iterator refers to its frame the way a pointer refers to its pointee, and immutability is shallow over it, as over pointers and function values ([Mutability](ownership.md#mutability)): an immutable iterator can be resumed, and nothing is written at the call site.
 
@@ -643,7 +677,7 @@ A range that leaves out a bound, such as `start..`, isn't a value and has no ran
 
 `T` must be a primitive integer type, and both types of `T..T` and `T..=T` must be the same, so `usize..usize` is valid and `u8..u16` is a compile error. A range type is built into the language, like a slice type, and doesn't depend on any declaration of the standard library.
 
-The fields are public and have the type `T` ([Visibility](#visibility)). They're laid out in the order of the table, `start` before `end`, like the fields of a compound type ([Layout](#layout)). A range type has implicit `dup` ([`dup`](ownership.md#dup)), and it has the built-in iteration operators `op in` and `op in!`, which take the range as `~self` and produce the values of the range in increasing order ([Iteration](statements.md#iteration)).
+The fields are public and have the type `T` ([Visibility](#visibility)). They're laid out in the order of the table, `start` before `end`, like the fields of a compound type ([Layout](#layout)). A range type has implicit `dup` ([`dup`](ownership.md#dup)), and it has the built-in iteration operators `op in` and `op in!`, which take the range as `~self`, produce the values of the range in increasing order and finish with `void` ([Iteration](statements.md#iteration)).
 
 The range type construct has the precedence of the iterator type construct, lower than every postfix type construct and than the closure type construct ([Iterator type construct](#iterator-type-construct)). The two don't combine without grouping parentheses, so a range type is written as an operand of other constructs in parentheses, as in `(u8..u8)*` for a pointer to a range, `(u8..u8)~>void` for an iterator that yields ranges, and `u8~>(u8..u8)` for one that finishes with a range ([Grouping and disambiguation](#grouping-and-disambiguation)). Trivia is allowed around `..` and `..=`.
 
