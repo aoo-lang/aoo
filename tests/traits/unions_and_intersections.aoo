@@ -7,3 +7,18 @@ trait Printable {
 enum E for PrimitiveNumbers & Printable { // Error: A union can't be met with `for`.
     A
 }
+
+trait Clickable {}
+trait Movable {}
+trait Both = Printable & Clickable;
+
+type Holder<trait R> {}
+
+void identity() {
+    bool order = (Printable & Clickable) == (Clickable & Printable); // OK: `true`.
+    bool nested = (Movable & Both) == (Printable & Movable & Clickable); // OK: `true`.
+    bool repeated = (Printable & Printable) == Printable; // OK: `true`.
+    bool types = (u8 | u16) == (u16 | u8 | u16); // OK: `true`.
+    bool holders = Holder<Both> == Holder<Clickable & Printable>; // OK: `true`.
+    bool distributed = (Printable & (Clickable | Movable)) == ((Printable & Clickable) | (Printable & Movable)); // OK: `false`. Nothing is rewritten.
+}

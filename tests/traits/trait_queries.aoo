@@ -48,3 +48,15 @@ void mutableElements(u8[] bytes, u8![] buffer, i32![] numbers) {
     showThrough(buffer); // OK
     count(numbers); // Error: `T` is `i32!`, and `i32` isn't in `Unsigned`.
 }
+
+void invoke<type F>(F f) if (void() in F) => f();
+void invokeMutable<type F>(F! f) if (void() in F) => f();
+
+void signatures([]void() plain, []void()? maybe) {
+    invoke(plain); // OK
+    invoke(maybe); // Error: The condition `void() in F` is `false` for a nullable closure type.
+    invoke(maybe??); // OK
+    auto! counter = [u8! calls = 0] void () { calls += 1; };
+    invoke(counter); // Error: Calling `f` changes a capture, but `f` is an immutable view.
+    invokeMutable(counter!); // OK
+}

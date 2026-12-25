@@ -350,13 +350,17 @@ void cats(Cat cat) {
 
 The trait implementation object has a built-in `op if` ([Condition operator](expressions.md#condition-operator)), which returns `true` if the type implements the trait and `false` otherwise at compile time. This allows it to be used as a condition ([Conditions](expressions.md#conditions)), for conditional branching based on trait implementation.
 
+Where the expected type is `bool` ([Expected type](expressions.md#expected-type)), a trait query evaluates to this `bool` itself instead of the object, as in `bool shown = Show in T;`, in `return Show in T;` for a function returning `bool`, or as the argument for a `bool` parameter. This doesn't apply to an operand of an operator. Where no type is expected, `!!(Show in T)` gives the `bool`.
+
 A trait implementation object can't be the operand of an operator function, so `(Trait in x) + y` and `(Trait in x)[i]` are compile errors, and `!(Trait in x)` always inverts whether the type implements the trait, even if the trait declares `op!`. An operator function of the trait is called through a path instead, as in `Trait:op+(a, b)` or `(Trait in Type):op+(a, b)` ([Method resolution](#method-resolution)).
 
-In a declaration space query `Trait in Type`, a function type can be written in place of the trait. `(ReturnType(ParamType1, ParamType2, ...) in F)` is `true` if `F` is a closure type or a function type with exactly that signature ([Callable types](types.md#callable-types)), and `false` for an iterator type. Combined with a declaration condition ([Conditional declarations](compile-time.md#conditional-declarations)), it lets generic code accept any closure value or function value without converting it to a function type, so no block is allocated. Values of `F` can be called in such a declaration.
+In a declaration space query `Trait in Type`, a function type can be written in place of the trait. `(ReturnType(ParamType1, ParamType2, ...) in F)` is `true` if `F` is a closure type or a function type with exactly that signature ([Callable types](types.md#callable-types)), and `false` for an iterator type. It's also `false` for a nullable closure type, because a nullable closure value can't be called ([Nullable closure types](types.md#nullable-closure-types)). Combined with a declaration condition ([Conditional declarations](compile-time.md#conditional-declarations)), it lets generic code accept any closure value or function value without converting it to a function type, so no block is allocated. Values of `F` can be called in such a declaration. The query is only about the signature: a closure value with a mutable capture still has to be a mutable place or a prvalue to be called ([Lambdas and captures](functions.md#lambdas-and-captures)), so a function that accepts such values takes them as `F! f` or `~F! f`.
 
 ## Unions and intersections
 
 Unions and intersections of types and traits are written with `|` and `&` respectively. Use `...|(Ts)` for the union of the elements of a pack and `...&(Rs)` for their intersection. Each [fold](compile-time.md#folds) is a single operand, so `T | ...|(Ts)` requires a nonempty `Ts`. A label can select a type before applying an array constructor, as in `...|'a(Ts'a[2])`.
+
+A union or an intersection is identified by its members, whatever their order. Members that are themselves a union in a union, or an intersection in an intersection, written directly or through an alias, are replaced with their own members, and a member that occurs several times counts once. So `A & B`, `B & A` and `A & (B & A)` are the same intersection, and `A & A` is `A` itself. Nothing else is rewritten: `A & (B | C)` and `(A & B) | (A & C)` are met by the same types, but they're different. This decides whether two traits are equal and whether two comptime arguments are the same ([Type identity](types.md#type-identity)).
 
 ## Trait aliases
 
@@ -370,15 +374,19 @@ A pointer to a trait, such as `Move*`, `Move!*` or `Move*?`, is a non-owning poi
 
 A trait pointer is made of two parts, laid out in this order like fields ([Layout](types.md#layout)): the address of the value and the address of a dispatch table that holds the concrete type's implementation of the trait.
 
+A pointer can also point to an intersection of concrete traits ([Unions and intersections](#unions-and-intersections)), written in parentheses, as in `(Draw & Click)*`, or through an alias, as in `Widget*` after `trait Widget = Draw & Click;`. It works like a pointer to a single trait that has the members of all of them, and its dispatch table belongs to the combination of the concrete type and the intersection, so it's still made of two parts. If several of the traits have a member with the same name, using this name through the pointer is an ambiguity error, and the pointer is converted to one of the traits first, as in `(w as Draw*)->name()`. A pointer to a union, or to an intersection that contains a type or a union, is a compile error, because only an intersection of traits says which members every value has.
+
 A trait pointer is created with `as` from a pointer to a type that implements the trait ([Conversions](expressions.md#conversions)), for example `&car as Move*`. The pointee mutability and nullability of the result match the source, so `&car!` converts to `Move!*`. Like other pointers, `Trait!*` converts implicitly to `Trait*` ([Conversions](expressions.md#conversions)).
 
-Each implementation of a trait for a type has exactly one dispatch table in a program, so the compiler can't emit copies of it with different addresses. Two trait pointers compare equal with `==` exactly when both parts are equal ([Built-in operators](expressions.md#built-in-operators)): the same value seen through the same implementation. Comparing the addresses alone would make a value and its first field equal when both implement the trait, as `&shape as Draw*` and `&shape.outline as Draw*` can be. To compare only the addresses, convert both to `void*` first ([`as`](expressions.md#as)).
+A pointer to an intersection is converted to a pointer to one of its traits with `as`, as in `w as Draw*`, which takes the dispatch table of that trait from the one of the intersection. The conversion isn't implicit, because it changes the dispatch table. A pointer to an intersection can't be converted to a pointer to a smaller intersection, and a trait pointer can't be converted to a pointer to a trait that isn't part of it.
+
+Each implementation of a trait for a type has exactly one dispatch table in a program, and so has each combination of a type and an intersection, so the compiler can't emit copies of it with different addresses. Two trait pointers compare equal with `==` exactly when both parts are equal ([Built-in operators](expressions.md#built-in-operators)): the same value seen through the same implementation. Comparing the addresses alone would make a value and its first field equal when both implement the trait, as `&shape as Draw*` and `&shape.outline as Draw*` can be. To compare only the addresses, convert both to `void*` first ([`as`](expressions.md#as)).
 
 A pointer can point to a concrete trait even if none of its members can be used through the pointer. Each member is checked separately. A member function can be called through the pointer if it meets all three requirements below.
 
-1. It has `self` or `self!` as its receiver.
+1. It has `self` or `self!` as its receiver, and no partial void contract on it, as in `void drain(self) ~self.buffer`, because a call through a pointer can't void a part of the pointee ([Pointer safety](ownership.md#pointer-safety)). Partial void contracts on other parameters don't matter.
 2. It has no comptime parameters of its own. The comptime arguments of the trait itself are known from the pointer type.
-3. Its signature doesn't mention `type(self)` outside of its receiver.
+3. Its signature doesn't mention `type(self)` outside of its receiver, and neither does its condition, if it has one.
 
 A method with a `self` receiver can be called through either `Trait*` or `Trait!*`. A method with a `self!` receiver needs a `Trait!*`. A field requirement can be accessed through the pointer only if its type doesn't mention `type(self)`, because the concrete type of the object is known only at runtime. Trying to call an unavailable method or access an unavailable field is a compile error at the use of that member.
 
@@ -396,8 +404,36 @@ void use(Converter* p) {
 }
 ```
 
-An available field requirement is reached through the pointer with `->`, as in `p->buffer`. The dispatch table holds the offset of the field in the concrete type, so `p->buffer` is the place at the address of the value plus that offset, and its type is the type of the requirement ([Field requirements](#field-requirements)). The place is mutable only through a `Trait!*`, its visibility is the visibility of the requirement in the trait, and like any place reached through a pointer, it can't be voided ([Pointer safety](ownership.md#pointer-safety)).
+An available field requirement is reached through the pointer with `->`, as in `p->buffer`. The dispatch table holds the offset of the field in the concrete type, so `p->buffer` is the place at the address of the value plus that offset, and its type is the type of the requirement ([Field requirements](#field-requirements)). The place is mutable only through a `Trait!*`, and its visibility is the visibility of the requirement in the trait. It can be read and assigned like any other place, but it can't be destroyed with `~p->buffer` or moved out with a transfer, as in `u8!* taken := p->buffer;`, even though both are possible for other places reached through a pointer ([Voiding through a pointer](ownership.md#voiding-through-a-pointer)). The concrete type may have a destructor that needs the field, and nothing at the use can tell ([Taking apart a type with a destructor](ownership.md#taking-apart-a-type-with-a-destructor)). A field whose type has implicit `dup` is duplicated when it's read, as usual.
 
 A trait pointer can't be dereferenced as a whole with `*`, because there is no value whose type is the trait itself. Only member function calls and field requirements with `->` are allowed.
 
 Converting a trait pointer to `void*` or `usize` with `as` gives the address of the value and drops the dispatch table. A `void*` can't be converted back to a trait pointer, because nothing tells which dispatch table to use; it's converted to a pointer to the concrete type first, as in `raw as Square* as Shape*` ([`as`](expressions.md#as)).
+
+### Converting back to a concrete type
+
+A trait pointer is converted back to a pointer to a concrete type with `as` and a nullable target, as in `shape as Square*?`. The conversion is checked: the result is null if the value isn't a `Square`, which is found by comparing the dispatch table with the one of `Square`, or if the trait pointer is null. `Square` must implement the trait, or every trait of the intersection, and otherwise the conversion is a compile error, because it could never succeed. The pointee mutability must match, so a `Shape!*` is converted with `shape as Square!*?`. `shape as Square*` is a compile error, because the conversion can fail. A program that knows the concrete type for certain can write `(shape as Square*?)??` or go through `void*`, neither of which is checked.
+
+```aoo
+trait Draw { void draw(self); }
+trait Click { void click(self!); u8 id(self); }
+trait Named { u8 id(self); }
+trait Widget = Draw & Click & Named;
+
+type Button {...} // Implements `Draw`, `Click` and `Named`.
+type Label {...} // Implements `Draw`.
+
+void widgets(Button! button, Draw* drawn) {
+    Widget!* w = &button! as Widget!*; // OK: `Button` implements all three traits.
+    w->draw(); // OK
+    w->click(); // OK
+    w->id(); // Error: Both `Click` and `Named` have an `id`.
+    (w as Named!*)->id(); // OK
+    Draw!* d = w; // Error: The conversion changes the dispatch table. Write `w as Draw!*`.
+
+    if (auto found = drawn as Button*?) { found->draw(); } // OK: Only if `drawn` points to a `Button`.
+    Label* label = drawn as Label*? else return; // OK
+    Button* sure = drawn as Button*; // Error: The conversion can fail. Write `drawn as Button*?`.
+    u8*? byte = drawn as u8*?; // Error: `u8` doesn't implement `Draw`.
+}
+```

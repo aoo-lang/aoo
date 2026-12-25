@@ -275,6 +275,7 @@ TypeAtom        = TypePathRoot ( · ComptimeArgs )?
                 | "^"                                   (* only as a direct return type, a comptime argument or an operand of == and != *)
                 | "type" "(" Expr ")"
                 | "(" Type ")"
+                | "(" TraitExpr ")"                     (* an intersection of traits as the pointee of a trait pointer *)
                 | ClosureType ;
 TypePathRoot    = IDENT | ModuleItem | C_ROOT ;
 ModuleItem      = "module" · ":" · IDENT ;           (* a declaration of the file's own module *)

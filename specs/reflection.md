@@ -61,7 +61,7 @@ The `type` items are:
 | `params` | a pack of parameter handles | closure and function types | The parameters of the signature in order ([Parameter lists of callable types](types.md#parameter-lists-of-callable-types)). It's empty for an empty parameter list. |
 | `captures` | a pack of parameter handles | closure types | The captures in the order of the capture list ([Closure types](types.md#closure-types)). It's empty for a closure type without captures, such as `[]u64(u64)`. |
 | `YieldType` | a type | iterator types | The yield type, with its type attributes ([Iterator types](types.md#iterator-types)). |
-| `ElementTrait` | a trait | trait pointers | The trait that the pointer points to, so `Draw!*?:type:ElementTrait` is `Draw` ([Trait pointers](traits.md#trait-pointers)). |
+| `ElementTrait` | a trait | trait pointers | The trait or the intersection of traits that the pointer points to, so `Draw!*?:type:ElementTrait` is `Draw` ([Trait pointers](traits.md#trait-pointers)). |
 | `is_element_mutable` | `bool` | trait pointers | Whether the trait pointer reaches its pointee mutably, as `Draw!*` does. A trait isn't a type, so `ElementTrait` can't carry this `!` the way `ElementType` carries the `!` of a pointee. |
 
 A type built by type constructors is taken apart one level at a time. For example, `u8![]*` is a pointer, so `is_pointer` is `true`, and its `ElementType` is `u8![]`. That is a slice, whose `ElementType` is `u8!`, which is named `"u8"` and has `is_mutable` set to `true`.

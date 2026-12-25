@@ -109,7 +109,7 @@ void tryResize(Sized* s) {
 }
 
 void tryVoid(Sized!* s) {
-    ~s->length; // Error: A place reached through a pointer can't be voided.
+    ~s->length; // Error: A field reached through a trait pointer can't be destroyed.
 }
 
 trait Linked {
@@ -124,6 +124,27 @@ void unavailable(Factory* factory, Consumer!* consumer, Converter* converter, Co
     converter->convert<u32>(); // Error: The method has a comptime parameter.
     pair->combine(1u8); // Error: Its signature depends on the concrete type.
     auto next = linked->next; // Error: The field type depends on the concrete type.
+}
+
+type Water {
+    ~self {}
+}
+
+trait Tank {
+    Water content;
+    void drain(self) ~self.content;
+    void pour(self, Tub! tub) ~tub.content;
+    void check(self) if Marker in type(self);
+}
+
+type Tub {
+    public Water content;
+}
+
+void useTank(Tank!* tank, ~Tub! tub) {
+    tank->drain(); // Error: A call through a pointer can't void a field of the pointee.
+    tank->pour(~tub!); // OK: The contract is about another parameter.
+    tank->check(); // Error: Its condition depends on the concrete type.
 }
 
 trait Marker {}
@@ -147,4 +168,73 @@ void readThrough(Reader<u32>* reader) {
     u32 value = reader->read(); // OK: The default body knows the concrete receiver.
     reader->readAs<u32>(); // Error: Only the trait's own arguments are fixed by the pointer type.
     auto other = reader->next; // Error: This field mentions `type(self)`.
+}
+
+trait Draw {
+    void draw(self);
+}
+
+trait Click {
+    void click(self!);
+    u8 id(self);
+}
+
+trait Named {
+    u8 id(self);
+}
+
+trait Widget = Draw & Click & Named;
+
+type Button {
+    trait Draw { void draw(self) {} }
+    trait Click {
+        void click(self!) {}
+        u8 id(self) => 1;
+    }
+    trait Named { u8 id(self) => 2; }
+}
+
+type Label {
+    trait Draw { void draw(self) {} }
+}
+
+void intersections(Button! button, Label label) {
+    Widget!* w = &button! as Widget!*; // OK: `Button` implements all three traits.
+    w->draw(); // OK
+    w->click(); // OK
+    w->id(); // Error: Both `Click` and `Named` have an `id`.
+    (w as Named!*)->id(); // OK: `2`.
+    Draw!* implicit = w; // Error: The conversion changes the dispatch table. Write `w as Draw!*`.
+    Draw!* explicit = w as Draw!*; // OK
+    (Named & Click & Draw)!* reordered = w; // OK: The same intersection, so the same type.
+    (Draw & Click)!* smaller = w as (Draw & Click)!*; // Error: Only a conversion to a single trait is possible.
+    Marker!* unrelated = w as Marker!*; // Error: `Marker` isn't part of `Widget`.
+}
+
+void invalidPointees((Draw | Click)* either, (Draw & u8)* mixed) {} // Error: Only an intersection of traits can be the pointee.
+
+void downcasts(Draw* drawn, Draw!*? maybe, Widget* w) {
+    Button*? a = drawn as Button*?; // OK: Null if `drawn` doesn't point to a `Button`.
+    if (auto button = drawn as Button*?) { button->draw(); } // OK
+    Button!*? b = maybe as Button!*?; // OK: Also null if `maybe` is null.
+    Button*? c = w as Button*?; // OK: `Button` implements every trait of `Widget`.
+    Button* d = drawn as Button*; // Error: The conversion can fail. Write `drawn as Button*?`.
+    Button!*? e = drawn as Button!*?; // Error: The pointee mutability differs.
+    Label*? f = w as Label*?; // Error: `Label` doesn't implement `Click` and `Named`.
+    u8*? g = drawn as u8*?; // Error: `u8` doesn't implement `Draw`.
+    Click*? h = drawn as Click*?; // Error: The target must be a concrete type.
+}
+
+type Text {
+    ~self {}
+}
+
+trait Titled {
+    Text title;
+}
+
+void fieldsThroughPointer(Titled!* t, ~Text text) {
+    t->title = text; // OK: Destroys the old title and stores the new one.
+    ~t->title; // Error: A field reached through a trait pointer can't be destroyed.
+    Text taken := t->title; // Error: A field reached through a trait pointer can't be moved out.
 }

@@ -101,7 +101,7 @@ Trivia is allowed inside the brackets and between `]` and the return type, so `[
 
 ### Grouping and disambiguation
 
-A `(` at the start of a type expression begins grouping parentheses, `(TypeExpression)`, which make the type expression inside a single operand of the constructs around it. For example, `(u32~>void)*` is a pointer to an iterator ([Iterator types](#iterator-types)), and `[u64](u64(u64))(u64)` is a closure type whose return type is the function type `u64(u64)`. A `(` directly adjacent to the end of a type is the introducer of a function type instead.
+A `(` at the start of a type expression begins grouping parentheses, `(TypeExpression)`, which make the type expression inside a single operand of the constructs around it. For example, `(u32~>void)*` is a pointer to an iterator ([Iterator types](#iterator-types)), and `[u64](u64(u64))(u64)` is a closure type whose return type is the function type `u64(u64)`. The parentheses can also hold an intersection of traits if a `*` follows them, as in `(Draw & Click)*` or `(Draw & Click)!*` ([Trait pointers](traits.md#trait-pointers)). A `(` directly adjacent to the end of a type is the introducer of a function type instead.
 
 At a position where both a declaration and an expression can begin, such as the start of a statement, tokens beginning with `[`, `(`, `..` or `..=` are parsed as a type expression if they form a complete type expression followed by a declaration name, and as an expression otherwise ([Range types](#range-types)). A lambda expression always has a body, `{` or `=>`, after its parameter list, while a closure type in a declaration is followed by the declaration name, so `[u64]u64(u64) f = g;` is a declaration and `([] u64 () => 1)();` is an expression statement.
 
@@ -111,6 +111,7 @@ Types, traits and enums can be compared using `==` and `!=`. The equal compariso
 
 1. Both declarations are concrete and are the same type.
 2. Both are the same parametric declaration or instantiations of it, and in each position of its comptime parameters, either neither has an argument yet, or both have arguments that are the same type, trait or compile time value, where whether type and trait are the same is determined recursively with the same rules, and whether two compile time values are the same is defined by the type of the parameter ([Comptime parameters](compile-time.md#comptime-parameters)).
+3. Both are unions, or both are intersections, with the same members, as defined in [Unions and intersections](traits.md#unions-and-intersections).
 
 A declaration is identified by the declaration itself, not by its name or its parameters. Types declared with the same name in different modules, and private ones in different files of a module, are different declarations ([Declaration blocks](#declaration-blocks)), so if the modules `a` and `b` each declare `Box<type T>`, `a:Box == b:Box` is `false`, and so is `a:Box<u8> == b:Box<u8>`. A type alias is the same type as its original type, so `originalType == aliasName` is `true` ([Type aliases](#type-aliases)), and an alias of a parametric declaration is that declaration.
 

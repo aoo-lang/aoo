@@ -138,7 +138,7 @@ After the implicit conversions ([Implicit conversions](#implicit-conversions)), 
 | Prefix `!` | A primitive integer value | The bitwise complement of the same type |
 | Prefix `!` | A value whose type has `op if` ([Conditions](#conditions)), such as a nullable pointer or a trait check | A `bool` with the logical value of the condition inverted |
 | Prefix `~` | A place that can be voided | Destroys the value of the place and returns `void`. In a consuming position, it's the void marker instead ([Moving and voiding](ownership.md#moving-and-voiding)) |
-| Prefix `*` | A non-nullable pointer | A place of the pointee type |
+| Prefix `*` | A non-nullable pointer other than a trait pointer ([Trait pointers](traits.md#trait-pointers)) | A place of the pointee type |
 | Prefix `in` | An iterator, or a value whose type declares an iteration operator | The iterator for the operand ([Iteration](statements.md#iteration)) |
 | Prefix `&` | An addressable place | A non-nullable pointer to that place with an immutable pointee; `&place!` yields a pointer with a mutable pointee ([Mutability](ownership.md#mutability)). Taking an address makes the place address-exposed ([Pointer safety](ownership.md#pointer-safety)) |
 | Postfix `++`, `--` | A mutable primitive numeric place | Adds or subtracts one in place and returns `void` |
@@ -349,7 +349,7 @@ void equality(String[] names, String[] others, u8[] word, Json a, Json b, Plain[
 
 `.` accesses a member of a value, as in `point.x` or `text.len()`. `:` never accesses a member of a value; it separates the parts of a path ([Paths](program.md#paths)).
 
-`pointer->member` accesses a member of the pointee of a pointer, and it's always the same as `(*pointer).member`. It's a compile error if the left-hand side of `->` isn't a pointer, or if the pointee type has no such member.
+`pointer->member` accesses a member of the pointee of a pointer. For a pointer to a type, it's always the same as `(*pointer).member`. A trait pointer can't be dereferenced, so `->` reaches the member through its dispatch table instead ([Trait pointers](traits.md#trait-pointers)). It's a compile error if the left-hand side of `->` isn't a pointer, or if the pointee type has no such member.
 
 `value.name`, where `value` is a value of an enum without a tag and `name` is one of its variants, is the place of the payload of `name` ([Enums without a tag](types.md#enums-without-a-tag)).
 
@@ -460,8 +460,9 @@ A type alias is the same type as its original type, so using one in place of the
    2. If `B` is `void*` or `void*?`, the type of the pointee is erased, including its mutability ([Pointer types](types.md#pointer-types)). For a trait pointer, the result is the address of the value, and the address of the dispatch table is dropped, so `&c as Draw* as void*` is the same pointer as `&c as void*`.
 
    Pointers whose nullability differs are converted in two steps, changing the nullability with rule 2, as in `maybe as u16* as void*`.
-8. If `type(A)` is a pointer to a type implementing the trait `Tr`, and `B` is a pointer to `Tr` with the same pointee mutability and nullability, a trait pointer is created ([Trait pointers](traits.md#trait-pointers)). A different pointee mutability or nullability is changed with rule 2 in a separate step.
-9. If `type(A)` is a closure type and `B` is the function type with the same signature, the closure value is converted to a function value ([Converting closure values to function values](types.md#converting-closure-values-to-function-values)).
+8. If `type(A)` is a pointer to a type implementing the trait `Tr`, and `B` is a pointer to `Tr` with the same pointee mutability and nullability, a trait pointer is created ([Trait pointers](traits.md#trait-pointers)). A different pointee mutability or nullability is changed with rule 2 in a separate step. `Tr` can also be an intersection of traits, and `A` can also be a pointer to an intersection that `Tr` is one of the traits of.
+9. If `type(A)` is a trait pointer, nullable or not, and `B` is a nullable pointer with the same pointee mutability to a type that implements the trait or the intersection, the conversion is checked, and the result is null if the value has another type or the pointer is null ([Converting back to a concrete type](traits.md#converting-back-to-a-concrete-type)).
+10. If `type(A)` is a closure type that isn't nullable and `B` is the function type with the same signature, the closure value is converted to a function value ([Converting closure values to function values](types.md#converting-closure-values-to-function-values)).
 
 Any other `as` is a compile error. The result has exactly the type `B`, including every `!` and `?` inside it. It's a new value without a binding, so it has no binding mutability of its own: the declaration that receives it chooses that, as for any other value ([Mutability](ownership.md#mutability)).
 
