@@ -281,7 +281,9 @@ ModuleItem      = "module" · ":" · IDENT ;           (* a declaration of the f
 PathPart        = IDENT | "type" | "enum" | "trait" ;
 ClosureType     = "[" List(Type)? "]" ClosureReturn · "(" List(CallableParam)? ")" ;
 ClosureReturn   = TypeAtom ReturnConstruct* ;           (* every TypeConstruct except · "(" ... ")" *)
-CallableParam   = ( "~" · )? Type ;
+CallableParam   = ( "~" · )? Type
+                | "..." · PostfixType
+                | "..." · PatternOpen ( "~" · )? Type ")" ;
 
 TraitExpr       = TraitTerm ( "|" TraitTerm )* ;
 TraitTerm       = TraitAtom ( "&" TraitAtom )* ;
@@ -468,7 +470,7 @@ FoldOp          = "+" | "-" | "*" | "/" | "%" | "<<" | ">>"
                 | "&" | "|" | "^" | "&&" | "||" ;
 ```
 
-The short alternatives of `ValueExpansion` and `ComptimeExpansion` are subject to rule 10 above. A value pattern is used in a runtime argument or positional initializer and a comptime pattern in a comptime argument. The `...` of a fold starts a single operand even at the beginning of a list item. A delimited expansion ends at its matching `)`. Only a fold can be an operand. A postfix `LABEL` selects an element of a pack at an enclosing expansion. Parentheses around a pattern preserve the argument position of a call-site marker. See [Expansion](compile-time.md#expansion).
+The short alternatives of `ValueExpansion`, `ComptimeExpansion` and `CallableParam` are subject to rule 10 above. A value pattern is used in a runtime argument or positional initializer and a comptime pattern in a comptime argument. The `...` of a fold starts a single operand even at the beginning of a list item. A delimited expansion ends at its matching `)`. Only a fold can be an operand. A postfix `LABEL` selects an element of a pack at an enclosing expansion. Parentheses around a pattern preserve the argument position of a call-site marker. See [Expansion](compile-time.md#expansion).
 
 ### Initializer lists and lambdas
 

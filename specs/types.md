@@ -233,6 +233,8 @@ Type declaration blocks have the following syntax: `type TypeName { ... }` for r
 
 Multiple type declaration blocks naming the same type are merged, including member functions, in-type trait impls, and operators. The blocks of a public or exported type are merged across the module, and those of a private type across its file ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)). All blocks must use the same block syntax (curly or square) and have the same visibility, so a block written with `public` and one written with `export` are a compile error. A block without a visibility keyword takes the visibility of its top-level section and is private before the first section. A private block in a different file from the public blocks of the same name declares a separate, private type.
 
+All blocks of a parametric type must declare the same comptime parameters: the same names, kinds, requirements and default values, in the same order. So a second block of `type Box<type T := u8>` also starts with `type Box<type T := u8>`, and `type Box<type U := u8>` and `type Box<type T>` are compile errors. The meaning of a named comptime argument then doesn't depend on the block. The conditions of the blocks can differ ([Conditional declarations](compile-time.md#conditional-declarations)).
+
 However, fields must all live in exactly one block. Adding a field in a second block is a compile error.
 
 Same type name in different module paths are not the same type, and thus not merged. The same goes for private types with the same name in different files of a module.
@@ -448,6 +450,12 @@ A function type is written `ReturnType(ParamType1, ParamType2, ...)`, as in `u64
 
 Each parameter in the parameter list of a closure type or a function type is written like a runtime parameter declaration without its name: `T` for an immutable view parameter, `T!` for a mutable view parameter ([View parameters](functions.md#view-parameters)), and `~T` for a void contract parameter ([Void contracts](functions.md#void-contracts)). No trivia is allowed after `~`. These markers are part of the signature, so `void(Text)`, `void(Text!)` and `void(~Text)` are three different types, and none of them converts to another, even when the parameter type has implicit `dup`. Writing `~T!` in a type is a compile error: whether a function modifies an argument it owns can't be observed by its caller, so a parameter declared `~T! name` appears as `~T` in the type.
 
+A parameter list can contain list expansions of a type pack ([List expansion](compile-time.md#list-expansion)), as in `R(...Args)` or `[]void(u8, ...Args)`, with the markers written in the pattern, as in `void(...Args!)` for mutable view parameters and `void(...(~Args))` for void contract parameters. The pack isn't deduced from such a list, so its elements must be known in another way. The capture list of a closure type can't contain an expansion.
+
+```aoo
+void callWith<type F, type... Args>(F f, ~Args... args) if (void(...(~Args)) in F) => f(...(~args)); // OK: `Args` is deduced from `args`.
+```
+
 A call through a closure value or a function value is written and checked like a direct call of a function with those parameters: an argument for `T!` that is a place is written with `!` and must be mutable, while a prvalue grants mutable access without `!` ([Places and prvalues](expressions.md#places-and-prvalues)), an argument for `~T` that is a named place is written with `~` and is voided ([Moving and voiding](ownership.md#moving-and-voiding)), unless `T` has implicit `dup` and the argument is written without `~`, in which case it's duplicated ([Void contracts](functions.md#void-contracts)), and the arguments follow [Access overlap](ownership.md#access-overlap). Parameter names and default values aren't part of the type, so a call through a closure value or a function value passes every argument positionally ([Named arguments](functions.md#named-arguments), [Default values](functions.md#default-values)).
 
 A function declaration or a lambda used as a value has the parameters of its declaration in its type. A member function used as a value through its path, as in `auto bump = Counter:bump;`, has its receiver as a parameter at the position where it's declared: a `self` receiver becomes `T`, `self!` becomes `T!`, and `~self` becomes `~T` ([Methods and receivers](functions.md#methods-and-receivers)). That's the first parameter, except in the right form of an operator function, so `V op-(i32 n, self)` in a type `V` gives `[]V(i32, V)` ([Operator overloading](expressions.md#operator-overloading)). A function with a partial void contract ([Void contracts](functions.md#void-contracts)) can't be used as a value, because a closure type or a function type can't say which fields it voids. A lambda that takes the whole value, as in `[] void (~Pair p) => takeFirst(~p)`, can be used instead.
@@ -462,11 +470,38 @@ Unlike C/C++, taking address from a function declaration using `&` like `&fn_dec
 
 Taking the address of a closure value or a function value works exactly as taking the address of any other value and doesn't result in a function value.
 
+### Parametric functions as values
+
+A parametric function can be used as a value once its comptime arguments are known, because each instantiation has code of its own. The arguments can be written, as in `auto f = id<u8>;`. If some of them are left out, the expected type of the value ([Expected type](expressions.md#expected-type)) must be a closure type without captures or its nullable type, and they're deduced from it:
+
+1. The parameter list and the return type of the function are matched against those of the closure type part by part, as in a call ([Comptime argument deduction](compile-time.md#comptime-argument-deduction)). The number of parameters and the markers `~` and `!` must be the same.
+2. A comptime parameter that is still unknown takes its default value. One without a default value is a compile error asking for the argument, and so is one that is deduced differently in two places.
+3. The requirements and the condition of the function are checked, and the instantiation must have exactly the signature of the closure type, because callable types don't convert to each other.
+
+The operand of `as` has no expected type, so the arguments are written there, as in `id<u8> as u8(~u8)`. A member function without a receiver that is named through a parametric type without its comptime arguments is treated in the same way ([Deducing the parameters of a type](compile-time.md#deducing-the-parameters-of-a-type)).
+
+```aoo
+T id<type T>(~T x) => x;
+void register([]u8(~u8) callback) {}
+
+void parametricValues() {
+    []u8(~u8) a = id; // OK: `id<u8>`.
+    register(id); // OK: The parameter has a known type.
+    auto b = id<u16>; // OK
+    auto c = id; // Error: Nothing gives `T` a type. Write `id<u8>`.
+    []u16(~u8) d = id; // Error: `T` is `u8` from the parameter and `u16` from the return type.
+    []u8(u8) e = id; // Error: `id` takes its parameter as `~T`.
+    u8(~u8) f = id<u8> as u8(~u8); // OK
+}
+```
+
 ### Converting closure values to function values
 
 A closure value is converted to the function type with the same signature with `as` ([Conversions](expressions.md#conversions)), as in `u64(u64) f = handler as u64(u64);` or `register(handler as u64(u64))`. There's no implicit conversion, so using a closure value where a function value is expected is a type error. Like other `as` conversions, it voids a named place, unless its type has implicit `dup`, in which case it's duplicated, and `~` isn't written on its operand ([Moving and voiding](ownership.md#moving-and-voiding)). `as auto` takes the function type from the context, as in `register(handler as auto)`. A lambda with an expression body must be put in parentheses before `as`, as in `([u64 base = 1] u64 (u64 v) => v + base) as u64(u64)`, because otherwise `as` would be part of its body.
 
 Converting a closure value with captures allocates a block, sets its count to 1, moves the capture group into it and copies the code pointer. If the allocation fails, the program panics ([Terminology](introduction.md#terminology)). Converting a closure value without captures copies the code pointer and sets the block pointer to null, without allocating.
+
+A nullable closure value can't be converted, because a function value has no null state. It's made non-nullable first, as in `callback?? as void()` or `auto f = callback else return;` ([Nullable closure types](#nullable-closure-types)).
 
 ### Comparing closure and function values
 

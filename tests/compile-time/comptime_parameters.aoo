@@ -154,3 +154,29 @@ void mutableEnumElements(Light![] lights, u8![] bytes) {
     countEnums(lights); // OK: `E` is `Light!`, and `Light` is an enum type.
     countEnums(bytes); // Error: `E` is `u8!`, and `u8` isn't an enum type.
 }
+
+type Table<Addable K, type V> {
+    K key;
+    V value;
+
+    public bool matches(self, K other) => self.key == other; // OK: Checked for each `K`, although `Addable` doesn't declare `op==`.
+
+    public void broken(self) {
+        missing(); // Error: `missing` isn't declared, whatever `K` and `V` are.
+    }
+
+    public void branches(self) {
+        if V:type:is_array {
+            u8 head = self.value[0]; // OK: Only checked if `V` is an array.
+        }
+    }
+}
+
+U transform<type F, type T, type U := F:type:ReturnType>(F f, T value) if (U(T) in F) => f(value); // OK: `U` uses the earlier parameter `F`.
+void backwards<type T := U, type U := u8>() {} // Error: A default value can't use a later parameter.
+void itself<type T := T>() {} // Error: A default value can't use its own parameter.
+
+void earlierDefaults() {
+    auto a = transform([] u16 (u8 v) => v as u16, 5u8); // OK: `U` is the default `u16`, because nothing else gives it a type.
+    transform([] ^ (u8 v) { for {} }, 5u8); // OK: `U` is the default `^`.
+}

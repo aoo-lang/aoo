@@ -31,7 +31,23 @@ The type of a comptime value parameter must be one of the following, so that whe
 
 Any other type, such as a slice, a function type, an iterator type, a trait pointer, an enum without a tag or a type with a destructor, is a compile error as the type of a comptime value parameter.
 
-Comptime parameters can also have default values and can be passed by name or by position in the same way as runtime parameters ([Default values](functions.md#default-values), [Named arguments](functions.md#named-arguments)). Both default declarations and named arguments use `:=`. For example, a declaration can use `functionName<type type1 := defaultType, trait param2 := defaultTrait>(...)`, and a call can specify `functionName<type1 := SomeType, param2 := SomeTrait>(...)`.
+Comptime parameters can also have default values and can be passed by name or by position in the same way as runtime parameters ([Default values](functions.md#default-values), [Named arguments](functions.md#named-arguments)). Both default declarations and named arguments use `:=`. For example, a declaration can use `functionName<type type1 := defaultType, trait param2 := defaultTrait>(...)`, and a call can specify `functionName<type1 := SomeType, param2 := SomeTrait>(...)`. A default value can use the comptime parameters declared before it, including those of the type that a member function belongs to, as in `U apply<type F, type T, type U := F:type:ReturnType>(F f, T x) if (U(T) in F)`, but not its own parameter or a later one.
+
+### Checking parametric declarations
+
+The body of a parametric declaration is checked separately for each instantiation, when its comptime arguments are known. A requirement such as the trait of `Hash K` only restricts which arguments are accepted. It doesn't restrict what the body can do with them, so the body can use everything that the argument supports, whether the trait declares it or not. The only exception is a default implementation in a trait, which knows only what the trait declares ([Trait declarations](traits.md#trait-declarations)).
+
+An error that depends on the comptime arguments is reported for each instantiation that has it. An error that doesn't depend on them, such as a syntax error, a name that isn't declared or a mismatch between two types that don't mention a comptime parameter, is reported even if the declaration is never instantiated. In a branch of an `if` whose condition depends on the comptime arguments, only syntax errors are reported until an instantiation takes the branch ([Compile-time `if`](#compile-time-if)).
+
+```aoo
+type Map<Hash K, type V> {
+    bool same(K a, K b) => a == b; // OK: Checked for each `K`, although `Hash` doesn't declare `op==`.
+
+    void broken(self) {
+        missing(); // Error: `missing` isn't declared, whatever `K` and `V` are.
+    }
+}
+```
 
 ### Comptime argument deduction
 
@@ -67,11 +83,11 @@ If two arguments deduce different arguments for the same comptime parameter, the
 
 Deduction runs after the arguments are distributed to the parameters ([Distributing arguments](#distributing-arguments)), and it doesn't depend on the order of the arguments. It runs in these steps:
 
-1. The parameters are matched against the arguments whose type doesn't depend on an expected type. These arguments are skipped: numeric literals without a type suffix and the expressions made only of them ([Types of numeric literals](lexical.md#types-of-numeric-literals)), string and character literals ([Encoding](lexical.md#encoding)), initializer lists without a type name ([Value construction](expressions.md#value-construction)), bare variant names ([Enum variant construction](expressions.md#enum-variant-construction)) and `void` ([The value of `void`](types.md#the-value-of-void)).
+1. The parameters are matched against the arguments whose type doesn't depend on an expected type. These arguments are skipped: numeric literals without a type suffix and the expressions made only of them ([Types of numeric literals](lexical.md#types-of-numeric-literals)), string and character literals ([Encoding](lexical.md#encoding)), initializer lists without a type name ([Value construction](expressions.md#value-construction)), bare variant names ([Enum variant construction](expressions.md#enum-variant-construction)), `void` ([The value of `void`](types.md#the-value-of-void)), parametric functions used as values whose comptime arguments aren't all written ([Parametric functions as values](types.md#parametric-functions-as-values)), trait queries ([Trait queries](traits.md#trait-queries)), and expressions of type `^` ([NoReturn type](types.md#noreturn-type)).
 2. The comptime parameters that are still unknown are deduced by matching the return type against the expected type of the call ([Expected type](expressions.md#expected-type)). The return type is matched in the direction of an implicit conversion from it to the expected type, so a return type `T!*` matches an expected type `Node*?` with `T` as `Node`. The expected type never changes what step 1 deduced: in `u64 total = max(a, b);` with two `u32` arguments, `T` is `u32`, and the result is converted to `u64`.
 3. The declared type of each runtime parameter whose comptime parameters are now known is the expected type of its argument. A skipped argument gets its type this way, and a string literal is encoded for its parameter ([Encoding](lexical.md#encoding)).
 4. The comptime parameters that are still unknown are matched against the skipped string and character literals, and step 3 is applied again. If the element type of the parameter is already known, as in `u16[N]`, a string literal is encoded for it, and only the length is deduced. Otherwise the literals have the types they have without an expected type, such as `u8[N]`.
-5. A comptime parameter that is still unknown takes its default value, and step 3 is applied again. A comptime parameter without a default value is a compile error asking for the argument.
+5. The comptime parameters that are still unknown are determined in the order of their declarations, and step 3 is applied again. A parameter with a default value takes it. A parameter without one is matched against the skipped arguments of type `^` and becomes `^`, as does an element of a pack that received such an argument, and if there's no such argument, it's a compile error asking for the argument. So an argument that never produces a value only decides a parameter that nothing else does.
 
 ```aoo
 T max<type T>(T a, T b) {...}
@@ -145,9 +161,10 @@ A comptime parameter left without an argument follows [Comptime argument deducti
 A parameter can receive an argument only in these cases:
 
 1. In the comptime list, the argument has the kind of the parameter: a type for a parameter that represents a type, a trait for a `trait` parameter, and a value for a parameter that represents a value ([Comptime parameters](#comptime-parameters)).
-2. An argument whose type depends on an expected type, such as a numeric literal without a type suffix, a string literal, a bare variant name or `void` ([Deduction order](#deduction-order)), can be received by any parameter for which it would be valid with the type of the parameter as its expected type.
-3. Any other value can be received by a parameter that isn't a pack if its type is the type of the parameter or matches it as in deduction. It can be received by a value pack only if its type is the element type or matches it as in deduction. An argument is never converted implicitly ([Implicit conversions](expressions.md#implicit-conversions)).
-4. `auto` can be received by a parameter with a default value ([Default values](functions.md#default-values)), and it's then the only argument that parameter receives. A pack that receives `auto` takes all of its default values.
+2. An argument whose type depends on an expected type, such as a numeric literal without a type suffix, a string literal, a bare variant name, `void` or a parametric function used as a value ([Deduction order](#deduction-order)), can be received by any parameter for which it would be valid with the type of the parameter as its expected type.
+3. Any other value, except for the one of rule 4, can be received by a parameter that isn't a pack if its type is the type of the parameter or matches it as in deduction. It can be received by a value pack only if its type is the element type or matches it as in deduction. An argument is never converted implicitly ([Implicit conversions](expressions.md#implicit-conversions)).
+4. An expression of type `^` can be received by any runtime parameter, because the call never happens ([NoReturn type](types.md#noreturn-type)). If this leaves several ways to distribute the arguments, the call is ambiguous as described below.
+5. `auto` can be received by a parameter with a default value ([Default values](functions.md#default-values)), and it's then the only argument that parameter receives. A pack that receives `auto` takes all of its default values.
 
 A type that names a comptime parameter whose argument isn't known yet is checked as a pattern, as in deduction, so `Ts` in `Ts... args` accepts a value of any type, and whether the deduced arguments agree is checked after the distribution. When the types of a value pack are already known, as in `sink<u8, u16>(a, b)`, the pack receives exactly that many arguments.
 
@@ -186,7 +203,7 @@ A pack declaration keeps the suffix on the complete kind or type, as in `type...
 
 #### List expansion
 
-A list expansion occupies one whole positional item in a comptime argument list, a runtime argument list or a positional initializer list. Write `...args` to forward a pack, `...transform(args)` to call a function once per element, and `...(args + 1)` to expand a sum. For example, if `args` contains `a` and `b`, `f(head, ...args, tail)` means `f(head, a, b, tail)`. Likewise `g<...Ts*>()` supplies a pointer type for every type in `Ts`. An empty pack supplies no items. Two expansions in the same list are independent, so `f(...xs, ...ys)` concatenates the two sequences even when their lengths differ.
+A list expansion occupies one whole positional item in a comptime argument list, a runtime argument list, a positional initializer list or the parameter list of a closure type or a function type ([Parameter lists of callable types](types.md#parameter-lists-of-callable-types)). Write `...args` to forward a pack, `...transform(args)` to call a function once per element, and `...(args + 1)` to expand a sum. For example, if `args` contains `a` and `b`, `f(head, ...args, tail)` means `f(head, a, b, tail)`. Likewise `g<...Ts*>()` supplies a pointer type for every type in `Ts`. An empty pack supplies no items. Two expansions in the same list are independent, so `f(...xs, ...ys)` concatenates the two sequences even when their lengths differ.
 
 The full form is `...(pattern)` or `...'name(pattern)`. The label, if present, touches both `...` and `(`. The two parentheses are part of the expansion syntax. The parentheses delimit the entire pattern. They are required for a labeled expansion and for every expansion inside another expansion's pattern, including one in a nested call, type argument or initializer. Ordinary enclosing parentheses and a [spread](expressions.md#expanding-a-value) don't impose this requirement.
 

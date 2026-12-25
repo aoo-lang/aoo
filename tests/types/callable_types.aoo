@@ -200,3 +200,49 @@ void comparisons([]u64(u64)? maybe, u64(u64) shared) {
     bool separate = first == second; // OK: `false`. Each conversion allocated its own block.
     bool mixed = a == shared; // Error: `[]u64(u64)` and `u64(u64)` are different types. Write `a as u64(u64)`.
 }
+
+T identity<type T>(~T x) => x;
+U convert<type T, type U := u8>(~T x) {...}
+T smallest<type T>(T a, T b) if T:type:size <= 2 {...}
+void onByte([]u8(~u8) callback) {}
+
+void parametricValues() {
+    []u8(~u8) a = identity; // OK: `identity<u8>`.
+    []u8(~u8)? b = identity; // OK: The nullable type gives the same signature.
+    onByte(identity); // OK: The parameter has a known type.
+    auto c = identity<u16>; // OK
+    auto d = identity; // Error: Nothing gives `T` a type. Write `identity<u8>`.
+    []u16(~u8) e = identity; // Error: `T` is `u8` from the parameter and `u16` from the return type.
+    []u8(u8) f = identity; // Error: `identity` takes its parameter as `~T`.
+    []u32(~u8) g = convert; // OK: `U` is `u32` from the return type.
+    []u32(u32, u32) h = smallest; // Error: The condition `T:type:size <= 2` of `smallest` is `false`.
+    u8(~u8) i = identity<u8> as u8(~u8); // OK
+    u8(~u8) j = identity as u8(~u8); // Error: The operand of `as` has no expected type. Write `identity<u8>`.
+}
+
+void nullableConversions([]void()? callback) {
+    void() a = callback as void(); // Error: `callback` is nullable, and a function value has no null state.
+    void() b = callback?? as void(); // OK: Not checked.
+    auto sure = callback else return;
+    void() c = sure as void(); // OK
+}
+
+void callWith<type F, type... Args>(F f, ~Args... args) if (void(...(~Args)) in F) => f(...(~args)); // OK
+type Listener<type... Args> {
+    void(...Args) onEvent; // OK: The parameters are immutable views.
+    []void(u8, ...Args!) onChange; // OK: An expansion can follow other parameters.
+}
+
+void expandedParameters() {
+    callWith([] void (~u8 a, ~u16 b) {}, 1u8, 2u16); // OK
+    callWith([] void (~u8 a) {}, 1u8, 2u16); // Error: The condition is `false`, because `F` takes one parameter.
+    bool same = Listener<u8, u16> == Listener<u8, u16>; // OK: `true`.
+}
+
+void deducedParameters<type... Args>(void(...Args) callback) {}
+void expandedCaptures<type... Cs>([...Cs]void() callback) {} // Error: The capture list of a closure type can't contain an expansion.
+
+void notDeduced(void(u8) callback) {
+    deducedParameters<u8>(callback); // OK
+    deducedParameters(callback); // Error: `Args` isn't deduced from a parameter list, so it's empty, and `void(u8)` isn't `void()`.
+}

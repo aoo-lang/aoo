@@ -103,3 +103,18 @@ void namedPacks(u8 x) {
     defaults(values := auto); // OK: Both default values.
     defaults(values := 3; 4; 5); // OK: The literals get the type `u8`.
 }
+
+type Zip<type... Ks, type... Vs> {}
+void visit<type... Ts>() {}
+u8 pick<u8 N, type... Ts>() => N;
+
+void namedComptimePacks(u32 a, u32 b, u32 c) {
+    visit<Ts := u8; u16>(); // OK: The `:=` and the `;` belong to a named argument, so `<` begins an argument list.
+    u8 first = pick<1, Ts := u8; u16>(); // OK
+    visit<Zip<Ks := u8; u16, Vs := u32>>(); // OK: The nested list has named arguments of its own.
+    visit<Ts := Zip<Ks := u8, Vs := u16; u32>; u64>(); // OK: `Ts` receives two types.
+    Zip<Ks := u8; u16, Vs := u32> zip {}; // OK
+    bool less = a<b; // OK: A comparison, because `b` isn't followed by `:=`.
+    for (u32! i = 0; i<b; i++) {} // OK: A comparison.
+    visit<u8; u16>(); // Error: A `;` outside of a named argument ends the scan, so `<` is a comparison.
+}

@@ -149,3 +149,16 @@ type Defaults<type T> {
     public u8* counterAddress = &counter; // OK: The address of a global variable is an address constant.
     public bool isCounter = &counter == &counter; // Error: Comparing address constants is never compile-time known.
 }
+
+type Tagged<type T := u8> {
+    T value;
+}
+
+type Tagged<type T := u8> { // OK: The same parameters.
+    public usize width(self) => T:type:size;
+}
+
+type Tagged<type U := u8> {} // Error: The parameter is named `T` in the other blocks.
+type Tagged<type T> {} // Error: The other blocks give `T` a default value.
+type Tagged<type T := u16> {} // Error: The default value is `u8` in the other blocks.
+type Tagged<enum T := u8> {} // Error: `T` is declared with `type` in the other blocks.
