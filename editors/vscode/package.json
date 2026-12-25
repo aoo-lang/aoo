@@ -3,7 +3,7 @@
     "displayName": "AOO",
     "description": "Syntax highlighting, compiler diagnostics and running AOO programs.",
     "version": "0.0.1",
-    "publisher": "aoo",
+    "publisher": "aoo-lang",
     "license": "MIT",
     "repository": {
         "type": "git",
