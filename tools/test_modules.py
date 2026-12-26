@@ -5,9 +5,9 @@ import os
 import shutil
 from pathlib import Path
 
-from check_runner import CheckRunner, add_jobs, isolated, task
+from check_runner import CheckRunner, add_jobs, isolated
 from stage_schema import records
-from test_frontend import check, diagnostics, run
+from test_frontend import check, diagnostic_messages, diagnostics, run
 
 
 class Options(argparse.Namespace):
@@ -423,6 +423,53 @@ def check_blocks(executable: Path, root: Path) -> None:
            ("<literal-code>", 1, "resolve.duplicate-name"))
 
 
+def check_top_level_branches(executable: Path, root: Path) -> None:
+    dep = write(root, "platform.aoo", "module platform; export i32 number() => 42;")
+    source = """if #target:os == Windows {
+    if false { #vendor:unroll invalid syntax(); }
+    if #build:option("extra") { import platform:number; }
+    else { i32 number() => 1; }
+} else { import missing:dependency; }
+i32 main() => number();"""
+    for options in ([], ["-D", "extra"], ["--build-option", "extra"], ["--build-option", "extra", "--build-option", "extra"]):
+        expect(executable, [dep, "--literal-code", source, *options])
+    expect(executable, ["--literal-code", "if (if (true) true else false) {}\nif u8 == u8 {}"],
+           ("<literal-code>", 1, "parse.top-level-condition"), ("<literal-code>", 2, "parse.top-level-condition"))
+
+
+def check_foreign_modifiers(executable: Path, root: Path) -> None:
+    dep = write(root, "numbers.aoo", "module numbers; export i32 answer() => 42;")
+    source = """if true { #vendor:deep:here(import -> []) import numbers:answer; }
+else { #vendor:unselected import nonexistent:answer; }
+trait Ready { #vendor:ready i32 get(self); }
+i32 main() { if (true) #vendor:early return answer(); else #vendor:late return 0; }"""
+    result = run(executable, "--no-std", "--emit", "types", dep, "--literal-code", source)
+    warnings = [(int(match[2]), message) for match, message in diagnostic_messages(result) if match[7] == "parse.ignored-compiler-identifier"]
+    check(result.returncode == 0 and [line for line, _ in warnings] == [1, 3, 4]
+          and "#vendor:early" in warnings[2][1], result.stderr.decode())
+
+    result = run(executable, "--no-std", "--emit", "names", "--literal-code",
+                 "#aoo:trcae:more i32 missing = 0;\n#volatile:future i32 other = 1;\ni32 main() => 2;")
+    errors = [(int(match[2]), match[7], message) for match, message in diagnostic_messages(result)]
+    check(result.returncode == 1 and [(line, code) for line, code, _ in errors] == [(1, "parse.compiler-declaration"), (2, "parse.compiler-declaration")]
+          and "`#aoo:trcae:more`" in errors[0][2] and "`#volatile:future`" in errors[1][2], result.stderr.decode())
+
+    for source, expected in (
+        ("void f() { #vendor:unroll (4) for {} }\ni32 after() => 42;", "parse.expected-token"),
+        ("#vendor:broken(4\ni32 after() => 42;", "parse.compiler-modifier-brackets"),
+    ):
+        result = run(executable, "--no-std", "--emit", "ast", "--literal-code", source)
+        check(result.returncode == 1 and any(match[7] == expected for match, _ in diagnostic_messages(result))
+              and b'"after"' in result.stdout, result.stderr.decode())
+
+    for condition, expected in (("true", 1), ("false", 0)):
+        code = f"void run() {{ if {condition} {{ #vendor:fence(); }} }}"
+        result = run(executable, "--no-std", "--emit", "types", "--literal-code", code)
+        actual = [match[7] for match, _ in diagnostic_messages(result) if match[7] != "flow.unreachable"]
+        check(result.returncode == expected and actual == (["parse.ignored-compiler-identifier", "parse.expected-token"] if expected else []),
+              result.stderr.decode())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -440,6 +487,8 @@ def main() -> None:
         isolated(check_blocks, executable),
         isolated(check_visibility, executable),
         isolated(check_aliases, executable),
+        isolated(check_top_level_branches, executable),
+        isolated(check_foreign_modifiers, executable),
     ])
     checks.finish()
     print("Module inputs, imports, re-exports and declaration blocks passed.")

@@ -1,0 +1,12 @@
+void apply<type F, type... Args>(F callback, ~Args... args) if (void(...(~Args)) in F) {
+    callback(...(~args));
+}
+
+i32 main() {
+    i32! result = 0;
+    auto callback = [i32!* destination = &result!] void (~u8 left, ~u16 right) {
+        *destination = left as i32 + right as i32;
+    };
+    apply(callback, 20u8, 22u16);
+    return result;
+}

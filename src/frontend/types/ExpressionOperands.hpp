@@ -164,13 +164,16 @@ namespace AOO::Frontend {
             }
             if (const auto* name = std::get_if<NameExpr>(&syntax); name && name->name) {
                 auto word = interner.text(name->name->symbol);
+                if (name->compiler) return fail(node.source, "type.compiler-item", "The compiler does not provide " + diagnosticCode(word) + " in this form.");
                 if (word == "true" || word == "false") record(file, id).constantBits = word == "true";
             }
             if (auto constructed = variant(file, id, targetType)) return *constructed;
             if (const auto* path = std::get_if<PathExpr>(&syntax); path && path->segment.name) {
                 if (const auto* base = std::get_if<ExprID>(&path->base)) {
                     const auto* name = std::get_if<NameExpr>(&ast(file).exprs[base->index].syntax);
-                    if (name && name->compiler) return fail(node.source, "type.compiler-item", "The compiler does not provide this item.");
+                    if (name && name->compiler && name->name && !identity(use(file, id)))
+                        return fail(node.source, "type.compiler-item", "The compiler does not provide "
+                            + diagnosticCode(std::string(interner.text(name->name->symbol)) + ":" + std::string(interner.text(path->segment.name->symbol))) + " in this form.");
                 }
             }
             if (const auto* entry = use(file, id); entry && entry->target.binding) {
@@ -333,6 +336,7 @@ namespace AOO::Frontend {
                 const bool slice = subscript.slice || form == TypeForm::Range || form == TypeForm::InclusiveRange;
                 if (slice && targetType.operandProbe) {
                     const auto mutableSlice = lookupOperator(node.source, container, "[..]!", 2, 0);
+                    if (mutableSlice.failed) return error;
                     if (mutableSlice.ref || mutableSlice.ambiguous) {
                         operandNeedsContext = true;
                         return deferred;
@@ -344,8 +348,10 @@ namespace AOO::Frontend {
                 if (context != ExpressionUse::Projection && !projectionAccess(file, subscript.operand, mut)) return error;
                 const auto name = slice ? (mut ? "[..]!" : "[..]") : (mut ? "[]!" : "[]");
                 auto match = lookupOperator(node.source, container, name, 2, 0);
+                if (match.failed) return error;
                 if (!match.ref && !slice && context == ExpressionUse::Projection)
                     match = lookupOperator(node.source, container, "[]!", 2, 0);
+                if (match.failed) return error;
                 if (match.ambiguous) return fail(node.source, "type.ambiguous-operator", "More than one visible trait supplies this indexing operator.");
                 if (match.ref) {
                     const auto argument = slice ? result.table.wrap(TypeForm::Range, usize) : usize;
@@ -389,6 +395,7 @@ namespace AOO::Frontend {
             const auto& want = result.table[expected];
             const bool mutableSlice = want.form == TypeForm::Slice && result.table[want.parts.front()].form == TypeForm::Mutable;
             if (pointer && pointerAccess(container, node.source) == error) return error;
+            if (!pointer && !checkObjectSize(shape.form == TypeForm::Array ? container : shape.parts.front(), node.source)) return error;
             const auto offset = pointer ? deferred : result.table.primitive("usize");
             const auto key = expression(file, subscript.index, fixedType(offset), false, ExpressionUse::Index);
             if (key == error) return error;
@@ -538,7 +545,12 @@ namespace AOO::Frontend {
                 if (shape.form == TypeForm::Nullable) return fail(node.source, "type.nullable-pointer", "Unwrap the pointer before dereferencing it.");
                 if (result.table.pointedTrait(pointer) != deferred)
                     return fail(node.source, "type.trait-dereference", "A trait pointer only supports member access with `->`.");
-                if (shape.form == TypeForm::Pointer) return valueTypeAt(shape.parts.front(), node.source);
+                if (shape.form == TypeForm::Pointer) {
+                    const auto pointee = shape.parts.front();
+                    if (result.table[result.table.valueType(pointee)].name == "void" && expressionPattern(file, prefix.operand) == pointer)
+                        return fail(node.source, "type.void-dereference", "Convert a `void*` to a pointer to a concrete type before dereferencing it.");
+                    return valueTypeAt(pointee, node.source);
+                }
                 return needsTypeInformation(pointer) ? deferred : fail(node.source, "type.dereference", "Dereferencing requires a pointer.");
             }
             if (op == "~") {

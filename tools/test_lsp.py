@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Any
 
 import check_process
 from check_runner import CheckRunner, add_jobs, isolated, task
 from test_frontend import RunnerOptions, check
 
-from lsp_checks.client import Message, frames, Client, server, units, compare
+from lsp_checks.client import Message, server
 from lsp_checks.diagnostics import unreachable, generic_bodies, structured_diagnostics, type_alias_recovery, dependent_type_recovery
 from lsp_checks.fixes import named_argument_fixes, label_separator_fixes
 from lsp_checks.headers import c_headers, cached_header_dependencies, shared_header_cache, header_case
@@ -45,7 +46,7 @@ def staged_results(compiler: Path, root: Path) -> None:
         client.send(definition, at, "jump")
         client.send(tokens, at, "colors")
         client.send(hints, at, "hints")
-        replies = {}
+        replies: dict[str, Any] = {}
         while len(replies) < 3:
             packet = client.receive()
             if "id" not in packet:
@@ -72,7 +73,7 @@ def staged_results(compiler: Path, root: Path) -> None:
         handle = dict(at, position={"line": 2, "character": dual.splitlines()[2].rindex("field")})
         client.send(definition, field, "shorthand")
         client.send("textDocument/documentHighlight", handle, "handle")
-        results = {}
+        results: dict[str, Any] = {}
         while len(results) < 2:
             packet = client.receive()
             if "id" not in packet:
@@ -98,16 +99,16 @@ def staged_results(compiler: Path, root: Path) -> None:
         dep.write_bytes(("\n" + library).encode())
         client.send("workspace/didChangeWatchedFiles", {"changes": [{"uri": dep.as_uri(), "type": 2}]})
         client.send(definition, at, "moved")
-        replies = {}
-        while len(replies) < 3:
+        packets: dict[str, Message] = {}
+        while len(packets) < 3:
             packet = check_process.receive(client.inbox, client.timeout)
             if isinstance(packet, Exception):
                 raise packet
-            check("id" in packet and packet["id"] not in replies, repr(packet))
-            replies[packet["id"]] = packet
-        check(replies["cancel"]["error"]["code"] == -32800, repr(replies["cancel"]))
-        check("answer" in str(replies["kept"]["result"]), repr(replies["kept"]))
-        check(replies["moved"]["result"]["range"]["start"]["line"] == 1, repr(replies["moved"]))
+            check("id" in packet and packet["id"] not in packets, repr(packet))
+            packets[packet["id"]] = packet
+        check(packets["cancel"]["error"]["code"] == -32800, repr(packets["cancel"]))
+        check("answer" in str(packets["kept"]["result"]), repr(packets["kept"]))
+        check(packets["moved"]["result"]["range"]["start"]["line"] == 1, repr(packets["moved"]))
         client.edit(path, 2, source.replace("answer();", "missing();"))
         check(client.request(definition, **at) is None, "previous stage survived the edit")
         check(any("missing" in d["message"] for d in client.diagnostics(path, 2)), "missing final diagnostic")
@@ -118,7 +119,8 @@ def staged_results(compiler: Path, root: Path) -> None:
     with server(compiler, root, programs, capabilities=caps, log=log) as client:
         client.open(path, source)
         client.send(tokens, at, "early")
-        responses, refresh = {}, set()
+        responses: dict[str, Any] = {}
+        refresh: set[str] = set()
         published = False
         while not published or len(responses) < 3:
             packet = check_process.receive(client.inbox, client.timeout)
@@ -148,7 +150,8 @@ def staged_results(compiler: Path, root: Path) -> None:
             client.edit(path, version, text)
             key = f"edit-{version}"
             client.send(tokens, at, key)
-            seen = set()
+            seen: set[str | None] = set()
+            edited: object = None
             while len(seen) < 4:
                 packet = check_process.receive(client.inbox, client.timeout)
                 if isinstance(packet, Exception):
@@ -169,6 +172,52 @@ def staged_results(compiler: Path, root: Path) -> None:
     check('Delivered id="early" stage=names' in lines, "semantic tokens waited for types")
     for version in (2, 3):
         check(f'Delivered id="edit-{version}" stage=types' in lines, lines)
+
+
+def top_level_branch_edits(compiler: Path, root: Path) -> None:
+    main = root / "main.aoo"
+    left = root / "left.aoo"
+    right = root / "right.aoo"
+    left.write_text("module left; export i32 answer() => 1;", encoding="utf-8")
+    right.write_text("module right; export i32 answer() => 2;", encoding="utf-8")
+    source = ('if #build:option("extra") { import left:answer; }\n'
+              'else if #target:os == Windows { import right:answer; }\n'
+              'else { import missing:answer; }\n'
+              'i32 main() => answer();\n'
+              '#target:Os os = #target:os;')
+    configuration = [{"name": "app", "arguments": [main.name, left.name, right.name, "--no-std", "--build-option", "extra"]}]
+    with server(compiler, root, configuration) as client:
+        client.open(main, source)
+        at = {"textDocument": {"uri": main.as_uri()}, "position": {"line": 3, "character": 16}}
+        builtin = {"textDocument": {"uri": main.as_uri()}, "position": {"line": 4, "character": 9}}
+        for version, selected in ((1, left), (2, right), (3, left)):
+            if version > 1:
+                client.edit(main, version, source if version == 3 else source.replace('"extra"', '"unset"'))
+            check(not client.diagnostics(main, version), "Unexpected diagnostics while selecting the branch")
+            definition = client.request("textDocument/definition", **at)
+            check(definition["uri"] == selected.as_uri(), repr(definition))
+        check(not client.request("textDocument/definition", **builtin), "Compiler-provided enum has a source definition")
+
+
+def foreign_modifier_edits(compiler: Path, root: Path) -> None:
+    path = root / "modifier.aoo"
+    modifier = "#vendor:more:hint(any -> [unknown tokens])"
+    plain = "i32 answer() => 42;\ni32 main() => answer();"
+    changed = f"{modifier} {plain}"
+    with server(compiler, root) as client:
+        client.open(path, plain)
+        check(not client.diagnostics(path), "Plain declaration reported a diagnostic")
+        client.edit(path, 2, changed)
+        items = client.diagnostics(path, 2)
+        check(len(items) == 1, repr(items))
+        warning = items[0]
+        check(warning["code"] == "parse.ignored-compiler-identifier" and warning["severity"] == 2 and warning["tags"] == [1]
+              and warning["range"] == {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": len(modifier)}}, repr(warning))
+        at = {"textDocument": {"uri": path.as_uri()}, "position": {"line": 1, "character": 15}}
+        definition = client.request("textDocument/definition", **at)
+        check(definition["uri"] == path.as_uri() and definition["range"]["start"] == {"line": 0, "character": len(modifier) + 5}, repr(definition))
+        client.edit(path, 3, plain)
+        check(not client.diagnostics(path, 3), "Ignored modifier warning survived deletion")
 
 
 def main() -> None:
@@ -210,6 +259,8 @@ def main() -> None:
         isolated(document_structure, compiler),
         isolated(symbol_highlights, compiler),
         isolated(highlight_roles, compiler),
+        isolated(top_level_branch_edits, compiler),
+        isolated(foreign_modifier_edits, compiler),
     ]
     if options.jobs == 1:
         checks.run(tasks)

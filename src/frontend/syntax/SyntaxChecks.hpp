@@ -103,6 +103,10 @@ namespace AOO::Frontend::detail {
                 const bool result = ((kind == K::FunctionDecl || kind == K::OperatorDecl || kind == K::FunctionType) && index == 0)
                     || (kind == K::LambdaExpression && index == 1)
                     || (kind == K::IteratorType && index == 2)
+                    || kind == K::ComptimeArgument
+                    || kind == K::NamedComptimeArgument
+                    || (kind == K::ComparisonExpression && parent.children.size() == 3
+                        && (spelling(tree.nodes[parent.children[1]]) == "==" || spelling(tree.nodes[parent.children[1]]) == "!="))
                     || (kind == K::ClosureType && index + 1 < parent.children.size() && tree.nodes[parent.children[index + 1]].kind == K::CallableParameters);
                 if (result) return;
                 if (
@@ -118,7 +122,7 @@ namespace AOO::Frontend::detail {
                 ) {
                     report(token, "parse.noreturn-postfix", "A postfix type construct cannot be applied to `^`.");
                 }
-                else report(token, "parse.noreturn-context", "The type `^` can only be a direct return type of a function, closure or iterator.");
+                else report(token, "parse.noreturn-context", "Write `^` as a return type, a compile-time type argument, or an equality operand.");
             }
             else if (spelling(token) == "void") {
                 if (

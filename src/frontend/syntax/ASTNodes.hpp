@@ -246,6 +246,7 @@ namespace AOO::Frontend::detail {
                 kind,
                 {
                     K::NamedType,
+                    K::ImplementationParameterType,
                     K::BuiltinType,
                     K::GroupedType,
                     K::GroupedTrait,

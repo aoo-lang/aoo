@@ -102,7 +102,16 @@ namespace AOO::Frontend {
                 if (const auto* members = membersOf(a); members && members->enumeration) {
                     if (enumTag(*members) != result.table.primitive("void")) {
                         std::set<ID> visiting;
-                        if (equalityType(a, visiting, true) == boolean) return boolean;
+                        if (equalityType(a, visiting, true) == boolean) {
+                            if (left && right) {
+                                const auto l = knownValue(file, *left, a);
+                                const auto r = knownValue(file, *right, a);
+                                if (result.table[l].variant && result.table[r].variant
+                                    && result.table[l].elements.size() == 0 && result.table[r].elements.size() == 0)
+                                    record(file, id).constantBits = (result.table[l].variant == result.table[r].variant) == (op == "==");
+                            }
+                            return boolean;
+                        }
                     }
                 }
             }
@@ -161,6 +170,7 @@ namespace AOO::Frontend {
                     owner = checker.expression(file, self);
                     if (owner.index <= inferred.index) return owner;
                     match = checker.lookupOperator(at, owner, onRight ? reversed : op, 2, 0, {}, deferred, false);
+                    if (match.failed) return error;
                     if (match.ambiguous)
                         return checker.fail(at, "type.ambiguous-operator", "More than one visible trait supplies this comparison on an operand.");
                     if (!match.ref) return deferred;
@@ -188,6 +198,7 @@ namespace AOO::Frontend {
                 OperatorMatch match{};
                 if (owner) {
                     match = lookupOperator(at, *owner, onRight ? reversed : op, 2, 0, {}, deferred, false);
+                    if (match.failed) return error;
                     if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this comparison on an operand.");
                     if (!match.ref) continue;
                 }
@@ -245,7 +256,9 @@ namespace AOO::Frontend {
                         return std::tuple{result.index > inferred.index, attempt.match.ref, trial.result.table.spelling(attempt.owner),
                             attempt.match.ambiguous, std::move(trial.result.diagnostics)};
                     });
-                    if (probe.invalidCondition || ambiguous) {
+                    if (probe.invalidCondition || ambiguous || std::ranges::any_of(issues, [](const Diagnostic& issue) {
+                        return issue.code == "type.trait-condition-cycle" || issue.code == "type.duplicate-implementation";
+                    })) {
                         for (auto& diagnostic : issues) fail(std::move(diagnostic));
                         return error;
                     }
@@ -474,6 +487,7 @@ namespace AOO::Frontend {
                 return fail(at, "type.iterable", "A slice has no mutable iteration operator.");
             if (shape.form != TypeForm::Range && shape.form != TypeForm::InclusiveRange && shape.form != TypeForm::Array && shape.form != TypeForm::Slice) {
                 auto match = lookupOperator(at, source, grant || mutableTemporary ? "in!" : "in", 1, 0);
+                if (match.failed) return error;
                 if (mutableTemporary && !grant && !match.ambiguous) {
                     const auto fits = match.ref && (expected.index <= inferred.index || checkingTrial([&](Derived& trial) {
                         auto candidate = match;
@@ -483,6 +497,7 @@ namespace AOO::Frontend {
                     }));
                     if (!fits) match = lookupOperator(at, source, "in", 1, 0);
                 }
+                if (match.failed) return error;
                 if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this iteration operator.");
                 if (match.ref && operatorDecl(*match.ref).result) {
                     const auto signature = iterationSignature(file, operand, match, source);
@@ -496,6 +511,8 @@ namespace AOO::Frontend {
                 if (const auto* members = membersOf(source); members && !members->completeBody) return deferred;
                 return fail(at, "type.iterable", grant ? "This value does not provide a mutable iteration operator." : "This value does not provide an iteration operator.");
             }
+            if ((shape.form == TypeForm::Array || shape.form == TypeForm::Slice)
+                && !checkObjectSize(shape.form == TypeForm::Array ? source : shape.parts.front(), at)) return error;
             auto element = shape.parts.front();
             if (shape.form != TypeForm::Slice && (grant || mutableTemporary))
                 element = result.table.wrap(TypeForm::Mutable, element);

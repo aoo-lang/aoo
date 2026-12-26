@@ -26,9 +26,7 @@ namespace AOO::Frontend {
                     return;
                 }
                 if (shape.form != TypeForm::Nominal || rejectedTypes.contains(child)) return;
-                if (std::ranges::any_of(visiting, [&](ID parent) {
-                    return parent == child || (shape.declaration == result.table[parent].declaration && !hasTypeArgument(parent, child));
-                })) {
+                if (visiting.contains(child)) {
                     fail(at, "type.recursive-layout", "This field, payload or capture would make the value contain itself.");
                     return;
                 }
@@ -431,6 +429,7 @@ namespace AOO::Frontend {
             }
             else if (const auto* record = std::get_if<TypeDecl>(&syntax)) {
                 bind(record->name, fixedType(declarationType(ref)));
+                if (body && record->parameters) checkIndependentRuntimeCondition(ref, record->condition, record->name);
                 if (body && record->name) {
                     const auto* members = membersOf(nominal(ref, *record->name));
                     if (members && members->blocks.front() == ref) {
@@ -492,6 +491,7 @@ namespace AOO::Frontend {
             }
             else if (const auto* enumeration = std::get_if<EnumDecl>(&syntax)) {
                 bind(enumeration->name, fixedType(declarationType(ref)));
+                if (body && enumeration->parameters) checkIndependentRuntimeCondition(ref, enumeration->condition, enumeration->name);
                 if (!enumeration->parameters && (!body || permittedType(declarationType(ref), enumeration->condition ? enumeration->condition->at.source : ast(file).decls[id.index].source))) {
                     if (body) checkEnum(ref, *enumeration, declarationType(ref));
                     for (auto child : enumeration->body.members) declaration(file, child, body);
@@ -508,7 +508,8 @@ namespace AOO::Frontend {
                 checker().expression(file, d->condition->expression, fixedType(result.table.primitive("bool")));
             else if (const auto* impl = std::get_if<TraitImplementationDecl>(&syntax)) {
                 const auto it = implementationOwners.find({file, id.index});
-                if (!impl->condition || (it != implementationOwners.end() && implementationEnabled(ref, it->second)))
+                if (body && impl->condition && it != implementationOwners.end()) checkImplementationCondition(ref, result.table.valueType(it->second));
+                if (!impl->condition || (it != implementationOwners.end() && implementationEnabled(ref, it->second, true)))
                     for (auto child : impl->body.members)
                         if (std::holds_alternative<OperatorDecl>(ast(file).decls[child.index].syntax)) declaration(file, child, body);
             }
@@ -578,6 +579,8 @@ namespace AOO::Frontend {
                     if (result.table[returns].form == TypeForm::Iterator && hasSourceYield(ast(file), *fn->body))
                         generatorParameters(fn->parameters);
                 }
+                if (body && fn->comptimeParameters && !index.cImports.external(ref))
+                    checkIndependentRuntimeCondition(ref, fn->condition, fn->name);
                 if (index.cImports.external(ref) || !body || fn->comptimeParameters || runtimePacks(fn->parameters)) return;
                 if (!permits(ref, fn->condition, fn->name, {}, {}, {}, fn->condition ? fn->condition->at.source : ast(file).decls[id.index].source)) {
                     if (fn->body) markBranch(ast(file).stmts[fn->body->index].source, false);
@@ -612,6 +615,7 @@ namespace AOO::Frontend {
                     bind(item.name, bindingType({declaredType, pattern}, writtenMutableType(file, vars->type)));
                     if (index.cImports.external(ref)) continue;
                     if (body && scope(ast(file).decls[id.index].source).initialized.insert({file, id.index, i}).second) {
+                        if (!checkObjectSize(declaredType, item.at.source)) continue;
                         if (declaredType != deferred) constantExpression(file, item.initializer, {declaredType, pattern});
                         else checker().expression(file, item.initializer, unboundOperand());
                     }

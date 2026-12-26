@@ -76,64 +76,132 @@ namespace AOO::Frontend {
 
         // Diagnose unconditional runtime inputs even when a constant is never instantiated.
         inline bool runtimeInput(FileID file, ExprID id) {
+            return runtimePresence(file, id) == RuntimePresence::Always;
+        }
+
+        inline RuntimePresence runtimePresence(FileID file, ExprID id, const DefinitionRuntimeInputs* definition = nullptr) {
+            using Input = RuntimePresence;
             id = ungroup(file, id);
             const auto& syntax = ast(file).exprs[id.index].syntax;
+            const auto reads = [&](ExprID operand, bool condition = false) {
+                const auto input = runtimePresence(file, operand, definition);
+                return definition && condition && input != Input::Always ? std::max(input, definition->operation(operand, true)) : input;
+            };
+            const auto either = [&](Input first, ExprID second) {
+                return first == Input::Always ? first : std::max(first, reads(second));
+            };
+            const auto inputs = [&](const auto& items) {
+                auto presence = Input::None;
+                for (const auto& item : items) {
+                    if (item.value) presence = either(presence, *item.value);
+                    if (presence == Input::Always) break;
+                }
+                return presence;
+            };
+            const auto present = [](bool runtime) { return runtime ? Input::Always : Input::None; };
+            const auto operation = [&](Input input) {
+                return definition && input != Input::Always ? std::max(input, definition->operation(id, false)) : input;
+            };
             if (const auto* call = std::get_if<CallExpr>(&syntax)) {
                 const auto target = ungroup(file, call->callee);
+                const auto& calleeSyntax = ast(file).exprs[target.index].syntax;
                 const auto& checked = record(file, id);
                 if (checked.builtin == "toBits")
-                    if (const auto* member = std::get_if<MemberExpr>(&ast(file).exprs[target.index].syntax))
-                        return member->dereference || runtimeInput(file, member->operand);
+                    if (const auto* member = std::get_if<MemberExpr>(&calleeSyntax))
+                        return either(present(member->dereference), member->operand);
                 if (checked.builtin == "fromBits" || checked.builtin == "toBits")
-                    return std::ranges::any_of(call->arguments.items, [&](const auto& arg) { return arg.value && runtimeInput(file, *arg.value); });
+                    return inputs(call->arguments.items);
                 const auto* callee = use(file, target);
-                return callee
-                    && (
-                        callee->target.kind == "FunctionDecl"
-                        || callee->target.kind == "method"
-                        || callee->target.kind == "variable"
-                        || callee->target.kind == "parameter"
-                    );
+                if (definition) {
+                    if (callee && (callee->target.kind == "variant"
+                        || (callee->target.kind == "reflection" && callee->name && interner.text(*callee->name) == "tag_of")))
+                        return inputs(call->arguments.items);
+                    // A callable expression, such as an immediately invoked lambda, may have no name use.
+                    if (!std::holds_alternative<NameExpr>(calleeSyntax) && !std::holds_alternative<PathExpr>(calleeSyntax)
+                        && !std::holds_alternative<MemberExpr>(calleeSyntax)) return Input::Always;
+                }
+                if (!callee) return Input::None;
+                const auto kind = callee->target.kind;
+                return present(kind == "FunctionDecl" || kind == "method" || kind == "member" || kind == "variable"
+                    || kind == "parameter" || kind == "capture" || kind == "unwrap" || kind == "loop-variable"
+                    || kind == "match-payload" || kind == "destructuring");
             }
-            if (const auto* op = std::get_if<BinaryExpr>(&syntax)) return runtimeInput(file, op->left) || runtimeInput(file, op->right);
+            if (const auto* op = std::get_if<BinaryExpr>(&syntax)) {
+                const auto token = interner.text(op->operation);
+                const bool logical = token == "&&" || token == "||";
+                const auto left = reads(op->left, logical);
+                const auto input = left == Input::Always ? left : std::max(left, reads(op->right, logical));
+                return logical ? input : operation(input);
+            }
             if (const auto* op = std::get_if<ComparisonExpr>(&syntax)) {
                 const auto runtime = [&](TypeOrExpr operand) {
                     const auto* e = std::get_if<ExprID>(&operand);
-                    return e && runtimeInput(file, *e);
+                    return e ? reads(*e) : Input::None;
                 };
-                return runtime(op->left) || runtime(op->right);
+                const auto left = runtime(op->left);
+                return operation(left == Input::Always ? left : std::max(left, runtime(op->right)));
             }
             if (const auto* branch = std::get_if<IfExpr>(&syntax)) {
-                if (runtimeInput(file, branch->head.condition)) return true;
+                if (branch->head.type) return Input::Always;
+                const auto condition = reads(branch->head.condition, true);
+                if (condition == Input::Always) return condition;
                 const auto* yes = std::get_if<ExprID>(&branch->thenBranch);
                 const auto* no = std::get_if<ExprID>(&branch->otherwise);
-                if (!yes || !no) return true;
-                const auto* test = use(file, ungroup(file, branch->head.condition));
-                if (test && test->target.kind == "literal" && test->name)
-                    return runtimeInput(file, interner.text(*test->name) == "true" ? *yes : *no);
-                return runtimeInput(file, *yes) && runtimeInput(file, *no);
+                if (!yes || !no) return Input::Always;
+                if (condition == Input::None) {
+                    if (definition) if (const auto selected = definition->boolean(branch->head.condition))
+                        return reads(*selected ? *yes : *no);
+                    const auto* test = use(file, ungroup(file, branch->head.condition));
+                    if (test && test->target.kind == "literal" && test->name)
+                        return reads(interner.text(*test->name) == "true" ? *yes : *no);
+                }
+                const auto left = reads(*yes);
+                if (!definition && left != Input::Always) return left;
+                const auto right = reads(*no);
+                return left == right ? std::max(left, condition) : Input::Possible;
             }
-            if (const auto* lambda = std::get_if<LambdaExpr>(&syntax)) return !lambda->captures.items.empty();
-            if (const auto* cast = std::get_if<ConversionExpr>(&syntax)) return runtimeInput(file, cast->operand);
-            if (const auto* op = std::get_if<PrefixExpr>(&syntax))
-                return interner.text(op->operation) == "*" || interner.text(op->operation) == "&" || runtimeInput(file, op->operand);
-            if (const auto* member = std::get_if<MemberExpr>(&syntax)) return member->dereference || runtimeInput(file, member->operand);
-            if (const auto* item = std::get_if<IndexExpr>(&syntax)) return runtimeInput(file, item->operand) || runtimeInput(file, item->index);
-            if (const auto* make = std::get_if<ConstructionExpr>(&syntax)) return runtimeInput(file, make->initializer);
-            if (const auto* init = std::get_if<InitializerExpr>(&syntax))
-                return std::ranges::any_of(init->items, [&](const auto& item) { return item.value && runtimeInput(file, *item.value); });
+            if (std::holds_alternative<MatchExpr>(syntax) || std::holds_alternative<UnwrapExpr>(syntax)
+                || std::holds_alternative<AssignmentExpr>(syntax) || std::holds_alternative<IterationExpr>(syntax)
+                || std::holds_alternative<FormatExpr>(syntax)) return Input::Always;
+            if (const auto* op = std::get_if<PostfixExpr>(&syntax)) {
+                const auto token = interner.text(op->operation);
+                return token == "++" || token == "--" || token == "??" ? Input::Always : reads(op->operand);
+            }
+            if (const auto* range = std::get_if<RangeExpr>(&syntax)) {
+                const auto first = range->first ? reads(*range->first) : Input::None;
+                return range->last ? either(first, *range->last) : first;
+            }
+            if (const auto* lambda = std::get_if<LambdaExpr>(&syntax)) return present(!lambda->captures.items.empty());
+            if (const auto* cast = std::get_if<ConversionExpr>(&syntax)) return operation(reads(cast->operand));
+            if (const auto* op = std::get_if<PrefixExpr>(&syntax)) {
+                const auto token = interner.text(op->operation);
+                if (token == "*" || token == "&" || token == "~") return Input::Always;
+                const auto input = reads(op->operand, token == "!");
+                return token == "!" ? input : operation(input);
+            }
+            if (const auto* member = std::get_if<MemberExpr>(&syntax)) return operation(either(present(member->dereference), member->operand));
+            if (const auto* item = std::get_if<IndexExpr>(&syntax)) return operation(either(reads(item->operand), item->index));
+            if (const auto* make = std::get_if<ConstructionExpr>(&syntax)) return operation(reads(make->initializer));
+            if (const auto* init = std::get_if<InitializerExpr>(&syntax)) return inputs(init->items);
             const auto* name = use(file, id);
-            if (!name) return false;
+            if (!name) return Input::None;
             if (const auto* ref = identity(name)) {
                 if (const auto* vars = std::get_if<VariableDecl>(&ast(ref->file).decls[ref->declaration.index].syntax)) {
-                    if (vars->declarators[ref->declarator].comptimeParameters) return false;
-                    return index.cImports.external(*ref)
-                        || result.table[declarationType(*ref)].form == TypeForm::Mutable
-                        || (name->target.binding && addressExposed({ref->file, name->target.binding->begin}));
+                    if (vars->declarators[ref->declarator].comptimeParameters) return Input::None;
+                    if (index.cImports.external(*ref)) return Input::Always;
+                    const auto declared = declarationType(*ref);
+                    const auto* members = definition ? membersOf(result.table.valueType(declared)) : nullptr;
+                    return present(result.table[declared].form == TypeForm::Mutable || (members && !members->destructors.empty())
+                        || (name->target.binding && addressExposed({ref->file, name->target.binding->begin})));
                 }
             }
-            if (name->target.kind == "variable" && name->target.status == NameStatus::Local) return bindingValue(*name) == deferred;
-            return name->target.kind == "parameter" || name->target.kind == "receiver" || name->target.kind == "capture";
+            if (definition) if (const auto runtime = definition->local(*name)) return *runtime;
+            const auto kind = name->target.kind;
+            if (kind == "variable" && name->target.status == NameStatus::Local) return present(bindingValue(*name) == deferred);
+            if (kind == "loop-variable" && name->target.binding && names.at(file).reflectionBindings.contains(name->target.binding->begin))
+                return Input::None;
+            return present(kind == "parameter" || kind == "receiver" || kind == "capture" || kind == "unwrap"
+                || kind == "loop-variable" || kind == "match-payload" || kind == "destructuring");
         }
 
         inline ID constantInstance(FileID file, ExprID id, DeclarationRef ref) {
@@ -225,7 +293,7 @@ namespace AOO::Frontend {
             else if (addressExposed(site)) return deferred;
             if (const auto param = valueBinding(&use); result.table[param].form == TypeForm::ValueArgument) return param;
             if (!ref) {
-                checker().bindDefinitionReflection(site);
+                checker().bindDefinitionLocal(site);
                 const auto it = constantsByBinding.find({environment(at).instance, site});
                 return it == constantsByBinding.end() ? deferred : it->second;
             }

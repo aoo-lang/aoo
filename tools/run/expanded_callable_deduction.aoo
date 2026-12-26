@@ -1,0 +1,19 @@
+i32 apply<type R, type... Ts>([]R(...Ts) callback, Ts... arguments) => callback(...arguments) as i32;
+i32 leading<type R, type A, type... Ts>([]R(A, ...Ts) callback, Ts... arguments) => callback(40, ...arguments) as i32;
+i32 trailing<type R, type A, type... Ts>([]R(...Ts, A) callback, Ts... arguments) => callback(...arguments, 40) as i32;
+i32 middle<type R, type A, type... Ts>([]R(...Ts, A, ...Ts) callback, Ts... arguments) => callback(...arguments, 38, ...arguments) as i32;
+i32 dynamic<type R, type A, type... Ts>(R(A, ...Ts) callback, Ts... arguments) => callback(40, ...arguments) as i32;
+
+i32 add(i32 a, u8 b) => a + b as i32;
+
+i32 main() {
+    i32 x = 40;
+    u8 y = 2;
+    i32(i32, u8) function = add as i32(i32, u8);
+    i32 first = apply([] i32(i32 a, u8 b) => a + b as i32, x, y);
+    i32 second = leading([] i32(i32 a, u8 b) => a + b as i32, y);
+    i32 third = trailing([] i32(u8 a, i32 b) => a as i32 + b, y);
+    i32 fourth = middle([] i32(u8 a, i32 b, u8 c) => a as i32 + b + c as i32, y);
+    i32 fifth = dynamic(function, y);
+    return (first + second + third + fourth + fifth) / 5;
+}

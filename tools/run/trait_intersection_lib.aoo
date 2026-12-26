@@ -1,0 +1,28 @@
+module dispatch_example;
+
+export trait Marker {}
+export trait Read {
+    u8 value;
+    u8 read(self);
+}
+
+export type Inner {
+    public u8 value;
+    trait Marker {}
+    trait Read { u8 read(self) => self.value; }
+}
+
+export type Outer {
+    public Inner inner;
+    public u8 value;
+    trait Marker {}
+    trait Read { u8 read(self) => self.value; }
+}
+
+export (Read & Marker)* shared(Outer* pointer) => pointer as (Read & Marker)*;
+
+export trait Gate<type T> {
+    void open(self) if T == u8;
+}
+
+export type Closed { trait Gate<u16> {} }

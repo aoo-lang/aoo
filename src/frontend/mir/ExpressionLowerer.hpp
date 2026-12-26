@@ -275,6 +275,7 @@ namespace AOO::Frontend::MIR {
                 const auto payload = t.target && std::holds_alternative<EnumDecl>(index.files.at(t.target->file)->ast.decls[t.target->declaration.index].syntax);
                 Projection projection{payload ? ProjectionKind::Payload : ProjectionKind::Field, type, field};
                 projection.dispatchSlot = t.dispatchSlot;
+                projection.dispatchComponent = t.dispatchComponent;
                 return project(base, std::move(projection));
             }
             if (const auto* i = std::get_if<IndexExpr>(&s)) {
@@ -881,6 +882,7 @@ namespace AOO::Frontend::MIR {
                 indirect ? std::nullopt : t.instance
             });
             fn.blocks[current].exit->dispatchSlot = t.dispatchSlot;
+            fn.blocks[current].exit->dispatchComponent = t.dispatchComponent;
             fn.blocks[current].exit->inlineFrame = inlineIterator == id && (direct || bound || qualifiedOperator) && !t.dispatchSlot;
             if (!never) {
                 current = edges.front();

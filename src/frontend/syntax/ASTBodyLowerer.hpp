@@ -18,7 +18,7 @@ namespace AOO::Frontend::detail {
             for (std::size_t i = 0; i < parts.children.size(); ++i) {
                 if (parts.used[i]) continue;
                 const auto child = parts.children[i];
-                if (category(child) == K::Token) continue;
+                if (category(child) == K::Token || category(child) == K::IgnoredCompilerModifier) continue;
                 parts.used[i] = true;
                 errors.push_back(errorNode(child, expected, true));
             }
@@ -192,6 +192,8 @@ namespace AOO::Frontend::detail {
                 const bool transfer = parameter.has("~");
                 const bool mutability = parameter.has("!");
                 const bool pack = parameter.has("...");
+                const bool callable = category(*child) == K::CallableParameter;
+                const auto label = callable && pack ? parameter.label() : std::nullopt;
                 std::vector<ExprID> defaults;
                 while (auto value = optionalExpr(parameter)) defaults.push_back(*value);
                 items.push_back({
@@ -201,9 +203,11 @@ namespace AOO::Frontend::detail {
                     receiver,
                     transfer,
                     mutability,
-                    pack,
+                    pack && !callable,
                     std::move(defaults),
-                    recovery(parameter, ASTCategory::Type)
+                    recovery(parameter, ASTCategory::Type),
+                    callable && pack,
+                    label
                 });
             }
             return {origin(id), std::move(items), recovery(parts, ASTCategory::Type)};
@@ -277,6 +281,9 @@ namespace AOO::Frontend::detail {
                 }
                 case K::BuiltinType:
                     return store(BuiltinType{symbol(parts.anyToken().transform([this](NodeID leaf) { return text(leaf); }).value_or(""))});
+                case K::ImplementationParameterType:
+                    if (auto parameter = parts.take(K::ComptimeParameter)) return store(ImplementationParameterType{comptimeParameter(*parameter)});
+                    return store(ErrorType{});
                 case K::GroupedType:
                 case K::GroupedTrait: {
                     const auto child = parts.operand();
@@ -298,7 +305,8 @@ namespace AOO::Frontend::detail {
                     if (category(id) == K::SliceType || (category(id) == K::ArrayOrSliceType && !length && !infer)) {
                         return store(SliceType{base});
                     }
-                    return store(ArrayType{base, length, infer});
+                    const auto parameter = parts.take(K::ComptimeParameter);
+                    return store(ArrayType{base, length, infer, parameter.transform([this](NodeID child) { return comptimeParameter(child); })});
                 }
                 case K::FunctionType: {
                     const auto result = needType(parts);
@@ -402,9 +410,28 @@ namespace AOO::Frontend::detail {
                 Parts item(*this, *child);
                 const auto kind = category(*child);
                 const auto field = kind == K::FieldInitializer ? item.name() : std::nullopt;
-                const bool useDefault = item.has("auto");
-                const auto value = optionalExpr(item);
+                const auto expanded = item.take(K::FieldInitializer);
+                std::optional<Parts> expandedValues;
+                if (expanded) expandedValues.emplace(*this, *expanded);
+                auto& values = expandedValues ? *expandedValues : item;
+                const auto designator = values.take(K::FieldDesignator);
+                const bool useDefault = values.has("auto");
+                const auto value = optionalExpr(values);
                 const auto repeat = kind == K::RepeatInitializer ? optionalExpr(item) : std::nullopt;
+                std::optional<ExprID> handle;
+                std::vector<ASTRef> errors;
+                if (designator) {
+                    Parts selector(*this, *designator);
+                    handle = needExpr(selector);
+                    errors = recovery(selector, ASTCategory::Expr);
+                }
+                if (expanded) {
+                    auto patternErrors = recovery(values, ASTCategory::Expr);
+                    errors.insert(errors.end(), patternErrors.begin(), patternErrors.end());
+                }
+                const auto label = item.label();
+                auto itemErrors = recovery(item, ASTCategory::Expr);
+                errors.insert(errors.end(), itemErrors.begin(), itemErrors.end());
                 items.push_back({
                     origin(*child),
                     field,
@@ -413,8 +440,9 @@ namespace AOO::Frontend::detail {
                     useDefault,
                     kind == K::Spread,
                     kind == K::PackExpansion,
-                    recovery(item, ASTCategory::Expr),
-                    item.label()
+                    std::move(errors),
+                    label,
+                    handle
                 });
             }
             return {named, marker, std::move(items)};
@@ -523,7 +551,7 @@ namespace AOO::Frontend::detail {
             std::optional<MatchBody> match;
             if (auto child = parts.take(K::MatchBody)) match = matchBody(*child);
             auto block = optionalStmt(parts);
-            return {origin(id), action, label, value, std::move(match), block, recovery(parts, ASTCategory::Expr)};
+            return {origin(id), action, label, value, std::move(match), block, recovery(parts, ASTCategory::Expr), parts.has("auto")};
         }
 
         inline ExprID expression(NodeID id) {
@@ -539,8 +567,10 @@ namespace AOO::Frontend::detail {
                     const auto token = parts.anyToken();
                     const bool cRoot = token && text(*token) == "\"C\"";
                     const bool compiler = token && tokenKind(*token) == TokenKind::CompilerIdentifier;
+                    auto name = token.transform([this](NodeID leaf) { return spelledName(leaf); });
+                    if (compiler && parts.token({":"})) name = SpelledName{origin(id), symbol(text(id))};
                     return store(NameExpr{
-                        token.transform([this](NodeID leaf) { return spelledName(leaf); }),
+                        name,
                         compiler,
                         cRoot,
                         optionalComptimeArguments(parts)

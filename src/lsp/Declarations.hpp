@@ -65,6 +65,7 @@ namespace AOO::LSP {
         inline explicit Declarations(const Boot::AnalysisSession& session) : session(session) {
             for (const auto& file : session.syntax) syntaxTrees.emplace(file.source.id(), &file.parsed);
             for (const auto& input : session.program) {
+                if (input.compilerProvided) continue;
                 collect(input.ast);
                 collectImports(input.ast);
             }

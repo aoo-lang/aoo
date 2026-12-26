@@ -21,6 +21,8 @@ namespace AOO::Debug {
                 if (part.index) out << ",\"index\":" << *part.index;
                 if (part.endIndex) out << ",\"endIndex\":" << *part.endIndex;
                 if (part.constantIndex) out << ",\"constant\":" << *part.constantIndex;
+                if (part.dispatchSlot) out << ",\"dispatchSlot\":" << *part.dispatchSlot;
+                if (part.dispatchComponent) out << ",\"dispatchComponent\":" << *part.dispatchComponent;
                 out << '}';
             }
             out << "]}";
@@ -103,6 +105,8 @@ namespace AOO::Debug {
                 target(e.target);
                 if (e.kind == Frontend::MIR::ExitKind::Call) { out << ",\"signature\":"; writeJSONString(out, types.spelling(e.signature)); }
                 if (e.inlineFrame) out << ",\"inlineFrame\":true";
+                if (e.dispatchSlot) out << ",\"dispatchSlot\":" << *e.dispatchSlot;
+                if (e.dispatchComponent) out << ",\"dispatchComponent\":" << *e.dispatchComponent;
                 if (e.instance) out << ",\"instance\":" << *e.instance;
                 if (e.result) { out << ",\"result\":"; place(*e.result); }
                 if (e.iteratorReturn) { out << ",\"iteratorReturn\":"; place(*e.iteratorReturn); }

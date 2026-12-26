@@ -51,7 +51,6 @@ def check_reflection_errors(executable: Path) -> None:
         ("params", "usize x = Iter:type:params:len;", "type.reflection-prerequisite", "params"),
         ("captures", "usize x = Shared:type:captures:len;", "type.reflection-prerequisite", "captures"),
         ("YieldType", "type X = Callback:type:YieldType;", "type.reflection-prerequisite", "YieldType"),
-        ("ReturnType", "type Ends = []^(); type X = Ends:type:ReturnType;", "type.reflection-prerequisite", "no-return"),
         ("tag_of", "auto x = Raw:enum:tag_of;", "type.enum-reflection", "has no tag"),
         ("tag", "auto x = Raw:V:tag;", "type.enum-reflection", "has no tag"),
         ("fields", "usize x = E:type:fields:len;", "type.fields-reflection", "compound type"),
@@ -105,6 +104,8 @@ def check_reflection_errors(executable: Path) -> None:
         expected = (2, source.index(marker) + 1, code)
         check(result.returncode == 1 and len(errors) == 1 and errors[0][:3] == expected and cause in errors[0][3],
               f"{source}\n{result.stderr.decode()}")
+    no_return = run(executable, "--emit", "mir", "--literal-code", "type Ends = []^(); bool diverges = Ends:type:ReturnType == ^;")
+    check(no_return.returncode == 0 and not no_return.stderr, no_return.stderr.decode())
     expanded = ("enum Color { Red, Green } void sink<type... Ts>(Ts... values) {} "
                 "void f(Color c) { sink(...'v(match c { Color:enum:variants'v => 1; else => 0; })); }")
     result = run(executable, "--emit", "mir", "--literal-code", expanded)
@@ -128,7 +129,7 @@ def check_reflection_fix_diagnostics(executable: Path) -> None:
     cases = (
         ("None(v)", "i32 f(M m) => match m { Some(v) => 0; None(v) => 1; };",
          "type.pattern-payload", "no payload"),
-        ("v;", "void f() { M! m = M:Some; match m { Some(v) { m = M:None; v; } None {} }; }",
+        ("dup v;", "void f() { M! m = M:Some; match m { Some(v) { m = M:None; dup v; } None {} }; }",
          "own.ended-binding", "payload view ended"),
         ("wrong", "u8 f(E e) => E:enum:tag_of(wrong := e);", "type.argument-name", "No parameter"),
         ("wrong", "u8 f(E e) => ordinary(wrong := e);", "type.argument-name", "No parameter"),

@@ -366,6 +366,7 @@ namespace AOO::Frontend {
             bool ambiguous = false;
             std::optional<ID> trait{};
             std::optional<std::size_t> instance{};
+            bool failed = false;
         };
 
         struct ComparisonProbe {
@@ -414,7 +415,7 @@ namespace AOO::Frontend {
             std::size_t fields = 0;
         };
 
-        std::map<Site, DispatchLayout> dispatchLayouts;
+        std::map<ID, DispatchLayout> dispatchLayouts;
 
         struct PackedDispatch {
             DeclarationRef method;

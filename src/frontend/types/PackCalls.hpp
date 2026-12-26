@@ -137,7 +137,9 @@ namespace AOO::Frontend {
             if (traitOwner && trait) {
                 if (validatingDefault()) return deferred;
                 const auto concrete = runtimeType(*traitOwner);
-                const auto* impl = implementation(concrete, runtimeType(*trait));
+                const auto query = implementation(concrete, runtimeType(*trait), at);
+                if (query.failed) return error;
+                const auto* impl = query.value;
                 if (!impl) return deferred;
                 for (auto& argument : deduction.types) argument = runtimeType(argument);
                 const auto target = traitMethod(concrete, *impl, ref, at, deduction.types,
@@ -616,6 +618,7 @@ namespace AOO::Frontend {
                 checked.receiver = receiver;
                 checked.builtin = "dispatch";
                 checked.dispatchSlot = slot;
+                checked.dispatchComponent = target.dispatchComponent;
                 recordGroupedCallee(file, call.callee, callee);
                 return result.table[signature].parts.front();
             }
@@ -626,7 +629,9 @@ namespace AOO::Frontend {
             if (checkingDefinitions) calleeInfo.symbolicArguments = types;
             if (selection.traitOwner && selection.trait) {
                 const auto concrete = runtimeType(*selection.traitOwner);
-                const auto* impl = implementation(concrete, runtimeType(*selection.trait));
+                const auto query = implementation(concrete, runtimeType(*selection.trait), source);
+                if (query.failed) return error;
+                const auto* impl = query.value;
                 if (!impl) return deferred;
                 if (!requirements(params, types, source, concrete, impl->identity)) return error;
                 calleeInfo.traitDeclaration = ref;

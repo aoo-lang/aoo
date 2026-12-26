@@ -242,11 +242,13 @@ namespace AOO::Frontend {
         bool expansion;
         std::vector<ASTRef> errors;
         std::optional<SpelledName> expansionLabel{};
+        std::optional<ExprID> fieldHandle{};
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
             visit("at", at);
             visit("field", field);
+            if (fieldHandle) visit("fieldHandle", *fieldHandle);
             visit("value", value);
             visit("repeat", repeat);
             visit("useDefault", useDefault);
@@ -321,6 +323,7 @@ namespace AOO::Frontend {
         std::optional<MatchBody> match;
         std::optional<StmtID> block;
         std::vector<ASTRef> errors;
+        bool forwardFailure = false;
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
@@ -330,6 +333,7 @@ namespace AOO::Frontend {
             visit("value", value);
             visit("match", match);
             visit("block", block);
+            if (forwardFailure) visit("forwardFailure", forwardFailure);
             visit("errors", errors);
         }
     };

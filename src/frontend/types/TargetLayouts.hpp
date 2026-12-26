@@ -21,14 +21,20 @@ namespace AOO::Frontend {
     };
 
     struct TargetLayouts {
+        struct SizeLimit : std::runtime_error {
+            SizeLimit() : std::runtime_error("object size exceeds the maximum value of `isize`") {}
+        };
+
     private:
+        static constexpr auto maximumSize = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
         std::function<std::optional<LayoutMembers>(SemanticTypeID)> members;
+        std::function<bool(SemanticTypeID, SemanticTypeID)> growing;
         const TypeTable& types;
         std::map<SemanticTypeID, Layout> known;
         std::set<SemanticTypeID> pending;
 
         static inline std::uint64_t add(std::uint64_t a, std::uint64_t b) {
-            if (a > std::numeric_limits<std::uint64_t>::max() - b) throw std::runtime_error("object size exceeds the target address space");
+            if (b > maximumSize || a > maximumSize - b) throw SizeLimit{};
             return a + b;
         }
         static inline std::uint64_t align(std::uint64_t bytes, unsigned n) { return add(bytes, (0 - bytes) % n); }
@@ -78,7 +84,7 @@ namespace AOO::Frontend {
                     if (!t.length) break;
                     if (!*t.length) return {};
                     const auto& element = get(t.parts.front());
-                    if (element.size > std::numeric_limits<std::uint64_t>::max() / *t.length) throw std::runtime_error("array exceeds the target address space");
+                    if (element.size > maximumSize / *t.length) throw SizeLimit{};
                     return {element.size * *t.length, element.alignment};
                 }
                 case TypeForm::Nominal: {
@@ -107,8 +113,10 @@ namespace AOO::Frontend {
         }
 
     public:
-        inline TargetLayouts(const TypeTable& types, std::function<std::optional<LayoutMembers>(SemanticTypeID)> members) :
+        inline TargetLayouts(const TypeTable& types, std::function<std::optional<LayoutMembers>(SemanticTypeID)> members,
+            std::function<bool(SemanticTypeID, SemanticTypeID)> growing = {}) :
             members(std::move(members)),
+            growing(std::move(growing)),
             types(types)
         {}
         inline Layout captureGroup(const std::vector<SemanticTypeID>& captures) {
@@ -130,10 +138,15 @@ namespace AOO::Frontend {
         inline const Layout& get(SemanticTypeID id) {
             id = types.valueType(id);
             if (auto it = known.find(id); it != known.end()) return it->second;
+            if (growing && std::ranges::any_of(pending, [&](auto ancestor) { return growing(ancestor, id); }))
+                throw std::runtime_error("recursive value layout for " + types.spelling(id));
             if (!pending.insert(id).second) throw std::runtime_error("recursive value layout for " + types.spelling(id));
-            auto layout = compute(id);
-            pending.erase(id);
-            return known.emplace(id, std::move(layout)).first->second;
+            struct PendingLayout {
+                std::set<SemanticTypeID>& pending;
+                SemanticTypeID type;
+                ~PendingLayout() { pending.erase(type); }
+            } cleanup{pending, id};
+            return known.emplace(id, compute(id)).first->second;
         }
     };
 } // namespace AOO::Frontend

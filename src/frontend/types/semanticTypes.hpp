@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <string_view>
@@ -96,6 +97,11 @@ namespace AOO::Frontend {
 
     // The same syntax can occur under different alias and function bindings.
     struct DependentExpression {
+        struct CallableExpansion {
+            std::size_t offset;
+            std::vector<SemanticTypeID> packs;
+            inline auto operator<=>(const CallableExpansion&) const = default;
+        };
         enum struct Kind { Value, Type, TypePath, Element };
         FileID file;
         std::size_t node;
@@ -106,6 +112,8 @@ namespace AOO::Frontend {
         bool defaultMethod = false;
         std::vector<std::pair<std::size_t, std::size_t>> expansion{};
         SourceRange elementSite{};
+        std::optional<TypeForm> callableForm{};
+        std::vector<CallableExpansion> callableExpansions{};
         inline auto operator<=>(const DependentExpression&) const = default;
     };
 
@@ -175,6 +183,19 @@ namespace AOO::Frontend {
         }
 
         inline SemanticTypeID intern(SemanticType type) {
+            if (type.form == TypeForm::TraitCombination && !type.name.empty()) {
+                std::vector<SemanticTypeID> members;
+                for (const auto part : type.parts) {
+                    const auto& nested = (*this)[part];
+                    if (nested.form == TypeForm::TraitCombination && nested.name == type.name)
+                        members.insert(members.end(), nested.parts.begin(), nested.parts.end());
+                    else members.push_back(part);
+                }
+                std::ranges::sort(members);
+                members.erase(std::unique(members.begin(), members.end()), members.end());
+                if (members.size() == 1) return members.front();
+                type.parts = std::move(members);
+            }
             if (type.form == TypeForm::Mutable) {
                 const auto element = type.parts.front();
                 const auto& base = (*this)[element];
@@ -183,7 +204,7 @@ namespace AOO::Frontend {
             const auto [where, added] = ids.try_emplace(type, entries.size());
             if (added) {
                 unsigned size = 1;
-                bool application = type.form == TypeForm::Nominal || type.form == TypeForm::Trait;
+                bool application = type.form == TypeForm::Nominal || type.form == TypeForm::Trait || type.form == TypeForm::Nullable;
                 for (auto part : type.parts) {
                     size = std::min(displayLimit + 1, size + displaySizes[part.index]);
                     application |= containsApplications[part.index];
@@ -230,10 +251,22 @@ namespace AOO::Frontend {
         inline SemanticTypeID pack(std::vector<SemanticTypeID> elements) {
             return intern({TypeForm::Pack, {}, std::move(elements)});
         }
+        inline std::optional<SemanticTypeID> identityPackExpansion(SemanticTypeID id) const {
+            const auto& shape = (*this)[id];
+            if (shape.form == TypeForm::Pack && shape.parts.size() == 1 && shape.packPatternParameter == shape.parts.front())
+                return shape.packPatternParameter;
+            return {};
+        }
         inline SemanticTypeID wrap(TypeForm form, SemanticTypeID element, std::optional<std::uint64_t> length = {}) {
             if (element == deferred || element == error) return element;
             return intern({form, {}, {element}, {}, {}, length});
         }
+        inline bool hasTypeArgument(SemanticTypeID owner, SemanticTypeID argument) const {
+            const auto& shape = (*this)[owner];
+            const auto contains = [&](SemanticTypeID part) { return part == argument || hasTypeArgument(part, argument); };
+            return std::ranges::any_of(shape.parts, contains) || std::ranges::any_of(shape.captures, contains);
+        }
+
         inline SemanticTypeID valueType(SemanticTypeID id) const {
             const auto& type = (*this)[id];
             return type.form == TypeForm::Mutable ? type.parts.front() : id;
@@ -254,12 +287,18 @@ namespace AOO::Frontend {
             }
         }
 
+        inline bool traitPointee(SemanticTypeID id) const {
+            const auto& shape = (*this)[id];
+            return shape.form == TypeForm::Trait || (shape.form == TypeForm::TraitCombination && shape.name == "&"
+                && std::ranges::all_of(shape.parts, [&](auto part) { return (*this)[part].form == TypeForm::Trait; }));
+        }
+
         inline SemanticTypeID pointedTrait(SemanticTypeID id) const {
             id = valueType(id);
             if (entries[id.index].form == TypeForm::Nullable) id = entries[id.index].parts.front();
             if (entries[id.index].form != TypeForm::Pointer) return deferred;
             const auto base = valueType(entries[id.index].parts.front());
-            return entries[base.index].form == TypeForm::Trait ? base : deferred;
+            return traitPointee(base) ? base : deferred;
         }
 
         inline bool abbreviated(SemanticTypeID id) const { return displaySizes[id.index] > displayLimit; }
@@ -395,7 +434,9 @@ namespace AOO::Frontend {
             }
             if (type.form == TypeForm::TraitCombination) {
                 if (type.parts.size() == 1) return spelling(type.parts.front());
-                return "(" + spelling(type.parts[0]) + " " + type.name + " " + spelling(type.parts[1]) + ")";
+                std::string text = "(" + spelling(type.parts.front());
+                for (const auto part : type.parts | std::views::drop(1)) text += " " + type.name + " " + spelling(part);
+                return text + ")";
             }
             if (type.form == TypeForm::Pack) {
                 std::string text;
@@ -448,7 +489,8 @@ namespace AOO::Frontend {
         }
 
         static inline unsigned width(std::string_view name) {
-            if (name == "usize" || name == "isize") return sizeof(std::size_t) * 8;
+            // The supported compilation targets have 64-bit addresses.
+            if (name == "usize" || name == "isize") return 64;
             if (name.size() < 2 || (name[0] != 'u' && name[0] != 'i' && name[0] != 'f')) return 0;
             const auto bits = name.substr(1);
             return bits == "8" ? 8 : bits == "16" ? 16 : bits == "32" ? 32 : bits == "64" ? 64 : 0;
@@ -629,6 +671,7 @@ namespace AOO::Frontend {
         std::optional<bool> compileTimeBranch{};
         std::optional<ExprID> traitReceiver{};
         std::optional<std::size_t> dispatchSlot{};
+        std::optional<std::size_t> dispatchComponent{};
         std::optional<SemanticTypeID> trait{};
         std::optional<SemanticTypeID> traitOwner{};
         std::optional<SemanticTypeID> pathOwner{};
@@ -810,6 +853,11 @@ namespace AOO::Frontend {
             }
             return discardedRanges->contains(at);
         }
+
+        inline bool selected(SourceRange at) const {
+            const auto found = checked.find({at.begin, at.end});
+            return found != checked.end() && found->second;
+        }
     };
 
     struct TraitTarget {
@@ -820,6 +868,7 @@ namespace AOO::Frontend {
     struct DispatchTable {
         std::vector<std::string> fields;
         std::vector<TraitTarget> methods;
+        std::vector<SemanticTypeID> components{};
     };
 
     struct ReflectionSelection {
@@ -858,6 +907,11 @@ namespace AOO::Frontend {
         inline bool discarded(SourceRange at) const {
             const auto file = checkedBranches.find(at.file);
             return file != checkedBranches.end() && file->second.discarded(at);
+        }
+
+        inline bool selected(SourceRange at) const {
+            const auto file = checkedBranches.find(at.file);
+            return file != checkedBranches.end() && file->second.selected(at);
         }
         std::map<ConstantTarget, SemanticTypeID> globalConstants;
         std::set<SemanticTypeID> cClosures;

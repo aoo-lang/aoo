@@ -26,6 +26,10 @@ namespace AOO::Debug {
             writeValue(ast.module);
             output << ",\"declarations\":";
             writeValue(ast.declarations);
+            if (!ast.compilerStatements.empty()) {
+                output << ",\"compilerStatements\":";
+                writeValue(ast.compilerStatements);
+            }
             output << ",\"decls\":";
             writeArena(ast.decls);
             output << ",\"stmts\":";

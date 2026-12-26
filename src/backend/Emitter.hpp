@@ -485,7 +485,11 @@ namespace AOO::Backend {
             }
             else if (e.operation == "dispatch") {
                 const auto& receiver = e.inputs.front().place;
-                auto* table = read(ir.getPtrTy(), offset(slot(receiver.local), 8));
+                auto pointer = receiver;
+                pointer.path.pop_back();
+                pointer.type = pointer.path.empty() ? body->locals[pointer.local].type : pointer.path.back().type;
+                auto* table = read(ir.getPtrTy(), offset(address(pointer), 8));
+                if (e.dispatchComponent) table = read(ir.getPtrTy(), offset(table, *e.dispatchComponent * 8));
                 auto* method = read(ir.getPtrTy(), offset(table, *e.dispatchSlot * 8));
                 std::vector<V*> args;
                 for (const auto& input : e.inputs) args.push_back(address(input.place));

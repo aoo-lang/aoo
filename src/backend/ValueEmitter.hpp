@@ -275,7 +275,8 @@ namespace AOO::Backend {
                 const auto& t = shape(id);
                 if (part.kind == Frontend::MIR::ProjectionKind::Field) {
                     if (part.dispatchSlot) {
-                        auto field = read(ir.getInt64Ty(), offset(table, *part.dispatchSlot * 8));
+                        auto* dispatch = part.dispatchComponent ? read(ir.getPtrTy(), offset(table, *part.dispatchComponent * 8)) : table;
+                        auto field = read(ir.getInt64Ty(), offset(dispatch, *part.dispatchSlot * 8));
                         addr = ir.CreateGEP(ir.getInt8Ty(), addr, field);
                         id = part.type;
                         continue;
@@ -320,6 +321,7 @@ namespace AOO::Backend {
                 entries.push_back(ir.getInt64(layout.get(owner).offsets.at(fieldIndex(owner, name))));
             for (const auto& method : dispatch.methods)
                 entries.push_back(reference(targets.at(key(method.declaration, method.instance))));
+            for (const auto component : dispatch.components) entries.push_back(dispatchTable(owner, component));
             // Table identity is observable, even for two empty implementations.
             if (entries.empty()) entries.push_back(ir.getInt64(0));
             auto* data = llvm::ConstantStruct::getAnon(mod.getContext(), entries);
@@ -330,16 +332,40 @@ namespace AOO::Backend {
 
         inline V* cast(V* v, ID from, ID to) {
             auto a = v->getType(), b = type(to);
-            if (a == b) return v;
-            if (types.pointedTrait(from) != Frontend::TypeTable::deferred) {
+            const auto sourceTrait = types.pointedTrait(from), targetTrait = types.pointedTrait(to);
+            if (sourceTrait != Frontend::TypeTable::deferred) {
                 auto* address = ir.CreateExtractValue(v, 0);
+                auto* table = ir.CreateExtractValue(v, 1);
+                if (targetTrait != Frontend::TypeTable::deferred) {
+                    if (sourceTrait == targetTrait) return v;
+                    const auto& parts = shape(sourceTrait).parts;
+                    const auto component = std::ranges::find(parts, targetTrait) - parts.begin();
+                    auto* start = ir.GetInsertBlock();
+                    auto* project = block("trait.project");
+                    auto* done = block("trait.project.done");
+                    ir.CreateCondBr(ir.CreateIsNull(address), done, project);
+                    ir.SetInsertPoint(project);
+                    auto* resolved = read(ir.getPtrTy(), offset(table, component * 8));
+                    ir.CreateBr(done);
+                    ir.SetInsertPoint(done);
+                    auto* result = ir.CreatePHI(ir.getPtrTy(), 2);
+                    result->addIncoming(nullPointer(), start);
+                    result->addIncoming(resolved, project);
+                    return ir.CreateInsertValue(v, result, 1);
+                }
+                if (b->isPointerTy() && shape(types.withoutOuterAttributes(to)).form == Frontend::TypeForm::Pointer) {
+                    const auto owner = types.valueType(shape(types.withoutOuterAttributes(to)).parts.front());
+                    if (shape(owner).name != "void")
+                        return ir.CreateSelect(ir.CreateICmpEQ(table, dispatchTable(owner, sourceTrait)), address, nullPointer());
+                }
                 return b->isIntegerTy() ? ir.CreatePtrToInt(address, b) : address;
             }
-            if (const auto trait = types.pointedTrait(to); trait != Frontend::TypeTable::deferred) {
+            if (a == b) return v;
+            if (targetTrait != Frontend::TypeTable::deferred) {
                 const auto pointer = types.withoutOuterAttributes(from);
                 const auto owner = types.valueType(types[pointer].parts.front());
                 auto* pair = ir.CreateInsertValue(llvm::Constant::getNullValue(b), v, 0);
-                auto* result = ir.CreateInsertValue(pair, dispatchTable(owner, trait), 1);
+                auto* result = ir.CreateInsertValue(pair, dispatchTable(owner, targetTrait), 1);
                 return ir.CreateSelect(ir.CreateIsNull(v), llvm::Constant::getNullValue(b), result);
             }
             if (shape(from).form == Frontend::TypeForm::Closure && shape(to).form == Frontend::TypeForm::Function) {

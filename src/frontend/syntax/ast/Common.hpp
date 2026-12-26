@@ -233,6 +233,8 @@ namespace AOO::Frontend {
         bool pack;
         std::vector<ExprID> defaults;
         std::vector<ASTRef> errors;
+        bool expansion = false;
+        std::optional<SpelledName> expansionLabel{};
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
@@ -243,6 +245,8 @@ namespace AOO::Frontend {
             visit("transfer", transfer);
             visit("mutableReceiver", mutableReceiver);
             visit("pack", pack);
+            if (expansion) visit("expansion", expansion);
+            if (expansionLabel) visit("expansionLabel", *expansionLabel);
             visit("defaults", defaults);
             visit("errors", errors);
         }

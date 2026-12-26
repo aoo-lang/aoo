@@ -250,17 +250,26 @@ namespace AOO::Frontend {
             std::vector<const ComptimeArgument*> original;
             std::vector<ExpansionFrame> frames;
             std::vector<const FormatPieceArgument*> text;
+            std::vector<ID> declaredArguments;
             const auto append = [&](const ComptimeArgument& arg, const ComptimeArgument* from, ExpansionFrame frame,
-                const FormatPieceArgument* piece = nullptr) {
+                const FormatPieceArgument* piece = nullptr, ID declared = deferred) {
                 arguments.push_back(arg);
                 original.push_back(from);
                 frames.push_back(std::move(frame));
                 text.push_back(piece);
+                declaredArguments.push_back(declared);
             };
             bool sawNamed = false;
             for (const auto& item : list.items) {
                 const auto* arg = std::get_if<ComptimeArgument>(&item);
-                if (!arg) return deferred;
+                if (!arg) {
+                    const auto& parameter = std::get<ComptimeParameter>(item);
+                    if (!parameter.name) return error;
+                    const auto binding = global.bindings.find({file, parameter.name->at.source.begin});
+                    if (binding == global.bindings.end()) return deferred;
+                    append({parameter.at, {}, {}, false, false, {}}, nullptr, expansionContext(), nullptr, binding->second);
+                    continue;
+                }
                 sawNamed |= arg->name.has_value();
                 if (arg->expansion) {
                     if (!arg->value) return error;
@@ -290,6 +299,21 @@ namespace AOO::Frontend {
                 }
                 return formatPiece(*text[item], generic, types, slot, owner, trait);
             };
+            const auto compatibleDeclaration = [&](ID declared, ID parameter) {
+                return result.table[declared].form == result.table[parameter].form
+                    && traitKindParameters.contains(declared) == traitKindParameters.contains(parameter);
+            };
+            const auto declaredValue = [&](std::size_t item, std::size_t slot) {
+                const auto declared = declaredArguments[item];
+                const auto parameter = generic.parameters[slot];
+                if (compatibleDeclaration(declared, parameter)
+                    && (!packParameters.contains(declared) || params.items[slot - offset].pack)) {
+                    if (result.table[parameter].form != TypeForm::ValueParameter) return declared;
+                    const auto expected = specializeMember(substitute(generic, result.table[parameter].parts.front(), types), owner, trait);
+                    if (expected == result.table[declared].parts.front()) return declared;
+                }
+                return fail(arguments[item].at.source, "type.trait-target-parameter", "This declaration does not match the kind or type of the compile-time parameter.");
+            };
             std::vector<const ComptimeArgument*> supplied(types.size());
             if (std::ranges::any_of(params.items, &ComptimeParameter::pack)) {
                 std::vector<std::size_t> slots(arguments.size());
@@ -304,6 +328,8 @@ namespace AOO::Frontend {
                 const auto plan = distributePrefix(available, count, defaults, [&](std::size_t slot, std::size_t arg, std::size_t, bool started) {
                     const auto id = generic.parameters[offset + slot];
                     if (arguments[arg].useDefault) return !started && !params.items[slot].defaults.empty();
+                    if (declaredArguments[arg] != deferred) return compatibleDeclaration(declaredArguments[arg], id)
+                        && (!packParameters.contains(declaredArguments[arg]) || params.items[slot].pack);
                     const auto [entry, fresh] = compatibility.try_emplace({slot, arg});
                     if (!fresh) return entry->second;
                     const auto& parameter = result.table[id];
@@ -347,13 +373,27 @@ namespace AOO::Frontend {
                         continue;
                     }
                     std::vector<ID> elements;
+                    ID declaredPack = deferred;
                     for (const auto item : received[i]) {
                         if (spellings) {
                             if (params.items[i].pack) (*spellings)[slot].elements.push_back(sourceSpelling(item));
                             else (*spellings)[slot] = sourceSpelling(item);
                         }
                         const auto& parameter = result.table[generic.parameters[slot]];
-                        if (text[item]) elements.push_back(formattedValue(item, slot));
+                        if (declaredArguments[item] != deferred) {
+                            const auto declared = declaredValue(item, slot);
+                            if (declared == error) return error;
+                            if (!packParameters.contains(declared)) elements.push_back(declared);
+                            else if (declaredPack != deferred)
+                                return fail(arguments[item].at.source, "type.trait-target-parameter", "Two pack parameters cannot both match the same type argument pack.");
+                            else {
+                                declaredPack = declared;
+                                SemanticType expansion{TypeForm::Pack, {}, {declared}};
+                                expansion.packPatternParameter = declared;
+                                elements.push_back(result.table.intern(std::move(expansion)));
+                            }
+                        }
+                        else if (text[item]) elements.push_back(formattedValue(item, slot));
                         else if (arguments[item].value) {
                             const auto operand = *arguments[item].value;
                             if (!params.items[i].pack && pending && parameter.form == TypeForm::ValueParameter
@@ -369,7 +409,8 @@ namespace AOO::Frontend {
                         }
                         if (!elements.empty() && elements.back().index <= inferred.index) return elements.back();
                     }
-                    if (params.items[i].pack) types[slot] = result.table.pack(std::move(elements));
+                    if (params.items[i].pack) types[slot] = declaredPack != deferred && elements.size() == 1
+                        ? declaredPack : result.table.pack(std::move(elements));
                     else if (!elements.empty()) types[slot] = elements.front();
                 }
                 return {};
@@ -384,7 +425,7 @@ namespace AOO::Frontend {
                     if (params.items[*slot - offset].defaults.empty())
                         return fail(arg.at.source, "type.argument-default", "This compile-time parameter has no default.");
                 }
-                else if (arg.value || text[i]) {
+                else if (arg.value || text[i] || declaredArguments[i] != deferred) {
                     supplied[*slot] = original[i];
                     frameOf[*slot] = i;
                 }
@@ -393,6 +434,11 @@ namespace AOO::Frontend {
             // declaration order, after binding the preceding type parameters.
             for (std::size_t i = offset; i < supplied.size(); ++i) {
                 if (spellings && frameOf[i] != arguments.size()) (*spellings)[i] = sourceSpelling(frameOf[i]);
+                if (frameOf[i] != arguments.size() && declaredArguments[frameOf[i]] != deferred) {
+                    types[i] = declaredValue(frameOf[i], i);
+                    if (types[i] == error) return error;
+                    continue;
+                }
                 if (frameOf[i] != arguments.size() && text[frameOf[i]]) {
                     types[i] = formattedValue(frameOf[i], i);
                     if (types[i].index <= inferred.index) return types[i];

@@ -1,0 +1,23 @@
+import dispatch_example:{Marker, Read, Inner, Outer, shared, Gate, Closed};
+
+i32 main() {
+    Outer record {inner = Inner {value = 19}, value = 42};
+    Marker* outer = &record as Marker*;
+    Marker* inner = &record.inner as Marker*;
+    if (outer as void* != inner as void*) return 1;
+    if (outer == inner) return 2;
+
+    (Read & Marker)* first = shared(&record);
+    (Marker & Read)* second = &record as (Marker & Read)*;
+    if (first != second) return 3;
+    if (first as Marker* != outer) return 4;
+    if (first as Outer*? == void) return 5;
+    if (first as Inner*? != void) return 6;
+    Marker*? missing = void;
+    if (missing as Outer*? != void) return 7;
+    if (first->value != 42) return 8;
+    Closed closed = {};
+    Gate<u16>* gate = &closed as Gate<u16>*;
+    if (gate as Closed*? == void) return 9;
+    return (first->read()) as i32;
+}

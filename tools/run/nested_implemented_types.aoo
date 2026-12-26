@@ -1,0 +1,26 @@
+trait Mark { i32 code(self); }
+type Box<type T> { public T value; }
+type Arr<type T, usize N> { public T[N] values; }
+
+trait Mark in Box<type T>[] { i32 code(self) => 7; }
+trait Mark in Box<type T>* { i32 code(self) => 9; }
+trait Mark in Box<Box<type T>> { i32 code(self) => 13; }
+trait Mark in Box<type T[]> { i32 code(self) => 5; }
+trait Mark in Arr<type T, usize S>[usize K] { i32 code(self) => S as i32 + K as i32; }
+trait Mark in u16[] { i32 code(self) => 3; }
+
+void check_matching() if (Mark in Box<u8>[]) && (Mark in Box<u8>*) && (Mark in Box<Box<u8>>)
+    && (Mark in Box<u8[]>) && (Mark in Arr<u8, 2>[3]) && (Mark in u16[]) && !(Mark in Box<u8>) {}
+
+i32 main() {
+    check_matching();
+    Box<u8>[1] values = [{value = 1}];
+    Box<u8>[] slice = values[..];
+    Box<u8>* pointer = &values[0];
+    Box<Box<u8>> nested = {value = {value = 2}};
+    u8[1] bytes = [3];
+    Box<u8[]> contained = {value = bytes[..]};
+    Arr<u8, 2>[3] group = [{values = [1, 2]}; 3];
+    u16[1] numbers = [1];
+    return slice.code() + Mark:code(pointer) + nested.code() + contained.code() + group.code() + numbers[..].code();
+}

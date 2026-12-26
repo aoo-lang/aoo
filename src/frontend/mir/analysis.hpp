@@ -125,7 +125,9 @@ namespace AOO::Frontend::MIR {
                 }
                 id = step.type;
             }
-            if (protectedField) error(p, at, "own.destructor-field", "cannot void this field or payload independently.");
+            if (std::ranges::any_of(p.path, [](const auto& part) { return part.dispatchSlot.has_value(); }))
+                error(p, at, "own.indirect-move", "cannot be moved or voided through a trait pointer.");
+            else if (protectedField) error(p, at, "own.destructor-field", "cannot void this field or payload independently.");
             else if (indirect(p)) {
                 if (allowIndirect) return true;
                 error(p, at, "own.indirect-move", "cannot be moved implicitly through a pointer.", "Use `:=`.");
@@ -158,9 +160,7 @@ namespace AOO::Frontend::MIR {
                 case InstructionKind::Live: state.set(op.place.local, {}, Initialization::Uninitialized); break;
                 case InstructionKind::Dead: state.set(op.place.local, {}, Initialization::Dead); break;
                 case InstructionKind::Void:
-                    if (std::ranges::any_of(op.place.path, [](const auto& part) { return part.dispatchSlot.has_value(); }))
-                        error(op.place, op.at, "own.indirect-move", "cannot be voided through a trait pointer.");
-                    else if (canMove(op.place, op.at, true)) access(state, op.place, op.at, Access::Move);
+                    if (canMove(op.place, op.at, true)) access(state, op.place, op.at, Access::Move);
                     break;
                 case InstructionKind::Observe: {
                     if (op.region) break;
@@ -507,13 +507,17 @@ namespace AOO::Frontend::MIR {
                 ) return failure(term.at, "inconsistent call signature.");
                 if (term.operation == "invoke" && !types.accepts(term.signature, term.inputs.front().place.type, true))
                     return failure(term.at, "callee does not have the recorded signature.");
-                for (std::size_t i = 1; i < sig.parts.size(); ++i)
-                    if (
-                        !(cCall ?
-                            types.sameCType(sig.parts[i], term.inputs[prefix + i - 1].place.type)
-                            : types.accepts(sig.parts[i], term.inputs[prefix + i - 1].place.type, true))
-                    )
+                for (std::size_t i = 1; i < sig.parts.size(); ++i) {
+                    auto input = term.inputs[prefix + i - 1].place.type;
+                    if (i == 1 && term.operation == "dispatch" && term.dispatchComponent) {
+                        const auto& intersection = types[types.valueType(input)];
+                        if (intersection.form != TypeForm::TraitCombination || *term.dispatchComponent >= intersection.parts.size())
+                            return failure(term.at, "invalid trait dispatch component.");
+                        input = intersection.parts[*term.dispatchComponent];
+                    }
+                    if (!(cCall ? types.sameCType(sig.parts[i], input) : types.accepts(sig.parts[i], input, true)))
                         return failure(term.at, "inconsistent call argument.");
+                }
             }
         }
         return {};

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "syntax/CompilerIdentifiers.hpp"
+
 #include "PackCalls.hpp"
 
 namespace AOO::Frontend {
@@ -130,6 +132,7 @@ namespace AOO::Frontend {
                 for (std::size_t receiver = 0; receiver < arity; ++receiver) {
                     auto match = trait ? lookupOperator(at, owner, name, arity, receiver, trait)
                         : OperatorMatch{ownOperator(owner, name, arity, receiver)};
+                    if (match.failed) return error;
                     if (!match.ref) continue;
                     if (want != deferred && result.table.valueType(result.table[want].parts[receiver + 1]) != owner) continue;
                     const auto& op = operatorDecl(*match.ref);
@@ -177,10 +180,12 @@ namespace AOO::Frontend {
 
         inline ID missingTraitReceiver(SourceRange at, ID owner, ID trait) {
             const auto& shape = result.table[owner];
-            const bool pointeeImplements = shape.form == TypeForm::Pointer && satisfies(runtimeType(shape.parts.front()), runtimeType(trait));
+            const auto pointeeImplements = shape.form == TypeForm::Pointer
+                ? satisfies(runtimeType(shape.parts.front()), runtimeType(trait), at) : std::optional{false};
+            if (!pointeeImplements) return error;
             return fail(at, "type.trait-missing",
                 diagnosticCode(result.table.spelling(owner)) + " does not implement " + diagnosticCode(result.table.spelling(trait)) + ".",
-                pointeeImplements ? "Dereference the pointer explicitly, as in `*p`." : "");
+                *pointeeImplements ? "Dereference the pointer explicitly, as in `*p`." : "");
         }
 
         inline ID namedTraitCall(FileID file, ExprID callee, const PathExpr& path, ID trait, const Arguments& args,
@@ -208,8 +213,10 @@ namespace AOO::Frontend {
                 return fail(args.at.source, "type.argument-count", "The call is missing an argument for the receiver.");
             const auto owner = traitPathReceiver(file, *normalized, 0, parameterUse(&fn, 0, fn.parameters.items.front().transfer), trait);
             if (owner.index <= inferred.index) return owner;
-            if (!satisfies(runtimeType(owner), runtimeType(trait)))
-                return missingTraitReceiver(normalized->arguments.items.front().at.source, owner, trait);
+            const auto receiver = normalized->arguments.items.front().at.source;
+            const auto meets = satisfies(runtimeType(owner), runtimeType(trait), receiver);
+            if (!meets) return error;
+            if (!*meets) return missingTraitReceiver(receiver, owner, trait);
             return finish(file, callee, traitMember(checked, name, owner, trait, false), deferred, false);
         }
 
@@ -229,9 +236,12 @@ namespace AOO::Frontend {
                 owner = traitPathReceiver(file, call, receiver, use, *trait);
                 if (trial) trial->operandError = call.checked(receiver) == error;
                 if (owner.index <= inferred.index) return owner;
-                if (!satisfies(runtimeType(owner), runtimeType(*trait))) return missingTraitReceiver(self.at.source, owner, *trait);
+                const auto meets = satisfies(runtimeType(owner), runtimeType(*trait), self.at.source);
+                if (!meets) return error;
+                if (!*meets) return missingTraitReceiver(self.at.source, owner, *trait);
                 if (trial) trial->receiverMatches = true;
                 match = lookupOperator(at, owner, name, args.items.size(), receiver, trait);
+                if (match.failed) return error;
                 if (!match.ref) return fail(at, "type.qualified-operator", "This trait implementation has no matching operator form.");
             }
             else if (self.value) {
@@ -306,6 +316,7 @@ namespace AOO::Frontend {
                 } else {
                     matches[receiver] = trait ? lookupOperator(at, owner, name, args.items.size(), receiver, trait)
                         : OperatorMatch{ownOperator(owner, name, args.items.size(), receiver)};
+                    if (matches[receiver].failed) return error;
                     if (matches[receiver].ref) forms.push_back(receiver);
                 }
             }
@@ -448,30 +459,50 @@ namespace AOO::Frontend {
                     result.diagnostics.push_back({"type.unevaluated-path", "A path uses only the static type. This call is never evaluated.", at, {}, DiagnosticSeverity::Warning});
             }
             const auto calleeID = ungroup(file, call.callee);
-            const auto* entry = use(file, calleeID);
-            if (expressionError) if (const auto* ref = identity(entry)) {
-                const auto source = ast(ref->file).decls[ref->declaration.index].source;
-                if (index.files.at(ref->file)->hasError(source)) explainFailure();
-            }
-            if (
-                const auto* path = std::get_if<PathExpr>(&ast(file).exprs[calleeID.index].syntax);
-                path
-                && path->segment.name
-                && interner.text(path->segment.name->symbol) == "wrapping"
-            ) {
+            if (const auto* path = std::get_if<PathExpr>(&ast(file).exprs[calleeID.index].syntax); path && path->segment.name) {
                 const auto* base = std::get_if<ExprID>(&path->base);
                 const auto* name = base ? std::get_if<NameExpr>(&ast(file).exprs[base->index].syntax) : nullptr;
-                if (name && name->compiler && name->name && interner.text(name->name->symbol) == "#arith") {
-                    if (call.arguments.items.size() != 1 || !call.arguments.items.front().value)
-                        return fail(call.arguments.at.source, "type.argument-count", "`Wrapping` takes one expression.");
+                const auto* compiler = name && name->compiler && name->name
+                    ? compilerIdentifier(interner.text(name->name->symbol), interner.text(path->segment.name->symbol)) : nullptr;
+                if (compiler && compiler->arguments == CompilerArguments::Expression) {
+                    const auto& args = call.arguments.items;
+                    if (args.size() != 1 || !args.front().value || args.front().name || args.front().expansion)
+                        return fail(call.arguments.at.source, "type.argument-count", "`#arith:wrapping` takes one expression.");
                     const auto saved = std::exchange(wrapping, true);
-                    const auto expr = *call.arguments.items.front().value;
+                    const auto expr = *args.front().value;
                     auto value = expression(file, expr, expected);
                     wrapping = saved;
                     record(file, id).constantBits = record(file, expr).constantBits;
                     record(file, id).builtin = "wrapping";
                     return value;
                 }
+                if (compiler && compiler->arguments == CompilerArguments::OptionName) {
+                    const auto& args = call.arguments.items;
+                    if (args.size() != 1 || args[0].name || args[0].expansion || !args[0].value)
+                        return fail(call.arguments.at.source, "type.build-option", "Expected one compile-time option name.");
+                    const auto arg = *args[0].value;
+                    const auto type = expression(file, arg);
+                    if (type == error || type == deferred) return type;
+                    const auto value = knownValue(file, arg, type);
+                    if (result.table[type].form != TypeForm::Array || result.table[type].parts.front() != result.table.primitive("u8")
+                        || value.index <= inferred.index)
+                        return fail(args[0].at.source, "type.build-option", "The option name must be a compile-time known u8 array.");
+                    const auto& bytes = result.table[value].elements;
+                    const auto enabled = std::ranges::any_of(index.files.at(file)->buildOptions, [&](const std::string& option) {
+                        if (bytes.size() != option.size()) return false;
+                        for (std::size_t i = 0; i < option.size(); ++i)
+                            if (result.table[bytes.at(i)].bits != static_cast<unsigned char>(option[i])) return false;
+                        return true;
+                    });
+                    record(file, id).constantBits = enabled;
+                    record(file, id).builtin = "comptime-value";
+                    return result.table.primitive("bool");
+                }
+            }
+            const auto* entry = use(file, calleeID);
+            if (expressionError) if (const auto* ref = identity(entry)) {
+                const auto source = ast(ref->file).decls[ref->declaration.index].source;
+                if (index.files.at(ref->file)->hasError(source)) explainFailure();
             }
             if (const auto constructed = variant(file, call.callee, expected, &call.arguments, mode != DeductionMode::Independent)) {
                 if (constructed->index > inferred.index && !call.arguments.items.empty())
@@ -582,8 +613,12 @@ namespace AOO::Frontend {
             if (shape.form == TypeForm::Iterator) {
                 if (!call.arguments.items.empty()) return fail(call.arguments.at.source, "type.argument-count", "An iterator is resumed without arguments.");
                 record(file, id).builtin = "iterator-resume";
-                return result.table[shape.parts.back()].name == "^" ? shape.parts.front()
-                    : iteratorStep(ast(file).exprs[id.index].source, shape.parts.front(), shape.parts.back());
+                const auto resultType = shape.parts.back();
+                if (result.table[resultType].name == "^") {
+                    const auto& pattern = result.table[expressionPattern(file, calleeID)];
+                    if (pattern.form == TypeForm::Iterator && pattern.parts.back() == resultType) return shape.parts.front();
+                }
+                return iteratorStep(ast(file).exprs[id.index].source, shape.parts.front(), resultType);
             }
             if (shape.name == "^") return callee;
             if (shape.form != TypeForm::Function && shape.form != TypeForm::Closure)
@@ -608,6 +643,7 @@ namespace AOO::Frontend {
                     checked.receiver = selected.receiver;
                     checked.builtin = selected.builtin;
                     checked.dispatchSlot = selected.dispatchSlot;
+                    checked.dispatchComponent = selected.dispatchComponent;
                     checked.traitReceiver = selected.traitReceiver;
                     if (checked.target && index.cImports.external(*checked.target) && index.cImports.external(*checked.target)->function)
                         return cCall(file, id, *normalized, *checked.target, shape, mode);

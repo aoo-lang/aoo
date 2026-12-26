@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -30,6 +31,7 @@ namespace AOO::Frontend::detail {
             SourceRange previous;
             std::size_t nodeCount;
             std::size_t diagnosticCount;
+            std::size_t guardedCount;
             Mark forestSize;
             NodeID forestEnd;
         };
@@ -76,6 +78,9 @@ namespace AOO::Frontend::detail {
             range.begin += cursor.offset;
             return range;
         }
+
+        [[nodiscard]] inline SourceRange tokenRange(std::size_t lookahead) const { return tokenAt(lookahead).range; }
+        [[nodiscard]] inline std::size_t previousEnd() const { return previous.end; }
 
         [[nodiscard]] inline std::string_view previousText() const {
             return source.bytes().substr(previous.begin, previous.end - previous.begin);
@@ -170,7 +175,7 @@ namespace AOO::Frontend::detail {
         }
 
         [[nodiscard]] inline Checkpoint checkpoint() const {
-            return {cursor, previous, nodes.size(), diagnostics.size(), forestSize, forestEnd};
+            return {cursor, previous, nodes.size(), diagnostics.size(), guardedDiagnostics.size(), forestSize, forestEnd};
         }
 
         inline void restore(Checkpoint point) {
@@ -178,6 +183,7 @@ namespace AOO::Frontend::detail {
             previous = point.previous;
             nodes.resize(point.nodeCount);
             diagnostics.resize(point.diagnosticCount);
+            guardedDiagnostics.resize(point.guardedCount);
             subtrees.resize(point.nodeCount);
             forestSize = point.forestSize;
             forestEnd = point.forestEnd;
@@ -204,10 +210,33 @@ namespace AOO::Frontend::detail {
             diagnostics.push_back({std::move(code), std::move(message), at, {}, DiagnosticSeverity::Error, {}, std::move(help)});
         }
 
+        inline void modifierWarning(std::string_view code, std::string message, SourceRange at) {
+            guardedDiagnostics.push_back({{std::string(code), std::move(message), at, {}, DiagnosticSeverity::Warning}, {}});
+        }
+
+        inline void deferDiagnostics(Checkpoint start) {
+            for (std::size_t i = start.diagnosticCount; i < diagnostics.size(); ++i)
+                guardedDiagnostics.push_back({std::move(diagnostics[i]), {}});
+            diagnostics.resize(start.diagnosticCount);
+        }
+
+        inline void guardDiagnostics(Checkpoint start, SourceRange branch) {
+            for (std::size_t i = start.guardedCount; i < guardedDiagnostics.size(); ++i)
+                if (!guardedDiagnostics[i].branch) guardedDiagnostics[i].branch = branch;
+        }
+
         inline ParseResult complete(CSTKind kind) {
             if (eof()) bump();
             const auto root = finish(0, kind);
-            return {std::move(nodes), root, std::move(diagnostics)};
+            return {std::move(nodes), root, std::move(diagnostics), std::move(guardedDiagnostics)};
+        }
+
+        [[nodiscard]] inline std::span<const CSTNode> nodesSince(Checkpoint point) const {
+            return std::span(nodes).subspan(point.nodeCount);
+        }
+
+        inline void markOpaque(NodeID node, std::size_t first, std::size_t end) {
+            nodes[node].opaqueTokens.emplace(first, end);
         }
 
     private:
@@ -224,6 +253,7 @@ namespace AOO::Frontend::detail {
         Mark forestSize = 0;
         NodeID forestEnd = 0;
         std::vector<Diagnostic> diagnostics;
+        std::vector<GuardedSyntaxDiagnostic> guardedDiagnostics;
 
         [[nodiscard]] inline const Token& tokenAt(std::size_t lookahead) const {
             const auto remaining = lexed.tokens.size() - cursor.token;

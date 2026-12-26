@@ -11,54 +11,67 @@ namespace AOO::Frontend {
         inline Derived& checker() { return static_cast<Derived&>(*this); }
 
         std::set<Key> invalidPackRequirements;
+        std::set<Key> invalidTraitFields;
+
+        inline void validateTraitFields(ID owner, const ImplementedTrait& impl, const NameIndex::TypeMembers& members, bool definition = false) {
+            const auto* concrete = membersOf(owner);
+            for (auto field : members.fields) {
+                const auto& requirement = std::get<FieldRequirementDecl>(syntaxOf(field));
+                if (!requirement.name) continue;
+                const auto name = requirement.name->symbol;
+                const Key key{impl.implementation.file, impl.implementation.declaration.index, name.index};
+                if (invalidTraitFields.contains(key)) continue;
+                const auto wanted = requirementType(field, owner, impl.identity);
+                if (concrete && !concrete->enumeration) {
+                    const auto it = concrete->names.find(name);
+                    if (it != concrete->names.end() && it->second.kind == "field-pack"
+                        && (definition || invalidPackRequirements.contains({impl.implementation.file, impl.implementation.declaration.index, name.index}))) continue;
+                    if (it != concrete->names.end() && it->second.kind == "field") {
+                        const auto actual = specializeType(owner, declarationType(*identityOf(it->second)));
+                        if (actual == wanted || actual == error || wanted == error
+                            || (definition && (!concreteType(actual) || !concreteType(wanted)))) continue;
+                    }
+                }
+                if (definition) invalidTraitFields.insert(key);
+                std::vector<DiagnosticRelated> related;
+                if (!definition) if (const auto use = instantiationSites.find(owner); use != instantiationSites.end())
+                    related.push_back({use->second, "Instantiated here"});
+                fail(impl.at, "type.trait-field",
+                    "Expected the field " + diagnosticCode(interner.text(name)) + " with exact type " + diagnosticCode(result.table.spelling(wanted)) + ".", {},
+                    std::move(related));
+            }
+        }
 
         inline void validateImplementations(ID owner) {
             if (owner != result.table.valueType(owner)) return;
             const auto* entries = implementationsFor(owner);
             if (!entries) return;
             const auto* concrete = membersOf(owner);
-            std::set<ID> seen;
+            std::map<ID, SourceRange> seen;
             for (const auto& impl : *entries) {
-                if (!impl.forwarded && !implementationEnabled(impl.implementation, owner)) continue;
+                if (!impl.forwarded && !implementationEnabled(impl.implementation, owner, true)) continue;
                 if (rejectedTypes.contains(owner) || !permittedComponents(impl.identity, impl.at)) continue;
                 // Aliases and generic owners may have substituted previously
                 // unknown arguments since the implementation was indexed.
                 const auto& params = std::get<TraitDecl>(syntaxOf(impl.trait)).parameters;
                 if (params && !requirements(*params, result.table[impl.identity].parts, impl.at)) continue;
-                if (!seen.insert(impl.identity).second) {
+                if (const auto [first, fresh] = seen.emplace(impl.identity, impl.at); !fresh) {
                     const auto at = impl.forwarded ? std::ranges::find(*entries, impl.identity, &ImplementedTrait::identity)->at : impl.at;
-                    fail(at, "type.duplicate-implementation", "This type already implements " + diagnosticCode(result.table.spelling(impl.identity)) + ".");
+                    const auto key = std::pair{owner, impl.identity};
+                    if (std::ranges::none_of(traitQueryErrors, [&](const auto& entry) { return entry.first == key; }))
+                        fail(at, "type.duplicate-implementation", "This type already implements " + diagnosticCode(result.table.spelling(impl.identity)) + ".", {},
+                            {{first->second, "Previous implementation"}});
                     continue;
                 }
                 const auto& members = traits.at(*result.table[impl.identity].declaration);
-                for (auto field : members.fields) {
-                    const auto& requirement = std::get<FieldRequirementDecl>(syntaxOf(field));
-                    if (!requirement.name) continue;
-                    const auto name = requirement.name->symbol;
-                    const auto wanted = requirementType(field, owner, impl.identity);
-                    if (concrete && !concrete->enumeration) {
-                        const auto it = concrete->names.find(name);
-                        if (it != concrete->names.end() && it->second.kind == "field-pack"
-                            && invalidPackRequirements.contains({impl.implementation.file, impl.implementation.declaration.index, name.index})) continue;
-                        if (
-                            it != concrete->names.end()
-                            && it->second.kind == "field"
-                            && specializeType(owner, declarationType(*identityOf(it->second))) == wanted
-                        ) continue;
-                    }
-                    fail(
-                        impl.at,
-                        "type.trait-field",
-                        "Expected the field " + diagnosticCode(interner.text(name)) + " with exact type " + diagnosticCode(result.table.spelling(wanted)) + "."
-                    );
-                }
+                validateTraitFields(owner, impl, members);
                 if (impl.forwarded) {
                     for (auto ref : concrete->blocks) for (const auto& item : std::get<EnumDecl>(syntaxOf(ref)).body.variants) {
                         const auto* v = std::get_if<Variant>(&item);
                         if (!v || !v->name) continue;
                         if (v->payload) {
                             const auto payload = specializeType(owner, type(ref.file, *v->payload));
-                            if (!satisfies(payload, impl.identity))
+                            if (satisfies(payload, impl.identity, v->name->at.source) == false)
                                 fail(v->name->at.source, "type.trait-payload", "The payload does not implement " + diagnosticCode(result.table.spelling(impl.identity)) + ".");
                         }
                         else {
@@ -82,48 +95,50 @@ namespace AOO::Frontend {
                     for (auto op : members.operators)
                         if (mentionsSelf(op)) fail(impl.at, "type.trait-forward", "Cannot forward an operator that uses `type(self)` outside its receiver.");
                 }
-                for (const auto& [name, method] : impl.methods) {
-                    const auto declared = members.names.find(name);
-                    const auto& fn = std::get<FunctionDecl>(syntaxOf(method));
-                    if (declared == members.names.end() || declared->second.kind != "method")
-                        fail(fn.name->at.source, "type.trait-member", "The trait does not declare this method.");
-                }
-                for (const auto& [name, member] : members.names) {
-                    if (member.kind != "method") continue;
-                    const auto requirement = *identityOf(member);
-                    const auto& fn = std::get<FunctionDecl>(syntaxOf(requirement));
-                    const auto word = std::string(interner.text(name));
-                    const auto def = impl.methods.find(name);
-                    if (impl.forwarded) {
-                        if (fn.parameters.items.empty() || !fn.parameters.items.front().receiver || mentionsSelf(requirement))
-                            fail(impl.at, "type.trait-forward", "Cannot forward " + diagnosticCode(word) + ". It needs a receiver and cannot use `type(self)` elsewhere.");
-                        continue;
-                    }
-                    if (def == impl.methods.end() && !fn.body) {
-                        fail(impl.at, "type.trait-required", "The required method " + diagnosticCode(word) + " is missing.");
-                        continue;
-                    }
-                    if (def != impl.methods.end()) {
-                        const auto& supplied = std::get<FunctionDecl>(syntaxOf(def->second));
-                        if (
-                            !matchingSignature(requirement, def->second, owner, impl.identity)
-                            || (
-                                !fn.parameters.items.empty()
-                                && !supplied.parameters.items.empty()
-                                && fn.parameters.items.front().receiver != supplied.parameters.items.front().receiver
-                            )
-                        ) {
-                            fail(supplied.name->at.source, "type.trait-signature", "The method signature does not match the trait.");
-                            continue;
-                        }
-                    }
-                    if (!fn.comptimeParameters && !runtimePacks(fn.parameters)) traitMethod(owner, impl, requirement, impl.at);
-                }
+                validateTraitMethods(owner, impl, members);
                 if (!impl.forwarded) validateTraitOperators(owner, impl, members);
             }
         }
 
-        inline void validateTraitOperators(ID owner, const ImplementedTrait& impl, const NameIndex::TypeMembers& members) {
+        inline void validateTraitMethods(ID owner, const ImplementedTrait& impl, const NameIndex::TypeMembers& members,
+            std::vector<DeclID>* definitionMethods = nullptr) {
+            for (const auto& [name, method] : impl.methods) {
+                const auto declared = members.names.find(name);
+                const auto& fn = std::get<FunctionDecl>(syntaxOf(method));
+                if (declared == members.names.end() || declared->second.kind != "method")
+                    fail(fn.name->at.source, "type.trait-member", "The trait does not declare this method.");
+            }
+            for (const auto& [name, member] : members.names) {
+                if (member.kind != "method") continue;
+                const auto requirement = *identityOf(member);
+                const auto& fn = std::get<FunctionDecl>(syntaxOf(requirement));
+                const auto word = interner.text(name);
+                const auto def = impl.methods.find(name);
+                if (definitionMethods ? !definitionMethodEnabled(requirement, owner, impl.identity)
+                    : methodEnabled(requirement, owner, impl.identity) == false) continue;
+                if (impl.forwarded) {
+                    if (fn.parameters.items.empty() || !fn.parameters.items.front().receiver || mentionsSelf(requirement))
+                        fail(impl.at, "type.trait-forward", "Cannot forward " + diagnosticCode(word) + ". It needs a receiver and cannot use `type(self)` elsewhere.");
+                    continue;
+                }
+                if (def == impl.methods.end() && !fn.body) {
+                    fail(impl.at, "type.trait-required", "The required method " + diagnosticCode(word) + " is missing.");
+                    continue;
+                }
+                if (def != impl.methods.end()) {
+                    const auto& supplied = std::get<FunctionDecl>(syntaxOf(def->second));
+                    if (!matchingSignature(requirement, def->second, owner, impl.identity, definitionMethods != nullptr)) {
+                        fail(supplied.name->at.source, "type.trait-signature", "The method signature does not match the trait.");
+                        continue;
+                    }
+                    if (definitionMethods) definitionMethods->push_back(def->second.declaration);
+                }
+                if (!definitionMethods && !fn.comptimeParameters && !runtimePacks(fn.parameters)) traitMethod(owner, impl, requirement, impl.at);
+            }
+        }
+
+        inline void validateTraitOperators(ID owner, const ImplementedTrait& impl, const NameIndex::TypeMembers& members,
+            std::vector<DeclID>* definitionMethods = nullptr) {
             const auto matching = [&](DeclarationRef ref, const std::vector<DeclarationRef>& list) -> std::optional<DeclarationRef> {
                 const auto& op = operatorDecl(ref);
                 for (auto other : list) {
@@ -140,16 +155,38 @@ namespace AOO::Frontend {
                 }
                 return {};
             };
+            const auto active = [&](DeclarationRef ref) {
+                return definitionMethods ? definitionMethodEnabled(ref, owner, impl.identity) : methodEnabled(ref, owner, impl.identity) != false;
+            };
             for (auto ref : members.operators)
-                if (!operatorDecl(ref).body && !matching(ref, impl.operators))
+                if (!operatorDecl(ref).body && active(ref) && !matching(ref, impl.operators))
                     fail(impl.at, "type.trait-required", "A required operator is missing.");
             for (auto ref : impl.operators) {
                 const auto declared = matching(ref, members.operators);
                 const auto at = operatorDecl(ref).operation.at.source;
                 if (!declared) fail(at, "type.trait-member", "The trait does not declare this operator.");
-                else if (!matchingSignature(*declared, ref, owner, impl.identity))
+                else if (!active(*declared)) continue;
+                else if (!matchingSignature(*declared, ref, owner, impl.identity, definitionMethods != nullptr))
                     fail(at, "type.trait-signature", "The operator signature does not match the trait.");
+                else if (definitionMethods) definitionMethods->push_back(ref.declaration);
             }
+        }
+
+        inline GenericBodyChecks::ImplementationDefinitions checkImplementationDefinitions(const std::vector<GenericImplementation>& patterns) {
+            GenericBodyChecks::ImplementationDefinitions methods;
+            for (const auto& pattern : patterns) {
+                const auto ref = pattern.declaration;
+                auto& bodies = methods[{ref.file, ref.declaration.index}];
+                const auto trait = pattern.trait;
+                if (result.table[trait].form != TypeForm::Trait || rejectedImplementationDefinitions.contains({ref.file, ref.declaration.index})
+                    || !checkImplementationCondition(ref)) continue;
+                const auto impl = describeImplementation(ref, trait);
+                const auto& members = traits.at(*result.table[trait].declaration);
+                validateTraitFields(pattern.target.signature, impl, members, true);
+                validateTraitMethods(pattern.target.signature, impl, members, &bodies);
+                validateTraitOperators(pattern.target.signature, impl, members, &bodies);
+            }
+            return methods;
         }
 
         inline ID traitMember(TypedExpression& checked, const SpelledName& name, ID owner, ID trait, bool bound, bool dynamic = false) {
@@ -159,7 +196,9 @@ namespace AOO::Frontend {
             if (it == members.names.end()) return fail(at, "type.unknown-member", "This trait does not declare the requested member.");
             const auto ref = *identityOf(it->second);
             const auto concrete = runtimeType(owner);
-            const auto* impl = owner == deferred || owner == trait || validatingDefault() ? nullptr : implementation(concrete, runtimeType(trait));
+            const auto query = owner == deferred || owner == trait || validatingDefault() ? ImplementationQuery{} : implementation(concrete, runtimeType(trait), at);
+            if (query.failed) return error;
+            const auto* impl = query.value;
             if (owner != deferred && owner != trait && !impl && !validatingDefault())
                 return fail(at, "type.trait-missing", "This type does not implement the requested trait.");
             if ((!current || current->trait != trait) && !members.fieldVisible(name.symbol, at, interner))
@@ -173,7 +212,7 @@ namespace AOO::Frontend {
                 const auto* fn = std::get_if<FunctionDecl>(&syntaxOf(ref));
                 if (fn && runtimePacks(fn->parameters)) checked.builtin = "dispatch-pack";
                 else {
-                    const auto& layout = dispatchLayout(*result.table[trait].declaration);
+                    const auto& layout = dispatchLayout(trait);
                     const auto slot = std::ranges::find_if(layout.slots, [&](const auto& candidate) { return candidate == ref; });
                     checked.dispatchSlot = static_cast<std::size_t>(slot - layout.slots.begin());
                     if (fn) checked.builtin = "dispatch";
@@ -196,6 +235,8 @@ namespace AOO::Frontend {
             }
             checked.traitDeclaration = ref;
             if (owner == deferred) return deferred;
+            if (methodEnabled(ref, owner == trait ? deferred : owner, trait) == false)
+                return fail(at, "type.declaration-condition", "This trait member's declaration condition is false for the selected arguments.");
             if (fn.comptimeParameters || runtimePacks(fn.parameters)) {
                 if (checkingDefinitions && impl) {
                     const auto method = impl->methods.find(name.symbol);
@@ -225,7 +266,9 @@ namespace AOO::Frontend {
                     hidden = &entry;
                     continue;
                 }
-                if (!entry.forwarded && !implementationEnabled(entry.implementation, owner)) continue;
+                const auto query = implementation(owner, entry.identity, name.at.source);
+                if (query.failed) return error;
+                if (query.value != &entry) continue;
                 if (selected) return fail(
                     name.at.source,
                     "type.ambiguous-method",
@@ -390,7 +433,9 @@ namespace AOO::Frontend {
             if (const auto* impls = implementationsFor(owner)) for (const auto& impl : *impls) {
                 const auto& candidates = impl.forwarded ? impl.operators : impl.defaults;
                 if (!std::ranges::any_of(candidates, [&](auto candidate) { return candidate == ref; })) continue;
-                if (!impl.forwarded && !implementationEnabled(impl.implementation, owner)) continue;
+                const auto query = implementation(owner, impl.identity, impl.at);
+                if (query.failed) return error;
+                if (query.value != &impl) continue;
                 const auto target = traitMethod(owner, impl, ref, impl.at);
                 if (!target) return deferred;
                 result.operatorInstances[{ref.file, ref.declaration.index, owner}] = target->instance;
@@ -439,7 +484,7 @@ namespace AOO::Frontend {
             const auto& op = operatorDecl(ref);
             if (!probe || !op.condition) return true;
             const auto first = result.diagnostics.size();
-            const auto value = evaluateCondition(ref, op.condition->expression, owner, op.comptimeParameters, args);
+            const auto value = evaluateCondition(ref, op.condition->expression, owner, op.comptimeParameters, args).value;
             const bool errors = std::ranges::any_of(result.diagnostics | std::views::drop(first),
                 [](const Diagnostic& diagnostic) { return diagnostic.severity == DiagnosticSeverity::Error; });
             if (value == true && !errors) return true;
@@ -472,10 +517,13 @@ namespace AOO::Frontend {
             const auto* impls = implementationsFor(owner);
             if (!impls) return {};
             for (const auto& impl : *impls) {
-                if ((trait ? impl.identity != *trait : !traitVisible(at, impl.identity)) || (!impl.forwarded && !implementationEnabled(impl.implementation, owner))) continue;
+                if (trait ? impl.identity != *trait : !traitVisible(at, impl.identity)) continue;
                 auto ref = findOperator(impl.operators, op, count, receiver, conversion, owner, impl.identity);
                 if (!ref) ref = findOperator(impl.defaults, op, count, receiver, conversion, owner, impl.identity);
                 if (ref) {
+                    const auto query = implementation(owner, impl.identity, at);
+                    if (query.failed) return {.failed = true};
+                    if (query.value != &impl) continue;
                     if (match.ref) return {{}, true};
                     if (operatorDecl(*ref).comptimeParameters) {
                         const auto& members = traits.at(*result.table[impl.identity].declaration);
@@ -522,7 +570,9 @@ namespace AOO::Frontend {
                         : permitsComparisonOperator(ref, concrete, args, at, probe);
                     if (!enabled) return error;
                     if (match.trait) {
-                        const auto* impl = implementation(concrete, runtimeType(*match.trait));
+                        const auto query = implementation(concrete, runtimeType(*match.trait), at);
+                        if (query.failed) return error;
+                        const auto* impl = query.value;
                         if (!impl) return fail(at, "type.trait-missing", "This type does not implement the requested trait.");
                         const auto& operators = traits.at(*result.table[impl->identity].declaration).operators;
                         const auto requirement = findOperator(operators, spelling, op.parameters.items.size(), receiver, deferred, concrete, impl->identity);
@@ -566,12 +616,14 @@ namespace AOO::Frontend {
             const auto signature = checker().deduceSignature(file, id, fixedType(deferred), deduction, DeductionMode::Final, {}, owner, match.trait,
                 rejected, expectedClosure, rejected ? SignatureUse::OperatorCandidate : SignatureUse::Call);
             if (signature.index <= inferred.index) return signature;
-            if (!requirements(params, types, at, owner, match.trait, rejected)) return rejected ? deferred : error;
+            if (!requirements(params, types, at, owner, match.trait, rejected)) return rejected && rejected->parameter ? deferred : error;
             if (validatingDefault()) return signature;
             const auto concrete = runtimeType(owner);
             for (auto& arg : types) arg = runtimeType(arg);
             if (match.trait) {
-                const auto* impl = implementation(concrete, runtimeType(*match.trait));
+                const auto query = implementation(concrete, runtimeType(*match.trait), at);
+                if (query.failed) return error;
+                const auto* impl = query.value;
                 if (!impl) return fail(at, "type.trait-missing", "This type does not implement the requested trait.");
                 const auto definition = impl->forwarded ? ref : implementingOperator(ref, concrete, *impl).value_or(ref);
                 if (iteration && !permits(definition, operatorDecl(definition).condition, {}, op.comptimeParameters, types, concrete, at)) return error;
@@ -596,6 +648,7 @@ namespace AOO::Frontend {
             if (result.table[owner].form == TypeForm::TraitImplementation)
                 return fail(at, "type.operator-operand", "A trait implementation object cannot be an operator operand.");
             auto match = lookupOperator(at, owner, op, 1, 0);
+            if (match.failed) return error;
             if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this operator form.");
             if (!match.ref) return {};
             ArgumentFailure rejected;
@@ -617,16 +670,28 @@ namespace AOO::Frontend {
                 return "A static function has no receiver.";
             if (fn.parameters.items.front().transfer)
                 return "A trait pointer cannot transfer ownership of its pointee.";
+            if (fn.contracts && fn.parameters.items.front().name && std::ranges::any_of(fn.contracts->items, [&](const auto& contract) {
+                return !contract.path.empty() && contract.path.front().symbol == fn.parameters.items.front().name->symbol;
+            })) return "A trait pointer cannot void part of its pointee.";
             if (fn.comptimeParameters) return "The method has compile-time parameters of its own.";
             if (mentionsSelf(ref)) return "The method signature depends on `type(self)`.";
+            if (fn.condition) {
+                const auto& tree = ast(ref.file);
+                const auto condition = tree.exprs[fn.condition->expression.index].source;
+                if (std::ranges::any_of(tree.exprs, [&](const auto& expression) {
+                    const auto* literal = std::get_if<LiteralExpr>(&expression.syntax);
+                    return literal && condition.begin <= expression.source.begin && expression.source.end <= condition.end
+                        && interner.text(literal->spelling) == "self";
+                })) return "The method condition depends on `type(self)`.";
+            }
             return {};
         }
 
-        inline const DispatchLayout& dispatchLayout(Site trait) {
+        inline const DispatchLayout& dispatchLayout(ID trait) {
             auto [entry, inserted] = dispatchLayouts.try_emplace(trait);
             auto& layout = entry->second;
             if (!inserted) return layout;
-            const auto& members = traits.at(trait);
+            const auto& members = traits.at(*result.table[trait].declaration);
             const auto add = [&](DeclarationRef ref) {
                 if (dispatchRestriction(ref).empty()) layout.slots.push_back(ref);
             };
@@ -635,7 +700,8 @@ namespace AOO::Frontend {
             for (const auto& [name, member] : members.names)
                 if (member.kind == "method") {
                     const auto ref = *identityOf(member);
-                    if (!runtimePacks(std::get<FunctionDecl>(syntaxOf(ref)).parameters)) add(ref);
+                    if (!runtimePacks(std::get<FunctionDecl>(syntaxOf(ref)).parameters)
+                        && methodEnabled(ref, deferred, trait) != false) add(ref);
                 }
             return layout;
         }
@@ -647,7 +713,7 @@ namespace AOO::Frontend {
             });
             const auto index = static_cast<std::size_t>(existing - entries.begin());
             if (existing == entries.end()) entries.push_back({method, signature, slots, at});
-            return dispatchLayout(*result.table[trait].declaration).slots.size() + index;
+            return dispatchLayout(trait).slots.size() + index;
         }
 
         // A runtime pack has a different native signature for each distribution.
@@ -657,11 +723,16 @@ namespace AOO::Frontend {
             for (auto& [key, table] : result.dispatchTables) {
                 const auto [owner, trait] = key;
                 const auto entries = packedDispatch.find(trait);
-                if (entries == packedDispatch.end() || failedDispatchTables.contains(key)) continue;
-                const auto& layout = dispatchLayout(*result.table[trait].declaration);
+                if (!table.components.empty() || entries == packedDispatch.end() || failedDispatchTables.contains(key)) continue;
+                const auto& layout = dispatchLayout(trait);
                 const auto first = table.fields.size() + table.methods.size() - layout.slots.size();
                 if (first == entries->second.size()) continue;
-                const auto* impl = implementation(owner, trait);
+                const auto query = implementation(owner, trait, entries->second[first].at);
+                if (query.failed) {
+                    failedDispatchTables.insert(key);
+                    continue;
+                }
+                const auto* impl = query.value;
                 for (std::size_t i = first; i < entries->second.size(); ++i) {
                     const auto entry = entries->second[i];
                     const auto& fn = std::get<FunctionDecl>(syntaxOf(entry.method));
@@ -677,7 +748,7 @@ namespace AOO::Frontend {
             }
         }
 
-        inline bool dispatchTable(ID owner, ID trait, SourceRange at) {
+        inline std::optional<bool> dispatchTable(ID owner, ID trait, SourceRange at) {
             if (result.table[owner].form == TypeForm::TraitSelf) {
                 if (validatingDefault()) return true;
                 owner = runtimeType(owner);
@@ -685,9 +756,21 @@ namespace AOO::Frontend {
             }
             const auto key = std::pair{owner, trait};
             if (result.dispatchTables.contains(key)) return true;
-            const auto* impl = implementation(owner, trait);
+            const auto& shape = result.table[trait];
+            if (shape.form == TypeForm::TraitCombination) {
+                if (!result.table.traitPointee(trait)) return false;
+                for (const auto part : shape.parts) {
+                    const auto ready = dispatchTable(owner, part, at);
+                    if (!ready || !*ready) return ready;
+                }
+                result.dispatchTables.emplace(key, DispatchTable{{}, {}, shape.parts});
+                return true;
+            }
+            const auto query = implementation(owner, trait, at);
+            if (query.failed) return {};
+            const auto* impl = query.value;
             if (!impl) return false;
-            const auto& layout = dispatchLayout(*result.table[trait].declaration);
+            const auto& layout = dispatchLayout(trait);
             DispatchTable table;
             for (std::size_t i = 0; i < layout.fields; ++i) {
                 const auto& field = std::get<FieldRequirementDecl>(syntaxOf(layout.slots[i]));

@@ -1,0 +1,12 @@
+u8~>^ values() {
+    for { yield 42; }
+}
+
+Y first<type Y, type R>(~(Y~>R) source) {
+    match source() {
+        Yielded(item) { return item; }
+        Returned(last) { for {} }
+    };
+}
+
+i32 main() => first(values()) as i32;

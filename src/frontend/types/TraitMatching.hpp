@@ -26,11 +26,109 @@ namespace AOO::Frontend {
                     }
                 }
             }
+            if (constructedImplementations.contains(result.table[result.table.valueType(owner)].form)) return true;
             for (const auto& module : index.graph.modules) for (auto ref : module.implementations) {
                 const auto& impl = std::get<TraitImplementationDecl>(ast(ref.file).decls[ref.declaration.index].syntax);
                 if (impl.target && type(ref.file, *impl.target) == owner) return true;
             }
             return false;
+        }
+
+        inline bool deducibleImplementation(const GenericFunction& pattern, SourceRange at) {
+            const auto contains = [&](this const auto& self, ID shape, ID parameter) -> bool {
+                const auto& type = result.table[shape];
+                return shape == parameter || type.lengthParameter == parameter
+                    || std::ranges::any_of(type.parts, [&](ID part) { return self(part, parameter); });
+            };
+            if (std::ranges::all_of(pattern.parameters, [&](ID parameter) { return contains(pattern.signature, parameter); })) return true;
+            fail(at, "type.trait-target-parameter", "Each compile-time parameter of an implementation must be deducible from its target type.");
+            return false;
+        }
+
+        inline bool collectConstructedImplementation(DeclarationRef ref, TypeID target) {
+            const auto file = ref.file;
+            const auto& root = ast(file).types[target.index];
+            ComptimeParameterList parameters{{root.source, root.origin}, {}, {}};
+            bool valid = true;
+            const auto collect = [&](const ComptimeParameter& parameter, bool permitted, bool length = false, bool named = false) {
+                parameters.items.push_back(parameter);
+                if (!permitted || (parameter.pack && !named) || !parameter.defaults.empty()) {
+                    fail(parameter.at.source, "type.trait-target-parameter", "A parameter cannot be declared in this position of an implemented type.");
+                    valid = false;
+                }
+                else if (!named && (length ? !parameter.constraint || type(file, *parameter.constraint) != result.table.primitive("usize")
+                         : !parameter.category || interner.text(*parameter.category) != "type")) {
+                    fail(parameter.at.source, "type.trait-target-parameter", length
+                        ? "Declare a parameter for the length of an implemented array with `usize`."
+                        : "Declare a parameter for a constructed type component with `type`.");
+                    valid = false;
+                }
+            };
+            const auto walk = [&](auto&& self, TypeOrExpr operand, bool permitted, bool component) -> void {
+                if (const auto* arguments = typeArguments(file, operand)) for (const auto& item : arguments->items) {
+                    if (const auto* parameter = std::get_if<ComptimeParameter>(&item)) collect(*parameter, permitted, false, true);
+                    else if (const auto& arg = std::get<ComptimeArgument>(item); arg.value) self(self, *arg.value, permitted, false);
+                }
+                if (const auto* expr = std::get_if<ExprID>(&operand)) {
+                    const auto& syntax = ast(file).exprs[expr->index].syntax;
+                    if (const auto* type = std::get_if<TypeOperandExpr>(&syntax)) self(self, type->type, permitted, component);
+                    else if (const auto* group = std::get_if<GroupExpr>(&syntax)) self(self, group->expression, permitted, component);
+                    else if (const auto* path = std::get_if<PathExpr>(&syntax)) self(self, path->base, permitted, false);
+                    return;
+                }
+                const auto* id = std::get_if<TypeID>(&operand);
+                const auto& syntax = ast(file).types[id->index].syntax;
+                if (const auto* parameter = std::get_if<ImplementationParameterType>(&syntax)) collect(parameter->parameter, permitted && component);
+                else if (const auto* group = std::get_if<GroupType>(&syntax)) self(self, group->type, permitted, component);
+                else if (const auto* path = std::get_if<PathType>(&syntax)) self(self, path->base, permitted, false);
+                else if (const auto* qual = std::get_if<QualifierType>(&syntax)) {
+                    const auto op = interner.text(qual->qualifier);
+                    self(self, qual->type, permitted, op == "*" || (op == "!" && component));
+                }
+                else if (const auto* slice = std::get_if<SliceType>(&syntax)) self(self, slice->element, permitted, true);
+                else if (const auto* array = std::get_if<ArrayType>(&syntax)) {
+                    self(self, array->element, permitted, true);
+                    if (array->lengthParameter) collect(*array->lengthParameter, permitted, true);
+                }
+                else if (const auto* iterator = std::get_if<IteratorType>(&syntax)) {
+                    self(self, iterator->yielded, permitted, true);
+                    self(self, iterator->returned, permitted, true);
+                }
+                else if (const auto* range = std::get_if<RangeType>(&syntax)) {
+                    self(self, range->first, false, false);
+                    self(self, range->last, false, false);
+                }
+                else if (const auto* callable = std::get_if<FunctionType>(&syntax)) {
+                    self(self, callable->result, false, false);
+                    for (const auto& p : callable->parameters.items) if (p.type) self(self, *p.type, false, false);
+                }
+                else if (const auto* callable = std::get_if<ClosureType>(&syntax)) {
+                    for (auto capture : callable->captures) self(self, capture, false, false);
+                    self(self, callable->result, false, false);
+                    for (const auto& p : callable->parameters.items) if (p.type) self(self, *p.type, false, false);
+                }
+            };
+            walk(walk, target, true, false);
+            if (parameters.items.empty()) return false;
+            if (!valid) return true;
+            std::set<SourceRange> sites;
+            for (const auto& parameter : parameters.items) if (parameter.name) sites.insert(parameter.name->at.source);
+            for (const auto& use : names.at(file).uses) {
+                if (use.range.begin < root.source.begin || use.range.end > root.source.end || !use.target.binding
+                    || use.range == *use.target.binding || !sites.contains(*use.target.binding)) continue;
+                fail(use.range, "type.trait-target-parameter", "A parameter declared in the implemented type cannot be reused in another position of that type.");
+                valid = false;
+            }
+            if (!valid) return true;
+            auto pattern = parameterPattern({file, ref.declaration.index}, parameters);
+            if (!pattern) return true;
+            pattern->signature = type(file, target);
+            if (pattern->signature == deferred)
+                fail(root.source, "type.trait-target", "Cannot resolve the implemented type pattern.");
+            if (pattern->signature.index <= inferred.index || !deducibleImplementation(*pattern, root.source)) return true;
+            auto& entries = constructedImplementations[result.table[pattern->signature].form];
+            entries.push_back({ref, std::move(*pattern), std::move(parameters)});
+            return true;
         }
 
         inline bool collectGenericImplementation(DeclarationRef ref, TypeID target) {
@@ -54,10 +152,16 @@ namespace AOO::Frontend {
             const auto* args = named && named->arguments ? &*named->arguments : path && path->segment.arguments ? &*path->segment.arguments : nullptr;
             if (!args || !std::ranges::all_of(args->items, [](const auto& arg) { return std::holds_alternative<ComptimeParameter>(arg); }))
                 return false;
+            const auto entireParameterList = [&](const GenericFunction& generic) {
+                return std::ranges::equal(args->items, generic.parameters, [&](const auto& item, ID id) {
+                    return std::get<ComptimeParameter>(item).pack == packParameters.contains(id);
+                });
+            };
             if (alias && alias->parameters) {
                 auto& definition = typeAlias(declaration, *alias->parameters);
                 if (!definition.parameters) return true;
                 auto expanded = *definition.parameters;
+                if (!entireParameterList(expanded)) return false;
                 expanded.signature = aliasTarget(declaration, *alias, definition, expanded.parameters, args->at.source);
                 if (expanded.signature.index <= inferred.index) return true;
                 const auto& targetType = result.table[expanded.signature];
@@ -65,30 +169,69 @@ namespace AOO::Frontend {
                     fail(args->at.source, "type.trait-target", "A generic implementation must target a parametric type.");
                     return true;
                 }
+                if (!deducibleImplementation(expanded, args->at.source)) return true;
                 if (!bindImplementationParameters(ref, *args, expanded)) return true;
                 aliasedImplementations[*targetType.declaration].emplace_back(ref, std::move(expanded), &*alias->parameters);
                 implementationBodies[*targetType.declaration].push_back(std::get<TraitImplementationDecl>(syntaxOf(ref)).body.at.source);
                 return true;
             }
             else {
-                if (pattern == typeParameters.end() || !bindImplementationParameters(ref, *args, pattern->second)) return true;
+                if (pattern == typeParameters.end() || !entireParameterList(pattern->second)) return false;
+                if (!bindImplementationParameters(ref, *args, pattern->second)) return true;
                 genericImplementations[site].push_back(ref);
             }
             implementationBodies[site].push_back(std::get<TraitImplementationDecl>(syntaxOf(ref)).body.at.source);
             return true;
         }
 
-        inline bool implementationEnabled(DeclarationRef ref, ID owner) {
+        inline bool implementationEnabled(DeclarationRef ref, ID owner, bool validate = false) {
             const auto& impl = std::get<TraitImplementationDecl>(ast(ref.file).decls[ref.declaration.index].syntax);
             if (!impl.condition) return true;
-            const auto answer = evaluateCondition(ref, impl.condition->expression, result.table.valueType(owner), {}, {});
+            if (validate) {
+                const auto cached = evaluatedConditions.find({ref.file, ref.declaration.index, result.table.valueType(owner), {}, {}});
+                if (cached == evaluatedConditions.end()) return false;
+                return cached->second.value.value_or(false);
+            }
+            const auto evaluated = evaluateCondition(ref, impl.condition->expression, result.table.valueType(owner), {}, {});
+            const auto answer = evaluated.value;
             markBranch(impl.body.at.source, answer.value_or(false));
+            if (evaluated.invalid) return false;
             if (!answer) {
                 const auto at = impl.condition->at.source;
                 if (conditionErrors.emplace(at.file, at.begin, at.file, at.begin).second)
                     fail(at, "type.declaration-condition", "A trait implementation condition must be known at compile time.");
             }
             return answer.value_or(false);
+        }
+
+        inline bool containsTraitQuery(FileID file, SourceRange at) const {
+            return std::ranges::any_of(ast(file).exprs, [&](const auto& node) {
+                return at.begin <= node.source.begin && node.source.end <= at.end && std::holds_alternative<TraitQueryExpr>(node.syntax);
+            });
+        }
+
+        inline bool checkImplementationCondition(DeclarationRef ref, std::optional<ID> owner = {}) {
+            const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(ref));
+            if (!impl.condition) return true;
+            const auto expression = impl.condition->expression;
+            const auto at = ast(ref.file).exprs[expression.index].source;
+            if (dependsOnParameter(at)) return true;
+            // Concrete implementations still evaluate trait queries on demand.
+            if (owner && containsTraitQuery(ref.file, at)) return true;
+            if (!owner) {
+                // A concrete lookup can already have evaluated this same independent condition.
+                const auto cached = evaluatedConditions.lower_bound({ref.file, ref.declaration.index, {}, {}, {}});
+                if (cached != evaluatedConditions.end()
+                    && std::get<0>(cached->first) == ref.file && std::get<1>(cached->first) == ref.declaration.index)
+                    return cached->second.value.value_or(false);
+            }
+            const auto before = result.diagnostics.size();
+            const auto evaluated = evaluateCondition(ref, expression, owner, {}, {});
+            const auto enabled = evaluated.value;
+            if (!owner) markBranch(impl.body.at.source, enabled.value_or(false));
+            if (!enabled && !evaluated.invalid && result.diagnostics.size() == before)
+                fail(at, "type.declaration-condition", "A trait implementation condition must be known at compile time.");
+            return enabled.value_or(false);
         }
 
         inline void collectTraits() {
@@ -107,6 +250,7 @@ namespace AOO::Frontend {
                     else if (const auto* impl = std::get_if<TraitImplementationDecl>(&syntax)) {
                         checkTraitNames(file, impl->body);
                         const auto check = [&](const auto& fn) {
+                            if (fn.condition) fail(fn.condition->at.source, "type.trait-method-condition", "Write this condition on the trait or its implementation, not on the implementing function.");
                             const auto reject = [&](const auto& parameter) {
                                 if (!parameter.defaults.empty())
                                     fail(parameter.at.source, "type.trait-default", "Declare parameter defaults on the trait, not on its implementation.");
@@ -177,14 +321,17 @@ namespace AOO::Frontend {
             return typeArgument(file, operand);
         }
 
-        inline bool satisfies(ID owner, ID constraint) {
+        inline std::optional<bool> satisfies(ID owner, ID constraint, SourceRange at) {
             owner = result.table.valueType(owner);
             constraint = result.table.valueType(constraint);
             const auto& shape = result.table[constraint];
             if (shape.form == TypeForm::TraitCombination) {
-                const auto a = satisfies(owner, shape.parts[0]);
-                if (shape.parts.size() == 1) return a;
-                return shape.name == "|" ? a || satisfies(owner, shape.parts[1]) : a && satisfies(owner, shape.parts[1]);
+                const bool intersection = shape.name == "&";
+                for (auto part : shape.parts) {
+                    const auto meets = satisfies(owner, part, at);
+                    if (!meets || *meets != intersection) return meets;
+                }
+                return intersection;
             }
             if (shape.form == TypeForm::Function) {
                 const auto& actual = result.table[owner];
@@ -194,7 +341,9 @@ namespace AOO::Frontend {
             }
             if (shape.form != TypeForm::Trait) return constraint == owner;
             if (result.table[owner].form == TypeForm::TraitSelf) return result.table[owner].parts.front() == constraint;
-            return implementation(owner, constraint) != nullptr;
+            const auto found = implementation(owner, constraint, at);
+            if (found.failed) return {};
+            return found.value != nullptr;
         }
 
         inline bool requirements(
@@ -237,7 +386,10 @@ namespace AOO::Frontend {
                             }
                         }
                         constraint = runtimeType(specializeMember(substitute(pattern, constraint, values), owner, enclosingTrait));
-                        if (!concreteType(constraint) || satisfies(arg, constraint)) continue;
+                        if (!concreteType(constraint)) continue;
+                        const auto meets = satisfies(arg, constraint, at);
+                        if (!meets) return false;
+                        if (*meets) continue;
                     }
                     else continue;
                     argumentFailure(at, {&param, arg}, pending);
@@ -266,8 +418,12 @@ namespace AOO::Frontend {
             owner = result.table.valueType(owner);
             // Queries inspect the implementing type, but the receiver and the
             // method signature keep the abstract self type of the default body.
-            if (!validatingDefault() || result.table[owner].form != TypeForm::TraitSelf)
-                info.constantBits = satisfies(runtimeType(owner), runtimeType(constraint));
+            if (shortCircuited) info.constantBits = false;
+            else if (!validatingDefault() || result.table[owner].form != TypeForm::TraitSelf) {
+                const auto answer = satisfies(runtimeType(owner), runtimeType(constraint), ast(file).exprs[id.index].source);
+                if (!answer) return error;
+                info.constantBits = *answer;
+            }
             if (result.table[constraint].form != TypeForm::Trait) return result.table.primitive("bool");
             return result.table.intern({TypeForm::TraitImplementation, "trait implementation", {owner, constraint}, {}, result.table[constraint].declaration});
         }
@@ -279,6 +435,7 @@ namespace AOO::Frontend {
             const auto* qualifier = std::get_if<QualifierType>(syntax);
             const auto writtenMutable = qualifier && interner.text(qualifier->qualifier) == "!";
             if (!writtenMutable && collectGenericImplementation(ref, target)) return;
+            if (!writtenMutable && collectConstructedImplementation(ref, target)) return;
             const auto owner = writtenMutable ? deferred : type(ref.file, target);
             if (writtenMutable || owner != result.table.valueType(owner)) {
                 fail(
@@ -289,43 +446,30 @@ namespace AOO::Frontend {
                 );
                 return;
             }
+            if (owner == deferred)
+                fail(nodes[target.index].source, "type.trait-target", "Cannot resolve the implemented type.");
             indexImplementation(ref, owner);
         }
 
-        inline void indexImplementation(DeclarationRef ref, ID owner, bool specialized = false, const GenericFunction* pattern = nullptr, const std::vector<ID>& arguments = {}) {
-            if (!concreteType(owner)) return;
+        inline ID implementationTrait(DeclarationRef ref) {
             const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(ref));
-            if (impl.trait.empty() || !impl.trait.back().name) return;
+            if (impl.trait.empty() || !impl.trait.back().name) return error;
             const auto& segment = impl.trait.back();
             const auto at = segment.name->at.source;
             const auto& uses = names.at(ref.file).uses;
             const auto name = std::ranges::find_if(uses, [&](const NameUse& u) { return u.range.begin == at.begin && identityOf(u.target); });
-            if (name == uses.end()) return;
+            if (name == uses.end()) return error;
             const auto target = *identityOf(name->target);
             const auto& node = syntaxOf(target);
-            if (!std::holds_alternative<TraitDecl>(node) && !std::holds_alternative<AliasDecl>(node)) {
-                fail(at, "type.trait", "An implementation must name a trait.");
-                return;
-            }
-            auto identity = segment.arguments ? traitApplication(ref.file, target, *segment.arguments) : declarationType(target);
-            if (pattern) identity = substitute(*pattern, identity, arguments);
-            if (specialized) identity = specializeType(owner, identity);
-            if (result.table[identity].form != TypeForm::Trait) {
-                if (identity != error) fail(at, "type.trait", "An implementation needs one concrete trait.");
-                return;
-            }
-            const auto trait = declarationOf(identity);
-            const auto module = index.graph.files.at(ref.file).module;
-            const auto& type = result.table[owner];
-            if (
-                !impl.inlineImplementation
-                && module != index.graph.files.at(trait.file).module
-                && (!type.declaration || module != index.graph.files.at(type.declaration->first).module)
-            )
-                fail(at, "type.trait-module", "An implementation belongs in the module of the trait or of the type.");
-            if (!specialized) checker().checkImplementationInterface(segment, owner, identity);
-            auto& entry = implementations[owner].emplace_back(ImplementedTrait{trait, identity, ref, at});
-            const auto& members = traits.at(*result.table[identity].declaration);
+            if (!std::holds_alternative<TraitDecl>(node) && !std::holds_alternative<AliasDecl>(node))
+                return fail(at, "type.trait", "An implementation must name a trait.");
+            return segment.arguments ? traitApplication(ref.file, target, *segment.arguments) : declarationType(target);
+        }
+
+        inline ImplementedTrait describeImplementation(DeclarationRef ref, ID trait) {
+            const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(ref));
+            ImplementedTrait entry{declarationOf(trait), trait, ref, impl.trait.back().name->at.source};
+            const auto& members = traits.at(*result.table[trait].declaration);
             for (auto op : members.operators)
                 if (operatorDecl(op).body) entry.defaults.push_back(op);
             NameIndex::TypeMembers definitions;
@@ -333,6 +477,133 @@ namespace AOO::Frontend {
             entry.operators = std::move(definitions.operators);
             for (const auto& [symbol, member] : definitions.names)
                 if (member.kind == "method") entry.methods.emplace(symbol, *identityOf(member));
+            return entry;
+        }
+
+        struct GenericImplementation {
+            DeclarationRef declaration;
+            GenericFunction target;
+            ID trait = deferred;
+        };
+
+        inline bool validImplementationModule(DeclarationRef ref, ID owner, ID trait) {
+            const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(ref));
+            const auto module = index.graph.files.at(ref.file).module;
+            const auto& type = result.table[owner];
+            if (impl.inlineImplementation || module == index.graph.files.at(declarationOf(trait).file).module
+                || (type.form == TypeForm::Nominal && type.declaration && module == index.graph.files.at(type.declaration->first).module)) return true;
+            fail(impl.trait.back().name->at.source, "type.trait-module", "An implementation belongs in the module of the trait or of the type.");
+            rejectedImplementationDefinitions.emplace(ref.file, ref.declaration.index);
+            return false;
+        }
+
+        inline std::vector<GenericImplementation> genericImplementationPatterns() {
+            std::vector<GenericImplementation> patterns;
+            for (const auto& [site, pattern] : typeParameters) {
+                const auto& members = index.members.at(site);
+                const auto external = genericImplementations.find(site);
+                if (members.implementations.empty() && external == genericImplementations.end()) continue;
+                const DeclarationRef ref{site.first, DeclID{site.second}};
+                const auto& syntax = syntaxOf(ref);
+                const auto* record = std::get_if<TypeDecl>(&syntax);
+                const auto& name = record ? record->name : std::get<EnumDecl>(syntax).name;
+                if (!name) continue;
+                auto shape = result.table[nominal(ref, *name)];
+                shape.parts = pattern.parameters;
+                auto target = pattern;
+                target.signature = result.table.intern(std::move(shape));
+                for (auto ref : members.implementations) patterns.push_back({ref, target});
+                if (external != genericImplementations.end())
+                    for (auto ref : external->second) patterns.push_back({ref, target});
+            }
+            for (const auto& [form, entries] : constructedImplementations)
+                for (const auto& entry : entries) patterns.push_back({entry.implementation, entry.pattern});
+            for (const auto& [site, entries] : aliasedImplementations)
+                for (const auto& entry : entries) patterns.push_back({entry.implementation, entry.pattern});
+            std::ranges::sort(patterns, {}, [&](const GenericImplementation& entry) {
+                const auto ref = entry.declaration;
+                return std::tuple{index.files.at(ref.file)->path, ast(ref.file).decls[ref.declaration.index].source.begin, ref.file};
+            });
+            for (auto& entry : patterns) {
+                entry.trait = implementationTrait(entry.declaration);
+                if (result.table[entry.trait].form == TypeForm::Trait
+                    && !validImplementationModule(entry.declaration, entry.target.signature, entry.trait)) entry.trait = error;
+            }
+            return patterns;
+        }
+
+        inline bool equivalentImplementations(const GenericImplementation& first, const GenericImplementation& second) {
+            const auto& from = first.target;
+            const auto& to = second.target;
+            if (from.parameters.size() != to.parameters.size()) return false;
+            std::vector<ID> renamed(from.parameters.size(), deferred);
+            const auto map = [&](this const auto& self, ID a, ID b) -> bool {
+                const auto parameter = std::ranges::find(from.parameters, a);
+                if (parameter != from.parameters.end()) {
+                    if (std::ranges::find(to.parameters, b) == to.parameters.end()) return false;
+                    auto& bound = renamed[parameter - from.parameters.begin()];
+                    if (bound != deferred) return bound == b;
+                    if (std::ranges::find(renamed, b) != renamed.end()) return false;
+                    bound = b;
+                    return true;
+                }
+                const auto& x = result.table[a];
+                const auto& y = result.table[b];
+                if (x.form != y.form || x.declaration != y.declaration || x.lengthParameter.has_value() != y.lengthParameter.has_value()) return false;
+                if (x.lengthParameter && !self(*x.lengthParameter, *y.lengthParameter)) return false;
+                return std::ranges::equal(x.parts, y.parts, [&](ID l, ID r) { return self(l, r); })
+                    && std::ranges::equal(x.captures, y.captures, [&](ID l, ID r) { return self(l, r); });
+            };
+            if (!map(from.signature, to.signature) || std::ranges::find(renamed, deferred) != renamed.end()) return false;
+            for (std::size_t i = 0; i < renamed.size(); ++i) {
+                const auto a = from.parameters[i];
+                const auto b = renamed[i];
+                const auto& x = result.table[a];
+                const auto& y = result.table[b];
+                if (x.form != y.form || packParameters.contains(a) != packParameters.contains(b)
+                    || traitKindParameters.contains(a) != traitKindParameters.contains(b)
+                    || !std::ranges::equal(x.parts, y.parts, [&](ID l, ID r) { return substitute(from, l, renamed) == r; })) return false;
+            }
+            return substitute(from, from.signature, renamed) == to.signature && substitute(from, first.trait, renamed) == second.trait;
+        }
+
+        inline void checkDuplicateImplementations(const std::vector<GenericImplementation>& patterns) {
+            std::map<std::pair<Site, TypeForm>, std::vector<const GenericImplementation*>> prior;
+            for (const auto& entry : patterns) {
+                const auto ref = entry.declaration;
+                const auto& trait = result.table[entry.trait];
+                const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(ref));
+                if (trait.form != TypeForm::Trait || impl.condition) continue;
+                auto& candidates = prior[{*trait.declaration, result.table[entry.target.signature].form}];
+                const auto previous = std::ranges::find_if(candidates, [&](const auto* other) { return equivalentImplementations(*other, entry); });
+                if (previous == candidates.end()) {
+                    candidates.push_back(&entry);
+                    continue;
+                }
+                const auto first = (*previous)->declaration;
+                rejectedImplementationDefinitions.emplace(ref.file, ref.declaration.index);
+                fail(impl.trait.back().name->at.source, "type.duplicate-implementation", "The trait is already implemented for the same type pattern.", {},
+                    {{ast(first.file).decls[first.declaration.index].source, "Previous implementation"}});
+            }
+        }
+
+        inline void indexImplementation(DeclarationRef ref, ID owner, bool specialized = false, const GenericFunction* pattern = nullptr, const std::vector<ID>& arguments = {}) {
+            if (!concreteType(owner) || rejectedImplementationDefinitions.contains({ref.file, ref.declaration.index})) return;
+            auto identity = implementationTrait(ref);
+            if (identity == error) return;
+            const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(ref));
+            const auto& segment = impl.trait.back();
+            const auto at = segment.name->at.source;
+            if (pattern) identity = substitute(*pattern, identity, arguments);
+            if (specialized) identity = specializeType(owner, identity);
+            if (result.table[identity].form != TypeForm::Trait) {
+                if (identity != error) fail(at, "type.trait", "An implementation needs one concrete trait.");
+                return;
+            }
+            const auto& type = result.table[owner];
+            if (!specialized && !validImplementationModule(ref, owner, identity)) return;
+            if (!specialized) checker().checkImplementationInterface(segment, owner, identity);
+            auto& entry = implementations[owner].emplace_back(describeImplementation(ref, identity));
             if (!specialized) {
                 if (!impl.inlineImplementation && type.form == TypeForm::Nominal && type.declaration)
                     implementationBodies[*type.declaration].push_back(impl.body.at.source);
@@ -344,8 +615,23 @@ namespace AOO::Frontend {
         inline const std::vector<ImplementedTrait>* implementationsFor(ID owner) {
             owner = result.table.valueType(owner);
             const auto* members = membersOf(owner);
-            if (members && concreteType(owner) && indexedSpecializations.insert(owner).second) {
-                if (!result.table[owner].parts.empty()) {
+            if (concreteType(owner) && indexedSpecializations.insert(owner).second) {
+                if (auto found = constructedImplementations.find(result.table[owner].form); found != constructedImplementations.end()) {
+                    for (const auto& impl : found->second) {
+                        if (result.table.pointedTrait(owner) != deferred) continue;
+                        const auto& pattern = impl.pattern;
+                        std::vector<ID> arguments(pattern.parameters.size(), deferred);
+                        const std::vector<bool> fixed(arguments.size());
+                        if (pattern.match(result.table, pattern.signature, owner, arguments, fixed) != GenericFunction::Match::Success
+                            || std::ranges::any_of(arguments, [&](ID value) { return !concreteType(value); })
+                            || substitute(pattern, pattern.signature, arguments) != owner) continue;
+                        ArgumentFailure ignored;
+                        if (!requirements(impl.parameters, arguments, impl.parameters.at.source, {}, {}, &ignored)) continue;
+                        for (std::size_t i = 0; i < arguments.size(); ++i) implementationArguments[owner].emplace(pattern.parameters[i], arguments[i]);
+                        indexImplementation(impl.implementation, owner, true, &pattern, arguments);
+                    }
+                }
+                if (members && !result.table[owner].parts.empty()) {
                     for (auto impl : members->implementations) indexImplementation(impl, owner, true);
                     const auto site = *result.table[owner].declaration;
                     if (auto found = genericImplementations.find(site); found != genericImplementations.end())
@@ -365,7 +651,7 @@ namespace AOO::Frontend {
                             indexImplementation(impl.implementation, owner, true, &pattern, arguments);
                         }
                 }
-                if (members->enumeration && !members->blocks.empty()) {
+                if (members && members->enumeration && !members->blocks.empty()) {
                     const auto ref = members->blocks.front();
                     const auto& en = std::get<EnumDecl>(syntaxOf(ref));
                     if (en.trait) addForwarding(owner, ref.file, *en.trait, specializeType(owner, type(ref.file, *en.trait)));
@@ -375,11 +661,54 @@ namespace AOO::Frontend {
             return it == implementations.end() ? nullptr : &it->second;
         }
 
-        inline const ImplementedTrait* implementation(ID owner, ID trait) {
-            if (const auto* entries = implementationsFor(owner))
-                for (const auto& item : *entries)
-                    if (item.identity == trait && (item.forwarded || implementationEnabled(item.implementation, owner))) return &item;
-            return nullptr;
+        struct ImplementationQuery {
+            const ImplementedTrait* value = nullptr;
+            bool failed = false;
+        };
+
+        inline ImplementationQuery implementation(ID owner, ID trait, SourceRange at) {
+            owner = result.table.valueType(owner);
+            const auto key = std::pair{owner, trait};
+            const bool outermost = activeTraitQueries.empty();
+            const auto cycle = [&] {
+                ++traitCycleFailures;
+                ++traitQueryFailures;
+                cyclicTraitQueries.insert(key);
+                if (outermost && traitQueryErrors.emplace(key, at).second && std::ranges::none_of(result.diagnostics, [&](const Diagnostic& issue) {
+                    return issue.range == at && issue.code == "type.trait-condition-cycle";
+                }))
+                    fail(at, "type.trait-condition-cycle", "The trait implementation condition depends on the answer to this query.");
+                explainFailure();
+                return ImplementationQuery{nullptr, true};
+            };
+            if (cyclicTraitQueries.contains(key) || !activeTraitQueries.insert(key).second) return cycle();
+            struct QueryScope {
+                std::set<std::pair<ID, ID>>& active;
+                std::pair<ID, ID> key;
+                ~QueryScope() { active.erase(key); }
+            } scope{activeTraitQueries, key};
+            const auto before = traitCycleFailures;
+            const auto beforeQueries = traitQueryFailures;
+            const ImplementedTrait* selected = nullptr;
+            if (const auto* entries = implementationsFor(owner)) for (const auto& item : *entries) {
+                if (item.identity != trait) continue;
+                const bool enabled = item.forwarded || implementationEnabled(item.implementation, owner);
+                if (before != traitCycleFailures) return cycle();
+                if (beforeQueries != traitQueryFailures) return {nullptr, true};
+                if (!enabled) continue;
+                if (selected) {
+                    ++traitQueryFailures;
+                    if (traitQueryErrors.emplace(key, at).second)
+                        fail(at, "type.duplicate-implementation", "Both implementations cover this concrete type.", {},
+                            {{selected->at, "First implementation"}, {item.at, "Second implementation"}});
+                    explainFailure();
+                    return {nullptr, true};
+                }
+                selected = &item;
+            }
+            if (before != traitCycleFailures) return cycle();
+            if (beforeQueries != traitQueryFailures) return {nullptr, true};
+            return {selected};
         }
 
         inline ID traitSignature(DeclarationRef ref, ID owner, std::optional<ID> trait, const std::vector<ID>& arguments = {}, TypedExpression* call = nullptr) {
@@ -491,7 +820,7 @@ namespace AOO::Frontend {
         // looked up on the concrete type, including for indirect uses of self.
         inline void specializeDefault(FunctionInstance& instance) {
             const auto& ops = traits.at(*result.table[*instance.trait].declaration).operators;
-            const auto* impl = implementation(*instance.owner, *instance.trait);
+            const auto* impl = implementation(*instance.owner, *instance.trait, instance.callSite.value_or(instance.source)).value;
             for (auto& binding : instance.declarations) binding.type = runtimeType(binding.type);
             for (auto& [id, stmt] : instance.statements) {
                 stmt.type = runtimeType(stmt.type);
@@ -541,6 +870,10 @@ namespace AOO::Frontend {
                 explainFailure();
                 return {};
             }
+            if (methodEnabled(requirement, owner, impl.identity, args) == false) {
+                fail(at, "type.declaration-condition", "This trait member's declaration condition is false for the selected arguments.");
+                return {};
+            }
             const auto* fn = std::get_if<FunctionDecl>(&syntaxOf(requirement));
             auto ref = requirement;
             if (fn) {
@@ -575,7 +908,7 @@ namespace AOO::Frontend {
                         auto& target = targets.emplace_back();
                         if (!variant->payload) continue;
                         const auto payload = specializeType(owner, type(block.file, *variant->payload));
-                        if (const auto* implementation = this->implementation(payload, impl.identity)) {
+                        if (const auto* implementation = this->implementation(payload, impl.identity, variant->at.source).value) {
                             const auto signature = fn && concreteSignature != deferred && runtimePacks(fn->parameters)
                                 ? dispatchSignature(concreteSignature, payload, fn->parameters.items.front().mutableReceiver) : deferred;
                             target = traitMethod(payload, *implementation, requirement, at, args, signature, parameterSlots);
@@ -600,10 +933,56 @@ namespace AOO::Frontend {
             return parameterPattern({ref.file, ref.declaration.index}, *params);
         }
 
-        inline bool matchingSignature(DeclarationRef requirement, DeclarationRef definition, ID owner, ID trait) {
+        inline std::optional<bool> methodEnabled(DeclarationRef method, ID owner, ID trait, const std::vector<ID>& args = {}) {
+            const auto& syntax = syntaxOf(method);
+            const auto* fn = std::get_if<FunctionDecl>(&syntax);
+            const auto& condition = fn ? fn->condition : std::get<OperatorDecl>(syntax).condition;
+            if (!condition) return true;
+            const auto& params = methodParameters(method);
+            if (params && args.size() < params->items.size()) return {};
+            return evaluateCondition(method, condition->expression, owner, params, args, trait).value;
+        }
+
+        inline bool definitionMethodEnabled(DeclarationRef method, ID owner, ID trait) {
+            const auto& syntax = syntaxOf(method);
+            const auto* fn = std::get_if<FunctionDecl>(&syntax);
+            const auto& condition = fn ? fn->condition : std::get<OperatorDecl>(syntax).condition;
+            if (!condition) return true;
+            const auto at = ast(method.file).exprs[condition->expression.index].source;
+            if (!concreteType(trait) && dependsOnParameter(at)) return false;
+            if (std::ranges::any_of(names.at(method.file).uses, [&](const NameUse& name) {
+                return name.target.kind == "receiver" && at.begin <= name.range.begin && name.range.end <= at.end;
+            })) return false;
+            return methodEnabled(method, owner, trait) == true;
+        }
+
+        template<typename Callable>
+        inline auto contractPaths(const Callable& callable) const {
+            std::set<std::pair<std::size_t, std::vector<std::size_t>>> paths;
+            if (callable.contracts) for (const auto& contract : callable.contracts->items) {
+                if (contract.path.empty()) continue;
+                const auto slot = std::ranges::find_if(callable.parameters.items, [&](const auto& p) {
+                    return p.name && p.name->symbol == contract.path.front().symbol;
+                });
+                if (slot == callable.parameters.items.end()) continue;
+                std::vector<std::size_t> path;
+                for (const auto& item : contract.path | std::views::drop(1)) path.push_back(item.symbol.index);
+                paths.emplace(static_cast<std::size_t>(slot - callable.parameters.items.begin()), std::move(path));
+            }
+            return paths;
+        }
+
+        inline bool matchingSignature(DeclarationRef requirement, DeclarationRef definition, ID owner, ID trait, bool independentOnly = false) {
+            const auto matches = [&](ID want, ID got) {
+                return want == got || (independentOnly && (!concreteType(want) || !concreteType(got)));
+            };
             if (const auto* expected = std::get_if<FunctionDecl>(&syntaxOf(requirement))) {
                 const auto& actual = std::get<FunctionDecl>(syntaxOf(definition));
-                if (!std::ranges::equal(expected->parameters.items, actual.parameters.items, {}, &Parameter::pack, &Parameter::pack)) return false;
+                if (!std::ranges::equal(expected->parameters.items, actual.parameters.items, [](const Parameter& a, const Parameter& b) {
+                    return a.pack == b.pack && a.receiver == b.receiver && a.transfer == b.transfer
+                        && (!a.receiver || a.transfer || a.mutableReceiver == b.mutableReceiver);
+                })) return false;
+                if (contractPaths(*expected) != contractPaths(actual)) return false;
             }
             const auto& declared = methodParameters(requirement);
             const auto& supplied = methodParameters(definition);
@@ -622,9 +1001,15 @@ namespace AOO::Frontend {
                 if (!shape.parts.empty()) want = substitute(traitParameters.at(*shape.declaration), want, shape.parts);
                 const auto got = specializeType(owner, type(definition.file, *b.constraint));
                 // Compare dependent constraints after renaming the method parameters by position.
-                if (want != substitute(*actual, got, expected->parameters)) return false;
+                if (!matches(want, substitute(*actual, got, expected->parameters))) return false;
             }
-            return traitSignature(requirement, owner, trait, expected->parameters) == traitSignature(definition, owner, trait, expected->parameters);
+            const auto want = traitSignature(requirement, owner, trait, expected->parameters);
+            const auto got = traitSignature(definition, owner, trait, expected->parameters);
+            if (want == got || !independentOnly) return want == got;
+            const auto& a = result.table[want];
+            const auto& b = result.table[got];
+            if (a.form != TypeForm::Closure || b.form != TypeForm::Closure) return true;
+            return a.transfers == b.transfers && std::ranges::equal(a.parts, b.parts, matches);
         }
     };
 } // namespace AOO::Frontend

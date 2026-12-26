@@ -34,6 +34,7 @@ namespace AOO::Frontend {
             }
             locals.emplace_back();
             walk(file.ast.declarations);
+            walk(file.ast.compilerStatements);
             return std::move(result);
         }
 
@@ -45,6 +46,7 @@ namespace AOO::Frontend {
         FileNames result;
         std::vector<SymbolTable<NameTarget>> locals;
         std::size_t lambdaBoundary = 0;
+        std::set<SourceRange> comptimePacks;
         bool traitBody = false;
         std::vector<SymbolTable<NameTarget>> labels;
         struct Boundary {
@@ -64,7 +66,9 @@ namespace AOO::Frontend {
             for (std::size_t i = locals.size(); i > 0; --i) {
                 const auto& frame = locals[i - 1];
                 if (const auto found = frame.find(name); found != frame.end()) {
-                    if (i > lambdaBoundary || found->second.kind == "alias" || found->second.kind == "comptime-parameter") return found->second;
+                    const auto& binding = found->second;
+                    if (i > lambdaBoundary || binding.kind == "alias" || binding.kind == "comptime-parameter"
+                        || (binding.kind == "pack" && binding.binding && comptimePacks.contains(*binding.binding))) return binding;
                     if (!missing.outsideLambda) missing.outsideLambda = found->second.binding;
                 }
             }
@@ -78,6 +82,11 @@ namespace AOO::Frontend {
         }
 
         inline NameTarget lookupPathRoot(Symbol name) const {
+            if (interner.text(name) == "#target") {
+                const auto& modules = index.graph.modules.front().children;
+                if (auto it = modules.find(name); it != modules.end())
+                    return {NameStatus::Declaration, "compiler", ModuleBinding{it->second}};
+            }
             if (interner.text(name) == "module")
                 return {NameStatus::Declaration, "current-module", ModuleBinding{scope.module}};
             return lookup(name);
@@ -239,7 +248,7 @@ namespace AOO::Frontend {
                 auto target = lookupPathRoot(expr.name->symbol);
                 if (interner.text(expr.name->symbol) == "true" || interner.text(expr.name->symbol) == "false")
                     target = {NameStatus::Builtin, "literal"};
-                if (expr.compiler) target = {NameStatus::Deferred, "compiler"};
+                if (expr.compiler && !target.identity) target = {NameStatus::Deferred, "compiler"};
                 if (expr.cRoot) {
                     error(expr.name->at.source, "resolve.c-path", "Import the C declaration before using it in code.");
                     target = {NameStatus::Error, "C"};
@@ -451,7 +460,10 @@ namespace AOO::Frontend {
         inline void walk(const ArrayType& type) {
             walkPackOperand(type.element, true);
             walk(type.length);
+            walk(type.lengthParameter);
         }
+
+        inline void walk(const ImplementationParameterType& type) { walk(type.parameter); }
 
         inline void walk(const SliceType& type) { walkPackOperand(type.element, true); }
 
@@ -478,8 +490,9 @@ namespace AOO::Frontend {
                 if (!item.value && !item.useDefault && item.errors.empty())
                     result.shorthandFields.emplace(item.field->at.source.begin, record(*item.field, lookup(item.field->symbol)));
             }
-            if (item.expansion) expanding(item.at.source, item.expansionLabel, [&] { walk(item.value); });
-            else walk(item.value);
+            const auto values = [&] { walk(item.fieldHandle); walk(item.value); };
+            if (item.expansion) expanding(item.at.source, item.expansionLabel, values);
+            else values();
             walk(item.repeat);
         }
 
@@ -498,9 +511,37 @@ namespace AOO::Frontend {
             walk(param.constraint);
             walk(param.defaults);
             bind(param.name, param.pack ? "pack" : "comptime-parameter");
+            if (param.pack && param.name) comptimePacks.insert(param.name->at.source);
+        }
+
+        inline void walk(const ComptimeParameterList& parameters) {
+            for (std::size_t i = 0; i < parameters.items.size(); ++i) {
+                const auto& parameter = parameters.items[i];
+                const auto firstUse = result.uses.size();
+                walk(parameter);
+                if (parameter.defaults.empty()) continue;
+                const auto pending = parameters.items | std::views::drop(i);
+                for (auto& use : result.uses | std::views::drop(firstUse)) {
+                    if (!use.name || use.target.status != NameStatus::None
+                        || std::ranges::none_of(parameter.defaults, [&](const TypeOrExpr& value) {
+                            const auto at = std::visit([&](auto id) {
+                                if constexpr (std::is_same_v<decltype(id), TypeID>) return file.ast.types[id.index].source;
+                                else return file.ast.exprs[id.index].source;
+                            }, value);
+                            return at.begin <= use.range.begin && use.range.end <= at.end;
+                        })) continue;
+                    const auto found = std::ranges::find_if(pending, [&](const auto& item) {
+                        return item.name && item.name->symbol == *use.name;
+                    });
+                    if (found == pending.end()) continue;
+                    error(use.range, "resolve.comptime-default-scope", "A compile-time default can only reference earlier parameters.", found->name->at.source);
+                    use.target = {NameStatus::Error};
+                }
+            }
         }
         inline void walk(const Parameter& param) {
-            walk(param.type);
+            if (param.expansion) expanding(param.at.source, param.expansionLabel, [&] { walk(param.type); });
+            else walk(param.type);
             walk(param.defaults);
             bind(param.name, param.receiver ? "receiver" : param.pack ? "pack" : "parameter");
         }
@@ -522,7 +563,14 @@ namespace AOO::Frontend {
                 walk(fn.comptimeParameters);
                 walk(fn.result);
                 if constexpr (requires { fn.operation; }) walk(fn.operation);
-                walk(fn.condition);
+                if (fn.condition) nested([&] {
+                    // A reference to a runtime parameter makes the condition non-constant.
+                    // Leave bindings already visible to the condition available as usual.
+                    for (const auto& param : fn.parameters.items)
+                        if (param.name && lookup(param.name->symbol).status == NameStatus::None)
+                            locals.back().emplace(param.name->symbol, NameTarget{NameStatus::Deferred, "parameter", {}, param.name->at.source});
+                    walk(fn.condition);
+                });
                 for (const auto& param : fn.parameters.items)
                     if (!param.receiver) walk(param);
                 if constexpr (requires { fn.contracts; }) {
@@ -806,16 +854,15 @@ namespace AOO::Frontend {
                 walk(param.defaults);
             }
             const auto outer = std::exchange(lambdaBoundary, locals.size());
-            auto outerLabels = std::exchange(labels, {});
-            auto outerExpansions = std::exchange(expansions, {});
+            const auto outerLabels = labels;
+            for (auto& scope : labels) std::erase_if(scope, [](const auto& entry) { return entry.second.kind != "expansion-label"; });
             nested([&] {
                 for (const auto& capture : expr.captures.items) bind(capture.name, "capture");
                 for (const auto& param : expr.parameters.items) bind(param.name, param.pack ? "pack" : "parameter");
                 walk(expr.body);
             });
             lambdaBoundary = outer;
-            labels = std::move(outerLabels);
-            expansions = std::move(outerExpansions);
+            labels = outerLabels;
         }
     };
 } // namespace AOO::Frontend

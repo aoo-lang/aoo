@@ -133,6 +133,8 @@ def check_trait_path_calls(executable: Path) -> None:
     for code in (
         basic + "i32 call(T t) => S:f(t);",
         basic + "trait A = S; i32 call(T t) => A:f(t);",
+        basic + "trait A = S & S; i32 call(T t) => A:f(t);",
+        basic + "i32 call(T t) => (S & S):f(t);",
         parametric + "i32 call(T t) => S<u8>:f(t);",
         basic + "i32 call<trait R, R U>(U t) => R:f(t); i32 use(T t) => call<S>(t);",
     ):
@@ -140,8 +142,8 @@ def check_trait_path_calls(executable: Path) -> None:
         check(result.returncode == 0 and not result.stderr, result.stderr.decode())
 
     cases = (
-        (basic + "trait A = S & S; i32 call(T t) => A:f(t);", "type.trait-path", b"single concrete trait"),
-        (basic + "i32 call(T t) => (S & S):f(t);", "type.trait-path", b"single concrete trait"),
+        (basic + "trait B {} trait A = S & B; i32 call(T t) => A:f(t);", "type.trait-path", b"single concrete trait"),
+        (basic + "trait B {} i32 call(T t) => (S & B):f(t);", "type.trait-path", b"single concrete trait"),
         (parametric + "i32 call(T t) => S:f(t);", "type.trait-path", b"compile-time arguments"),
         (parametric + "i32 call(T t) => S<>:f(t);", "type.trait-path", b"compile-time arguments"),
         ("trait S { i32 f(); } i32 call() => S:f();", "type.trait-path", b"no receiver"),

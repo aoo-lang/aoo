@@ -56,12 +56,24 @@ namespace AOO::Frontend {
         TypeOrExpr element;
         std::optional<ExprID> length;
         bool inferLength;
+        std::optional<ComptimeParameter> lengthParameter{};
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
             visit("element", element);
             visit("length", length);
             visit("inferLength", inferLength);
+            if (lengthParameter) visit("lengthParameter", *lengthParameter);
+        }
+    };
+
+    struct ImplementationParameterType {
+        static inline constexpr std::string_view kind = "ImplementationParameterType";
+        ComptimeParameter parameter;
+
+        template<typename Visitor>
+        inline void visitFields(Visitor&& visit) const {
+            visit("parameter", parameter);
         }
     };
 

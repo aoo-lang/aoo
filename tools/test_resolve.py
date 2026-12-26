@@ -195,7 +195,8 @@ void f() { m:stats:missing; }
 # These annotated errors require type, ownership or comptime checking.
 DEFERRED: dict[str, tuple[str, ...]] = {
     "global_variables.aoo": ("u64 computed =", "String banner =", "u64 counted =", "limit = 10;", "active = &local;",
-                             "Config moved =", "~requests; // Error: Global", "bool same =", "usize where =", "u8* past ="),
+                             "Config moved =", "~requests; // Error: Global", "bool same =", "usize where =", "u8* past =",
+                             "u8* pastPath =", "usize dropped =", "Registry copied ="),
     "paths-1.aoo": ("container:String.new", "a:len();", "p:new("),
     "standard_library-2.aoo": ("it();",),
     "standard_library-3.aoo": ("it();",),
@@ -228,6 +229,8 @@ def check_design(executable: Path, root: Path) -> None:
         group = file.stem.partition("-")[0]
         if group in {"paths", "re_exports", "export_facade", "top_level_visibility"}:
             inputs.extend(p for p in sorted(PROGRAM.glob(f"{group}-*.aoo")) if p != file)
+        if group == "top_level_if":
+            inputs.append(ROOT / "tools/fixtures/top_level_if.h")
         result = run(executable, "--emit", "mir", *inputs, "--no-std", *standard_fixtures(file), fixtures)
         families = ("resolve.", "parse.", "type.", "own.") if group in {"top_level_visibility", "export_facade"} else ("resolve.", "parse.")
         errors = {line for path, line, _, _, _, code in diagnostics(result)

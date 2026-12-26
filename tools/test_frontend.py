@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import json
 from pathlib import Path
 import re
@@ -73,6 +73,7 @@ DEFERRED: dict[str, dict[bytes, str]] = {
         b"...(xs'loop)": "expansion label category",
     },
     "numeric_literals.aoo": {
+        b"backwards = 8 >> -1": "type checking of a negative shift count",
         b"overflow = 300;": "integer range",
         b"sum = 200 + 100;": "constant result range",
         b"auto zero = 0;": "integer type inference",
@@ -103,7 +104,13 @@ DEFERRED: dict[str, dict[bytes, str]] = {
     "string_and_character_literals.aoo": {
         b"u16[1] tooShort": "encoded length",
         b'i16[5] signed = "hello"': "element type",
-        b'bool same = "abc" == wide': "comparison operand types",
+        b"bool bytesAndWide = bytes == wide": "comparison operand types",
+        b'bool wrongElements = signed == "if"': "comparison operand types",
+        b"bool tooLarge = unit ==": "character literal type and encoding",
+        b"u8 middle8 =": "UTF-8 character length",
+        b"u16 smile =": "UTF-16 character length",
+        b"u16 byte16 =": "UTF-8 byte escape type",
+        b"u8!* writable = c": "C literal pointee mutability",
         b'u8![] buffer = "abc"': "mutable slice of a literal",
         b'i16[] signed = "abc"': "element type",
         b"u8[] view = bytes": "array to slice",
@@ -594,13 +601,13 @@ def main() -> int:
         check_probes(executable)
         print("Focused CLI and token probes passed")
 
-    tasks = [task(fixture, path, label=path.name) for path in fixtures]
+    tasks: list[tuple[str, Callable[[], tuple[int, int, int] | None]]] = [task(fixture, path, label=path.name) for path in fixtures]
     if not options.skip_probes:
         tasks.append(("focused probes", probes))
     checks = CheckRunner(options.jobs)
     failed = False
     if options.jobs == 1:
-        counts = []
+        counts: list[tuple[int, int, int] | None] = []
         for name, function in tasks:
             try:
                 counts.append(function())

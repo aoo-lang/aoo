@@ -299,6 +299,8 @@ def check_disambiguation(executable: Path) -> None:
         ("i32 f(i32* p) { return 2 * *p; }", {"PointerType", "BinaryExpression", "PrefixExpression"}),
         ("void f() { f<A<B>>(x); a >= b; a >> b; }", {"ComptimeArguments", "CallExpression",
                                                     "ComparisonExpression", "BinaryExpression"}),
+        ("void f() { visit<Zip<Ks := u8; u16, Vs := u32>>(); a > b; a >> b; }",
+         {"ComptimeArguments", "NamedComptimeArgument", "CallExpression", "ComparisonExpression", "BinaryExpression"}),
         ("void f() { T value = init; value; }", {"VariableDecl", "ExprStmt"}),
         ("i32 f() { if ready { return Point {x = 1}; } return 0; }", {"IfStmt", "Block", "ConstructionExpression"}),
         ("void f() { f(x); x[0]; T [1, 2]; }", {"CallExpression", "IndexExpression", "ConstructionExpression"}),
@@ -331,7 +333,7 @@ def check_disambiguation(executable: Path) -> None:
                 groups[piece.token].append(malformed.encode()[slice(*piece.span)])
             check([pieces for pieces in groups.values() if len(pieces) > 1] == [[b">", b">", b"="]],
                   "recovered >>= did not preserve the two greater slices and assignment remainder")
-        if number == 9:
+        if source == "i32 f() => if (ready) 1 else 2 + 3;":
             value_if = next(index for index, node in enumerate(tree.nodes) if node.kind == "IfExpression")
             child_of_kind(tree, value_if, "BinaryExpression")
 
@@ -476,7 +478,7 @@ def check_revised_syntax(executable: Path) -> None:
         ("void f() { auto {o =, count} = a; }", "parse.destructuring-field"),
         ("void f() { auto {o = void} = a; }", "parse.destructuring-field"),
         ("trait Convert<type U> in Plain {}", "parse.trait-argument-parameter"),
-        ("void f(Holder<^> x) {}", "parse.noreturn-context"), ("type T = ^;", "parse.noreturn-context"),
+        ("void f(^ x) {}", "parse.noreturn-context"), ("type T = ^;", "parse.noreturn-context"),
         ("void f() { void x = g(); }", "parse.void-storage"), ("type T { void[2] x; }", "parse.void-storage"),
         ("type V { V op+(~self, V x) => x; }", "parse.operator-transfer"),
         ("type V { V op+(self, V! x) => x; }", "parse.operator-mutability"),

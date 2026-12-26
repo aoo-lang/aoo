@@ -12,6 +12,34 @@ namespace AOO::Frontend {
     protected:
         inline Derived& checker() { return static_cast<Derived&>(*this); }
 
+        struct CheckedLayout {
+            std::optional<Layout> value{};
+            bool oversized = false;
+        };
+
+        inline CheckedLayout checkedLayout(ID id, SourceRange at) {
+            TargetLayouts layouts(result.table, [&](ID part) { return checker().layoutMembers(part); },
+                [&](ID ancestor, ID child) { return growingLayout(ancestor, child); });
+            try {
+                return {layouts.get(id)};
+            } catch (const TargetLayouts::SizeLimit& issue) {
+                if (std::ranges::none_of(result.diagnostics, [&](const Diagnostic& diagnostic) {
+                    return diagnostic.code == "type.layout-size" && diagnostic.range == at;
+                })) fail(at, "type.layout-size", issue.what());
+                else explainFailure();
+                return {.oversized = true};
+            } catch (const std::runtime_error&) {
+                // Incomplete and recursive types have their own diagnostics.
+                return {};
+            }
+        }
+
+        inline bool checkObjectSize(ID id, SourceRange at) {
+            if (!concreteType(id)) return true;
+            const auto form = result.table[result.table.valueType(id)].form;
+            return (form != TypeForm::Array && form != TypeForm::Nominal && form != TypeForm::Closure) || !checkedLayout(id, at).oversized;
+        }
+
         struct Handle {
             HandleKind kind;
             ID owner;
@@ -339,23 +367,18 @@ namespace AOO::Frontend {
             if (word == "YieldType" && iterator) return {kind, shape.parts.front()};
             if ((word == "ReturnType" || word == "is_noreturn") && (closure || function || iterator)) {
                 const auto returned = iterator ? shape.parts.back() : peeled.parts.front();
-                const bool never = result.table[returned].name == "^";
-                if (word == "is_noreturn") return reflectionBool(never);
-                if (!never) return {kind, returned};
-                return invalid("type.reflection-prerequisite", "A no-return signature has no `ReturnType`.");
+                if (word == "is_noreturn") return reflectionBool(result.table[returned].name == "^");
+                return {kind, returned};
             }
             if (word == "dup_auto" || word == "dup_void")
                 return reflectionBool(duplication(owner) == (word == "dup_auto" ? DupMode::Implicit : DupMode::Disabled));
             if (word == "needs_destroy") return reflectionBool(reflectionNeedsDestroy(owner));
             if (word == "size" || word == "align") {
                 if (!complete) return {kind, valueTypeAt(owner, at)};
-                TargetLayouts layouts(result.table, [&](ID id) { return checker().layoutMembers(id); });
-                try {
-                    const auto& layout = layouts.get(owner);
-                    return reflectionCount(word == "size" ? layout.size : layout.alignment);
-                } catch (const std::runtime_error&) {
-                    return {kind, result.table.primitive("usize"), {}, {}, owner};
-                }
+                const auto layout = checkedLayout(owner, at);
+                if (layout.oversized) return {kind, error};
+                if (layout.value) return reflectionCount(word == "size" ? layout.value->size : layout.value->alignment);
+                return {kind, result.table.primitive("usize"), {}, {}, owner};
             }
             if (word == "fields") return invalid("type.fields-reflection", "The `fields` item requires a compound type.");
             return invalid("type.reflection-prerequisite", "This type has no " + diagnosticCode(word) + " item.");
@@ -600,11 +623,9 @@ namespace AOO::Frontend {
                     return reflectionBool(found != visibility.end() && interner.text(found->second) == "public");
                 }
                 if (word == "offset") {
-                    TargetLayouts layouts(result.table, [&](ID id) { return checker().layoutMembers(id); });
-                    try {
-                        const auto& offsets = layouts.get(owner).offsets;
-                        if (handle.index < offsets.size()) return reflectionCount(offsets[handle.index]);
-                    } catch (const std::runtime_error&) {}
+                    const auto layout = checkedLayout(owner, at);
+                    if (layout.oversized) return {kind, error};
+                    if (layout.value && handle.index < layout.value->offsets.size()) return reflectionCount(layout.value->offsets[handle.index]);
                     return invalid("type.field-reflection", "The compiler could not determine the layout of this field.");
                 }
             }

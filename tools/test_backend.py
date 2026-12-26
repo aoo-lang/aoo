@@ -12,13 +12,16 @@ import subprocess
 
 import check_process
 from check_runner import CheckRunner, add_jobs, isolated, task
-from stage_schema import Validator, records
+from stage_schema import Validator, is_array, is_object, records
 from test_frontend import RunnerOptions, check, diagnostic_messages
 from test_mir import functions as mir_functions
 
 
 CASES = Path(__file__).resolve().parent / "run"
 EXITS = {
+    "callable_type_expansion": 42, "constructed_trait": 42, "noreturn_adapter": 42,
+    "nested_generic_layout": 42, "nested_implemented_types": 42, "expanded_callable_deduction": 42,
+    "nested_implementation_packs": 42,
     "dependent_types": 20,
     "type_aliases": 42,
     "minimal": 7, "calls": 42, "floating": 42, "layout": 42, "pointer": 42,
@@ -143,7 +146,7 @@ def outputs(compiler: Path, cwd: Path) -> None:
         "GENERAL": ["-h, --help", "-v, --version"],
         "INPUTS": ["FILES...", "--literal-code CODE", "--no-std", "--no-std-module MODULE"],
         "C HEADERS": ["-I DIR", "-D NAME[=VALUE]"],
-        "COMPILATION": ["--target TARGET:{x86_64-windows-msvc}", "-O LEVEL", "--optimize-for GOAL:{speed, size}",
+        "COMPILATION": ["--build-option NAME", "--target TARGET:{x86_64-windows-msvc}", "-O LEVEL", "--optimize-for GOAL:{speed, size}",
                         "--instantiation-depth N", "--no-wrappable-checks"],
         "LINKING": ["-L DIR", "-l NAME"],
         "OUTPUT": ["--emit KIND:{token, cst, ast, names, types, mir, ir, asm, obj, exe}[=PATH]", "-c", "-o, --output FILE"],
@@ -156,7 +159,7 @@ def outputs(compiler: Path, cwd: Path) -> None:
         check([row.strip().split("  ", 1)[0] for row in section.splitlines() if re.match(r"^  \S", row)]
               == options, f"{label}: {section}")
     column = lines[lines.index("GENERAL:") + 1].index("Display this help")
-    for option in (sections["COMPILATION"][0], sections["COMPILATION"][2], sections["OUTPUT"][0]):
+    for option in (sections["COMPILATION"][1], sections["COMPILATION"][3], sections["OUTPUT"][0]):
         row = lines.index("  " + option)
         check(re.match(rf"^ {{{column}}}\S", lines[row + 1]) is not None, f"Misaligned help for {option}")
     optimization = next(line for line in lines if line.startswith("  -O LEVEL"))
@@ -791,6 +794,62 @@ def reflection_runs(compiler: Path, cwd: Path) -> int:
     return 2 * len(cases)
 
 
+def language_identity_runs(compiler: Path, cwd: Path) -> int:
+    image = cwd / "language.exe"
+    mir = cwd / "language.mir"
+    target = CASES / "target_branches.aoo"
+    header = CASES.parent / "fixtures/top_level_if.h"
+    for flags, expected in (((), 7), (("-D", "extended"), 7), (("--build-option", "extended"), 42),
+                            (("--build-option", "extended", "--build-option", "extended"), 42),
+                            (("--build-option", "extended,other"), 7), (("--build-option", "扩展"), 42)):
+        compile_ok(compiler, cwd, target, header, *flags, "-o", image)
+        result = invoke(image, cwd=cwd)
+        check(result.returncode == expected and not result.stdout and not result.stderr, repr(result))
+    pair = (CASES / "trait_intersection.aoo", CASES / "trait_intersection_lib.aoo")
+    for flags, inputs in (((), pair), (("-O2",), pair[::-1])):
+        compile_ok(compiler, cwd, *inputs, *flags, "--emit", f"mir={mir}", "--emit", f"exe={image}")
+        functions = mir_functions(mir.read_bytes())
+        check(any(block["exit"].get("dispatchComponent") is not None for function in functions for block in function["blocks"]),
+              "intersection dispatch is missing from MIR")
+        result = invoke(image, cwd=cwd)
+        check(result.returncode == 42 and not result.stdout and not result.stderr, repr(result))
+    return 8
+
+
+def foreign_modifier_runs(compiler: Path, cwd: Path) -> int:
+    source = """i32 sum<type T>(T value) {
+    i32! result = 0;
+    if T == i32 || T == u8 {
+        #vendor:deep:unroll(4 -> [#target:unsupported, unknown tokens]) for (i32! i = 0; i < (value as i32); i++) { result += 1; }
+    }
+    if false { #vendor:discarded i32 unused = 1; }
+    return result;
+}
+i32 offset(i32 x) { #vendor:applied return x + 40; }
+i32 main() => offset(sum(1i32) + sum(1u8) + sum(1u16));"""
+
+    def without_locations(value: object) -> object:
+        if is_object(value):
+            return {key: without_locations(item) for key, item in value.items() if key not in {"begin", "end"}}
+        if is_array(value):
+            return [without_locations(item) for item in value]
+        return value
+
+    plain = source.replace("#vendor:deep:unroll(4 -> [#target:unsupported, unknown tokens]) ", "")
+    plain = plain.replace("#vendor:discarded ", "").replace("#vendor:applied ", "")
+    image, mir = cwd / "foreign-modifier.exe", cwd / "foreign-modifier.jsonl"
+    lowerings: list[object] = []
+    for code, expected in ((source, [(4, "parse.ignored-compiler-identifier"), (9, "parse.ignored-compiler-identifier")]), (plain, [])):
+        compiled = invoke(compiler, "--no-std", "--literal-code", code, "--emit", f"mir={mir}", "--emit", f"exe={image}", cwd=cwd)
+        messages = [(int(match[2]), match[7]) for match, _ in diagnostic_messages(compiled) if match[7] != "flow.unreachable"]
+        check(compiled.returncode == 0 and messages == expected, compiled.stderr.decode())
+        lowerings.append(without_locations(records("mir", mir.read_bytes())))
+        result = invoke(image, cwd=cwd)
+        check(result.returncode == 42 and not result.stdout and not result.stderr, repr(result))
+    check(lowerings[0] == lowerings[1], "Ignoring a modifier changed MIR other than source offsets")
+    return 2
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -825,9 +884,13 @@ def main() -> int:
         yield isolated(visibility_runs, compiler)
         yield isolated(reexport_runs, compiler)
         yield isolated(reflection_runs, compiler)
+        yield isolated(language_identity_runs, compiler)
+        yield isolated(foreign_modifier_runs, compiler)
         yield isolated(shorthand_conversions, compiler)
         yield isolated(branch_conversions, compiler)
         yield from (native(name, expected) for name, expected in EXITS.items())
+        yield native("nested_implemented_types", EXITS["nested_implemented_types"], "--no-std")
+        yield native("nested_implementation_packs", EXITS["nested_implementation_packs"], "--no-std")
         yield from (native(name, EXITS[name], "-O2") for name in optimized)
         yield isolated(trait_order, compiler)
         yield from (native(name, panic) for name, panic in PANICS.items())
@@ -839,7 +902,7 @@ def main() -> int:
     checks = CheckRunner(options.jobs)
     native_runs = sum(result for result in checks.iterate(backend_checks()) if result is not None)
     checks.finish()
-    native_runs += len(EXITS) + len(optimized) + len(PANICS) + 22
+    native_runs += len(EXITS) + len(optimized) + len(PANICS) + 24
     print(f"Passed {native_runs} native runs and CLI output checks.")
     return 0
 

@@ -91,8 +91,108 @@ namespace AOO::Frontend::detail {
             Impl
         };
 
+        inline std::vector<std::size_t> unavailableIdentifiers(std::size_t end) const {
+            std::vector<std::size_t> unavailable;
+            for (std::size_t i = 1; i < end; ++i) {
+                if (kind(i) != TokenKind::CompilerIdentifier) continue;
+                const auto path = compilerPath(i);
+                if (!path.definition) unavailable.push_back(position().token + i);
+                i = path.end - 1;
+            }
+            return unavailable;
+        }
+
+        // Parse nested candidates first so each unsupported identifier is checked
+        // when its own arm is selected.
+        template<typename Body>
+        inline void conditionalBlock(CSTKind block, CSTKind statement, Body body) {
+            const auto start = mark();
+            const auto saved = checkpoint();
+            const auto end = at("{") ? afterGroup(0) : 0;
+            const auto unavailable = unavailableIdentifiers(end);
+            std::optional<std::size_t> opaque;
+            bool recoverable = false;
+            if (unavailable.empty()) body();
+            else {
+                try {
+                    body();
+                    const auto nested = nodesSince(saved);
+                    for (const auto token : unavailable) {
+                        if (std::ranges::none_of(nested, [&](const auto& node) {
+                            return node.opaqueTokens && token >= node.opaqueTokens->first && token < node.opaqueTokens->second;
+                        })) {
+                            opaque = token;
+                            break;
+                        }
+                    }
+                    if (!opaque && diagnosticCount() != saved.diagnosticCount) {
+                        if (position().token == saved.cursor.token + end) {
+                            recoverable = true;
+                            deferDiagnostics(saved);
+                        } else opaque = unavailable.front();
+                    }
+                } catch (const NestingDepth&) {
+                    opaque = unavailable.front();
+                }
+            }
+            if (opaque) {
+                restore(saved);
+                const auto stop = saved.cursor.token + end;
+                while (position().token < *opaque) bump();
+                const auto stmt = mark();
+                const auto path = compilerPath();
+                for (std::size_t i = 0; i < path.end; ++i) bump();
+                finish(stmt, CSTKind::NameExpression);
+                finish(stmt, statement);
+                while (position().token < stop) bump();
+            }
+            const auto node = finish(start, block);
+            if (opaque || recoverable) markOpaque(node, saved.cursor.token, saved.cursor.token + end);
+            if (block == CSTKind::Block)
+                guardDiagnostics(saved, {source.id(), lexed.tokens[saved.cursor.token].range.begin, previousEnd()});
+        }
+
+        inline void topLevelBlock() {
+            conditionalBlock(CSTKind::TopLevelBlock, CSTKind::CompilerStatement, [&] {
+                if (!expect("{")) return;
+                while (!eof() && !at("}")) {
+                    const auto before = position();
+                    topLevelItem();
+                    advanceOnFailure(before);
+                }
+                expect("}");
+            });
+        }
+
+        inline void topLevelIf() {
+            auto nesting = nest();
+            bump();
+            const auto head = mark();
+            expression(true);
+            finish(head, CSTKind::IfHead);
+            topLevelBlock();
+            if (eat("else")) {
+                if (at("if")) topLevelIf();
+                else topLevelBlock();
+            }
+            nesting.finish(CSTKind::TopLevelIf);
+        }
+
         inline void topLevelItem() {
-            if (kind() == TokenKind::CompilerIdentifier) {
+            ignoredModifiers();
+            if (at("if")) {
+                topLevelIf();
+                return;
+            }
+            if (const auto* item = kind() == TokenKind::CompilerIdentifier ? compilerPath().definition : nullptr;
+                item && item->topLevelStatement) {
+                const auto start = mark();
+                expression();
+                expect(";");
+                finish(start, CSTKind::CompilerStatement);
+                return;
+            }
+            if (kind() == TokenKind::CompilerIdentifier && !compilerType()) {
                 compilerDeclaration();
                 return;
             }
@@ -173,7 +273,7 @@ namespace AOO::Frontend::detail {
         }
 
         inline void typedDeclaration(DeclContext context, bool cExport = false, bool explicitVisibility = false) {
-            if (kind() == TokenKind::CompilerIdentifier) {
+            if (kind() == TokenKind::CompilerIdentifier && !compilerType()) {
                 compilerDeclaration();
                 return;
             }
@@ -198,7 +298,10 @@ namespace AOO::Frontend::detail {
                 return;
             }
             const auto name = mark();
-            if (!declarationName()) return;
+            if (!declarationName()) {
+                finish(start, CSTKind::Error);
+                return;
+            }
             const bool topLevel = context == DeclContext::Top;
             const bool completeComptimeParameters = declarationComptimeParameters(topLevel);
             if (at("(")) {
@@ -325,6 +428,7 @@ namespace AOO::Frontend::detail {
         inline void enumVariants() {
             bool sawFailureSection = false;
             while (!eof() && !at("}")) {
+                ignoredModifiers();
                 if (at("else") && text(1) == ":") {
                     if (sawFailureSection) error("parse.enum-failure-section", "An enum has at most one failure section.");
                     sawFailureSection = true;
@@ -429,13 +533,7 @@ namespace AOO::Frontend::detail {
         inline void traitImplementationBody(std::size_t start, bool nested) {
             if (!nested) {
                 expect("in");
-                if (at("type") && text(1) != "(") {
-                    error("parse.trait-impl-type", "A trait implementation must name the type it implements.");
-                    comptimeParameter();
-                }
-                else {
-                    implementationType();
-                }
+                implementationType();
             }
             declCondition();
             memberBody(DeclContext::Impl, "{", "}");
@@ -455,6 +553,7 @@ namespace AOO::Frontend::detail {
         inline void members(DeclContext context, std::string_view close) {
             while (!eof() && !at(close)) {
                 const auto before = position();
+                ignoredModifiers();
                 declaration(context);
                 advanceOnFailure(before);
             }
@@ -696,7 +795,7 @@ namespace AOO::Frontend::detail {
                 matchBody();
             }
             else if (eat("return")) {
-                if (!at(";") && !at(",") && !at("}")) ifLevel();
+                if (!eat("auto") && !at(";") && !at(",") && !at("}")) ifLevel();
             }
             else if (eat("break")) {
                 if (kind() == TokenKind::Label) bump();
@@ -740,6 +839,7 @@ namespace AOO::Frontend::detail {
         }
 
         inline void statement(bool allowUnwrap = true) {
+            if (allowUnwrap) ignoredModifiers();
             const auto start = mark();
             if (kind() == TokenKind::Label && text(1) == ":" && text(2) != "match") {
                 bump();
@@ -813,9 +913,24 @@ namespace AOO::Frontend::detail {
             else finish(start, CSTKind::ContinueStmt);
         }
 
-        inline void controlledStatement() {
-            if (at("{")) block();
-            else statement(false);
+        inline void branchBlock() {
+            conditionalBlock(CSTKind::Block, CSTKind::ExprStmt, [this] { blockContents(); });
+        }
+
+        inline void controlledStatement(bool branch = false) {
+            const auto start = checkpoint();
+            ignoredModifiers();
+            const auto begin = currentRange().begin;
+            if (at("{")) {
+                if (branch) branchBlock();
+                else block();
+            }
+            else {
+                if (beginsDeclaration() || beginsDestructuring() || at("trait") || (at("type") && text(1) != "("))
+                    error("parse.unbraced-declaration", "A declaration used as the body needs braces.");
+                statement(false);
+            }
+            if (branch) guardDiagnostics(start, {source.id(), begin, previousEnd()});
         }
 
         inline void ifStatement(std::size_t start) {
@@ -825,12 +940,12 @@ namespace AOO::Frontend::detail {
             ifHead(parenthesized);
             if (parenthesized) {
                 expect(")");
-                controlledStatement();
+                controlledStatement(true);
             }
             else {
-                block();
+                branchBlock();
             }
-            if (eat("else")) controlledStatement();
+            if (eat("else")) controlledStatement(true);
             nesting.finish(CSTKind::IfStmt);
         }
 
@@ -890,8 +1005,11 @@ namespace AOO::Frontend::detail {
             const auto head = mark();
             const bool parenthesized = eat("(");
             const bool beforeBlock = !parenthesized;
-            const bool cStyle = lookAhead([&] { forInitializer(beforeBlock); return at(";"); });
-            const bool construction = !parenthesized && !cStyle
+            // A categorized pack binding is unambiguous. An initializer trial
+            // could recover to a semicolon inside the body of this loop.
+            const bool packBinding = oneOf(text(at("~") ? 1 : 0), {"type", "trait", "enum"}) && beginsForBinding();
+            const bool cStyle = !packBinding && lookAhead([&] { forInitializer(beforeBlock); return at(";"); });
+            const bool construction = !packBinding && !parenthesized && !cStyle
                 && lookAhead([&] { forInitializer(true); return at("{"); })
                 && lookAhead([&] {
                     const auto diagnostics = diagnosticCount();
@@ -929,7 +1047,7 @@ namespace AOO::Frontend::detail {
                 if (!(parenthesized ? at(")") : at("{"))) expression(beforeBlock);
                 finish(head, CSTKind::CStyleForHead);
             } else {
-                const bool typed = beginsForBinding();
+                const bool typed = packBinding || beginsForBinding();
                 const bool iterator = typed || lookAhead([&] {
                     if (at("~")) bump();
                     loopCondition(beforeBlock);

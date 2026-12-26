@@ -19,11 +19,12 @@ CONFLICTS: dict[str, dict[int, set[str]]] = {}
 # actually violates the rule until the designers move the marker there.
 MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
     "compile-time/folds.aoo": {26: (23, "type.binary-operator")},
-    "compile-time/list_expansion.aoo": {89: (85, "type.unknown-member")},
+    "compile-time/list_expansion.aoo": {93: (89, "type.unknown-member")},
     "compile-time/parameter_packs.aoo": {186: (182, "own.access-overlap")},
     "expressions/value_construction.aoo": {183: (179, "type.initializer-count")},
     "statements/if.aoo": {25: (23, "parse.expected-token")},
     "statements/return.aoo": {53: (49, "own.pointer-escape"), 56: (49, "own.pointer-escape")},
+    "traits/trait_queries.aoo": {60: (52, "own.immutable")},
     "types/noreturn_type.aoo": {19: (17, "parse.noreturn-postfix")},
 }
 # A design line can depend on more than one round of the roadmap. Record the
@@ -36,30 +37,35 @@ ROUND_13_DIAGNOSTICS: dict[str, dict[int, set[str]]] = {
         34: {"type.generator-parameter"}, 43: {"type.generator-parameter"}, 51: {"type.generator-parameter"},
         59: {"type.generator-parameter"}, 68: {"type.generator-parameter"}, 78: {"type.return-path"},
         88: {"type.mismatch"}, 94: {"type.literal-type"}, 99: {"type.yield-context"}, 100: {"own.pointer-escape"},
-        108: {"type.yield-context"}, 126: {"own.pointer-escape"}, 137: {"own.pointer-escape"}, 149: {"own.loop-overlap"},
-        152: {"own.pointer-escape"}, 163: {"own.missing-void-marker"}, 195: {"own.pointer-escape"},
-        205: {"type.literal-type"}, 209: {"type.yield-value"}, 221: {"type.mismatch"},
+        108: {"type.yield-context"}, 130: {"own.pointer-escape"}, 141: {"own.pointer-escape"}, 153: {"own.loop-overlap"},
+        156: {"own.pointer-escape"}, 167: {"own.missing-void-marker"}, 199: {"own.pointer-escape"},
+        209: {"type.literal-type"}, 213: {"type.yield-value"}, 225: {"type.mismatch"},
     },
     "program/standard_library-2.aoo": {7: {"type.iterator-step-missing"}},
     "program/standard_library-3.aoo": {14: {"type.iterator-step-shape"}},
     "statements/loops.aoo": {
-        123: {"type.iteration-result"}, 127: {"type.iteration-result"}, 132: {"type.iteration-result"},
-        147: {"own.loop-grant"}, 149: {"type.iterable"}, 150: {"type.iteration-type"}, 173: {"type.mismatch"},
-        186: {"type.prvalue-marker"}, 244: {"own.immutable"}, 246: {"type.iteration-type"}, 250: {"type.iteration-type"},
-        253: {"own.pointer-escape"}, 258: {"type.iteration-type"}, 305: {"own.loop-grant"}, 307: {"type.iterable"},
-        324: {"parse.loop-discard-mutability"}, 325: {"type.iteration-type"}, 348: {"parse.expected-token"},
-        349: {"parse.for-head-parentheses"}, 352: {"parse.for-head-construction"}, 362: {"type.unwrap"},
-        363: {"parse.for-condition-declaration"}, 364: {"parse.expected-token", "parse.unexpected-token"},
-        369: {"parse.loop-binding-type"},
+        125: {"type.iteration-result"}, 129: {"type.iteration-result"}, 134: {"type.iteration-result"},
+        149: {"own.loop-grant"}, 151: {"type.iterable"}, 152: {"type.iteration-type"}, 175: {"type.mismatch"},
+        188: {"type.prvalue-marker"}, 246: {"own.immutable"}, 248: {"type.iteration-type"}, 252: {"type.iteration-type"},
+        255: {"own.pointer-escape"}, 260: {"type.iteration-type"}, 307: {"own.loop-grant"}, 309: {"type.iterable"},
+        326: {"parse.loop-discard-mutability"}, 327: {"type.iteration-type"}, 350: {"parse.expected-token"},
+        351: {"parse.for-head-parentheses"}, 354: {"parse.for-head-construction"}, 364: {"type.unwrap"},
+        365: {"parse.for-condition-declaration"}, 366: {"parse.expected-token", "parse.unexpected-token"},
+        371: {"parse.loop-binding-type"},
     },
     "types/noreturn_type.aoo": {40: {"type.return-path"}},
 }
 # An unlisted Error in the checking core must be diagnosed by the type checker.
 FAMILIES: dict[str, dict[str, set[int]]] = {
-    "c-interop/c_types.aoo": {"resolve.c-type": {15}, "parse.": {17}, "own.immutable": {62}},
-    "c-interop/exporting_functions_to_c.aoo": {"parse.": {17, 18, 21}},
+    "c-interop/c_types.aoo": {"resolve.c-type": {17, 20}, "parse.": {21}, "own.immutable": {66}},
+    "c-interop/exporting_functions_to_c.aoo": {"parse.": {18, 19, 22}},
     "c-interop/importing_c_declarations.aoo": {"parse.": {10, 11, 12, 15, 23}, "resolve.": {13, 14, 20}},
-    "compile-time/comptime_parameters.aoo": {"parse.": {42}, "type.constraint": {151}},
+    "compile-time/comptime_parameters.aoo": {"parse.": {42}, "resolve.comptime-default-scope": {176, 177}},
+    "compiler-identifiers/forms_and_positions.aoo": {
+        "parse.expected-token": {11, 46}, "parse.declarator-initializer": {12},
+        "parse.compiler-declaration": {49, 52, 53, 54, 55}, "type.compiler-item": {14}, "type.unknown-name": {45, 48},
+    },
+    "compiler-identifiers/names_and_modules.aoo": {"parse.": {7}, "type.compiler-item": {8}},
     "compile-time/conditional_declarations.aoo": {"parse.": {57}, "type.declaration-condition": {13, 14, 21, 29, 31, 35, 36, 37, 47}},
     "compile-time/compile_time_if.aoo": {"type.unknown-member": {37, 58}, "type.array-reflection": {66}},
     "compile-time/parametric_constants.aoo": {"type.constant-arguments": {25}},
@@ -70,10 +76,10 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     },
     "compile-time/list_expansion.aoo": {
         "parse.pack-expansion-item": {13, 14, 15, 16}, "own.parameter-address": {17},
-        "parse.fold-pattern": {18, 38, 116}, "parse.pack-expansion-pattern": {19, 59, 60},
-        "resolve.pack-expansion": {20, 21, 56, 57, 58, 81}, "type.pack-length": {33, 67},
-        "resolve.label-shadowing": {61}, "resolve.unknown-label": {62}, "type.pack-index": {80},
-        "type.unknown-name": {93},
+        "parse.fold-pattern": {18, 42, 120}, "parse.pack-expansion-pattern": {19, 63, 64},
+        "resolve.pack-expansion": {20, 21, 60, 61, 62, 85}, "type.pack-length": {37, 71},
+        "resolve.label-shadowing": {65}, "resolve.unknown-label": {66}, "type.pack-index": {84},
+        "type.unknown-name": {97},
     },
     "compile-time/parameter_packs.aoo": {
         "parse.": {15, 16, 26, 27, 99}, "parse.fold-operator": {30}, "own.view-marker": {51},
@@ -82,11 +88,11 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
         "parse.pack-expansion-adjacency": {178},
     },
     "examples/parameters_and_pointers.aoo": {"own.pointer-escape": {19}, "own.access-overlap": {30, 34}, "own.immutable": {37}},
-    "expressions/assignment.aoo": {"own.": {6, 12, 17, 27, 41, 43, 45}},
-    "expressions/conditions.aoo": {"parse.": {55, 59}, "parse.condition-context": {74}, "own.": {32}},
+    "expressions/assignment.aoo": {"own.": {6, 12, 17, 27, 41, 43, 45}, "own.immutable": {73}},
+    "expressions/conditions.aoo": {"parse.": {58, 62}, "parse.condition-context": {77}, "own.": {35}},
     "expressions/conversions.aoo": {"own.": {19, 21, 95}},
     "expressions/enum_variant_construction.aoo": {"own.": {24, 28}},
-    "expressions/indexing_and_slicing.aoo": {"parse.": {47, 102}, "own.immutable": {34, 50}, "type.index": {37}},
+    "expressions/indexing_and_slicing.aoo": {"parse.": {47, 129}, "own.immutable": {34, 50}, "type.index": {37}},
     "expressions/operator_overloading.aoo": {
         "parse.": {148, 152, 156, 160, 161, 191, 199, 207, 211, 212, 213}, "parse.operator-visibility": {218, 219, 233},
         "type.deduction-missing": {251}, "type.conversion-path": {259},
@@ -100,7 +106,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
         "parse.": {78, 152, 160}, "own.": {69, 72, 89}, "parse.spread-equals": {168},
         "parse.spread-spacing": {169}, "resolve.pack-expansion": {171}, "type.positional-expansion": {172},
     },
-    "functions/default_values.aoo": {"parse.": {33}},
+    "functions/default_values.aoo": {"parse.default-marker": {48}},
     "functions/formatted_string_arguments.aoo": {
         "parse.": {29, 31, 32}, "own.missing-void-marker": {26}, "resolve.type-member": {45}, "type.formatted-argument": {52},
         "parse.pack-expansion-position": {60},
@@ -110,7 +116,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
         "resolve.": {81, 83, 86, 95, 96},
         "own.": {17, 23, 25, 30, 31, 39, 47, 65, 71},
     },
-    "functions/methods_and_receivers.aoo": {"parse.": {45, 46}, "own.": {16, 22, 24}},
+    "functions/methods_and_receivers.aoo": {"parse.": {45, 46, 50, 51}, "own.": {16, 22, 24, 67, 68, 84}},
     "functions/named_arguments.aoo": {
         "parse.": {24}, "own.": {43, 55, 57},
         "type.positional-argument-order": {90}, "parse.pack-expansion-position": {91},
@@ -124,7 +130,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     },
     "lexical/numeric_literals.aoo": {"lex.": {2, 3, 27, 28, 29, 30, 38, 39, 40, 42, 43, 52, 53, 54, 57, 69, 70}, "parse.": {55, 56}},
     "lexical/operators_and_punctuation.aoo": {"lex.": {5, 6, 7}, "parse.": {4}},
-    "lexical/string_and_character_literals.aoo": {"lex.literal-line-break": {76}, "lex.interpolation-line-break": {108}, "lex.": {8, 9, 10, 11, 12, 53, 54, 55, 61, 65, 66, 67, 68, 69, 71, 104, 105, 106, 124, 125, 126}},
+    "lexical/string_and_character_literals.aoo": {"lex.literal-line-break": {99}, "lex.interpolation-line-break": {131}, "lex.": {8, 9, 10, 11, 12, 74, 75, 76, 84, 88, 89, 90, 91, 92, 94, 127, 128, 129, 147, 148, 149}},
     "ownership/access_overlap.aoo": {"own.": {40, 46, 52, 55, 58, 66, 70, 73, 79}},
     "ownership/destruction.aoo": {"own.": {48, 56, 60}},
     "ownership/dup.aoo": {"parse.": {53}, "own.": {20, 35, 41, 51, 52, 78, 81, 84, 109, 119, 125, 129, 140, 153, 161, 165, 170, 181}},
@@ -152,7 +158,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "program/export_facade-app.aoo": {"resolve.": {5, 6}, "type.interface-visibility": {7, 8}},
     "program/export_facade-client.aoo": {"resolve.": {4, 5}},
     "program/exports.aoo": {"parse.": {10, 26, 37}, "resolve.": {32}},
-    "program/global_variables.aoo": {"parse.": {24, 25, 26}, "own.": {30, 33, 34, 35}},
+    "program/global_variables.aoo": {"parse.": {42, 43, 44}, "own.": {48, 51, 52, 53}},
     "program/holes.aoo": {"parse.": {29, 30, 31, 32}},
     "program/imports.aoo": {"parse.": {7, 17, 19, 39, 40, 41}, "resolve.": {9, 11, 21, 23, 29, 32, 38}},
     "program/modules-1.aoo": {"parse.": {3, 5, 7}},
@@ -162,25 +168,27 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "program/re_exports-1.aoo": {"resolve.": {4}},
     "program/re_exports-2.aoo": {"resolve.": {4}},
     "program/scopes.aoo": {"resolve.": {8, 22, 24, 25, 26, 27, 28, 29, 30, 36, 43}},
+    "program/top_level_if.aoo": {"parse.top-level-condition": {34, 38, 42, 46}, "parse.": {51, 54, 58}},
     "reflection/enum_items.aoo": {"resolve.type-member": {18}, "resolve.reflection-item": {12, 14}},
     "reflection/reflection_handles.aoo": {
         "resolve.member-path": {20, 39}, "type.field-path": {41, 42, 47}, "type.private-field": {58, 59, 63},
         "type.field-handle": {60}, "type.declaration-condition": {77}, "type.variant-pattern": {106, 171},
     },
     "reflection/type_items.aoo": {"resolve.reflection-item": {23}, "type.array-reflection": {27, 29}, "type.reflection-name": {53}},
-    "reflection/reflection_items.aoo": {"resolve.reflection-item": {25}, "type.deduction-missing": {24}, "resolve.pack-dependency": {52, 53}, "type.pack-item": {59, 60}},
-    "statements/break_and_continue.aoo": {"parse.": {36}, "resolve.": {19, 43}},
+    "reflection/reflection_items.aoo": {"resolve.reflection-item": {25}, "type.deduction-missing": {24}, "resolve.pack-dependency": {65, 66}, "type.pack-item": {72, 73}},
+    "statements/break_and_continue.aoo": {"parse.": {36}, "resolve.": {19, 43, 52}},
+    "statements/blocks.aoo": {"parse.": {27}},
     "statements/destructuring.aoo": {"parse.": {35, 59, 60}, "resolve.": {33}, "own.": {20, 27, 32, 44, 48, 53}},
-    "statements/if.aoo": {"parse.": {11, 34, 49, 116, 117, 118, 119}, "own.": {109}},
+    "statements/if.aoo": {"parse.": {11, 34, 55, 62, 129, 130, 131, 132}, "own.": {122}},
     "statements/loops.aoo": {
-        "parse.": {16, 28, 40, 44, 58, 62, 80, 192, 293, 324, 348, 349, 352, 363, 364, 369},
-        "own.": {67, 70, 78, 82, 148, 152, 158, 164, 181, 187, 201, 244, 253, 301},
+        "parse.": {18, 30, 42, 46, 60, 64, 82, 194, 295, 326, 350, 351, 354, 365, 366, 371, 409},
+        "own.": {69, 72, 80, 84, 150, 154, 160, 166, 183, 189, 203, 246, 255, 303, 401},
     },
-    "statements/match.aoo": {"parse.": {114, 121, 321}, "parse.match-only-else": {373, 376}, "resolve.": {177, 181}, "own.": {125, 132, 136, 152, 205, 212, 217, 223, 246, 255, 268, 276}},
+    "statements/match.aoo": {"parse.": {114, 121, 329}, "parse.match-only-else": {381, 384}, "resolve.": {185, 189}, "own.": {125, 132, 136, 160, 213, 220, 225, 231, 254, 263, 276, 284}},
     "statements/return.aoo": {"own.": {26, 30}},
-    "statements/unwrapping_with_else.aoo": {"parse.": {121, 125, 127, 130}, "parse.unwrap-initializer": {157}, "parse.match-only-else": {145, 171}, "type.unwrap-block-value": {169, 190, 194}, "own.": {117}},
+    "statements/unwrapping_with_else.aoo": {"parse.": {147, 149, 151, 152, 189, 193, 195, 198}, "parse.unwrap-initializer": {239}, "parse.match-only-else": {227, 253}, "type.unwrap-block-value": {251, 272, 276}, "own.": {171}},
     "traits/field_requirements-1.aoo": {"parse.": {126}, "type.trait-field": {72, 88, 94, 100, 106, 122, 146, 156, 171}},
-    "traits/trait_pointers.aoo": {"own.immutable": {24, 108}, "own.indirect-move": {112}, "type.trait-pointer-member": {122, 123, 124, 125, 126, 148, 149}},
+    "traits/trait_pointers.aoo": {"own.immutable": {24, 108}, "own.indirect-move": {112, 238, 239}, "type.trait-pointer-member": {122, 123, 124, 125, 126, 145, 147}},
     "traits/field_requirements-2.aoo": {"type.private-field": {12}},
     "traits/trait_implementations-2.aoo": {"type.trait-module": {6}},
     "traits/trait_aliases.aoo": {"parse.": {24}},
@@ -188,7 +196,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "traits/trait_declarations.aoo": {
         "parse.": {39}, "type.unknown-member": {70}, "type.trait-missing": {78}, "type.constraint": {119}, "type.trait-cast": {124},
     },
-    "traits/trait_implementations-1.aoo": {"parse.": {156, 185}, "type.trait-default": {205}, "type.argument-name": {220}},
+    "traits/trait_implementations-1.aoo": {"parse.": {185}, "type.trait-default": {205}, "type.argument-name": {220}},
     "types/arrays.aoo": {"parse.": {7}, "own.": {23}},
     "traits/method_resolution.aoo": {
         "own.": {332}, "resolve.type-member": {223}, "type.trait-missing": {325, 327}, "type.trait-dereference": {326},
@@ -196,12 +204,12 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
         "type.ambiguous-method": {51, 77, 78}, "type.ambiguous-operator": {149, 271}, "type.operator-operand": {197},
         "type.binary-operator": {384},
     },
-    "types/callable_types.aoo": {"parse.": {85, 130}, "own.": {20, 38, 49, 91, 138, 142, 144, 145, 152, 165}},
+    "types/callable_types.aoo": {"parse.": {85, 130, 243}, "own.": {20, 38, 49, 91, 138, 142, 144, 145, 152, 165}},
     "types/compound_types.aoo": {"parse.": {125}, "resolve.": {17, 71}, "own.": {28, 29}},
-    "types/enums.aoo": {"type.enum-reflection": {262}, "parse.": {12, 121, 211, 272}, "resolve.": {149, 152, 165, 268}, "own.": {250, 264}},
+    "types/enums.aoo": {"type.enum-reflection": {277}, "parse.": {12, 121, 214, 287}, "resolve.": {149, 152, 165, 283}, "own.": {253, 279}},
     "types/field_packs.aoo": {"own.immutable": {81}, "own.use-void": {91}, "own.contract-field": {126}},
     "types/iterator_types.aoo": {"parse.": {22}, "own.": {41, 42}},
-    "types/noreturn_type.aoo": {"parse.": {21, 54}},
+    "types/noreturn_type.aoo": {"parse.": {21, 55}},
     "types/pointers.aoo": {"own.": {62}},
     "types/range_types.aoo": {"parse.": {6, 7, 25}},
     "types/slices.aoo": {"own.": {32}},
@@ -219,7 +227,11 @@ def inputs_for(file: Path) -> list[Path]:
     if group in {"paths", "re_exports", "export_facade", "field_requirements", "trait_implementations", "top_level_visibility"}:
         return [file, *(p for p in sorted(file.parent.glob(f"{group}-*.aoo")) if p != file)]
     if file.parent.name == "c-interop" and file.stem != "exporting_functions_to_c":
-        return [file, ROOT / "tools/fixtures/c-interop.h"]
+        header = ROOT / "tools/fixtures/c-interop.h"
+        extra = header.with_name(f"{file.stem}.h")
+        return [file, header, *([extra] if extra.is_file() else [])]
+    if file.parent.name == "program" and file.stem == "top_level_if":
+        return [file, ROOT / "tools/fixtures/top_level_if.h"]
     return [file]
 
 
@@ -245,7 +257,7 @@ def check_annotations(executable: Path, root: Path, file: Path) -> tuple[list[st
     key = file.relative_to(TESTS).as_posix()
     codes = line_codes(executable, file, fixtures)
     if key == "statements/unwrapping_with_else.aoo":
-        for number in (63, 64):
+        for number in (68, 69):
             if codes[number]:
                 failures.append(f"{key}:{number}: unexpected error in formatted construction: {sorted(codes[number])}")
     # The design uses String without importing it. Preserve the original line numbers
@@ -321,15 +333,15 @@ def check_annotations(executable: Path, root: Path, file: Path) -> tuple[list[st
         unmarked = {number: actual for number, actual in codes.items() if number not in annotations and actual}
         if unmarked:
             failures.append(f"{key}: unexpected unmarked diagnostics {unmarked}")
-        if key == "reflection/reflection_items.aoo" and codes[36] != {"type.pack-item"}:
-            failures.append(f"{key}:36: expected only type.pack-item, got {sorted(codes[36])}")
+        if key == "reflection/reflection_items.aoo" and codes[49] != {"type.pack-item"}:
+            failures.append(f"{key}:49: expected only type.pack-item, got {sorted(codes[49])}")
         if key == "c-interop/c_types.aoo":
             recovery = {"parse.expected-name", "parse.expected-token", "parse.unexpected-token"}
-            if codes[17] != recovery:
-                failures.append(f"{key}:17: expected {sorted(recovery)}, got {sorted(codes[17])}")
+            if codes[21] != recovery:
+                failures.append(f"{key}:21: expected {sorted(recovery)}, got {sorted(codes[21])}")
     if key in {"functions/lambdas_and_captures.aoo", "types/callable_types.aoo"} or key.startswith(("program/top_level_visibility-", "program/export_facade-")):
         unmarked = {number: actual for number, actual in codes.items() if number not in annotations and actual}
-        expected: dict[int, set[str]] = {117: {"parse.hole"}} if key == "types/callable_types.aoo" else {}
+        expected: dict[int, set[str]] = {line: {"parse.hole"} for line in (117, 205, 206)} if key == "types/callable_types.aoo" else {}
         if unmarked != expected:
             failures.append(f"{key}: expected unmarked diagnostics {expected}, got {unmarked}")
     for lines in [*DEFERRED.get(key, {}).values(), *FAMILIES.get(key, {}).values(), WAITING.get(key, set()),

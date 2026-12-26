@@ -88,6 +88,7 @@ namespace AOO::Frontend {
         GroupType,
         QualifierType,
         ArrayType,
+        ImplementationParameterType,
         SliceType,
         FunctionType,
         ClosureType,
@@ -122,5 +123,6 @@ namespace AOO::Frontend {
         std::vector<ASTNode<ExprSyntax>> exprs;
         std::vector<ASTNode<TypeSyntax>> types;
         std::vector<ASTNode<PatternSyntax>> patterns;
+        std::vector<ExprID> compilerStatements{};
     };
 } // namespace AOO::Frontend

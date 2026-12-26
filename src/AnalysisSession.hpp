@@ -116,27 +116,37 @@ namespace AOO::Boot {
         inline void analyze(Stage last, bool localAST = false, bool editorHints = false, llvm::function_ref<void(const char*)> phase = {},
             llvm::function_ref<void(Stage)> ready = {}) {
             if (phase) phase("parse and lower AST");
+            const Frontend::CompilationTarget target{options.target, options.buildOptions};
+            bool usesTarget = false;
             for (const auto* source : inputs) {
                 auto& file = syntax.emplace_back(Syntax{*source, Frontend::lex(*source), {}, {}});
                 if (last == Stage::Token) continue;
                 file.parsed = Frontend::parse(*source, file.lexed);
+                target.select(*source, file.lexed, file.parsed);
+                usesTarget = usesTarget || Frontend::CompilationTarget::usesTarget(*source, file.lexed, file.parsed);
                 if (last == Stage::CST) continue;
                 if (last == Stage::AST || localAST) {
                     file.local = std::make_unique<LocalAST>();
                     file.local->ast = Frontend::lowerAST(*source, file.lexed, file.parsed, file.local->names);
                 }
                 if (last == Stage::AST) continue;
-                auto& unit = program.emplace_back(Frontend::ProgramFile{Frontend::lowerAST(*source, file.lexed, file.parsed, names), {}, source->path()});
+                auto& unit = program.emplace_back(Frontend::ProgramFile{Frontend::lowerAST(*source, file.lexed, file.parsed, names), {}, source->path(), options.buildOptions});
                 for (const auto& diagnostic : file.lexed.diagnostics)
                     if (diagnostic.severity == Frontend::DiagnosticSeverity::Error) unit.syntaxErrors.push_back(diagnostic.range);
                 for (const auto& diagnostic : file.parsed.diagnostics)
                     if (diagnostic.severity == Frontend::DiagnosticSeverity::Error && diagnostic.code != "parse.hole") unit.syntaxErrors.push_back(diagnostic.range);
+                for (const auto& item : file.parsed.guardedDiagnostics) {
+                    if (item.diagnostic.severity != Frontend::DiagnosticSeverity::Error) continue;
+                    if (item.branch) unit.guardedSyntaxErrors.push_back({item.diagnostic.range, *item.branch});
+                    else unit.syntaxErrors.push_back(item.diagnostic.range);
+                }
             }
             if (last > Stage::AST && !program.empty()) {
                 if (!paths.headers.empty() || !paths.standardHeaders.empty()) {
                     if (phase) phase("C headers");
                     importHeaders();
                 }
+                if (usesTarget) program.push_back(target.module(sources.add("<#target>", target.declarations()), names));
                 if (phase) phase("modules and names");
                 graph = Frontend::resolveModules(program, names, &imports);
                 index.emplace(graph, program, imports);
@@ -183,6 +193,8 @@ namespace AOO::Boot {
             for (const auto& file : syntax) {
                 for (const auto& d : file.lexed.diagnostics) report(d);
                 for (const auto& d : file.parsed.diagnostics) report(d);
+                for (const auto& item : file.parsed.guardedDiagnostics)
+                    if (!item.branch || (types.selected(*item.branch) && !types.discarded(item.diagnostic.range))) report(item.diagnostic);
             }
             reportHeaders();
             for (const auto& d : graph.diagnostics) report(d);

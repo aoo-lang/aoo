@@ -153,6 +153,10 @@ namespace AOO::Frontend {
             const auto& node = ast(file).exprs[id.index];
             if (const auto* wrapped = std::get_if<TypeOperandExpr>(&node.syntax)) return type(file, wrapped->type);
             if (const auto* group = std::get_if<GroupExpr>(&node.syntax)) return typeArgument(file, group->expression);
+            if (const auto* binary = std::get_if<BinaryExpr>(&node.syntax)) {
+                const auto op = interner.text(binary->operation);
+                if (op == "&" || op == "|") return combination(op, typeArgument(file, binary->left), typeArgument(file, binary->right));
+            }
             if (const auto* folded = std::get_if<FoldExpr>(&node.syntax)) return checker().combinationFold(file, id, *folded);
             if (const auto* literal = std::get_if<LiteralExpr>(&node.syntax); literal && interner.text(literal->spelling) == "void") {
                 result.files.at(file).typeLiterals.insert(id.index);
@@ -186,8 +190,8 @@ namespace AOO::Frontend {
             if (const auto* fn = std::get_if<CallExpr>(&node.syntax)) {
                 SemanticType shape{TypeForm::Function, {}, {requireWrittenCallableType(file, fn->callee, typeArgument(file, fn->callee), true)}};
                 if (shape.parts.front() == error) return error;
-                for (const auto& arg : fn->arguments.items) {
-                    if (!arg.value || arg.name || arg.expansion || arg.useDefault)
+                const auto append = [&](const Argument& arg) -> ID {
+                    if (!arg.value || arg.name || arg.useDefault)
                         return fail(arg.at.source, "type.argument-type", "A function type requires parameter types here.");
                     auto value = *arg.value;
                     const auto* prefix = std::get_if<PrefixExpr>(&ast(file).exprs[value.index].syntax);
@@ -198,8 +202,23 @@ namespace AOO::Frontend {
                         return fail(arg.at.source, "type.callable-transfer-mutability", "A transfer parameter type cannot have a top-level !.");
                     shape.transfers.push_back(transfer);
                     const auto typed = requireWrittenCallableType(file, parameter, typeArgument(file, parameter), false);
-                    if (typed == error) return error;
+                    if (typed.index <= inferred.index) return typed;
                     shape.parts.push_back(bindingType(typed, mut));
+                    return typed;
+                };
+                for (const auto& arg : fn->arguments.items) {
+                    if (!arg.expansion) {
+                        const auto value = append(arg);
+                        if (value.index <= inferred.index) return value;
+                        continue;
+                    }
+                    const auto first = result.diagnostics.size();
+                    const auto frames = expand(arg.at.source);
+                    if (!frames) return first == result.diagnostics.size() ? deferred : error;
+                    for (const auto& frame : *frames) {
+                        const auto value = inExpansion(frame, [&] { return append(arg); });
+                        if (value.index <= inferred.index) return value;
+                    }
                 }
                 return callableType(std::move(shape));
             }
@@ -223,6 +242,12 @@ namespace AOO::Frontend {
             if (const auto* builtin = std::get_if<BuiltinType>(&syntax)) {
                 const auto name = interner.text(builtin->spelling);
                 return name == "auto" ? inferred : result.table.primitive(name);
+            }
+            if (const auto* parameter = std::get_if<ImplementationParameterType>(&syntax)) {
+                if (!parameter->parameter.name) return error;
+                const auto at = parameter->parameter.name->at.source;
+                const auto binding = global.bindings.find({at.file, at.begin});
+                return binding == global.bindings.end() ? error : binding->second;
             }
             if (const auto* of = std::get_if<TypeOf>(&syntax)) {
                 const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[of->expression.index].syntax);
@@ -263,10 +288,10 @@ namespace AOO::Frontend {
                 if (op != "!" && op != "?" && op != "*") return deferred;
                 const auto operand = typeArgument(file, qual->type);
                 const auto base = result.table.valueType(operand);
-                if (op == "*" && result.table[base].form == TypeForm::TraitCombination)
-                    return fail(node.source, "type.trait-pointer", "A trait pointer must identify one concrete trait.");
+                if (op == "*" && result.table[base].form == TypeForm::TraitCombination && concreteType(base) && !result.table.traitPointee(base))
+                    return fail(node.source, "type.trait-pointer", "A trait pointer must identify a concrete trait or an intersection of concrete traits.");
                 if (result.table[operand].name == "^")
-                    return fail(node.source, "type.noreturn-attribute", "`^` only appears as a direct return type.");
+                    return rejectWrittenNoreturnConstruct(node.source);
                 if (
                     op == "?"
                     && operand != error
@@ -280,7 +305,11 @@ namespace AOO::Frontend {
             if (const auto* range = std::get_if<RangeType>(&syntax)) {
                 return rangeType(node.source, type(file, range->first), type(file, range->last), range->inclusive);
             }
-            if (const auto* slice = std::get_if<SliceType>(&syntax)) return result.table.wrap(TypeForm::Slice, typeArgument(file, slice->element));
+            if (const auto* slice = std::get_if<SliceType>(&syntax)) {
+                const auto element = typeArgument(file, slice->element);
+                if (result.table[element].name == "^") return rejectWrittenNoreturnConstruct(node.source);
+                return result.table.wrap(TypeForm::Slice, element);
+            }
             if (const auto* array = std::get_if<ArrayType>(&syntax)) {
                 if (const auto handle = reflectionHandle(file, id))
                     return handle->owner.index <= inferred.index ? handle->owner
@@ -294,6 +323,16 @@ namespace AOO::Frontend {
                     }
                 }
                 auto element = valueTypeAt(typeArgument(file, array->element), node.source);
+                if (result.table[element].name == "^") return rejectWrittenNoreturnConstruct(node.source);
+                if (array->lengthParameter) {
+                    if (!array->lengthParameter->name || element == error) return error;
+                    const auto at = array->lengthParameter->name->at.source;
+                    const auto binding = global.bindings.find({at.file, at.begin});
+                    if (binding == global.bindings.end()) return error;
+                    SemanticType shape{TypeForm::Array, {}, {element}};
+                    shape.lengthParameter = binding->second;
+                    return result.table.intern(std::move(shape));
+                }
                 if (array->inferLength) return result.table.wrap(TypeForm::Array, element);
                 return array->length ? arrayType(file, element, *array->length) : deferred;
             }
@@ -304,10 +343,34 @@ namespace AOO::Frontend {
                 if (yielded == deferred || returned == deferred) return deferred;
                 return result.table.intern({TypeForm::Iterator, {}, {yielded, returned}});
             }
-            if (const auto* fn = std::get_if<FunctionType>(&syntax)) return signature(file, fn->result, fn->parameters, TypeForm::Function, deferred, SignatureSource::WrittenType);
+            const auto callableSignature = [&](TypeID output, const Parameters& parameters, TypeForm kind) {
+                const auto sig = signature(file, output, parameters, kind, deferred, SignatureSource::WrittenType);
+                if (sig == deferred && std::ranges::any_of(parameters.items, &Parameter::expansion)) {
+                    if (auto expression = checker().dependentSyntax(file, id)) {
+                        expression->callableForm = kind;
+                        std::vector<ID> patterns{type(file, output)};
+                        const auto& resolved = names.at(file);
+                        for (const auto& param : parameters.items) {
+                            if (!param.expansion) {
+                                const auto written = param.type ? type(file, *param.type) : error;
+                                if (written == error) return error;
+                                patterns.push_back(bindingType(written, !param.transfer && callableMutableType(file, *param.type)));
+                                continue;
+                            }
+                            auto& part = expression->callableExpansions.emplace_back(patterns.size(), std::vector<ID>{});
+                            const auto selected = resolved.expansionUses.find(param.at.source.begin);
+                            if (selected == resolved.expansionUses.end()) continue;
+                            for (const auto used : selected->second) part.packs.push_back(packBinding(&resolved.uses[used], true));
+                        }
+                        return checker().deferredType(std::move(*expression), "expanded callable type", std::move(patterns));
+                    }
+                }
+                return sig;
+            };
+            if (const auto* fn = std::get_if<FunctionType>(&syntax)) return callableSignature(fn->result, fn->parameters, TypeForm::Function);
             if (const auto* fn = std::get_if<ClosureType>(&syntax)) {
-                const auto sig = signature(file, fn->result, fn->parameters, TypeForm::Closure, deferred, SignatureSource::WrittenType);
-                if (sig.index <= inferred.index || fn->captures.empty()) return sig;
+                const auto sig = callableSignature(fn->result, fn->parameters, TypeForm::Closure);
+                if (sig.index <= inferred.index || fn->captures.empty() || result.table[sig].form == TypeForm::DependentType) return sig;
                 auto shape = result.table[sig];
                 for (auto c : fn->captures) {
                     const auto capture = valueTypeAt(type(file, c), ast(file).types[c.index].source);

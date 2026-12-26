@@ -1,0 +1,28 @@
+trait Count { usize count(self); }
+trait Selected {}
+type Box<type T> {}
+type Tu<type... Ts> {}
+type Tv<type A, type... Ts> {}
+type Values<usize... Ns> {}
+
+trait Count in Tu<type... Ts>[] { usize count(self) => Ts:len; }
+trait Count in Box<Tu<type... Ts>> { usize count(self) => Ts:len; }
+trait Count in Tv<type A, type... Ts>* { usize count(self) => Ts:len; }
+trait Count in Tv<u8, type... Ts> { usize count(self) => Ts:len; }
+trait Count in Box<Values<usize... Ns>> { usize count(self) => Ns:len; }
+trait Selected in Box<Values<usize... Ns>> if Ns:len == 4 && Ns[0] == 19 {}
+
+void check() if (Count in Tu<>[]) && (Count in Tu<u16, u8>[])
+    && (Count in Tv<u8, u16>) && !(Count in Tv<u16>)
+    && (Selected in Box<Values<19, 20, 21, 22>>) && !(Selected in Box<Values<18, 20, 21, 22>>) {}
+
+i32 main() {
+    check();
+    Tu<u16, u8>[1] array = [{}];
+    Tu<>[1] empty = [{}];
+    Box<Tu<u8, u16, u32>> nested = {};
+    Tv<u16, u8, u16> pointed = {};
+    Tv<u8, u32> partial = {};
+    Box<Values<19, 20, 21, 22>> values = {};
+    return 30 + (array[..].count() + empty[..].count() + nested.count() + Count:count(&pointed) + partial.count() + values.count()) as i32;
+}

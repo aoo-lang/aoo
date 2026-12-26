@@ -7,10 +7,40 @@ namespace AOO::Frontend::detail {
         friend struct ASTBodyLowerer<ASTLowerer>;
         using ASTBodyLowerer::ASTBodyLowerer;
 
+        // A top-level condition is checked in an isolated file. No name in a
+        // branch can influence the declarations that the module exports.
+        inline AST isolatedCondition(NodeID head) {
+            Parts parts(*this, head);
+            const auto expr = needExpr(parts);
+            const auto site = origin(head);
+            const auto type = append<TypeID>(ast.types, head, NamedType{SpelledName{site, symbol("bool")}, false, {}});
+            Declarator test{site, SpelledName{site, symbol("#condition")}, {}, symbol("="), expr, {}};
+            ast.declarations.push_back(append<DeclID>(ast.decls, head, VariableDecl{type, {std::move(test)}}));
+            return std::move(ast);
+        }
+
         inline AST lower() {
-            std::optional<Symbol> section;
-            for (const auto id : parsed.nodes[parsed.root].children) {
-                if (category(id) == K::Token) continue;
+            lowerItems(parsed.root, {});
+            return std::move(ast);
+        }
+
+        inline void lowerItems(NodeID parent, std::optional<Symbol> section) {
+            for (const auto id : parsed.nodes[parent].children) {
+                if (category(id) == K::TopLevelIf) {
+                    lowerItems(id, section);
+                    continue;
+                }
+                if (category(id) == K::IfHead || category(id) == K::DiscardedBlock) continue;
+                if (category(id) == K::TopLevelBlock) {
+                    lowerItems(id, section);
+                    continue;
+                }
+                if (category(id) == K::CompilerStatement) {
+                    Parts parts(*this, id);
+                    ast.compilerStatements.push_back(needExpr(parts));
+                    continue;
+                }
+                if (category(id) == K::Token || category(id) == K::IgnoredCompilerModifier) continue;
                 if (category(id) == K::ModuleDecl && !ast.module && ast.declarations.empty()) {
                     Parts parts(*this, id);
                     ast.module = ModulePath{origin(id), parts.names(), recovery(parts, ASTCategory::Decl)};
@@ -25,7 +55,6 @@ namespace AOO::Frontend::detail {
                     ast.declarations.push_back(item);
                 }
             }
-            return std::move(ast);
         }
 
     private:

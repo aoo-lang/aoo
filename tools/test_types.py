@@ -13,6 +13,15 @@ from test_modules import write
 
 from type_checks.aliases import check_dependent_value_arguments, check_type_aliases
 from type_checks.calls import check_lambda_comptime, check_defaults, check_callable_values
+from type_checks.completeness import (
+    check_callable_expansion_deduction, check_dependent_branch_inputs, check_generic_binding_conditions,
+    check_generic_implementation_modules, check_generic_trait_fields, check_independent_definition_names,
+    check_independent_runtime_declaration_conditions, check_nested_implementation_patterns, check_nested_layouts,
+    check_nested_implementation_packs, check_query_failures_in_declaration_conditions, check_runtime_compiler_modifiers,
+    check_trait_field_instance_sites,
+    check_noreturn_constructs, check_parameter_blocks, check_implementation_definitions, check_duplicate_implementations,
+    check_object_size_uses, check_trait_condition_cycles, check_independent_implementation_conditions, check_noreturn_field_aliases,
+)
 from type_checks.deferred_types import check_dependent_types, check_reflection_type_completion
 from type_checks.dump import Dump
 from type_checks.instances import (
@@ -152,6 +161,27 @@ def main() -> None:
         task(check_nested_comparisons_and_lambdas, executable),
         isolated(check_trait_instances, executable),
         task(check_trait_specialization, executable),
+        task(check_noreturn_constructs, executable),
+        task(check_parameter_blocks, executable),
+        task(check_implementation_definitions, executable),
+        task(check_duplicate_implementations, executable),
+        task(check_object_size_uses, executable),
+        task(check_trait_condition_cycles, executable),
+        task(check_independent_implementation_conditions, executable),
+        task(check_noreturn_field_aliases, executable),
+        task(check_nested_layouts, executable),
+        task(check_nested_implementation_patterns, executable),
+        isolated(check_generic_implementation_modules, executable),
+        task(check_generic_trait_fields, executable),
+        task(check_runtime_compiler_modifiers, executable),
+        task(check_dependent_branch_inputs, executable),
+        task(check_generic_binding_conditions, executable),
+        task(check_independent_runtime_declaration_conditions, executable),
+        task(check_nested_implementation_packs, executable),
+        task(check_trait_field_instance_sites, executable),
+        task(check_independent_definition_names, executable),
+        task(check_query_failures_in_declaration_conditions, executable),
+        task(check_callable_expansion_deduction, executable),
         isolated(check_generic_instances, executable),
         isolated(check_comptime_conditions, executable),
         isolated(check_cross_file_types, executable),

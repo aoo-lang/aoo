@@ -1,0 +1,19 @@
+if #target:c_library == Ucrt {
+    import "C":_errno;
+    void writeErrno(i32 next) { *_errno()?? = next; }
+    i32 readErrno() => *_errno()??;
+} else {
+    import "C":no_such_aoo_function;
+}
+
+if #build:option("extended") || #build:option("扩展") {
+    if false { #vendor:unroll unsupported syntax(); }
+    i32 value = 42;
+} else {
+    i32 value = 7;
+}
+
+i32 main() {
+    writeErrno(value);
+    return readErrno();
+}

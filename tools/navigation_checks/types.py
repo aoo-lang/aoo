@@ -23,10 +23,10 @@ def field_defaults(compiler: Path, root: Path) -> None:
 }
 void observe() {
     Config<u32> cfg = { count = 8, spare = 9, text = "xy" };
-    cfg.count;
-    cfg.spare;
-    cfg.steps;
-    cfg.text;
+    auto count = cfg.count;
+    auto spare = cfg.spare;
+    auto steps = cfg.steps;
+    auto text = cfg.text;
 }
 '''.replace("{short}", short).replace("{long}", long)
     headers = (
@@ -92,7 +92,7 @@ void typeSites<type T>() {
 void consume<type... Ts>(Ts... args) { Ts[0] first = dup args[0]; }
 void identifier(u8 n) {}
 void real(u8! x) {
-    x!;
+    auto writable = x!;
     identifier(1u8);
     u8[auto] inferred = [1, 2, 3];
     auto actual = inferred[1];

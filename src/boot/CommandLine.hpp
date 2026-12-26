@@ -99,6 +99,7 @@ namespace AOO::Boot {
             repeated("-I", includePaths, "Add a C header search directory.", "DIR", "C HEADERS");
             repeated("-D", definitions, "Define a C preprocessor macro.", "NAME[=VALUE]", "C HEADERS");
 
+            repeated("--build-option", buildOptions, "Enable a boolean AOO build option. Repeat to enable several.", "NAME", "COMPILATION");
             app.add_option("--target", target, "Target platform (default: " + target + ").")
                 ->type_name("TARGET")->take_last()->check(CLI::IsMember({"x86_64-windows-msvc"}))->group("COMPILATION");
             app.add_option("-O", optimization, "Optimization level from 0 through 3 (default: " + std::to_string(optimization) + ").")
@@ -141,6 +142,7 @@ namespace AOO::Boot {
             };
             append("-I", includePaths);
             append("-D", definitions);
+            append("--build-option", buildOptions);
             append("-L", libraryPaths);
             append("-l", libraries);
             append("--no-std-module", excludedModules);

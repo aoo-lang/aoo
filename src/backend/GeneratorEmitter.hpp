@@ -172,7 +172,7 @@ namespace AOO::Backend {
             const auto& destination = *e.result;
             auto* frame = load(iterator);
             auto* target = address(destination);
-            if (shape(signature.parts.back()).name == "^") {
+            if (types.valueType(destination.type) == types.valueType(signature.parts.front())) {
                 resumeFrame(frame, target, nullPointer(), true);
             } else {
                 const auto& step = mir.records.at(types.valueType(destination.type));

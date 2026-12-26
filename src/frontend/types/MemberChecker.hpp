@@ -42,6 +42,7 @@ namespace AOO::Frontend {
                     if (checked.rangeType != deferred) mut = selected;
                     else if (mut != selected) {
                         auto match = lookupOperator(node.source, owner, mut ? "[]!" : "[]", 2, 0);
+                        if (match.failed) return false;
                         if (!match.ref) {
                             if (match.ambiguous) fail(node.source, "type.ambiguous-operator", "More than one visible trait supplies this indexing operator.");
                             else fail(node.source, "type.index", "This value has no matching index operator.");
@@ -128,6 +129,8 @@ namespace AOO::Frontend {
             if (!selector) return deferred;
             const auto& name = *selector;
             auto& checked = record(file, id);
+            checked.dispatchSlot.reset();
+            checked.dispatchComponent.reset();
             if (member.dereference) {
                 if (result.table[owner].form != TypeForm::Pointer) return fail(name.at.source, "type.member-pointer", "The `->` operator requires a non-nullable pointer.");
                 owner = result.table.valueType(result.table[owner].parts.front());
@@ -145,7 +148,20 @@ namespace AOO::Frontend {
                 if (!checked.traitReceiver) return fail(name.at.source, "type.trait-receiver", "A method or field needs an instance.");
                 return traitMember(checked, name, shape.parts[0], shape.parts[1], true);
             }
-            if (shape.form == TypeForm::Trait) return traitMember(checked, name, owner, owner, true, member.dereference);
+            if (result.table.traitPointee(owner)) {
+                auto trait = owner;
+                if (shape.form == TypeForm::TraitCombination) {
+                    for (std::size_t i = 0; i < shape.parts.size(); ++i) {
+                        const auto part = shape.parts[i];
+                        if (!traits.at(*result.table[part].declaration).names.contains(name.symbol)) continue;
+                        if (checked.dispatchComponent) return fail(name.at.source, "type.ambiguous-method", "Several traits of this intersection declare this member.");
+                        trait = part;
+                        checked.dispatchComponent = i;
+                    }
+                    if (!checked.dispatchComponent) return fail(name.at.source, "type.unknown-member", "No trait in this intersection declares this member.");
+                }
+                return traitMember(checked, name, trait, trait, true, member.dereference);
+            }
             if (shape.form == TypeForm::TraitSelf) return traitMember(checked, name, owner, shape.parts.front(), true);
             if (shape.form == TypeForm::Range || shape.form == TypeForm::InclusiveRange) {
                 const auto word = interner.text(name.symbol);
@@ -177,11 +193,13 @@ namespace AOO::Frontend {
             checked.target = *ref;
             if (it->second.kind == "variant") {
                 if (enumTag(*members) != result.table.primitive("void")) return fail(name.at.source, "type.payload-access", "Only an untagged enum exposes its payload as a member.");
+                if (!checkObjectSize(owner, ast(file).exprs[id.index].source)) return error;
                 const auto& decl = std::get<EnumDecl>(ast(ref->file).decls[ref->declaration.index].syntax);
                 const auto& item = std::get<Variant>(decl.body.variants[ref->declarator]);
                 return item.payload ? specializeType(owner, type(ref->file, *item.payload), item.at.source) : error;
             }
             if (!memberVisible(*members, name.symbol, name.at.source)) return fail(name.at.source, "type.private-field", "This member is private here.");
+            if ((it->second.kind == "field" || it->second.kind == "field-pack") && !checkObjectSize(owner, ast(file).exprs[id.index].source)) return error;
             if (it->second.kind == "field-pack") {
                 const auto pack = fieldPackType(owner, name.symbol);
                 const auto* entry = use(file, id);
@@ -204,7 +222,7 @@ namespace AOO::Frontend {
                 if (fn.comptimeParameters || runtimePacks(fn.parameters) || (!checkingDefinitions && !concreteType(owner))) return deferred;
                 return instantiateMethod(file, id, ast(file).exprs[id.index].source, *ref, fn, owner);
             }
-            if (it->second.kind == "field") return specializeType(owner, declarationType(*ref), fieldBinding(*ref).at.source);
+            if (it->second.kind == "field") return concreteField(owner, *ref, fieldBinding(*ref).at.source);
             return specializeType(owner, declarationType(*ref));
         }
 
@@ -289,8 +307,8 @@ namespace AOO::Frontend {
             return captureDependent(file, syntax, kind);
         }
 
-        inline ID deferredType(DependentExpression expression, std::string spelling) {
-            SemanticType shape{TypeForm::DependentType, std::move(spelling)};
+        inline ID deferredType(DependentExpression expression, std::string spelling, std::vector<ID> patterns = {}) {
+            SemanticType shape{TypeForm::DependentType, std::move(spelling), std::move(patterns)};
             shape.dependentExpression = std::move(expression);
             return result.table.intern(std::move(shape));
         }
@@ -369,7 +387,8 @@ namespace AOO::Frontend {
                 shape.tag = found->second.tag;
                 for (const auto& [site, payload] : found->second.payloadTypes) shape.elements.push_back(payload);
             }
-            else for (auto field : members->fields) shape.elements.push_back(concreteField(id, field));
+            else for (auto field : members->fields)
+                shape.elements.push_back(concreteField(id, field, fieldBinding(field).at.source));
             return shape;
         }
 
@@ -377,6 +396,10 @@ namespace AOO::Frontend {
             const auto& syntax = ast(file).exprs[expr.index].syntax;
             if (std::holds_alternative<TypeOperandExpr>(syntax)) return true;
             if (const auto* group = std::get_if<GroupExpr>(&syntax)) return namesType(file, group->expression);
+            if (const auto* binary = std::get_if<BinaryExpr>(&syntax)) {
+                const auto op = interner.text(binary->operation);
+                return (op == "&" || op == "|") && (namesType(file, binary->left) || namesType(file, binary->right));
+            }
             if (const auto* postfix = std::get_if<PostfixExpr>(&syntax); postfix && interner.text(postfix->operation) == "!")
                 return namesType(file, postfix->operand);
             if (const auto* call = std::get_if<CallExpr>(&syntax)) {
@@ -538,7 +561,10 @@ namespace AOO::Frontend {
             auto* caller = std::exchange(current, &evaluation);
             auto callerScope = std::exchange(local, {});
             constantCallers.push_back({caller, currentID, &callerScope});
+            const auto use = instantiationSites.find(owner);
+            const auto enclosingAliasUse = std::exchange(memberAliasUse, use != instantiationSites.end() ? use->second : memberAliasUse.value_or(at));
             const auto value = type(file, id);
+            memberAliasUse = enclosingAliasUse;
             constantCallers.pop_back();
             local = std::move(callerScope);
             current = caller;

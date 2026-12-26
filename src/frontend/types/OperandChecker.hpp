@@ -69,8 +69,9 @@ namespace AOO::Frontend {
             const auto at = node.source;
             const auto expected = result.table.valueType(context.type);
             const auto& program = *index.files.at(file);
-            const bool syntaxError = program.hasError(at) || (std::holds_alternative<TypeOperandExpr>(node.syntax)
-                && std::ranges::any_of(program.syntaxErrors, [&](SourceRange issue) { return issue.begin == at.end; }));
+            // Nested compile-time branches decide whether their syntax errors are active.
+            const bool syntaxError = program.hasError(at, false)
+                || (std::holds_alternative<TypeOperandExpr>(node.syntax) && program.errorStartsAt(at.end));
             const auto* name = this->use(file, id);
             bool reported = syntaxError || expected == error || (name && name->target.status == NameStatus::Error)
                 || std::holds_alternative<ErrorExpr>(node.syntax);
@@ -108,6 +109,9 @@ namespace AOO::Frontend {
             auto actual = expected == error || syntaxError ? error
                 : checker().infer(file, id, {expected, pattern, context.operandProbe, context.allowUntyped}, use);
             if (actual != error && childDiverges(file, node.syntax)) actual = result.table.primitive("^");
+            if (use == ExpressionUse::Discarded && actual.index > inferred.index && result.table[actual].name != "^"
+                && category(file, id) == ValueCategory::Place)
+                actual = fail(at, "type.discarded-place", "A place by itself has no effect here.", "Write `~` before the place to destroy its value.");
             const auto finished = finishExpression(file, id, actual, expected, exact, use);
             if (finished == error && name && name->target.binding) {
                 const auto site = *name->target.binding;
@@ -316,7 +320,8 @@ namespace AOO::Frontend {
             if (owner.index <= inferred.index) return owner;
             const auto at = ast(file).exprs[id.index].source;
             auto match = candidate ? *candidate : lookupBinaryOperator(file, at, owner, op, receiver, other);
-            foundForm = match.ref.has_value() || match.ambiguous;
+            foundForm = match.ref.has_value() || match.ambiguous || match.failed;
+            if (match.failed) return error;
             if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this operator form.");
             if (!match.ref) return deferred;
             const bool generic = operatorDecl(*match.ref).comptimeParameters.has_value();
@@ -343,6 +348,7 @@ namespace AOO::Frontend {
                 std::optional<OperatorMatch> candidate;
                 if (self.type) {
                     const auto match = lookupBinaryOperator(file, at, *self.type, op, receiver, other);
+                    if (match.failed) return error;
                     if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this operator form.");
                     if (!match.ref) continue;
                     const auto sig = knownOperatorSignature(*match.ref, *self.type);
@@ -375,7 +381,8 @@ namespace AOO::Frontend {
                     bool foundForm = false;
                     return binaryOperatorForm(file, id, op, self, other, receiver, unused, foundForm, candidate);
                 }
-                if (diagnostic && diagnostic->code == "type.declaration-condition") return fail(std::move(*diagnostic));
+                if (diagnostic && (diagnostic->code == "type.declaration-condition" || diagnostic->code == "type.trait-condition-cycle"
+                    || diagnostic->code == "type.duplicate-implementation")) return fail(std::move(*diagnostic));
                 if (!rejected && diagnostic && (!other.type || diagnostic->code == "type.constraint" || diagnostic->code == "type.deduction-missing"
                     || diagnostic->code == "type.ambiguous-operator" || diagnostic->code == "type.deduction-conflict"))
                     rejected = std::move(diagnostic);
@@ -450,20 +457,39 @@ namespace AOO::Frontend {
             };
             const auto a = pointee(source), b = pointee(target);
             const auto unit = result.table.primitive("void");
+            const auto fromTrait = result.table.pointedTrait(source), toTrait = result.table.pointedTrait(target);
             if (a && to.name == "usize") return target;
             if (b && *b == unit && to.form == TypeForm::Nullable && from.name == "usize") return target;
-            if (const auto trait = result.table.pointedTrait(target); trait != deferred) {
+            if (fromTrait != deferred && toTrait != deferred) {
+                const auto& intersection = result.table[fromTrait];
+                if (intersection.form == TypeForm::TraitCombination && result.table[toTrait].form == TypeForm::Trait
+                    && std::ranges::find(intersection.parts, toTrait) != intersection.parts.end()
+                    && from.form == to.form && (result.table[*a].form == TypeForm::Mutable) == (result.table[*b].form == TypeForm::Mutable)) return target;
+                return fail(at, "type.trait-cast", "Project a trait intersection to one of its single traits with matching mutability and nullability.");
+            }
+            if (toTrait != deferred) {
                 if (
                     !a
                     || from.form != to.form
                     || (result.table[*a].form == TypeForm::Mutable) != (result.table[*b].form == TypeForm::Mutable)
                     || *a == unit
-                    || !dispatchTable(result.table.valueType(*a), trait, at)
                 )
                     return fail(at, "type.trait-cast", "A trait pointer needs a pointer to an implementing type with the same mutability and nullability.");
+                const auto table = dispatchTable(result.table.valueType(*a), toTrait, at);
+                if (!table) return error;
+                if (!*table) return fail(at, "type.trait-cast", "A trait pointer needs a pointer to an implementing type with the same mutability and nullability.");
                 return target;
             }
             if (a && b && from.form == to.form && (*a == unit || *b == unit)) return target;
+            if (fromTrait != deferred && b) {
+                if (to.form == TypeForm::Nullable && *b != unit
+                    && (result.table[*a].form == TypeForm::Mutable) == (result.table[*b].form == TypeForm::Mutable)) {
+                    const auto table = dispatchTable(result.table.valueType(*b), fromTrait, at);
+                    if (!table) return error;
+                    if (*table) return target;
+                }
+                return fail(at, "type.trait-downcast", "Use a nullable pointer to a concrete implementing type with the same pointee mutability.");
+            }
             if (from.form == TypeForm::Closure && to.form == TypeForm::Function && from.parts == to.parts && from.transfers == to.transfers) {
                 setConstant(file, id, knownValue(file, cast.operand, target));
                 return target;
@@ -471,6 +497,7 @@ namespace AOO::Frontend {
             if (from.form == TypeForm::TraitImplementation)
                 return fail(at, "type.operator-operand", "A trait implementation object cannot be converted by an operator.");
             auto match = lookupOperator(at, source, {}, 1, 0, {}, target);
+            if (match.failed) return error;
             if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this conversion.");
             if (match.ref) {
                 const auto sig = selectOperator(file, id, match, source, 0);
@@ -505,6 +532,7 @@ namespace AOO::Frontend {
             const auto element = result.table[pointer].parts.front();
             if (result.table.pointedTrait(pointer) != deferred) return fail(at, "type.pointer-size", "A trait pointer has no fixed element size.");
             if (valueTypeAt(element, at) == error) return error;
+            if (!checkObjectSize(element, at)) return error;
             std::set<ID> visiting;
             return zeroSize(element, visiting) ? fail(at, "type.pointer-size", "Pointer arithmetic needs a nonzero element size.") : element;
         }
@@ -521,7 +549,7 @@ namespace AOO::Frontend {
                         bool& field;
                         bool previous;
                         ~Restore() { field = previous; }
-                    } restore{shortCircuited, std::exchange(shortCircuited, shortCircuited || (leftFrame && decisive))};
+                    } restore{shortCircuited, std::exchange(shortCircuited, shortCircuited || decisive)};
                     return condition(file, rhs, expression(file, rhs));
                 }();
                 if (left == error || right == error) return error;
@@ -581,7 +609,7 @@ namespace AOO::Frontend {
                 if (leftLiteral) left = inLeft([&] { return expression(file, lhs); });
                 if (rightLiteral) right = expression(file, rhs);
                 const auto ptr = pointerLike(left) ? left : right;
-                if (pointerAccess(ptr, ast(file).exprs[lhs.index].source) == error) return error;
+                if (pointerAccess(ptr, at) == error) return error;
                 if (left == right && op == "-") return result.table.primitive("isize");
                 auto offset = pointerLike(left) ? right : left;
                 if (integerType(offset) && (pointerLike(left) || op == "+")) {

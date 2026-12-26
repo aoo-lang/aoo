@@ -69,6 +69,8 @@ class Local(TypedDict):
 class Projection(TypedDict):
     kind: str
     name: NotRequired[str]
+    dispatchSlot: NotRequired[int]
+    dispatchComponent: NotRequired[int]
 
 
 class Place(TypedDict):
@@ -108,6 +110,8 @@ class Exit(TypedDict):
     edges: list[int]
     inputs: list[Input]
     suspendedLocals: NotRequired[list[int]]
+    dispatchSlot: NotRequired[int]
+    dispatchComponent: NotRequired[int]
 
 
 class CallTarget(TypedDict):
@@ -220,7 +224,7 @@ def self_assignments(exe: Path) -> None:
     result = run(exe, "--emit", "mir", TESTS / "expressions/assignment.aoo")
     selected = [m for m in messages(result) if m[0] >= 41 or m[3] == warning]
     check(result.returncode == 1 and selected == [at(10, 5, warning), at(41, 5, immutable), at(43, 5, immutable),
-                                                 at(45, 5, voided), at(48, 5, warning)], result.stderr.decode())
+                                                 at(45, 5, voided), at(48, 5, warning), at(73, 5, immutable)], result.stderr.decode())
 
     views = "void f(u8 x, u8! y) {\n    x = x;\n    (y) = (y);\n}"
     body = verify(views, [at(2, 5, immutable), at(3, 5, warning)])[0]
@@ -413,7 +417,10 @@ def generic_bodies(exe: Path) -> None:
     verify("void f<type T>(T x) { x.foo(); } void g() { f(1u8); f(1u16); }", "type.unknown-member", "type.unknown-member")
     verify("type C<type T> { public void f(self) { missing(); } }", unknown)
     constrained = "type Buffer { bool op==<type U>(self, U other) if U == u8 { missing(); return true; } }"
-    verify(constrained, unknown, sites=(constrained.index("missing"),))
+    verify(constrained)
+    verify(constrained + " bool test(Buffer x) => x == 1u8;", unknown, sites=(constrained.index("missing"),))
+    rejected = constrained + " bool test(Buffer x) => x == 1u16;"
+    verify(rejected, "type.declaration-condition", sites=(rejected.index("x == 1u16"),))
     verify("enum Maybe<type T> { Some(T), None } Maybe<T> empty<type T>() => None;")
     guarded = "void f<type T>(T x) { if T == u8 { missing(); u8 n = 0; n = 1; } }"
     verify(guarded)

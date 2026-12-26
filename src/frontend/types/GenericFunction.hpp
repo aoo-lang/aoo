@@ -34,11 +34,34 @@ namespace AOO::Frontend {
             const auto& to = table[actual];
             // A computed argument is checked after substitution, never inverted
             // to deduce the parameters mentioned in its expression.
+            if (from.form == TypeForm::DependentType && from.dependentExpression->callableForm) {
+                const auto kind = *from.dependentExpression->callableForm;
+                if (to.form == kind || (kind == TypeForm::Function && to.form == TypeForm::Closure))
+                    return matchExpandedCallable(table, from, to, arguments, fixed);
+                if (to.form == TypeForm::DependentType && to.dependentExpression->callableForm == kind)
+                    return match(table, from.parts.front(), to.parts.front(), arguments, fixed);
+            }
             if (from.form == TypeForm::ValueExpression || from.form == TypeForm::DependentType) return Match::Success;
             if (from.form == TypeForm::Mutable && to.form == TypeForm::Primitive && to.name == "void")
                 return match(table, from.parts.front(), actual, arguments, fixed, returnContext);
             if (returnContext && to.form == TypeForm::Nullable && from.form != TypeForm::Nullable)
                 return match(table, pattern, to.parts.front(), arguments, fixed, true);
+            if (from.form == TypeForm::Pack && to.form == TypeForm::Pack) {
+                const auto expansion = std::ranges::find_if(from.parts, [&](ID part) { return table.identityPackExpansion(part).has_value(); });
+                if (expansion != from.parts.end()) {
+                    if (to.parts.size() + 1 < from.parts.size()) return Match::ShapeMismatch;
+                    const auto first = static_cast<std::size_t>(expansion - from.parts.begin());
+                    const auto count = to.parts.size() + 1 - from.parts.size();
+                    for (std::size_t i = 0; i < from.parts.size(); ++i) {
+                        const auto item = i == first ? table.pack(std::vector<ID>(to.parts.begin() + i, to.parts.begin() + i + count))
+                            : to.parts[i < first ? i : i + count - 1];
+                        const auto expected = i == first ? *table.identityPackExpansion(*expansion) : from.parts[i];
+                        const auto fit = match(table, expected, item, arguments, fixed);
+                        if (fit != Match::Success) return fit;
+                    }
+                    return Match::Success;
+                }
+            }
             if (
                 from.form != to.form
                 || from.declaration != to.declaration
@@ -69,6 +92,48 @@ namespace AOO::Frontend {
                     child = table[child].parts.front();
                 const auto matched = match(table, child, to.parts[i], arguments, fixed, returnContext && from.form == TypeForm::Nullable);
                 if (matched != Match::Success) return matched;
+            }
+            return Match::Success;
+        }
+
+    private:
+        inline Match matchExpandedCallable(TypeTable& table, const SemanticType& pattern, const SemanticType& actual,
+            std::vector<ID>& arguments, const std::vector<bool>& fixed) const {
+            const auto returned = match(table, pattern.parts.front(), actual.parts.front(), arguments, fixed);
+            if (returned != Match::Success) return returned;
+
+            std::vector<std::optional<std::size_t>> widths(pattern.parts.size() + 1, 0);
+            for (const auto& expansion : pattern.dependentExpression->callableExpansions) {
+                std::optional<std::size_t> length;
+                for (auto pack : expansion.packs) {
+                    const auto param = std::ranges::find(parameters, pack);
+                    if (param != parameters.end()) pack = arguments[param - parameters.begin()];
+                    if (table[pack].form != TypeForm::Pack || table[pack].packPatternParameter
+                        || (length && *length != table[pack].parts.size())) {
+                        length = {};
+                        break;
+                    }
+                    length = table[pack].parts.size();
+                }
+                auto& width = widths[expansion.offset];
+                if (width && length) *width += *length;
+                else width = {};
+            }
+
+            std::size_t first = 1;
+            std::size_t left = 1;
+            for (; first < pattern.parts.size() && widths[first]; ++first, ++left) {
+                left += *widths[first];
+                if (left >= actual.parts.size()) return Match::ShapeMismatch;
+                const auto fit = match(table, pattern.parts[first], actual.parts[left], arguments, fixed);
+                if (fit != Match::Success) return fit;
+            }
+            auto right = actual.parts.size();
+            for (auto last = pattern.parts.size(); last > first && widths[last];) {
+                if (right <= left || *widths[last] >= right - left) return Match::ShapeMismatch;
+                right -= *widths[last] + 1;
+                const auto fit = match(table, pattern.parts[--last], actual.parts[right], arguments, fixed);
+                if (fit != Match::Success) return fit;
             }
             return Match::Success;
         }

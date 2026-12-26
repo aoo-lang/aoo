@@ -148,17 +148,47 @@ namespace AOO::Frontend {
             }
             collectTraits();
             for (const auto& [owner, members] : index.members) {
-                const auto& node = ast(owner.first).decls[owner.second].syntax;
-                const auto* r = std::get_if<TypeDecl>(&node);
-                const auto& params = r ? r->parameters : std::get<EnumDecl>(node).parameters;
+                const auto& firstBlock = ast(owner.first).decls[owner.second];
+                const auto* r = std::get_if<TypeDecl>(&firstBlock.syntax);
+                const auto& params = r ? r->parameters : std::get<EnumDecl>(firstBlock.syntax).parameters;
                 if (params) collectParameters(owner, *params, typeParameters);
-                if (const auto found = typeParameters.find(owner); found != typeParameters.end()) for (auto block : members.blocks) {
-                    const auto& syntax = ast(block.file).decls[block.declaration.index].syntax;
-                    const auto* record = std::get_if<TypeDecl>(&syntax);
-                    const auto& list = record ? record->parameters : std::get<EnumDecl>(syntax).parameters;
-                    if (!list || list->items.size() != found->second.parameters.size()) continue;
+                const auto found = typeParameters.find(owner);
+                const auto firstBody = r ? r->body.at.source : std::get<EnumDecl>(firstBlock.syntax).body.at.source;
+                if (index.files.at(owner.first)->hasError({owner.first, firstBlock.source.begin, firstBody.begin})) continue;
+                for (auto block : members.blocks) {
+                    if (block == DeclarationRef{owner.first, DeclID{owner.second}}) continue;
+                    const auto& currentBlock = ast(block.file).decls[block.declaration.index];
+                    const auto* record = std::get_if<TypeDecl>(&currentBlock.syntax);
+                    const auto& list = record ? record->parameters : std::get<EnumDecl>(currentBlock.syntax).parameters;
+                    const auto body = record ? record->body.at.source : std::get<EnumDecl>(currentBlock.syntax).body.at.source;
+                    if (index.files.at(block.file)->hasError({block.file, currentBlock.source.begin, body.begin})) continue;
+                    const auto mismatch = [&] {
+                        fail(currentBlock.source, "type.block-parameters",
+                            "All declaration blocks of a type must declare the same compile-time parameters.", {},
+                            {{firstBlock.source, "Compile-time parameters of the type"}});
+                    };
+                    if (list.has_value() != params.has_value() || (list && list->items.size() != params->items.size())) {
+                        mismatch();
+                        continue;
+                    }
+                    if (!list || found == typeParameters.end()) continue;
                     for (std::size_t i = 0; i < list->items.size(); ++i)
                         if (const auto& name = list->items[i].name) global.bindings.emplace(Site{block.file, name->at.source.begin}, found->second.parameters[i]);
+                    const auto& generic = found->second;
+                    for (std::size_t i = 0; i < list->items.size(); ++i) {
+                        const auto& first = params->items[i];
+                        const auto& other = list->items[i];
+                        const auto symbol = [](const SpelledName& name) { return name.symbol; };
+                        if (first.name.transform(symbol) != other.name.transform(symbol)
+                            || first.category != other.category || first.pack != other.pack || first.defaults.size() != other.defaults.size()
+                            || first.constraint.has_value() != other.constraint.has_value()
+                            || (first.constraint && type(owner.first, *first.constraint) != type(block.file, *other.constraint))
+                            || (!first.defaults.empty() && defaultArgument(*params, generic, generic.parameters, i)
+                                != defaultArgument(*list, generic, generic.parameters, i))) {
+                            mismatch();
+                            break;
+                        }
+                    }
                 }
             }
             for (const auto& [file, input] : index.files)
@@ -171,6 +201,8 @@ namespace AOO::Frontend {
                     const auto& decl = std::get<TraitImplementationDecl>(ast(impl.file).decls[impl.declaration.index].syntax);
                     if (decl.target) indexOutOfLineImplementation(impl, *decl.target);
                 }
+            const auto implementationPatterns = genericImplementationPatterns();
+            checkDuplicateImplementations(implementationPatterns);
             // The identities of all implementations must be visible before a use
             // in a trait argument, alias or target type can test a constraint.
             collectingImplementations = false;
@@ -216,7 +248,14 @@ namespace AOO::Frontend {
             checkingRuntime = true;
             for (const auto& [file, input] : index.files)
                 for (auto id : input->ast.declarations) declaration(file, id, true);
+            for (const auto& [file, input] : index.files)
+                for (auto id : input->ast.compilerStatements) expression(file, id);
             checkInterfaces();
+            const auto implementationChecksBegin = result.diagnostics.size();
+            const auto implementationDefinitions = checkImplementationDefinitions(implementationPatterns);
+            const std::vector<Diagnostic> implementationDiagnostics(
+                std::make_move_iterator(result.diagnostics.begin() + implementationChecksBegin), std::make_move_iterator(result.diagnostics.end()));
+            result.diagnostics.resize(implementationChecksBegin);
             std::set<ID> inspected, visiting;
             for (const auto& [owner, members] : index.members) {
                 const auto value = declarationType({owner.first, DeclID{owner.second}});
@@ -321,6 +360,12 @@ namespace AOO::Frontend {
             finishRequiredChecks();
             completeReflectionFacts();
             std::erase_if(result.diagnostics, [&](const Diagnostic& diagnostic) { return result.discarded(diagnostic.range); });
+            std::erase_if(result.diagnostics, [&](const Diagnostic& diagnostic) {
+                return std::ranges::any_of(implementationDiagnostics, [&](const Diagnostic& definition) {
+                    return diagnostic.range == definition.range && diagnostic.code == definition.code && diagnostic.message == definition.message;
+                });
+            });
+            result.diagnostics.append_range(implementationDiagnostics);
             // These diagnostics describe the discarded range itself.
             for (auto& warning : discardedWarnings) result.diagnostics.push_back(std::move(warning));
             for (auto& [site, diagnostic] : defaultDiagnostics)
@@ -331,18 +376,45 @@ namespace AOO::Frontend {
                 if (!definitionTypeEvaluation) definitionTypeEvaluation.emplace(*this);
                 return *definitionTypeEvaluation;
             };
-            GenericBodyChecks::check(index, names, interner, exposures,
-                [&](FileID file, ExprID id) -> std::optional<bool> {
+            GenericBodyChecks::check(index, names, interner, exposures, implementationDefinitions,
+                [&](FileID file, ExprID id, bool independent) -> std::optional<bool> {
                     auto& checker = definitionTypeEvaluation ? *definitionTypeEvaluation : definitionEvaluation;
-                    if (!definitionConditionInput(file, id, checker)) return {};
+                    if (!independent && !definitionConditionInput(file, id, checker)) return {};
                     checker.prepareDefinitionEvaluation(file);
                     const auto before = checker.result.diagnostics.size();
-                    const auto actual = checker.constantExpression(file, id, fixedType(deferred));
-                    const auto value = actual == error || checker.result.diagnostics.size() != before
-                        ? std::nullopt : checker.knownCondition(file, id);
+                    std::optional<bool> value;
+                    try {
+                        const auto actual = checker.constantExpression(file, id, fixedType(deferred));
+                        if (actual != error && checker.result.diagnostics.size() == before) value = checker.knownCondition(file, id);
+                    } catch (const InstantiationLimit&) {
+                        // The concrete analysis reports limits when this expression is needed.
+                    }
                     checker.result.diagnostics.resize(before);
                     return value;
                 },
+                [&](FileID file, ExprID id, const DefinitionRuntimeInputs& inputs) {
+                    auto& checker = reflectionEvaluation();
+                    const auto before = checker.result.diagnostics.size();
+                    auto runtime = RuntimePresence::Possible;
+                    try {
+                        runtime = checker.runtimePresence(file, id, &inputs);
+                    } catch (const InstantiationLimit&) {
+                        // The concrete analysis reports limits when this expression is needed.
+                    }
+                    checker.result.diagnostics.resize(before);
+                    return runtime;
+                }, [&](FileID file, ExprID id, bool condition) {
+                    auto& checker = reflectionEvaluation();
+                    const auto before = checker.result.diagnostics.size();
+                    auto runtime = condition ? RuntimePresence::Possible : RuntimePresence::None;
+                    try {
+                        runtime = checker.definitionRuntimeOperation(file, id, condition);
+                    } catch (const InstantiationLimit&) {
+                        // Only a concrete use can report a limit from this inquiry.
+                    }
+                    checker.result.diagnostics.resize(before);
+                    return runtime;
+                }, [&](SourceRange at) { return dependsOnParameter(at); },
                 [&](FileID file, ExprID callee, const Arguments& args) {
                     return definitionArgumentTypes(file, callee, args, definitionEvaluation);
                 },
@@ -367,7 +439,18 @@ namespace AOO::Frontend {
                     checker.result.diagnostics.resize(before);
                     return implicit;
                 },
-                [&](FileID file, ExprID id) {
+                [&](FileID file, ExprID id, std::optional<GenericBodyChecks::WrittenType> written) {
+                    if (written && !dependsOnParameter(ast(written->file).types[written->id.index].source)) {
+                        auto& checker = reflectionEvaluation();
+                        const auto before = checker.result.diagnostics.size();
+                        const auto expected = checker.type(written->file, written->id);
+                        if (checker.concreteType(expected)) checker.expression(file, id, fixedType(expected));
+                        auto added = checker.result.diagnostics | std::views::drop(before);
+                        std::vector<Diagnostic> issues;
+                        for (const auto& issue : added) if (issue.code == "type.mismatch") issues.push_back(issue);
+                        checker.result.diagnostics.resize(before);
+                        return issues;
+                    }
                     if (!hasUnboundDefinitionOperands(file, id)) return std::vector<Diagnostic>{};
                     definitionEvaluation.prepareDefinitionEvaluation(file);
                     definitionEvaluation.expression(file, id);
@@ -387,9 +470,8 @@ namespace AOO::Frontend {
                             issues.push_back(issue);
                     checker.result.diagnostics.resize(before);
                     return issues;
-                }, [&](FileID file, const SpelledName& name, TypeID written, std::optional<ExprID> initializer) {
-                    reflectionEvaluation().definitionReflectionBindings.emplace(Site{file, name.at.source.begin},
-                        DefinitionReflectionBinding{written, initializer});
+                }, [&](FileID file, const SpelledName& name, GenericBodyChecks::DefinitionBinding binding) {
+                    reflectionEvaluation().definitionLocalBindings.emplace(Site{file, name.at.source.begin}, std::pair{name, binding});
                 }, [&](FileID file, ExprID iterable) {
                     auto& checker = reflectionEvaluation();
                     const auto before = checker.result.diagnostics.size();
@@ -415,8 +497,45 @@ namespace AOO::Frontend {
         }
 
     private:
-        struct DefinitionReflectionBinding { TypeID written; std::optional<ExprID> initializer; };
-        std::map<Site, DefinitionReflectionBinding> definitionReflectionBindings;
+        std::map<Site, std::pair<SpelledName, GenericBodyChecks::DefinitionBinding>> definitionLocalBindings;
+
+        inline RuntimePresence definitionRuntimeOperation(FileID file, ExprID id, bool condition) {
+            using Input = RuntimePresence;
+            id = ungroup(file, id);
+            const auto& syntax = ast(file).exprs[id.index].syntax;
+            const auto present = [](bool runtime) { return runtime ? Input::Always : Input::None; };
+            if (condition) {
+                if (std::holds_alternative<LiteralExpr>(syntax) || std::holds_alternative<ComparisonExpr>(syntax)
+                    || std::holds_alternative<TraitQueryExpr>(syntax) || std::holds_alternative<TypeOperandExpr>(syntax)) return Input::None;
+                if (const auto* binary = std::get_if<BinaryExpr>(&syntax)) {
+                    const auto op = interner.text(binary->operation);
+                    if (op == "&&" || op == "||") return Input::None;
+                }
+                if (const auto* prefix = std::get_if<PrefixExpr>(&syntax); prefix && interner.text(prefix->operation) == "!") return Input::None;
+            }
+            const auto actual = unevaluatedType(file, id);
+            if (!concreteType(actual)) {
+                const auto* name = condition && std::holds_alternative<NameExpr>(syntax) ? use(file, id) : nullptr;
+                // The substituted type might supply its own condition operator.
+                return name && name->target.status == NameStatus::Local && name->target.binding ? Input::Possible : Input::None;
+            }
+            if (condition) return present(ownOperator(actual, "if").has_value());
+            const auto& checked = record(file, id);
+            if (const auto* item = std::get_if<IndexExpr>(&syntax)) {
+                const auto operand = result.table.valueType(record(file, item->operand).type);
+                const auto form = result.table[operand].form;
+                return present(checked.target || form == TypeForm::Slice || form == TypeForm::Pointer);
+            }
+            if (const auto* member = std::get_if<MemberExpr>(&syntax)) {
+                const auto* members = membersOf(record(file, member->operand).type);
+                return present(members && members->enumeration && enumTag(*members) == result.table.primitive("void"));
+            }
+            if (std::holds_alternative<ConstructionExpr>(syntax)) {
+                const auto* members = membersOf(actual);
+                return present(members && !members->destructors.empty());
+            }
+            return present(checked.target || checked.equalityOperator);
+        }
 
         inline GenericBodyChecks::PackIterations definitionPackIterations(FileID file, ExprID iterable) {
             if (const auto pack = reflectionPack(file, iterable))
@@ -428,32 +547,71 @@ namespace AOO::Frontend {
             return {pack == error || !concreteType(record(file, member->operand).type)};
         }
 
-        inline void bindDefinitionReflection(Site site) {
+        inline void bindDefinitionLocal(Site site) {
             // Only the scratch checker records definition inputs. Resolve them
             // on demand so unrelated initializers never run during the walk.
-            const auto binding = definitionReflectionBindings.extract(site);
+            const auto binding = definitionLocalBindings.extract(site);
             if (binding.empty()) return;
+            const auto& [name, source] = binding.mapped();
+            if (global.bindings.contains(site)) return;
+            const auto before = result.diagnostics.size();
+            std::visit([&](const auto& input) {
+                using Input = std::decay_t<decltype(input)>;
+                const auto file = site.first;
+                if constexpr (std::is_same_v<Input, GenericBodyChecks::ValueBinding>) bindDefinitionValue(site, input);
+                else if constexpr (std::is_same_v<Input, GenericBodyChecks::IteratorBinding>) checkIterator(file, input.statement, *input.head);
+                else if constexpr (std::is_same_v<Input, const ConditionHead*>) conditionHead(file, *input);
+                else if constexpr (std::is_same_v<Input, GenericBodyChecks::PayloadBinding>) bindDefinitionPayload(file, name, input);
+                else if constexpr (std::is_same_v<Input, const DestructuringStmt*>) destructuring(file, *input);
+            }, source);
+            result.diagnostics.resize(before);
+        }
+
+        inline void bindDefinitionValue(Site site, GenericBodyChecks::ValueBinding binding) {
             const auto file = site.first;
-            const auto [written, initializer] = binding.mapped();
+            const auto [written, initializer] = binding;
             const auto before = result.diagnostics.size();
             auto declared = type(file, written);
             const bool mut = writtenMutableType(file, written);
             auto value = deferred;
             if (initializer && (concreteType(declared) || declared == inferred)
-                && !runtimeInput(file, *initializer)
                 && !dependsOnParameter(operandRange(file, *initializer))) {
-                const auto actual = constantExpression(file, *initializer, fixedType(result.table.valueType(declared)));
-                if (declared == inferred) declared = actual;
-                if (!mut && concreteType(actual) && result.diagnostics.size() == before) {
-                    const auto known = knownValue(file, *initializer, declared);
-                    if (known != deferred && !needsRelocation(known)) value = known;
+                if (runtimeInput(file, *initializer)) {
+                    if (declared == inferred) declared = unevaluatedType(file, *initializer);
+                } else {
+                    const auto actual = constantExpression(file, *initializer, fixedType(result.table.valueType(declared)));
+                    if (declared == inferred) declared = actual;
+                    if (!mut && concreteType(actual) && result.diagnostics.size() == before) {
+                        const auto known = knownValue(file, *initializer, declared);
+                        if (known != deferred && !needsRelocation(known)) value = known;
+                    }
                 }
             }
             if (concreteType(declared)) {
                 global.bindings.emplace(site, bindingType(declared, mut));
                 if (value != deferred) constantsByBinding.emplace(std::pair{nullptr, site}, value);
             }
-            result.diagnostics.resize(before);
+        }
+
+        inline void bindDefinitionPayload(FileID file, const SpelledName& name, GenericBodyChecks::PayloadBinding binding) {
+            const auto scrutinee = unevaluatedType(file, binding.scrutinee);
+            if (!concreteType(scrutinee)) return;
+            const auto* members = membersOf(scrutinee);
+            if (!members || !members->enumeration || !members->completeBody) return;
+            const auto operand = ungroup(file, binding.variant);
+            const auto* variant = use(file, operand);
+            if (!variant || !variant->name) return;
+            if (const auto* path = std::get_if<PathExpr>(&ast(file).exprs[operand.index].syntax)) {
+                const auto owner = result.table.valueType(pathOwner(file, operand, *path));
+                if (owner != scrutinee && (!genericDeclaration(owner) || result.table[owner].declaration != result.table[scrutinee].declaration)) return;
+            } else if (!std::holds_alternative<NameExpr>(ast(file).exprs[operand.index].syntax)) return;
+            const auto member = members->names.find(*variant->name);
+            if (member == members->names.end() || member->second.kind != "variant") return;
+            const auto ref = *identityOf(member->second);
+            if (const auto written = variantItem(ref).payload) {
+                const Expected owner{scrutinee, expressionPattern(file, binding.scrutinee)};
+                bind(name, memberTypes(owner, type(ref.file, *written)));
+            }
         }
 
         inline Expected destructuredField(Expected owner, const NameIndex::TypeMembers& members, const SpelledName& field) {
@@ -682,6 +840,26 @@ namespace AOO::Frontend {
             record(file, head.condition).unwrapBindingPayload = success.type;
             const auto binding = want == inferred ? success : Expected{declared, writtenPattern(file, *head.type, declared)};
             bind(head.name, bindingType(binding, writtenMutableType(file, *head.type)));
+        }
+
+        inline ID checkIterator(FileID file, StmtID id, const IteratorFor& head) {
+            const bool mut = head.type && writtenMutableType(file, *head.type);
+            const auto binding = head.type ? type(file, *head.type) : inferred;
+            const auto bound = result.table.valueType(binding);
+            const auto iterable = ungroup(file, head.iterable);
+            const auto* range = std::get_if<RangeExpr>(&ast(file).exprs[iterable.index].syntax);
+            auto source = deferred;
+            if (range && range->first && range->last) {
+                const auto hint = bound != inferred ? bound : deferred;
+                if (head.name && hint == deferred && literals(file).matches(*range->first) && literals(file).matches(*range->last))
+                    fail(ast(file).stmts[id.index].source, "type.iteration-type", "Give the loop variable a type to determine the range bounds.");
+                const auto form = range->inclusive ? TypeForm::InclusiveRange : TypeForm::Range;
+                source = expression(file, head.iterable, fixedType(hint == deferred ? deferred : result.table.wrap(form, hint)));
+            } else source = expression(file, head.iterable);
+            const auto iteration = iteratorType(file, head.iterable, source, mut);
+            requireType(file, head.iterable, iteration, RequiredOperation::Iteration, iteration == error);
+            loopBinding(file, id, head, source, iteration, binding, mut);
+            return iteration;
         }
 
         inline std::optional<bool> packLoop(FileID file, StmtID id, const ForStmt& loop, const IteratorFor& head, ID returns) {
@@ -924,22 +1102,7 @@ namespace AOO::Frontend {
                         enters &= bits != false;
                     }
                     else if (const auto* iterator = std::get_if<IteratorFor>(&*loop->head)) {
-                        const bool mut = iterator->type && writtenMutableType(file, *iterator->type);
-                        const auto binding = iterator->type ? type(file, *iterator->type) : inferred;
-                        const auto bound = result.table.valueType(binding);
-                        const auto iterable = ungroup(file, iterator->iterable);
-                        const auto* range = std::get_if<RangeExpr>(&ast(file).exprs[iterable.index].syntax);
-                        ID source = deferred;
-                        if (range && range->first && range->last) {
-                            const auto hint = bound != inferred ? bound : deferred;
-                            if (iterator->name && hint == deferred && literals(file).matches(*range->first) && literals(file).matches(*range->last))
-                                fail(node.source, "type.iteration-type", "Give the loop variable a type to determine the range bounds.");
-                            const auto form = range->inclusive ? TypeForm::InclusiveRange : TypeForm::Range;
-                            source = expression(file, iterator->iterable, fixedType(hint == deferred ? deferred : result.table.wrap(form, hint)));
-                        } else source = expression(file, iterator->iterable);
-                        const auto iter = iteratorType(file, iterator->iterable, source, mut);
-                        requireType(file, iterator->iterable, iter, RequiredOperation::Iteration, iter == error);
-                        loopBinding(file, id, *iterator, source, iter, binding, mut);
+                        const auto iter = checkIterator(file, id, *iterator);
                         if (result.table[iter].form == TypeForm::Iterator) canFinish = result.table[result.table[iter].parts.back()].name != "^";
                         else if (result.table[iter].name == "^") enters = canFinish = false;
                     }
@@ -980,6 +1143,7 @@ namespace AOO::Frontend {
             // known, also check requirements attached to the written aliases.
             const std::optional<TypeID> output = fn.result;
             if (output && !validateSpecializedAlias(file, *output)) return;
+            if (output && !parts.empty() && !checkObjectSize(parts.front(), ast(file).types[output->index].source)) return;
             if (output && !parts.empty()) requireType(file, *output, parts.front(), RequiredOperation::Signature, parts.front() == error);
             for (const auto& param : fn.parameters.items)
                 if (param.type && !validateSpecializedAlias(file, *param.type)) return;
@@ -993,6 +1157,7 @@ namespace AOO::Frontend {
                         if (current->parameterSlots[j] == i) elements.push_back(bindingType(parts[j + 1], mut));
                 }
                 else if (i + 1 < parts.size()) elements.push_back(bindingType(parts[i + 1], mut));
+                if (!param.receiver && std::ranges::any_of(elements, [&](ID type) { return !checkObjectSize(type, param.at.source); })) return;
                 if (param.pack) {
                     if (param.name) runtimePackBindings.emplace(file, param.name->at.source.begin);
                     bind(param.name, fixedType(result.table.pack(std::move(elements))));

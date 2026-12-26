@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ParserCore.hpp"
+#include "CompilerIdentifiers.hpp"
 
 namespace AOO::Frontend::detail {
     enum struct ExpressionPrecedence {
@@ -36,6 +37,65 @@ namespace AOO::Frontend::detail {
         }
 
     protected:
+        inline bool directPathSeparator(std::size_t lookahead = 0) const {
+            return text(lookahead) == ":" && adjacent(lookahead) && adjacent(lookahead + 1);
+        }
+
+        struct CompilerPath {
+            std::size_t end;
+            SourceRange range;
+            const CompilerIdentifier* definition;
+            CompilerIdentifierOrigin origin;
+            bool modifierPath;
+        };
+
+        inline CompilerPath compilerPath(std::size_t offset = 0) const {
+            auto end = offset + 1;
+            bool modifierPath = true;
+            while (directPathSeparator(end) && (kind(end + 1) == TokenKind::Identifier || kind(end + 1) == TokenKind::Keyword)) {
+                modifierPath &= kind(end + 1) == TokenKind::Identifier;
+                end += 2;
+            }
+            const bool qualified = end > offset + 1;
+            const auto root = text(offset);
+            const auto* item = compilerIdentifier(root, qualified ? text(offset + 2) : std::string_view{});
+            if (end > offset + 3 && item && item->form == CompilerIdentifierForm::Call) item = nullptr;
+            return {end, {source.id(), tokenRange(offset).begin, tokenRange(end - 1).end}, item, compilerIdentifierOrigin(root, qualified), modifierPath};
+        }
+
+        inline void unavailableCompilerPath(const CompilerPath& path) {
+            error("parse.compiler-declaration", "The compiler does not provide "
+                + diagnosticCode(source.bytes().substr(path.range.begin, path.range.end - path.range.begin)) + ".", path.range);
+        }
+
+        inline void ignoredModifiers() {
+            while (kind() == TokenKind::CompilerIdentifier) {
+                const auto path = compilerPath();
+                if (!path.modifierPath || path.definition || path.origin != CompilerIdentifierOrigin::Foreign) break;
+                const auto start = mark();
+                const auto first = position().token;
+                for (std::size_t i = 0; i < path.end; ++i) bump();
+                bool paired = true;
+                if (at("(") && adjacent()) {
+                    if (const auto end = afterGroup(0)) {
+                        for (std::size_t i = 0; i < end; ++i) bump();
+                    } else {
+                        paired = false;
+                        error("parse.compiler-modifier-brackets", "An argument list here needs matching brackets.");
+                        const auto lineEnd = source.bytes().find('\n', currentRange().begin);
+                        bump();
+                        while (!eof() && !oneOf(text(), {";", "}", "]", ")"}) && currentRange().begin < lineEnd) bump();
+                    }
+                }
+                const auto node = finish(start, CSTKind::IgnoredCompilerModifier);
+                if (!paired) return;
+                markOpaque(node, first, position().token);
+                modifierWarning(ignoredCompilerIdentifier, "Ignoring the compiler extension "
+                    + diagnosticCode(source.bytes().substr(path.range.begin, path.range.end - path.range.begin)) + ".",
+                    {source.id(), path.range.begin, previousEnd()});
+            }
+        }
+
 
         using Precedence = ExpressionPrecedence;
         using enum ExpressionPrecedence;
@@ -98,6 +158,7 @@ namespace AOO::Frontend::detail {
         inline bool typeStart(std::size_t offset = 0) const {
             const auto token = text(offset);
             return kind(offset) == TokenKind::Identifier
+                || kind(offset) == TokenKind::CompilerIdentifier
                 || token == "\"C\""
                 || moduleRoot(offset)
                 || oneOf(token, {"void", "auto", "^", "type", "(", "["});

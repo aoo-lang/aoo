@@ -7,6 +7,7 @@
     "symbols": {"type": "array", "items": {"type": "string"}},
     "module": {"oneOf": [{"$ref": "#/$defs/ModulePath"}, {"type": "null"}]},
     "declarations": {"type": "array", "items": {"$ref": "#/$defs/DeclID"}},
+    "compilerStatements": {"type": "array", "items": {"$ref": "#/$defs/ExprID"}},
     "decls": {"type": "array", "items": {"$ref": "#/$defs/DeclNode"}},
     "stmts": {"type": "array", "items": {"$ref": "#/$defs/StmtNode"}},
     "exprs": {"type": "array", "items": {"$ref": "#/$defs/ExprNode"}},
@@ -164,6 +165,8 @@
         "transfer": {"type": "boolean"},
         "mutableReceiver": {"type": "boolean"},
         "pack": {"type": "boolean"},
+        "expansion": {"type": "boolean"},
+        "expansionLabel": {"$ref": "#/$defs/SpelledName"},
         "defaults": {"type": "array", "items": {"$ref": "#/$defs/ExprID"}},
         "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
       },
@@ -396,6 +399,7 @@
       "properties": {
         "at": {"$ref": "#/$defs/ASTOrigin"},
         "field": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "fieldHandle": {"$ref": "#/$defs/ExprID"},
         "value": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
         "repeat": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
         "useDefault": {"type": "boolean"},
@@ -453,6 +457,7 @@
         "label": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
         "value": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
         "match": {"oneOf": [{"$ref": "#/$defs/MatchBody"}, {"type": "null"}]},
+        "forwardFailure": {"type": "boolean"},
         "block": {"oneOf": [{"$ref": "#/$defs/StmtID"}, {"type": "null"}]},
         "errors": {"type": "array", "items": {"$ref": "#/$defs/ASTRef"}}
       },
@@ -948,6 +953,7 @@
       "properties": {
         "element": {"$ref": "#/$defs/TypeOrExpr"},
         "length": {"oneOf": [{"$ref": "#/$defs/ExprID"}, {"type": "null"}]},
+        "lengthParameter": {"$ref": "#/$defs/ComptimeParameter"},
         "inferLength": {"type": "boolean"}
       },
       "required": ["element", "length", "inferLength"]
@@ -956,6 +962,11 @@
       "type": "object",
       "properties": {"element": {"$ref": "#/$defs/TypeOrExpr"}},
       "required": ["element"]
+    },
+    "ImplementationParameterType": {
+      "type": "object",
+      "properties": {"parameter": {"$ref": "#/$defs/ComptimeParameter"}},
+      "required": ["parameter"]
     },
     "FunctionType": {
       "type": "object",
@@ -1378,6 +1389,11 @@
         {
           "type": "object",
           "properties": {"kind": {"const": "ArrayType"}, "fields": {"$ref": "#/$defs/ArrayType"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ImplementationParameterType"}, "fields": {"$ref": "#/$defs/ImplementationParameterType"}},
           "required": ["kind", "fields"]
         },
         {

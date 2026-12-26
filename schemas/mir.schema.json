@@ -56,7 +56,9 @@
               "name": {"type": "string"},
               "index": {"type": "integer"},
               "endIndex": {"type": "integer"},
-              "constant": {"type": "integer"}
+              "constant": {"type": "integer"},
+              "dispatchSlot": {"type": "integer"},
+              "dispatchComponent": {"type": "integer"}
             },
             "required": ["kind", "type"]
           }
@@ -151,6 +153,8 @@
           "type": "object",
           "properties": {
             "kind": {"const": "call"},
+            "dispatchSlot": {"type": "integer"},
+            "dispatchComponent": {"type": "integer"},
             "inlineFrame": {"type": "boolean"},
             "signature": {"type": "string"},
             "begin": {"type": "integer"},

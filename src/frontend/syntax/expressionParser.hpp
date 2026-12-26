@@ -198,8 +198,9 @@ namespace AOO::Frontend::detail {
             finish(bad, CSTKind::Error);
         }
 
-        inline void listExpansion(Mark start, Context context, bool positional, CSTKind item = CSTKind::PackExpansion) {
-            if (!positional)
+        inline void listExpansion(Mark start, Context context, bool positional, CSTKind item = CSTKind::PackExpansion, bool fields = false) {
+            const auto pattern = kind(1) == TokenKind::Label ? 2u : 1u;
+            if (!positional && !(fields && text(pattern) == "(" && text(pattern + 1) == "." && text(pattern + 2) == "("))
                 error("parse.pack-expansion-position", "A list expansion must occupy a positional item.");
             bump();
             if (!adjacent()) error("parse.pack-expansion-adjacency", "The pattern must touch `...`.");
@@ -213,8 +214,11 @@ namespace AOO::Frontend::detail {
             {
                 const ExpansionPattern mode(expansionDepth);
                 if (eat("(")) {
-                    const auto pattern = parseExpression(If, {});
-                    if (!context.comptime) value(pattern);
+                    if (fields && at(".") && text(1) == "(") initializerItem(true);
+                    else {
+                        const auto pattern = parseExpression(If, {});
+                        if (!context.comptime) value(pattern);
+                    }
                     expect(")");
                 } else {
                     if (labeled || nested || oneOf(text(), {"+", "-", "!", "*", "&", "dup", "~"}))
@@ -280,9 +284,19 @@ namespace AOO::Frontend::detail {
         inline void comptimeItem() {
             const auto start = mark();
             if (implementationArguments != ImplementationArguments::None && beginsImplementationParameter()) {
+                if (implementationArguments == ImplementationArguments::Target && lookAhead([&] {
+                    const ArgumentContext ordinary(implementationArguments, ImplementationArguments::None);
+                    derived().comptimeParameter();
+                    return (adjacent() && oneOf(text(), {"*", "!", "?", "[", "(", ":"})) || oneOf(text(), {"~>", "..", "..="});
+                })) {
+                    typeExpression();
+                    finish(start, CSTKind::ComptimeArgument);
+                    return;
+                }
                 if (implementationArguments == ImplementationArguments::Trait) {
                     error("parse.trait-argument-parameter", "Declare the parameter on the implemented type and use it here.");
                 }
+                const ArgumentContext ordinary(implementationArguments, ImplementationArguments::None);
                 derived().comptimeParameter();
                 return;
             }
@@ -306,8 +320,23 @@ namespace AOO::Frontend::detail {
                 list(
                     [this] {
                         const auto param = mark();
-                        directPrefix("~");
-                        typeExpression();
+                        const bool expansion = eat("...");
+                        if (expansion && !adjacent()) error("parse.pack-expansion-adjacency", "The pattern must touch `...`.");
+                        if (expansion && kind() == TokenKind::Label) {
+                            bump();
+                            if (!adjacent()) error("parse.pack-expansion-adjacency", "The opening parenthesis must touch the expansion label.");
+                        }
+                        const bool grouped = expansion && eat("(");
+                        if (expansion) {
+                            const ExpansionPattern mode(expansionDepth);
+                            if (!grouped && at("~")) error("parse.pack-expansion-pattern", "Write `...(pattern)` for a unary expansion.");
+                            directPrefix("~");
+                            typeExpression();
+                        } else {
+                            directPrefix("~");
+                            typeExpression();
+                        }
+                        if (grouped) expect(")");
                         finish(param, CSTKind::CallableParameter);
                     },
                     [this] { return at(")"); }
@@ -384,9 +413,20 @@ namespace AOO::Frontend::detail {
         inline bool postfixType(Context context, TypeCall calls, bool cast) {
             const auto start = mark();
             const Context pathContext{.beforeBlock = true, .comptime = context.comptime, .beforeDeclarationBody = true};
-            if (const auto colon = valuePathColon(pathContext, calls)) {
+            if (implementationArguments == ImplementationArguments::Target && beginsImplementationParameter()) {
+                const ArgumentContext ordinary(implementationArguments, ImplementationArguments::None);
+                derived().comptimeParameter();
+                finish(start, CSTKind::ImplementationParameterType);
+            } else if (const auto colon = valuePathColon(pathContext, calls)) {
                 postfix(pathContext, colon);
-            } else if (kind() == TokenKind::Identifier || at("\"C\"") || moduleRoot()) {
+            } else if (kind() == TokenKind::Identifier || kind() == TokenKind::CompilerIdentifier || at("\"C\"") || moduleRoot()) {
+                if (kind() == TokenKind::CompilerIdentifier && !compilerPath().definition) {
+                    const auto path = compilerPath();
+                    unavailableCompilerPath(path);
+                    for (std::size_t i = 0; i < path.end; ++i) bump();
+                    finish(start, CSTKind::Error);
+                    return true;
+                }
                 bump();
                 namedComptime(context, !cast);
                 finish(start, CSTKind::NamedType);
@@ -403,13 +443,19 @@ namespace AOO::Frontend::detail {
             } else if (at("(")) {
                 auto nesting = nest(start);
                 bump();
-                typeExpression();
+                traitTerms(true);
                 expect(")");
                 nesting.finish(CSTKind::GroupedType);
             } else if (at("[")) {
                 auto nesting = nest(start);
                 bump();
-                if (!at("]")) list([this] { typeExpression(); }, [this] { return at("]"); });
+                if (!at("]")) list([this] {
+                    if (at("...") && !foldStart()) {
+                        const auto start = mark();
+                        error("parse.callable-capture-expansion", "Closure type captures cannot expand a pack.");
+                        listExpansion(start, {}, true, CSTKind::Error);
+                    } else typeExpression();
+                }, [this] { return at("]"); });
                 expect("]");
                 parseType({}, TypeCall::None);
                 if (at("(") && !adjacent()) {
@@ -439,7 +485,13 @@ namespace AOO::Frontend::detail {
                     auto nesting = nest(start);
                     bump();
                     const bool slice = at("]");
-                    if (!slice && !eat("auto")) expression();
+                    if (!slice && !eat("auto")) {
+                        if (implementationArguments == ImplementationArguments::Target && beginsImplementationParameter()) {
+                            const ArgumentContext ordinary(implementationArguments, ImplementationArguments::None);
+                            derived().comptimeParameter();
+                        }
+                        else expression();
+                    }
                     expect("]");
                     nesting.finish(slice ? CSTKind::SliceType : CSTKind::ArrayType);
                 } else if (at("(") && calls != TypeCall::None) {
@@ -738,6 +790,14 @@ namespace AOO::Frontend::detail {
             }
             if (category == TokenKind::Identifier || category == TokenKind::CompilerIdentifier || (at("\"C\"") && text(1) == ":") || moduleRoot()) {
                 const bool type = category != TokenKind::CompilerIdentifier;
+                if (!type) {
+                    const auto path = compilerPath();
+                    if (!path.definition) {
+                        for (std::size_t i = 0; i < path.end; ++i) bump();
+                        finish(start, CSTKind::NameExpression);
+                        return {};
+                    }
+                }
                 bump();
                 namedComptime(context, false);
                 finish(start, CSTKind::NameExpression);
@@ -865,6 +925,7 @@ namespace AOO::Frontend::detail {
         }
 
         inline void capture() {
+            ignoredModifiers();
             const auto start = mark();
             if ((kind() == TokenKind::Identifier || kind() == TokenKind::Keyword) && oneOf(text(1), {",", "]"})) {
                 derived().declarationName();
@@ -984,10 +1045,19 @@ namespace AOO::Frontend::detail {
             } else if (at("...") && !foldStart()) {
                 if (named && kind(1) != TokenKind::Label && text(1) != "(")
                     error("parse.spread-equals", "Write `... = source` for a spread.");
-                listExpansion(start, {}, !named);
+                listExpansion(start, {}, !named, CSTKind::PackExpansion, named);
             } else if (named) {
-                name();
-                if (eat("=")) ifLevel();
+                if (eat(".")) {
+                    const auto field = mark();
+                    expect("(");
+                    expression();
+                    expect(")");
+                    finish(field, CSTKind::FieldDesignator);
+                    if (expect("=")) ifLevel();
+                } else {
+                    name();
+                    if (eat("=")) ifLevel();
+                }
                 finish(start, CSTKind::FieldInitializer);
             } else {
                 if (!eat("auto")) ifLevel();

@@ -21,6 +21,7 @@ namespace AOO::Frontend::MIR {
         std::optional<std::uint64_t> constantIndex{};
         std::optional<std::uint64_t> endIndex{}; // Exclusive end of a positional expansion.
         std::optional<std::size_t> dispatchSlot{};
+        std::optional<std::size_t> dispatchComponent{};
     };
     struct Place {
         LocalID local;
@@ -84,6 +85,7 @@ namespace AOO::Frontend::MIR {
         std::vector<std::string> labels{};
         std::optional<SemanticTypeID> checkedType{};
         std::optional<std::size_t> dispatchSlot{};
+        std::optional<std::size_t> dispatchComponent{};
         bool inlineFrame = false;
         std::vector<LocalID> suspendedLocals{};
         std::optional<Place> iteratorReturn{};

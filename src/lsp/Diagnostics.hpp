@@ -36,7 +36,7 @@ namespace AOO::LSP {
                 {"code", code}
             };
             if (diagnostic) {
-                if (code == "flow.unreachable") item["tags"] = json::Array{1}; // DiagnosticTag.Unnecessary
+                if (code == "flow.unreachable" || code == Frontend::ignoredCompilerIdentifier) item["tags"] = json::Array{1}; // DiagnosticTag.Unnecessary
                 if (!diagnostic->context.empty()) message += "\n" + diagnostic->context;
                 if (!diagnostic->help.empty()) message += "\nhelp: " + diagnostic->help;
                 json::Array related;

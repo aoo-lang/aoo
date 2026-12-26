@@ -80,7 +80,7 @@ void f(Num! a, Num b, i64! i, i64 j, u8 small, i32*? p, Gate gate) {
     auto sum = a+b;
     auto index = a[0];
     auto iter = in a;
-    for auto n in b { n; }
+    for auto n in b { auto item = n; }
     Num:op+(a, b); Num:op if(a); Num:op in(b);
     bool different = gate && b;
     bool inverted = !b;
@@ -227,7 +227,7 @@ void use(A a, A! b) {
             check(docs in hover_text(first), repr(first))
             for delta in range(len(name)):
                 answer = at_hover(at + delta)
-                check(answer == first and answer["range"] == span(code, at, name), repr((name, delta, answer)))
+                check(answer is not None and answer == first and answer["range"] == span(code, at, name), repr((name, delta, answer)))
             check(at_hover(at + len(name)) is None, f"Operator hover spills past {name!r}")
 
         for name, signature, docs in (
@@ -608,7 +608,7 @@ void invalid() { &1u8; *1u8; +true; ~1u8; }
                     check(definition(client, path.as_uri(), code, offset) ==
                           {"uri": path.as_uri(), "range": span(code, declaration, "op" + word)}, snippet)
                 if suffix:
-                    def actual(signature):
+                    def actual(signature: str) -> str:
                         return "\n".join(signature.replace("Arg", kind) + f" if (Arg = {kind})"
                                          for kind in ("u32", "u8") if f"use{kind}" in suffix)
 

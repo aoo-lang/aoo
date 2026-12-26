@@ -7,17 +7,17 @@ u8! drops = 0;
 void done() { calls += 1; }
 void inspect<type T>(T value) {}
 u8 plain(Empty e) => match e { Some(v) { inspect<void>(v); break 1; } None => 0; };
-u8 path(Empty e) => match e { Empty:Some(v) { v; break 1; } Empty:None => 0; };
-u8 indexed(Empty e) => match e { (Empty:enum:variants[0])(v) { v; break 1; } None => 0; };
+u8 path(Empty e) => match e { Empty:Some(v) { inspect<void>(v); break 1; } Empty:None => 0; };
+u8 indexed(Empty e) => match e { (Empty:enum:variants[0])(v) { inspect<void>(v); break 1; } None => 0; };
 u8 loop(Empty e) {
     for auto v in Empty:enum:variants {
         if v:name == "Some" {
-            match e { (v)(p) { p; return 1; } else {} };
+            match e { (v)(p) { inspect<void>(p); return 1; } else {} };
         }
     }
     return 0;
 }
-u8 consume(~Empty e) => match ~e { Empty:Some(v) { v; break 1; } None => 0; };
+u8 consume(~Empty e) => match ~e { Empty:Some(v) { inspect<void>(v); break 1; } None => 0; };
 u8 byte(Byte e) => match e { Byte:Some(v) => v; None => 0; };
 
 type Owned { public u8 digit; ~self { drops = drops * 10 + self.digit; } }

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "source.hpp"
@@ -36,6 +37,11 @@ namespace AOO::Frontend {
         ConstructionExpression,
         ContinueStmt,
         ConversionExpression,
+        TopLevelIf,
+        TopLevelBlock,
+        DiscardedBlock,
+        CompilerStatement,
+        IgnoredCompilerModifier,
         DeclCondition,
         Declarator,
         Destructor,
@@ -50,6 +56,7 @@ namespace AOO::Frontend {
         ExpressionBody,
         FailureSection,
         FieldDecl,
+        FieldDesignator,
         FieldInitializer,
         FieldInitializerList,
         FieldRequirement,
@@ -67,6 +74,7 @@ namespace AOO::Frontend {
         IfExpression,
         IfHead,
         IfStmt,
+        ImplementationParameterType,
         ImportBranch,
         ImportDecl,
         ImportList,
@@ -166,6 +174,11 @@ namespace AOO::Frontend {
             case CSTKind::ConstructionExpression: return "ConstructionExpression";
             case CSTKind::ContinueStmt: return "ContinueStmt";
             case CSTKind::ConversionExpression: return "ConversionExpression";
+            case CSTKind::TopLevelIf: return "TopLevelIf";
+            case CSTKind::DiscardedBlock: return "DiscardedBlock";
+            case CSTKind::TopLevelBlock: return "TopLevelBlock";
+            case CSTKind::CompilerStatement: return "CompilerStatement";
+            case CSTKind::IgnoredCompilerModifier: return "IgnoredCompilerModifier";
             case CSTKind::DeclCondition: return "DeclCondition";
             case CSTKind::Declarator: return "Declarator";
             case CSTKind::Destructor: return "Destructor";
@@ -180,6 +193,7 @@ namespace AOO::Frontend {
             case CSTKind::ExpressionBody: return "ExpressionBody";
             case CSTKind::FailureSection: return "FailureSection";
             case CSTKind::FieldDecl: return "FieldDecl";
+            case CSTKind::FieldDesignator: return "FieldDesignator";
             case CSTKind::FieldInitializer: return "FieldInitializer";
             case CSTKind::FieldInitializerList: return "FieldInitializerList";
             case CSTKind::FieldRequirement: return "FieldRequirement";
@@ -197,6 +211,7 @@ namespace AOO::Frontend {
             case CSTKind::IfExpression: return "IfExpression";
             case CSTKind::IfHead: return "IfHead";
             case CSTKind::IfStmt: return "IfStmt";
+            case CSTKind::ImplementationParameterType: return "ImplementationParameterType";
             case CSTKind::ImportBranch: return "ImportBranch";
             case CSTKind::ImportDecl: return "ImportDecl";
             case CSTKind::ImportList: return "ImportList";
@@ -283,11 +298,18 @@ namespace AOO::Frontend {
         std::vector<NodeID> children;
         std::optional<CSTLeaf> leaf;
         std::optional<std::size_t> missingOffset;
+        std::optional<std::pair<std::size_t, std::size_t>> opaqueTokens{};
+    };
+
+    struct GuardedSyntaxDiagnostic {
+        Diagnostic diagnostic;
+        std::optional<SourceRange> branch;
     };
 
     struct ParseResult {
         std::vector<CSTNode> nodes;
         NodeID root;
         std::vector<Diagnostic> diagnostics;
+        std::vector<GuardedSyntaxDiagnostic> guardedDiagnostics{};
     };
 } // namespace AOO::Frontend

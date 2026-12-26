@@ -10,20 +10,28 @@ namespace AOO::Frontend {
     protected:
         inline Derived& checker() { return static_cast<Derived&>(*this); }
 
-        inline std::optional<bool> evaluateCondition(
+        inline EvaluatedCondition evaluateCondition(
             DeclarationRef ref,
             ExprID expr,
             std::optional<ID> owner,
             const std::optional<ComptimeParameterList>& params,
-            const std::vector<ID>& args
+            const std::vector<ID>& args,
+            std::optional<ID> trait = {}
         ) {
-            const ConditionKey key{ref.file, ref.declaration.index, owner, args};
-            const auto [entry, fresh] = evaluatedConditions.emplace(key, std::nullopt);
-            if (!fresh) return entry->second;
+            const ConditionKey key{ref.file, ref.declaration.index, owner, trait, args};
+            const auto [entry, fresh] = evaluatedConditions.try_emplace(key);
+            if (!fresh) {
+                if (entry->second.failedTraitQuery) {
+                    ++traitQueryFailures;
+                    explainFailure();
+                }
+                return entry->second;
+            }
             checkEvaluation(ast(ref.file).exprs[expr.index].source);
             const auto& node = ast(ref.file).decls[ref.declaration.index];
             FunctionInstance evaluation{node.source, ref.declaration, args, {}, {}};
             evaluation.owner = owner;
+            evaluation.trait = trait;
             auto* caller = std::exchange(current, &evaluation);
             auto callerScope = std::exchange(local, {});
             constantCallers.push_back({caller, currentID, &callerScope});
@@ -31,13 +39,20 @@ namespace AOO::Frontend {
                 const auto offset = args.size() - params->items.size();
                 for (std::size_t i = 0; i < params->items.size(); ++i) bind(params->items[i].name, fixedType(args[offset + i]));
             }
+            const auto before = traitQueryFailures;
             const auto actual = constantExpression(ref.file, expr, fixedType(deferred));
             checker().condition(ref.file, expr, actual);
-            entry->second = knownCondition(ref.file, expr);
+            entry->second.failedTraitQuery = before != traitQueryFailures;
+            entry->second.invalid = actual == error || entry->second.failedTraitQuery;
+            if (!entry->second.invalid) entry->second.value = knownCondition(ref.file, expr);
             constantCallers.pop_back();
             local = std::move(callerScope);
             current = caller;
             return entry->second;
+        }
+
+        inline bool independentRuntimeCondition(FileID file, ExprID expr) {
+            return parameterUses.contains(file) && !dependsOnParameter(ast(file).exprs[expr.index].source) && checker().runtimeInput(file, expr);
         }
 
         inline bool permits(
@@ -51,14 +66,17 @@ namespace AOO::Frontend {
         ) {
             if (params && !checker().requirements(*params, args, site, owner)) return false;
             if (!clause) return true;
-            const auto answer = evaluateCondition(ref, clause->expression, owner, params, args);
+            const auto evaluated = evaluateCondition(ref, clause->expression, owner, params, args);
+            const auto answer = evaluated.value;
             const auto& node = ast(ref.file).decls[ref.declaration.index].syntax;
             if (const auto* fn = std::get_if<FunctionDecl>(&node); fn && fn->body) markBranch(ast(ref.file).stmts[fn->body->index].source, answer.value_or(false));
             if (const auto* op = std::get_if<OperatorDecl>(&node); op && op->body) markBranch(ast(ref.file).stmts[op->body->index].source, answer.value_or(false));
             if (answer.value_or(false)) return true;
             explainFailure();
+            if (evaluated.invalid) return false;
             const auto at = ast(ref.file).exprs[clause->expression.index].source;
-            if (!params && (!owner || result.table[*owner].parts.empty())) site = clause->at.source;
+            if ((!params && (!owner || result.table[*owner].parts.empty())) || (!answer && independentRuntimeCondition(ref.file, clause->expression)))
+                site = clause->at.source;
             if (conditionErrors.emplace(site.file, site.begin, at.file, at.begin).second) {
                 const auto subject = name ? "The condition of " + diagnosticCode(interner.text(name->symbol)) : "The declaration condition";
                 result.diagnostics.push_back({
@@ -69,6 +87,18 @@ namespace AOO::Frontend {
                 });
             }
             return false;
+        }
+
+        inline void checkIndependentRuntimeCondition(DeclarationRef ref, const std::optional<DeclarationCondition>& clause,
+                                                     const std::optional<SpelledName>& name) {
+            if (!clause || !independentRuntimeCondition(ref.file, clause->expression)) return;
+            // Leave other condition errors to normal checking. This pass only
+            // reports valid tests that require a runtime value.
+            const bool runtime = checker().checkingTrial([&](Derived& trial) {
+                const auto evaluated = trial.evaluateCondition(ref, clause->expression, {}, {}, {});
+                return !evaluated.invalid && !evaluated.value && trial.result.diagnostics.empty();
+            });
+            if (runtime) permits(ref, clause, name, {}, {}, {}, clause->at.source);
         }
 
         inline bool permittedType(ID owner, SourceRange site) {
@@ -112,6 +142,13 @@ namespace AOO::Frontend {
             }
             if (!result.table.containsApplications[id.index]) return true;
             if (type.form == TypeForm::Nominal && !permittedType(id, site)) return false;
+            if (type.form == TypeForm::Nullable && concreteType(id)) {
+                const auto& base = result.table[type.parts.front()];
+                if (base.form != TypeForm::Pointer && (base.form != TypeForm::Closure || !base.captures.empty())) {
+                    fail(site, "type.nullable-type", "Only a pointer or a closure without captures can be nullable.");
+                    return false;
+                }
+            }
             return std::ranges::all_of(type.parts, [&](ID part) { return permittedComponents(part, site, visited); });
         }
 
@@ -344,10 +381,7 @@ namespace AOO::Frontend {
                 automatic &= item == DupMode::Implicit;
             };
             // A by-value cycle through an expanding instantiation cannot produce a finite layout.
-            for (auto parent : evaluatingDup) if (
-                result.table[parent].declaration == shape.declaration
-                && !hasTypeArgument(parent, id)
-            ) {
+            for (auto parent : evaluatingDup) if (growingLayout(parent, id)) {
                 // Do not expand a rejected payload again when computing enum layouts.
                 rejectedTypes.insert(id);
                 if (instantiationSites.contains(parent)) fail(instantiationSites.at(parent), "type.layout-cycle", "This instantiation has a recursive by-value field.");
@@ -496,7 +530,7 @@ namespace AOO::Frontend {
                 return declarationType(*ref);
             }
             if (target.status == NameStatus::Local && target.binding) {
-                checker().bindDefinitionReflection({target.binding->file, target.binding->begin});
+                checker().bindDefinitionLocal({target.binding->file, target.binding->begin});
                 const auto& bindings = lexicalBindings(*entry);
                 if (target.kind == "pack") {
                     const auto value = packBinding(entry);

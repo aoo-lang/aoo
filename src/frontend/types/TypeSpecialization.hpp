@@ -43,7 +43,7 @@ namespace AOO::Frontend {
             const bool writtenType = source == SignatureSource::WrittenType;
             if (valueTypeAt(shape.parts.front(), ast(file).types[returns.index].source) == error) return error;
             if (result.table.inferredArray(shape.parts.front())) return fail(ast(file).types[returns.index].source, "type.array-length", "A return type needs a fixed array length.");
-            for (const auto& param : params.items) {
+            const auto append = [&](const Parameter& param) -> std::optional<ID> {
                 if (!param.type && !param.receiver) return deferred;
                 const auto pack = std::exchange(readingPackPattern, param.pack);
                 const auto parameter = param.receiver ? receiverType : checker().type(file, *param.type);
@@ -60,6 +60,19 @@ namespace AOO::Frontend {
                 shape.transfers.push_back(param.transfer);
                 if (param.name && !param.receiver && !param.pack)
                     signatureBindings.back().emplace(Site{file, param.name->at.source.begin}, binding);
+                return {};
+            };
+            for (const auto& param : params.items) {
+                if (!param.expansion) {
+                    if (const auto failure = append(param)) return *failure;
+                    continue;
+                }
+                const auto first = result.diagnostics.size();
+                const auto frames = expand(param.at.source);
+                if (!frames) return first == result.diagnostics.size() ? deferred : error;
+                for (const auto& frame : *frames) {
+                    if (const auto failure = inExpansion(frame, [&] { return append(param); })) return *failure;
+                }
             }
             return callableType(std::move(shape));
         }
@@ -68,6 +81,23 @@ namespace AOO::Frontend {
             if (const auto impl = implementationOwners.find({file, id.index}); impl != implementationOwners.end()) return impl->second;
             const auto it = owners.find({file, id.index});
             return it == owners.end() ? deferred : checker().declarationType({it->second.first, DeclID{it->second.second}});
+        }
+
+        inline ID rejectNoreturnConstruct(SourceRange at, std::optional<SourceRange> related = {}, const char* relation = "Type construct") {
+            if (std::ranges::any_of(result.diagnostics, [&](const Diagnostic& issue) {
+                if (issue.range != at || issue.code != "type.noreturn-attribute") return false;
+                const auto* origin = issue.related.empty() ? nullptr : std::get_if<SourceRange>(&issue.related.front().location);
+                return related ? origin && *origin == *related : !origin;
+            })) {
+                explainFailure();
+                return error;
+            }
+            return fail(at, "type.noreturn-attribute", "A postfix type construct cannot be applied to `^`.", {},
+                related ? std::vector<DiagnosticRelated>{{*related, relation}} : std::vector<DiagnosticRelated>{});
+        }
+
+        inline ID rejectWrittenNoreturnConstruct(SourceRange at) {
+            return rejectNoreturnConstruct(at, memberAliasUse, "Instantiated here");
         }
 
         inline ID substitute(const GenericFunction& generic, ID pattern, const std::vector<ID>& arguments,
@@ -110,6 +140,11 @@ namespace AOO::Frontend {
                         complete &= concreteType(argument);
                         return argument != error;
                     };
+                    if (expression.callableForm) {
+                        for (auto& part : shape.parts) if (!update(part)) return error;
+                        for (auto& part : expression.callableExpansions) for (auto& pack : part.packs)
+                            pack = substitute(generic, pack, arguments, expansion, true);
+                    }
                     for (auto& [site, argument] : expression.bindings) if (!update(argument)) return error;
                     if (expression.owner && !update(*expression.owner)) return error;
                     if (expression.trait && !update(*expression.trait)) return error;
@@ -148,13 +183,23 @@ namespace AOO::Frontend {
                 }
             }
             const bool callable = shape.form == TypeForm::Closure || shape.form == TypeForm::Function;
+            std::vector<ID> expandedPack;
+            bool spreadPack = false;
             for (std::size_t i = 0; i < shape.parts.size(); ++i) {
                 auto& part = shape.parts[i];
                 part = substitute(generic, part, arguments, expansion, keepUnbound);
                 if (part == TypeTable::deferred || part == TypeTable::error) return part;
                 // The signature already records which parameters were declared mutable.
                 if (callable && i != 0 && table[original.parts[i]].form != TypeForm::Mutable) part = table.valueType(part);
+                if (shape.form == TypeForm::Pack && table.identityPackExpansion(original.parts[i])
+                    && table[part].form == TypeForm::Pack && !table[part].packPatternParameter) {
+                    if (!spreadPack) expandedPack.assign(shape.parts.begin(), shape.parts.begin() + i);
+                    const auto& items = table[part].parts;
+                    expandedPack.insert(expandedPack.end(), items.begin(), items.end());
+                    spreadPack = true;
+                } else if (spreadPack) expandedPack.push_back(part);
             }
+            if (spreadPack) shape.parts = std::move(expandedPack);
             for (std::size_t i = 0; i < shape.captures.size(); ++i) {
                 auto& capture = shape.captures[i];
                 capture = substitute(generic, capture, arguments, expansion, keepUnbound);
@@ -166,6 +211,25 @@ namespace AOO::Frontend {
                 if (*shape.length < elements.size()) return elements[*shape.length];
                 return fail(*shape.packIndexSource, "type.pack-index", "The index is outside this parameter pack.");
             }
+            if (!shape.parts.empty() && (shape.form == TypeForm::Pointer || shape.form == TypeForm::Array
+                || shape.form == TypeForm::Slice || shape.form == TypeForm::Mutable || shape.form == TypeForm::Nullable)
+                && table[shape.parts.front()].name == "^") {
+                if (expansion) {
+                    if (const auto field = expansion->field) {
+                        const auto id = std::get<FieldDecl>(syntaxOf(*field)).type;
+                        // Re-reading the field can identify the exact postfix in the alias target.
+                        if (!checker().validateMemberAlias(expansion->owner, field->file, id)) {
+                            explainFailure();
+                            return error;
+                        }
+                    }
+                    const auto it = instantiationSites.find(expansion->owner);
+                    if (it != instantiationSites.end()) return rejectNoreturnConstruct(it->second, expansion->site);
+                    return rejectNoreturnConstruct(expansion->site);
+                }
+                if (dependentUse) return rejectNoreturnConstruct(*dependentUse);
+                return error;
+            }
             if (shape == original) return pattern;
             if (shape.form == TypeForm::Nominal && shape.declaration) {
                 if (expansion) return instantiateComponent(std::move(shape), *expansion);
@@ -176,12 +240,12 @@ namespace AOO::Frontend {
             return table.intern(std::move(shape));
         }
 
-        inline ID specializeType(ID owner, ID pattern, std::optional<SourceRange> site = {}) {
+        inline ID specializeType(ID owner, ID pattern, std::optional<SourceRange> site = {}, std::optional<DeclarationRef> field = {}) {
             const auto& shape = result.table[owner];
             if (shape.parts.empty() || !shape.declaration || !typeParameters.contains(*shape.declaration)) return pattern;
             const auto& generic = typeParameters.at(*shape.declaration);
             if (!site) return substitute(generic, pattern, shape.parts);
-            const TypeExpansion expansion{owner, *site};
+            const TypeExpansion expansion{owner, *site, field};
             return substitute(generic, pattern, shape.parts, &expansion);
         }
 
@@ -195,7 +259,7 @@ namespace AOO::Frontend {
         }
 
         inline ID concreteField(ID owner, DeclarationRef field, std::optional<SourceRange> site = {}) {
-            if (!field.fieldElement) return specializeType(owner, checker().declarationType(field), site);
+            if (!field.fieldElement) return specializeType(owner, checker().declarationType(field), site, field);
             const auto& pack = result.table[fieldPackType(owner, fieldBinding(field).name->symbol)];
             if (pack.form != TypeForm::Pack || *field.fieldElement >= pack.parts.size()) return deferred;
             return pack.parts[*field.fieldElement];

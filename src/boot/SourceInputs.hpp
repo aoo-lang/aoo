@@ -36,7 +36,7 @@ namespace AOO::Boot {
     };
 
     struct AnalysisOptions {
-        std::vector<std::string> inputFiles, literals, includePaths, definitions, excludedModules;
+        std::vector<std::string> inputFiles, literals, includePaths, definitions, excludedModules, buildOptions;
         std::string target = "x86_64-windows-msvc";
         std::size_t instantiationDepth = Frontend::InstantiationLimits::defaultDepth;
         bool noStd = false;

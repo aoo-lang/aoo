@@ -1,0 +1,16 @@
+enum Maybe<type T> { Some(T), None }
+type Foo { public Maybe<u8> x; }
+type Pair<type A, type B> { public A a; public B b; }
+type Bar<type T> { public Pair<T, u8> p; }
+type Box<type T> { public T value; }
+
+void check_layout() if Maybe<Foo>:type:size == 3 && Pair<Bar<u8>, u16>:type:size == 4 {}
+
+i32 main() {
+    check_layout();
+    Maybe<Foo> option = None;
+    Pair<Bar<u8>, u16> pair = {a = {p = {a = 13, b = 15}}, b = 7};
+    Box<Box<u8>> box = {value = {value = 6}};
+    u8[Maybe<Foo>:type:size] measured = [1; Maybe<Foo>:type:size];
+    return pair.a.p.a as i32 + pair.a.p.b as i32 + pair.b as i32 + box.value.value as i32 + measured[2] as i32;
+}

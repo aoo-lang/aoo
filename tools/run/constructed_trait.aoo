@@ -1,0 +1,13 @@
+trait Hash { u64 hash(self); }
+trait Hash in u8 { u64 hash(self) => self as u64; }
+trait Hash in type T[] if Hash in T {
+    u64 hash(self) => (Hash in self[0]).hash();
+}
+trait Hash in u8[usize N] {
+    u64 hash(self) => self[..].hash() + N as u64;
+}
+
+i32 main() {
+    u8[2] data = [40, 1];
+    return data.hash() as i32;
+}

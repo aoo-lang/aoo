@@ -70,6 +70,7 @@ namespace AOO::Frontend {
         std::set<Site> activeTraitAliases;
         std::map<std::size_t, SourceRange> instanceUses;
         std::map<Site, ID> implementationOwners;
+        std::set<Site> rejectedImplementationDefinitions;
         std::map<Site, std::vector<DeclarationRef>> genericImplementations;
         struct AliasedImplementation {
             DeclarationRef implementation;
@@ -77,6 +78,17 @@ namespace AOO::Frontend {
             const ComptimeParameterList* parameters;
         };
         std::map<Site, std::vector<AliasedImplementation>> aliasedImplementations;
+        struct ConstructedImplementation {
+            DeclarationRef implementation;
+            GenericFunction pattern;
+            ComptimeParameterList parameters;
+        };
+        std::map<TypeForm, std::vector<ConstructedImplementation>> constructedImplementations;
+        std::set<std::pair<ID, ID>> activeTraitQueries;
+        std::set<std::pair<ID, ID>> cyclicTraitQueries;
+        std::set<std::pair<std::pair<ID, ID>, SourceRange>> traitQueryErrors;
+        std::size_t traitCycleFailures = 0;
+        std::size_t traitQueryFailures = 0;
         std::map<ID, std::map<ID, ID>> implementationArguments;
         std::map<Site, std::vector<SourceRange>> implementationBodies;
         std::set<ID> indexedSpecializations;
@@ -246,6 +258,7 @@ namespace AOO::Frontend {
         struct TypeExpansion {
             ID owner;
             SourceRange site;
+            std::optional<DeclarationRef> field;
         };
         struct TypeParent {
             ID owner;
@@ -637,6 +650,19 @@ namespace AOO::Frontend {
             return id;
         }
 
+        inline bool growingLayout(ID ancestor, ID child) const {
+            const auto& parent = result.table[ancestor];
+            const auto& next = result.table[child];
+            if (next.form != TypeForm::Nominal || parent.declaration != next.declaration || parent.parts.empty()
+                || parent.parts == next.parts || !std::ranges::equal(parent.parts, next.parts, [&](ID from, ID to) {
+                    return from == to || result.table.hasTypeArgument(to, from);
+                })) return false;
+            // A field may contain a different instance without generating it from the outer instance.
+            for (auto origin = typeParents.find(child); origin != typeParents.end(); origin = typeParents.find(origin->second.owner))
+                if (origin->second.owner == ancestor) return true;
+            return false;
+        }
+
         // Keep patterns local to the current instantiation. They are only used
         // to resolve names, never as the types of checked expressions or MIR.
         inline ID ownerPattern(ID owner) {
@@ -668,8 +694,13 @@ namespace AOO::Frontend {
             return parts.empty() ? deferred : result.table.valueType(parts.front());
         }
 
-        using ConditionKey = std::tuple<FileID, std::size_t, std::optional<ID>, std::vector<ID>>;
-        std::map<ConditionKey, std::optional<bool>> evaluatedConditions;
+        using ConditionKey = std::tuple<FileID, std::size_t, std::optional<ID>, std::optional<ID>, std::vector<ID>>;
+        struct EvaluatedCondition {
+            std::optional<bool> value;
+            bool failedTraitQuery = false;
+            bool invalid = false;
+        };
+        std::map<ConditionKey, EvaluatedCondition> evaluatedConditions;
         std::set<std::tuple<FileID, std::size_t, FileID, std::size_t>> conditionErrors;
 
         inline void rememberAlias(const NameUse& name, ID value) {
@@ -764,9 +795,7 @@ namespace AOO::Frontend {
         }
 
         inline bool hasTypeArgument(ID owner, ID argument) const {
-            const auto& shape = result.table[owner];
-            const auto contains = [&](ID part) { return part == argument || hasTypeArgument(part, argument); };
-            return std::ranges::any_of(shape.parts, contains) || std::ranges::any_of(shape.captures, contains);
+            return result.table.hasTypeArgument(owner, argument);
         }
 
         inline void warnExplicitMutableVoid(FileID file, TypeOrExpr operand, SourceRange at) {
@@ -813,6 +842,7 @@ namespace AOO::Frontend {
 
         std::map<std::pair<DependentExpression, ID>, std::optional<ID>> evaluatedExpressions;
         std::optional<SourceRange> dependentUse;
+        std::optional<SourceRange> memberAliasUse;
         bool* expressionError = nullptr;
 
         inline void explainFailure() const {

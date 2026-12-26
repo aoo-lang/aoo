@@ -97,6 +97,7 @@ CST_ORIGINS = {
         "GroupType": {"GroupedType", "GroupedTrait"},
         "QualifierType": {"PointerType", "NullableType", "MutableType"},
         "ArrayType": {"ArrayType", "ArrayOrSliceType"},
+        "ImplementationParameterType": {"ImplementationParameterType"},
         "SliceType": {"SliceType", "ArrayOrSliceType"},
         "FunctionType": {"FunctionType"},
         "ClosureType": {"ClosureType"},
@@ -142,6 +143,7 @@ class FileAST:
     symbols: list[str]
     module: object
     declarations: list[Reference]
+    compiler_statements: list[Reference]
     arenas: dict[str, list[Node]]
 
     def resolve(self, reference: Reference) -> Node:
@@ -184,6 +186,7 @@ def read_ast(dump: bytes) -> dict[str, FileAST]:
             [string_field(text) for text in array_field(fields.get("symbols"))],
             fields.get("module"),
             [read_reference(declaration) for declaration in array_field(fields.get("declarations"))],
+            [read_reference(statement) for statement in array_field(fields.get("compilerStatements", []))],
             arenas,
         )
     return files
@@ -254,7 +257,7 @@ def recovery_origin_matches(
             return any(reference.category == "Type" and ast.resolve(reference).origin == node.origin
                        for reference in references)
         if origin.kind == "ModuleDecl":
-            if parent_kind == "Export":
+            if parent_kind in {"Export", "TopLevelBlock"}:
                 return True
             first = cst.nodes[cst.root].children[0]
             return parent_kind == "File" and node.origin != first
@@ -282,7 +285,7 @@ def validate_file(
         node = ast.resolve(declaration)
         check(first <= node.span[0], f"{path}: top-level declarations reordered")
         first = node.span[0]
-    roots = [*ast.declarations, *validate_metadata(ast, objects_in(iter([ast.module])), (0, len(source)), spans)]
+    roots = [*ast.declarations, *ast.compiler_statements, *validate_metadata(ast, objects_in(iter([ast.module])), (0, len(source)), spans)]
     children: dict[Reference, list[Reference]] = {}
     preserved_errors: set[int] = set()
     preserved_holes: set[int] = set()
@@ -347,9 +350,16 @@ def validate_file(
             pending.extend(children[reference])
     orphans = children.keys() - reachable
     check(not orphans, f"{path}: orphan AST nodes: {sorted((ref.category, ref.index) for ref in orphans)}")
-    discarded_errors = {index for index, node in enumerate(cst.nodes) if node.kind in {"Error", "Missing"}} - preserved_errors
+    inactive: set[int] = set()
+    pending_cst = [index for index, node in enumerate(cst.nodes) if node.kind == "DiscardedBlock"]
+    while pending_cst:
+        index = pending_cst.pop()
+        if index not in inactive:
+            inactive.add(index)
+            pending_cst.extend(cst.nodes[index].children)
+    discarded_errors = {index for index, node in enumerate(cst.nodes) if node.kind in {"Error", "Missing"}} - preserved_errors - inactive
     check(not discarded_errors, f"{path}: AST lost CST recovery origins {sorted(discarded_errors)}")
-    discarded_holes = {index for index, node in enumerate(cst.nodes) if node.kind == "Hole"} - preserved_holes
+    discarded_holes = {index for index, node in enumerate(cst.nodes) if node.kind == "Hole"} - preserved_holes - inactive
     check(not discarded_holes, f"{path}: AST lost CST hole origins {sorted(discarded_holes)}")
 
 

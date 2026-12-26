@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string_view>
 #include <tuple>
 #include <variant>
@@ -193,17 +194,28 @@ namespace AOO::Frontend {
     };
 
     struct ProgramFile {
+        struct GuardedError { SourceRange range, branch; };
         AST ast;
         std::vector<SourceRange> syntaxErrors;
         std::string_view path{};
+        std::span<const std::string> buildOptions{};
+        bool compilerProvided = false;
+        std::vector<GuardedError> guardedSyntaxErrors{};
 
-        inline bool hasError(SourceRange at) const {
-            return std::ranges::any_of(
-                syntaxErrors,
-                [&](SourceRange error) {
-                    return error.begin < at.end && (error.end > at.begin || error.begin == at.begin);
-                }
-            );
+        inline bool hasError(SourceRange at, bool includeNestedBranches = true) const {
+            const auto overlaps = [&](SourceRange error) {
+                return error.begin < at.end && (error.end > at.begin || error.begin == at.begin);
+            };
+            return std::ranges::any_of(syntaxErrors, overlaps) || std::ranges::any_of(guardedSyntaxErrors, [&](const GuardedError& error) {
+                if (!overlaps(error.range)) return false;
+                const auto branch = error.branch;
+                return includeNestedBranches || branch == at || branch.begin < at.begin || branch.end > at.end;
+            });
+        }
+
+        inline bool errorStartsAt(std::size_t offset) const {
+            const auto starts = [=](SourceRange error) { return error.begin == offset; };
+            return std::ranges::any_of(syntaxErrors, starts) || std::ranges::any_of(guardedSyntaxErrors, starts, &GuardedError::range);
         }
     };
 } // namespace AOO::Frontend

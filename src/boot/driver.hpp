@@ -37,7 +37,7 @@ namespace AOO::Boot {
             if (file.local) Debug::ASTWriter{outputs.stream(Stage::AST)}.write(file.source, file.local->ast, file.local->names);
         }
         for (const auto& file : session.program) {
-            if (session.imports.translatedFiles.contains(file.ast.file)) continue;
+            if (file.compilerProvided || session.imports.translatedFiles.contains(file.ast.file)) continue;
             const auto& source = session.sources.file(file.ast.file);
             if (outputs.paths.contains(Stage::Names))
                 Debug::NamesWriter{outputs.stream(Stage::Names), session.imports}.write(source, session.resolved.at(file.ast.file), session.names);
