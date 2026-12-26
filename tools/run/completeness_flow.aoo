@@ -1,0 +1,108 @@
+import std:mem:{alloc, free, replace};
+
+u32! destroyed = 0;
+type Item {
+    public u32 id;
+    ~self { destroyed = destroyed * 10 + self.id; }
+}
+
+type Toolbox {
+    Item first;
+    Item second;
+
+    public Toolbox new() => {first = Item {id = 3}, second = Item {id = 2}};
+    public Item remove(~self) => self.first;
+    ~self { destroyed = destroyed * 10 + 1; }
+}
+
+enum Packet<type T, type E> {
+    Received(T),
+else:
+    Fault(E),
+    Lost,
+    dup = auto if T:type:dup_auto && E:type:dup_auto;
+}
+
+Packet<u16, u32> widen(Packet<u8, u16> input) {
+    u8 value = input else return auto;
+    return Received(value as u16);
+}
+
+Packet<u8, Item> moveFailure(~Packet<u16, Item> input) {
+    u16 value = input else return auto;
+    return Received(value as u8);
+}
+
+bool yes(Item item) => item.id != 0;
+
+void sent(~Item item, u8 marker) {
+    destroyed = destroyed * 10 + marker as u32;
+}
+
+u32 cancelled(~Item item, u8 mode) {
+    'finish: for {
+        sent(~item, match mode {
+            0 { break 'finish; }
+            else => 4;
+        });
+        return destroyed;
+    }
+    return item.id;
+}
+
+u32 withPost(bool again, ~Item item) {
+    bool! next = again;
+    for (; next; item = Item {id = 7}) {
+        next = false;
+        ~item;
+        continue;
+    }
+    return item.id;
+}
+
+i32 main() {
+    u32! count = 41;
+    if (replace(&count!, 21u32) != 41 || count != 21) return 1;
+    {
+        Item! current = {id = 2};
+        Item previous = replace(&current!, Item {id = 3});
+        if (previous.id != 2 || current.id != 3 || destroyed != 0) return 2;
+    }
+    if (destroyed != 23) return 3;
+    Item!* allocated = alloc(Item {id = 4}) else return 4;
+    if (allocated->id != 4) return 5;
+    ~*allocated;
+    free(allocated);
+    if (destroyed != 234) return 6;
+
+    Packet<u8, u16> wanted = Fault(17);
+    Packet<u16, u32> error = widen(wanted);
+    if (match error { Fault(n) => n != 17; else => true; }) return 7;
+    if (match wanted { Fault(n) => n != 17; else => true; }) return 8;
+    if (match widen(Lost) { Lost => false; else => true; }) return 9;
+    if (match widen(Received(5)) { Received(n) => n != 5; else => true; }) return 10;
+    {
+        Packet<u16, Item> from = Fault(Item {id = 5});
+        Packet<u8, Item> result = moveFailure(~from);
+        if (match result { Fault(item) => item.id != 5; else => true; }) return 11;
+    }
+    if (destroyed != 2345) return 12;
+    destroyed = 0;
+    if yes(Item {id = 4}) && yes(Item {id = 2}) {
+        if (destroyed != 42) return 13;
+    }
+    destroyed = 0;
+    {
+        Toolbox box = Toolbox:new();
+        Item first = box.remove();
+        if (first.id != 3 || destroyed != 2) return 14;
+    }
+    if (destroyed != 23) return 15;
+    destroyed = 0;
+    if (cancelled(Item {id = 3}, 0) != 3 || destroyed != 3) return 16;
+    destroyed = 0;
+    if (cancelled(Item {id = 2}, 1) != 42 || destroyed != 42) return 17;
+    destroyed = 0;
+    if (withPost(true, Item {id = 4}) != 7 || destroyed != 47) return 18;
+    return 42;
+}

@@ -15,14 +15,15 @@ TESTS = ROOT / "tests"
 WAITING: dict[str, set[int]] = {}
 # These OK markers contradict the ownership rules. Verify the specific disagreement.
 CONFLICTS: dict[str, dict[int, set[str]]] = {}
-# The marker is on the closing brace. Check the diagnostic on the token that
-# actually violates the rule until the designers move the marker there.
+# Check diagnostics on their source tokens where a design marker describes
+# the same error on a different line.
 MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
     "compile-time/folds.aoo": {26: (23, "type.binary-operator")},
     "compile-time/list_expansion.aoo": {93: (89, "type.unknown-member")},
     "compile-time/parameter_packs.aoo": {186: (182, "own.access-overlap")},
     "expressions/value_construction.aoo": {183: (179, "type.initializer-count")},
     "statements/if.aoo": {25: (23, "parse.expected-token")},
+    "statements/loops.aoo": {386: (387, "own.merge-state")},
     "statements/return.aoo": {53: (49, "own.pointer-escape"), 56: (49, "own.pointer-escape")},
     "traits/trait_queries.aoo": {60: (52, "own.immutable")},
     "types/noreturn_type.aoo": {19: (17, "parse.noreturn-postfix")},
@@ -39,7 +40,7 @@ ROUND_13_DIAGNOSTICS: dict[str, dict[int, set[str]]] = {
         88: {"type.mismatch"}, 94: {"type.literal-type"}, 99: {"type.yield-context"}, 100: {"own.pointer-escape"},
         108: {"type.yield-context"}, 130: {"own.pointer-escape"}, 141: {"own.pointer-escape"}, 153: {"own.loop-overlap"},
         156: {"own.pointer-escape"}, 167: {"own.missing-void-marker"}, 199: {"own.pointer-escape"},
-        209: {"type.literal-type"}, 213: {"type.yield-value"}, 225: {"type.mismatch"},
+        209: {"type.literal-type"}, 213: {"type.yield-value"}, 225: {"type.mismatch"}, 270: {"type.generator-contract"},
     },
     "program/standard_library-2.aoo": {7: {"type.iterator-step-missing"}},
     "program/standard_library-3.aoo": {14: {"type.iterator-step-shape"}},
@@ -51,7 +52,7 @@ ROUND_13_DIAGNOSTICS: dict[str, dict[int, set[str]]] = {
         326: {"parse.loop-discard-mutability"}, 327: {"type.iteration-type"}, 350: {"parse.expected-token"},
         351: {"parse.for-head-parentheses"}, 354: {"parse.for-head-construction"}, 364: {"type.unwrap"},
         365: {"parse.for-condition-declaration"}, 366: {"parse.expected-token", "parse.unexpected-token"},
-        371: {"parse.loop-binding-type"},
+        371: {"parse.loop-binding-type"}, 394: {"own.merge-state"}, 401: {"own.use-void"},
     },
     "types/noreturn_type.aoo": {40: {"type.return-path"}},
 }
@@ -91,7 +92,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "examples/parameters_and_pointers.aoo": {"own.pointer-escape": {19}, "own.access-overlap": {30, 34}, "own.immutable": {37}},
     "expressions/assignment.aoo": {"own.": {6, 12, 17, 27, 41, 43, 45}, "own.immutable": {73}},
     "expressions/conditions.aoo": {"parse.": {58, 62}, "parse.condition-context": {77}, "own.": {35}},
-    "expressions/conversions.aoo": {"own.": {19, 21, 95}},
+    "expressions/conversions.aoo": {"own.": {19, 21, 95}, "own.use-void": {152}},
     "expressions/enum_variant_construction.aoo": {"own.": {24, 28}},
     "expressions/indexing_and_slicing.aoo": {"parse.": {47, 129}, "own.immutable": {34, 50}, "type.index": {37}},
     "expressions/operator_overloading.aoo": {
@@ -102,10 +103,12 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
         "parse.comparison-receiver": {355, 356, 357},
     },
     "expressions/operator_precedence.aoo": {"parse.": {12, 13, 15, 45, 47}},
+    "expressions/places_and_prvalues.aoo": {"own.dynamic-element-move": {80}, "own.destructor-field": {82}},
     "expressions/ranges.aoo": {"parse.": {3, 4, 5, 13, 14}},
     "expressions/value_construction.aoo": {
         "parse.": {78, 152, 160}, "own.": {69, 72, 89}, "parse.spread-equals": {168},
         "parse.spread-spacing": {169}, "resolve.pack-expansion": {171}, "type.positional-expansion": {172},
+        "own.use-void": {212},
     },
     "functions/default_values.aoo": {"parse.default-marker": {48}},
     "functions/formatted_string_arguments.aoo": {
@@ -122,7 +125,11 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
         "parse.": {24}, "own.": {43, 55, 57},
         "type.positional-argument-order": {90}, "parse.pack-expansion-position": {91},
     },
-    "functions/void_contracts.aoo": {"parse.": {46, 49}, "own.": {22, 26, 42, 66, 114}, "own.contract-owned": {85}},
+    "functions/view_parameters.aoo": {"own.parameter-address": {28}},
+    "functions/void_contracts.aoo": {
+        "parse.": {46, 49}, "own.": {22, 26, 42, 66, 114}, "own.contract-owned": {85},
+        "own.contract-overlap": {146, 147}, "own.use-void": {163},
+    },
     "lexical/identifiers.aoo": {"lex.": {7, 11, 23}, "parse.": {1, 8, 10, 13, 14, 15, 18, 22}},
     "lexical/labels.aoo": {
         "lex.": {7}, "parse.": {11}, "parse.pack-expansion-adjacency": {30, 31},
@@ -132,12 +139,20 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "lexical/numeric_literals.aoo": {"lex.": {2, 3, 27, 28, 29, 30, 38, 39, 40, 42, 43, 52, 53, 54, 57, 69, 70}, "parse.": {55, 56}},
     "lexical/operators_and_punctuation.aoo": {"lex.": {5, 6, 7}, "parse.": {4}},
     "lexical/string_and_character_literals.aoo": {"lex.literal-line-break": {99}, "lex.interpolation-line-break": {131}, "lex.": {8, 9, 10, 11, 12, 74, 75, 76, 84, 88, 89, 90, 91, 92, 94, 127, 128, 129, 147, 148, 149}},
-    "ownership/access_overlap.aoo": {"own.": {40, 46, 52, 55, 58, 66, 70, 73, 79}},
-    "ownership/destruction.aoo": {"own.": {48, 56, 60}},
+    "ownership/access_overlap.aoo": {"own.": {40, 46, 52, 55, 58, 66, 70, 73, 79}, "own.access-overlap": {90, 91, 103, 113, 119, 135}},
+    "ownership/destruction.aoo": {
+        "own.": {48, 56, 60}, "own.merge-state": {115}, "own.destructor-field": {119, 155, 156, 180, 181, 183},
+        "own.destructor-self": {214, 220},
+    },
     "ownership/dup.aoo": {"parse.": {53}, "own.": {20, 35, 41, 51, 52, 78, 81, 84, 109, 119, 125, 129, 140, 153, 161, 165, 170, 181}},
-    "ownership/moving_and_voiding.aoo": {"parse.": {20}, "own.": {22, 30, 44, 45, 48, 49, 50, 72, 78, 88, 116, 123}},
+    "ownership/moving_and_voiding.aoo": {
+        "parse.": {20}, "own.": {22, 30, 44, 45, 48, 49, 50, 72, 78, 88, 116, 123},
+        "own.merge-state": {138, 139}, "own.use-void": {143},
+    },
     "ownership/mutability.aoo": {"parse.": {25}, "own.": {12, 21, 22, 29, 35, 42, 45, 46, 49}},
-    "ownership/pointer_safety.aoo": {"own.": {18, 20, 27, 34, 41, 52, 59}},
+    "ownership/pointer_safety.aoo": {
+        "own.": {18, 20, 27, 34, 41, 52, 59}, "own.address-exposed": {80}, "own.immutable": {84}, "own.pointer-escape": {87, 96},
+    },
     "ownership/transfers.aoo": {"own.": {24, 25, 33, 43, 56, 60, 61}},
     "program/top_level_visibility-1.aoo": {
         "resolve.block-export": {21}, "resolve.duplicate-name": {41},
@@ -187,7 +202,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     },
     "statements/match.aoo": {"parse.": {114, 121, 329}, "parse.match-only-else": {381, 384}, "resolve.": {185, 189}, "own.": {125, 132, 136, 160, 213, 220, 225, 231, 254, 263, 276, 284}},
     "statements/return.aoo": {"own.": {26, 30}},
-    "statements/unwrapping_with_else.aoo": {"parse.": {147, 149, 151, 152, 189, 193, 195, 198}, "parse.unwrap-initializer": {239}, "parse.match-only-else": {227, 253}, "type.unwrap-block-value": {251, 272, 276}, "own.": {171}},
+    "statements/unwrapping_with_else.aoo": {"parse.": {147, 149, 152, 189, 193, 195, 198}, "parse.unwrap-initializer": {239}, "parse.match-only-else": {227, 253}, "type.unwrap-block-value": {251, 272, 276}, "type.variant-payload": {151}, "own.": {171}},
     "traits/field_requirements-1.aoo": {"parse.": {126}, "type.trait-field": {72, 88, 94, 100, 106, 122, 146, 156, 171}},
     "traits/trait_pointers.aoo": {"own.immutable": {24, 108}, "own.indirect-move": {112, 238, 239}, "type.trait-pointer-member": {122, 123, 124, 125, 126, 145, 147}},
     "traits/field_requirements-2.aoo": {"type.private-field": {12}},
@@ -199,6 +214,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     },
     "traits/trait_implementations-1.aoo": {"parse.": {185}, "type.trait-default": {205}, "type.argument-name": {220}},
     "types/arrays.aoo": {"parse.": {7}, "own.": {23}},
+    "types/enums.aoo": {"own.untagged-payload": {253}},
     "traits/method_resolution.aoo": {
         "own.": {332}, "resolve.type-member": {223}, "type.trait-missing": {325, 327}, "type.trait-dereference": {326},
         "type.trait-path": {344, 345, 346, 347}, "type.argument-type": {348}, "type.argument-count": {354}, "type.static-receiver": {357},

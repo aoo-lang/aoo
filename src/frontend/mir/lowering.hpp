@@ -95,7 +95,7 @@ namespace AOO::Frontend::MIR {
             const auto make = [&] { return Lowerer(index, names, types, resolved.at(ref.file), ref, instance, options, program, !definitions.empty()); };
             if (auto fn = make().run()) {
                 program.functions.push_back(std::move(*fn));
-                addLambdas(ref, instance, ast.decls[ref.declaration.index].source);
+                if (!options.checkDefinitionOwnership) addLambdas(ref, instance, ast.decls[ref.declaration.index].source);
             }
         };
         if (!definitions.empty()) {
@@ -103,7 +103,7 @@ namespace AOO::Frontend::MIR {
                 const auto& body = types.instances[i];
                 add({body.source.file, body.declaration}, i);
             }
-            program.functions.clear();
+            if (!options.checkDefinitionOwnership) program.functions.clear();
             return program;
         }
         for (auto [file, tree] : index.files)

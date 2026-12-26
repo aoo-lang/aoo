@@ -5,9 +5,15 @@ import "C":{malloc, free as release};
 export void*? allocRaw(usize size) => malloc(size);
 
 export T!*? alloc<type T>(~T value) {
-    T!* obj = allocRaw(T:type:size) as T!*? else return;
+    T!* obj = allocRaw(T:type:size) as T!*? else return auto;
     *obj := value;
     return obj;
+}
+
+export T replace<type T>(T!* place, ~T value) {
+    T old := *place;
+    *place := value;
+    return old;
 }
 
 export void free<type T>(T!* p) { release(p as void*); }

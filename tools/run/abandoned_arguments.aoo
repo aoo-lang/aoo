@@ -1,0 +1,41 @@
+i32! destroyed = 0;
+i32! called = 0;
+
+type Text {
+    public i32 n;
+    ~self { destroyed = destroyed * 10 + self.n; }
+}
+
+Text make(i32 n) => {n = n};
+i32 later() { called = 1; return 1; }
+void consume(~Text held, ~Text temporary, i32 x, i32 y) { called = 2; }
+
+void leave(~Text held, bool flag) {
+    consume(~held, make(4), if (flag) { return; } else { return; }, later());
+}
+
+void finish(bool flag) {
+    for {
+        Text held = make(2);
+        consume(~held, make(4), if (flag) { break; } else { break; }, later());
+    }
+}
+
+void advance(bool flag) {
+    for (usize! i = 0; i < 1; i = i + 1) {
+        Text held = make(2);
+        consume(~held, make(4), if (flag) { continue; } else { continue; }, later());
+    }
+}
+
+i32 main() {
+    leave(make(2), true);
+    if (destroyed != 42 || called != 0) return 1;
+    destroyed = 0;
+    finish(false);
+    if (destroyed != 42 || called != 0) return 2;
+    destroyed = 0;
+    advance(true);
+    if (destroyed != 42 || called != 0) return 3;
+    return 42;
+}

@@ -18,6 +18,8 @@
           "name": {"type": "string"},
           "type": {"type": "string"},
           "owned": {"type": "boolean"},
+          "dismantlesSelf": {"type": "boolean"},
+          "destructorRunning": {"type": "boolean"},
           "begin": {"type": "integer"}
         },
         "required": ["name", "type", "owned", "begin"]

@@ -27,6 +27,13 @@ namespace AOO::Frontend {
         bool allowStorageAddress = false;
     };
 
+    struct DefinitionDependencies {
+        std::set<std::pair<FileID, std::size_t>> bodies, bindings;
+        std::map<FileID, std::vector<SourceRange>> guarded;
+        std::map<FileID, std::vector<SourceRange>> packBodies;
+        std::map<FileID, std::vector<SourceRange>> pendingControl;
+    };
+
     inline bool canSelectCompileTimeBranch(const ConditionHead& head, bool runtimeElseIf) {
         return !head.type && !runtimeElseIf;
     }
@@ -107,6 +114,7 @@ namespace AOO::Frontend {
         const InspectReflection& inspectReflection;
         const BindLocal& bindLocal;
         const CountPackIterations& countPackIterations;
+        DefinitionDependencies& dependencies;
         std::vector<SourceRange> expansionRanges;
         std::vector<const NameUse*> localUses;
         bool selectedDeclaration = true;
@@ -133,6 +141,7 @@ namespace AOO::Frontend {
         Locals locals;
         bool reachable = true;
         bool mayReturn = false;
+        std::optional<SourceRange> loopPost;
         enum class Break { None, Local, Outer };
         Break loopExit = Break::None;
 
@@ -418,6 +427,9 @@ namespace AOO::Frontend {
             if (input == RuntimePresence::None) if (const auto value = foldBool(id)) return *value ? Choice::Yes : Choice::No;
             return Choice::Pending;
         }
+        inline bool pendingCondition(ExprID id) const {
+            return dependsOnParameter(tree.exprs[id.index].source) && conditionChoice(id) == Choice::Pending;
+        }
         inline Choice choice(const ConditionHead& head, bool runtimeElseIf) {
             return canSelectCompileTimeBranch(head, runtimeElseIf) ? conditionChoice(head.condition) : Choice::Both;
         }
@@ -452,6 +464,7 @@ namespace AOO::Frontend {
             const bool dependent = dependsOnParameter(tree.types[id.index].source)
                 || (initializer && dependsOnParameter(tree.exprs[initializer->index].source));
             locals[name->at.source.begin] = {immutable, true, scalar, readsRuntime, dependent, id, value};
+            if (dependent) dependencies.bindings.emplace(tree.file, name->at.source.begin);
             if (selectedDeclaration && !pendingPackLoop) bindLocal(tree.file, *name, ValueBinding{id, initializer});
         }
         inline void bindInput(const std::optional<SpelledName>& name, std::optional<TypeID> written, ExprID source,
@@ -460,6 +473,7 @@ namespace AOO::Frontend {
             if (written) elementType(*written, &writable);
             const bool dependent = unrolled || dependsOnParameter(tree.exprs[source.index].source)
                 || (written && dependsOnParameter(tree.types[written->index].source));
+            if (dependent) dependencies.bindings.emplace(tree.file, name->at.source.begin);
             locals[name->at.source.begin] = {!writable, true, written && copyScalar(*written),
                 unrolled ? RuntimePresence::None : RuntimePresence::Always, dependent, written};
             if (selectedDeclaration && !pendingPackLoop && !unrolled) bindLocal(tree.file, *name, binding);
@@ -468,8 +482,11 @@ namespace AOO::Frontend {
             if (unevaluated) return;
             auto* b = local(operand);
             if (!b) return; // Projections such as *p require the substituted type.
-            if (b->immutable == true && b->live) {
-                const auto* name = use(ungroup(operand));
+            const auto* name = use(ungroup(operand));
+            // The incoming ownership state of an outer binding in `post`
+            // is computed by MIR from both fallthrough and `continue`.
+            const bool checkedByLoop = loopPost && name->target.binding && name->target.binding->begin < loopPost->begin;
+            if (b->immutable == true && b->live && !checkedByLoop) {
                 writes.push_back({"own.immutable", diagnosticCode(interner.text(*name->name)) +
                     " cannot be modified through an immutable place.", at});
             }
@@ -757,6 +774,16 @@ namespace AOO::Frontend {
                     walk(a->right, rhs);
                     write(a->left, node.source);
                 }
+            } else if (const auto* op = std::get_if<BinaryExpr>(&s)) {
+                const auto operation = interner.text(op->operation);
+                if ((operation == "&&" || operation == "||") && pendingCondition(op->left))
+                    dependencies.pendingControl[tree.file].push_back(node.source);
+                walk(*op);
+            } else if (const auto* fold = std::get_if<FoldExpr>(&s)) {
+                const auto operation = interner.text(fold->operation);
+                if ((operation == "&&" || operation == "||") && dependsOnParameter(node.source))
+                    dependencies.pendingControl[tree.file].push_back(node.source);
+                walk(*fold);
             } else if (const auto* compare = std::get_if<ComparisonExpr>(&s)) {
                 const auto operand = [&](const TypeOrExpr& value) {
                     if (const auto* expression = std::get_if<ExprID>(&value)) walk(*expression, PendingExpectedType{});
@@ -803,6 +830,8 @@ namespace AOO::Frontend {
                     walk(*arg.value, expectation);
                 }
             } else if (const auto* subscript = std::get_if<IndexExpr>(&s)) {
+                if (dependsOnParameter(tree.exprs[subscript->index.index].source) && runtime(subscript->index) != RuntimePresence::Always)
+                    dependencies.pendingControl[tree.file].push_back(node.source);
                 reflection(id, subscript->operand);
                 const auto* name = directName(subscript->operand);
                 if (pack(name) && !name->expansion) {
@@ -895,13 +924,24 @@ namespace AOO::Frontend {
             const auto selected = choice(head, runtimeElseIf);
             walk(head.type);
             walk(head.condition);
+            const auto range = [&](BodySyntax body) {
+                return std::visit([&](auto id) {
+                    if constexpr (std::is_same_v<decltype(id), StmtID>) return tree.stmts[id.index].source;
+                    else return tree.exprs[id.index].source;
+                }, body);
+            };
+            if (selected == Choice::Pending || selected == Choice::No)
+                dependencies.guarded[tree.file].push_back(range(yes));
+            if (no && (selected == Choice::Pending || selected == Choice::Yes))
+                dependencies.guarded[tree.file].push_back(range(*no));
+            if (selected == Choice::Pending) {
+                auto pending = head.at.source;
+                pending.end = no ? range(*no).end : range(yes).end;
+                dependencies.pendingControl[tree.file].push_back(pending);
+            }
             if (selectedDeclaration && !pendingPackLoop && selected != Choice::Pending) {
                 const auto mark = [&](BodySyntax body, bool checked) {
-                    const auto at = std::visit([&](auto id) {
-                        if constexpr (std::is_same_v<decltype(id), StmtID>) return tree.stmts[id.index].source;
-                        else return tree.exprs[id.index].source;
-                    }, body);
-                    checkedBranches.mark(at, checked);
+                    checkedBranches.mark(range(body), checked);
                 };
                 mark(yes, selected != Choice::No);
                 if (no) mark(*no, selected != Choice::Yes);
@@ -993,12 +1033,22 @@ namespace AOO::Frontend {
             if (const auto* loop = std::get_if<ForStmt>(&s)) {
                 auto before = locals;
                 const auto* iterator = loop->head ? std::get_if<IteratorFor>(&*loop->head) : nullptr;
+                const auto* head = loop->head ? std::get_if<CStyleFor>(&*loop->head) : nullptr;
                 const auto iterations = iterator ? iteratorIterations(*iterator) : PackIterations{};
-                if (!iterator) walk(loop->head);
+                if (head) { walk(head->initializer); walk(head->condition); }
+                else if (!iterator) walk(loop->head);
+                if (iterations.unrolled && !iterations.count) {
+                    const auto at = tree.stmts[loop->body.index].source;
+                    dependencies.packBodies[tree.file].push_back(at);
+                    if (!pack(use(ungroup(iterator->iterable)))) dependencies.guarded[tree.file].push_back(at);
+                }
+                if (iterations.unrolled && !iterations.count) dependencies.pendingControl[tree.file].push_back(tree.stmts[id.index].source);
                 if (iterations.count == 0) return Flow::Next;
                 const auto pending = std::exchange(pendingPackLoop, pendingPackLoop || (iterations.unrolled && !iterations.count));
-                const auto* head = loop->head ? std::get_if<CStyleFor>(&*loop->head) : nullptr;
                 const auto* conditionHead = loop->head ? std::get_if<ConditionHead>(&*loop->head) : nullptr;
+                if ((head && pendingCondition(head->condition))
+                    || (conditionHead && !conditionHead->type && pendingCondition(conditionHead->condition)))
+                    dependencies.pendingControl[tree.file].push_back(tree.stmts[id.index].source);
                 if (iterator) bindInput(iterator->name, iterator->type, iterator->iterable, IteratorBinding{id, iterator}, iterations.unrolled);
                 if (conditionHead) bindInput(conditionHead->name, conditionHead->type, conditionHead->condition, conditionHead);
                 const auto condition = !loop->head ? std::optional{true}
@@ -1012,6 +1062,11 @@ namespace AOO::Frontend {
                 }
                 const auto outerBreak = std::exchange(loopExit, Break::None);
                 statement(loop->body);
+                if (head && head->step) {
+                    const auto saved = std::exchange(loopPost, tree.exprs[head->step->index].source);
+                    walk(*head->step);
+                    loopPost = saved;
+                }
                 pendingPackLoop = pending;
                 reachable = entry;
                 const bool forever = condition == true && loopExit == Break::None;
@@ -1092,7 +1147,7 @@ namespace AOO::Frontend {
             selectedDeclaration = previous;
         }
         template<typename Fn>
-        inline void callable(const Fn& fn, bool generic) {
+        inline void callable(DeclID declaration, const Fn& fn, bool generic) {
             checkConditionNames(fn.condition);
             const auto selected = fn.condition ? conditionChoice(fn.condition->expression) : Choice::Yes;
             if (selected == Choice::No) return;
@@ -1106,6 +1161,7 @@ namespace AOO::Frontend {
             loopExit = Break::None;
             const auto before = diagnostics.size();
             const auto previousSelection = std::exchange(selectedDeclaration, selectedDeclaration && selected == Choice::Yes);
+            if (selectedDeclaration) dependencies.bodies.emplace(tree.file, declaration.index);
             parameters(fn.parameters);
             const auto flow = statement(*fn.body);
             selectedDeclaration = previousSelection;
@@ -1133,8 +1189,15 @@ namespace AOO::Frontend {
             if (const auto* e = std::get_if<ExportDecl>(&s)) declaration(e->declaration, generic);
             else if (const auto* v = std::get_if<TopLevelVisibilityDecl>(&s)) declaration(v->declaration, generic);
             else if (const auto* m = std::get_if<MemberDecl>(&s)) declaration(m->declaration, generic);
-            else if (const auto* fn = std::get_if<FunctionDecl>(&s)) callable(*fn, generic);
-            else if (const auto* op = std::get_if<OperatorDecl>(&s)) callable(*op, generic);
+            else if (const auto* fn = std::get_if<FunctionDecl>(&s)) callable(id, *fn, generic);
+            else if (const auto* op = std::get_if<OperatorDecl>(&s)) callable(id, *op, generic);
+            else if (const auto* vars = std::get_if<VariableDecl>(&s)) {
+                for (const auto& item : vars->declarators) if (item.comptimeParameters) {
+                    locals.clear();
+                    comptimeParameters(item.comptimeParameters);
+                    walk(item.initializer, expectedType(vars->type));
+                }
+            }
             else if (const auto* alias = std::get_if<AliasDecl>(&s); alias && alias->parameters) {
                 comptimeParameters(alias->parameters);
                 walk(alias->target);
@@ -1175,13 +1238,14 @@ namespace AOO::Frontend {
                                  const CompilerCondition& compilerCondition,
                                  const InspectReflection& inspectReflection, const BindLocal& bindLocal,
                                  const CountPackIterations& countPackIterations, std::vector<Diagnostic>& diagnostics,
-                                 std::vector<Diagnostic>& writes, FileBranches& checkedBranches)
+                                 std::vector<Diagnostic>& writes, FileBranches& checkedBranches, DefinitionDependencies& dependencies)
             : index(index), tree(tree), allNames(names), names(names.at(tree.file)), interner(interner), exposures(exposures),
               implementationDefinitions(implementationDefinitions), variants(variants),
               evaluateCondition(evaluateCondition), runtimeInput(runtimeInput), runtimeOperation(runtimeOperation), parameterDependency(parameterDependency),
               argumentTypes(argumentTypes), equivalentTypes(equivalentTypes),
               duplicatesImplicitly(duplicatesImplicitly), independentOperand(independentOperand), compilerCondition(compilerCondition), inspectReflection(inspectReflection),
               bindLocal(bindLocal), countPackIterations(countPackIterations),
+              dependencies(dependencies),
               checkedBranches(checkedBranches), diagnostics(diagnostics), writes(writes) {
             for (const auto& use : this->names.uses) {
                 if (use.expansion) expansionRanges.push_back(*use.expansion);
@@ -1202,7 +1266,7 @@ namespace AOO::Frontend {
                                  const DuplicatesImplicitly& duplicatesImplicitly, const IndependentOperand& independentOperand,
                                  const CompilerCondition& compilerCondition,
                                  const InspectReflection& inspectReflection, const BindLocal& bindLocal,
-                                 const CountPackIterations& countPackIterations, ProgramTypes& result) {
+                                 const CountPackIterations& countPackIterations, ProgramTypes& result, DefinitionDependencies& dependencies) {
             std::set<std::size_t> variants;
             for (const auto& [key, members] : index.members)
                 if (members.enumeration) for (const auto& [name, target] : members.names)
@@ -1212,7 +1276,7 @@ namespace AOO::Frontend {
                 GenericBodyChecks checker(index, input->ast, names, interner, exposures, implementationDefinitions, variants, evaluateCondition,
                     runtimeInput, runtimeOperation, parameterDependency, argumentTypes,
                     equivalentTypes, duplicatesImplicitly, independentOperand, compilerCondition, inspectReflection, bindLocal, countPackIterations,
-                    definitions, result.definitionWrites, result.checkedBranches[file]);
+                    definitions, result.definitionWrites, result.checkedBranches[file], dependencies);
                 for (auto decl : input->ast.declarations) checker.declaration(decl, false);
             }
             publish(definitions, result.diagnostics);
@@ -1227,8 +1291,29 @@ namespace AOO::Frontend {
                 sites.emplace(d.range, d.code);
                 if (d.code == "type.compiler-condition") sites.emplace(d.range, "type.condition");
             }
-            std::erase_if(output, [&](const Diagnostic& d) { return sites.contains({d.range, d.code}); });
+            std::erase_if(output, [&](const Diagnostic& d) {
+                return sites.contains({d.range, d.code}) || (d.code == "type.instantiation" && std::ranges::any_of(d.related, [&](const auto& note) {
+                    const auto* at = std::get_if<SourceRange>(&note.location);
+                    return at && note.message == "Required operator" && sites.contains({*at, "type.binary-operator"});
+                }));
+            });
             output.insert(output.end(), definitions.begin(), definitions.end());
+        }
+
+        static inline void publishIndependent(std::vector<Diagnostic> definitions, std::vector<Diagnostic>& output) {
+            std::set<std::tuple<SourceRange, std::string, std::string>> sites;
+            const auto key = [](const Diagnostic& item) { return std::tuple{item.range, item.code, item.message}; };
+            std::set<SourceRange> operators;
+            for (const auto& item : definitions) if (item.code == "type.binary-operator") operators.insert(item.range);
+            std::erase_if(definitions, [&](const Diagnostic& item) { return !sites.insert(key(item)).second; });
+            if (definitions.empty()) return;
+            std::erase_if(output, [&](const Diagnostic& item) {
+                return sites.contains(key(item)) || (item.code == "type.instantiation" && std::ranges::any_of(item.related, [&](const auto& note) {
+                    const auto* at = std::get_if<SourceRange>(&note.location);
+                    return at && note.message == "Required operator" && operators.contains(*at);
+                }));
+            });
+            output.append_range(std::move(definitions));
         }
     };
 } // namespace AOO::Frontend

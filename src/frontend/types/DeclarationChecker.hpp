@@ -117,6 +117,16 @@ namespace AOO::Frontend {
             for (const auto& entry : decl.body.variants)
                 if (const auto* item = std::get_if<Variant>(&entry); item && item->payload)
                     layout.payloadTypes[{file, item->payload->index}] = specializeType(enumType, type(file, *item->payload), item->at.source);
+            if (!untagged) return;
+            for (auto member : members->destructors)
+                fail(ast(member.file).decls[member.declaration.index].source, "type.untagged-destructor", "An enum without a tag cannot declare a destructor.");
+            for (auto member : members->duplications) {
+                const auto& node = ast(member.file).decls[member.declaration.index];
+                const auto& dup = std::get<DupDecl>(node.syntax);
+                if (dup.mode && interner.text(*dup.mode) == "void")
+                    fail(node.source, "type.untagged-dup", "An enum without a tag cannot remove implicit duplication.");
+            }
+            duplication(enumType);
         }
 
         inline ID leastVisibleType(ID type, std::map<ID, ID>& visited) {
@@ -578,7 +588,7 @@ namespace AOO::Frontend {
                 if (body && fn->body && (fn->comptimeParameters || runtimePacks(fn->parameters))) {
                     const auto returns = type(file, fn->result);
                     if (result.table[returns].form == TypeForm::Iterator && hasSourceYield(ast(file), *fn->body))
-                        generatorParameters(fn->parameters);
+                        generatorParameters(fn->parameters, fn->contracts);
                 }
                 if (body && fn->comptimeParameters && !index.cImports.external(ref))
                     checkIndependentRuntimeCondition(ref, fn->condition, fn->name);
@@ -615,11 +625,7 @@ namespace AOO::Frontend {
                     const auto pattern = deduced ? expressionPattern(file, item.initializer) : writtenPattern(file, vars->type, declaredType);
                     bind(item.name, bindingType({declaredType, pattern}, writtenMutableType(file, vars->type)));
                     if (index.cImports.external(ref)) continue;
-                    if (body && scope(ast(file).decls[id.index].source).initialized.insert({file, id.index, i}).second) {
-                        if (!checkObjectSize(declaredType, item.at.source)) continue;
-                        if (declaredType != deferred) constantExpression(file, item.initializer, {declaredType, pattern});
-                        else checker().expression(file, item.initializer, unboundOperand());
-                    }
+                    if (body && !checker().initializeGlobal({file, id, i}, *vars, {declaredType, pattern})) continue;
                     if (body && declaredType != error) {
                         const auto initial = this->record(file, item.initializer).type;
                         if (declaredType == deferred && initial.index > inferred.index)

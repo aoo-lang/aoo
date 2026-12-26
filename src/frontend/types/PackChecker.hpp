@@ -623,19 +623,180 @@ namespace AOO::Frontend {
             local = {};
         }
 
-        // Check editor definitions in a private copy of the checker. The
-        // parameters remain symbolic, and neither its diagnostics nor the
-        // additional instances become part of the executable program.
-        inline void checkDefinitions(GenericDefinitions& definitions) try {
+        inline void collectDefinitionDiagnostics(const DefinitionDependencies& dependencies, const FunctionInstance& frame,
+            SourceRange body, std::size_t first, std::vector<Diagnostic>& independent) {
+            const auto file = body.file;
+            const auto& tree = ast(file);
+            const auto overlaps = [&](const auto& ranges, SourceRange at) {
+                const auto found = ranges.find(file);
+                return found != ranges.end() && std::ranges::any_of(found->second, [&](SourceRange arm) {
+                    return arm.begin < at.end && at.begin < arm.end;
+                });
+            };
+            const auto relevantType = [&](this const auto& dependent, ID type) -> bool {
+                if (type.index <= inferred.index) return false;
+                const auto& shape = result.table[type];
+                return !concreteType(type) || shape.form == TypeForm::TraitSelf
+                    || std::ranges::any_of(shape.parts, dependent) || std::ranges::any_of(shape.captures, dependent);
+            };
+            for (const auto& diagnostic : result.diagnostics | std::views::drop(first)) {
+                if (diagnostic.severity != DiagnosticSeverity::Error
+                    || (!diagnostic.code.starts_with("type.") && !diagnostic.code.starts_with("resolve."))
+                    || !containsExposure(body, diagnostic.range)) continue;
+                const auto operation = diagnostic.definitionOperation.value_or(body);
+                if (dependsOnParameter(operation) || overlaps(dependencies.guarded, operation)) continue;
+                // A known projection can have a fixed type even when the
+                // enclosing record is symbolic. Its direct storage operand
+                // supplies the place, and does not participate in conversion
+                // or operator lookup for the projected value.
+                std::set<std::size_t> projectedPlaces;
+                const auto place = [&](this const auto& descend, ExprID id) -> void {
+                    projectedPlaces.insert(id.index);
+                    const auto& syntax = tree.exprs[id.index].syntax;
+                    if (const auto* group = std::get_if<GroupExpr>(&syntax)) return descend(group->expression);
+                    if (const auto* member = std::get_if<MemberExpr>(&syntax); member && !member->handle) {
+                        const auto checked = frame.expressions.find(id.index);
+                        if (checked != frame.expressions.end() && checked->second.target
+                            && std::holds_alternative<FieldDecl>(syntaxOf(*checked->second.target))) descend(member->operand);
+                    }
+                    if (const auto* item = std::get_if<IndexExpr>(&syntax); item && !item->slice) {
+                        const auto checked = frame.expressions.find(item->operand.index);
+                        if (checked != frame.expressions.end()) {
+                            const auto form = result.table[checked->second.type].form;
+                            if (form == TypeForm::Array || form == TypeForm::Slice || form == TypeForm::Pointer) descend(item->operand);
+                        }
+                    }
+                };
+                for (const auto& [id, checked] : frame.expressions) {
+                    const auto& expression = tree.exprs[id];
+                    if (!containsExposure(operation, expression.source)) continue;
+                    const bool fixed = checked.definitionType && checked.definitionType->index > inferred.index && !relevantType(*checked.definitionType);
+                    if (const auto* call = std::get_if<CallExpr>(&expression.syntax); fixed && call) {
+                        const auto callee = ungroup(file, call->callee);
+                        const auto* method = std::get_if<MemberExpr>(&tree.exprs[callee.index].syntax);
+                        const auto selected = frame.expressions.find(callee.index);
+                        if (method && !method->handle && selected != frame.expressions.end() && selected->second.target
+                            && std::holds_alternative<FunctionDecl>(syntaxOf(*selected->second.target))) {
+                            projectedPlaces.insert(callee.index);
+                            projectedPlaces.insert(call->callee.index);
+                            place(method->operand);
+                        }
+                    }
+                    const auto* member = std::get_if<MemberExpr>(&expression.syntax);
+                    if (!member || member->handle) continue;
+                    const bool field = fixed && checked.target && std::holds_alternative<FieldDecl>(syntaxOf(*checked.target));
+                    const bool missing = diagnostic.code == "type.unknown-member" && member->member.name
+                        && member->member.name->at.source == diagnostic.range;
+                    if (field || missing) place(member->operand);
+                }
+                if (std::ranges::any_of(names.at(file).uses, [&](const NameUse& use) {
+                    const auto& binding = use.target.binding;
+                    if (!containsExposure(operation, use.range) || !binding || !dependencies.bindings.contains({binding->file, binding->begin})) return false;
+                    if (std::ranges::any_of(projectedPlaces, [&](std::size_t id) { return containsExposure(tree.exprs[id].source, use.range); })) return false;
+                    // The initializer of a binding can depend on a parameter
+                    // even when the value has a known, fixed type.
+                    if (diagnostic.code == "type.mismatch" && std::ranges::any_of(frame.expressions, [&](const auto& entry) {
+                        const auto& [id, value] = entry;
+                        return tree.exprs[id].source == use.range && value.definitionType
+                            && value.definitionType->index > inferred.index && !relevantType(*value.definitionType);
+                    })) return false;
+                    return true;
+                })) continue;
+                // A pending branch or pack expansion can take a constant
+                // binding's address. The symbolic pass cannot tell whether
+                // such a path reaches this use of the binding.
+                if (diagnostic.code == "type.comptime-value" && std::ranges::any_of(names.at(file).uses, [&](const NameUse& use) {
+                    if (!use.target.binding || !containsExposure(operation, use.range)) return false;
+                    const auto exposed = exposures.find({use.target.binding->file, use.target.binding->begin});
+                    return exposed != exposures.end() && std::ranges::any_of(exposed->second, [&](SourceRange at) {
+                        return overlaps(dependencies.guarded, at) || overlaps(dependencies.packBodies, at);
+                    });
+                })) continue;
+                if (std::ranges::any_of(frame.expressions, [&](const auto& entry) {
+                    const auto& [id, value] = entry;
+                    return !projectedPlaces.contains(id) && containsExposure(operation, tree.exprs[id].source)
+                        && (relevantType(value.definitionType.value_or(value.type)) || relevantType(value.expected));
+                })) continue;
+                auto proved = diagnostic;
+                proved.context.clear();
+                proved.definitionOperation.reset();
+                std::erase_if(proved.related, [](const DiagnosticRelated& note) { return note.message == "Instantiated here"; });
+                independent.push_back(std::move(proved));
+            }
+        }
+
+        inline void checkConstantDefinitions(FileID file, DeclID id, const VariableDecl& vars,
+            const DefinitionDependencies& dependencies, std::vector<Diagnostic>& independent) {
+            for (const auto& item : vars.declarators) {
+                if (!item.comptimeParameters || !item.name) continue;
+                const auto& params = *item.comptimeParameters;
+                const auto pattern = parameterPattern({file, id.index}, params);
+                if (!pattern || checker().invalidAtConstantDefinition(file, vars.type, item.initializer)) continue;
+                const auto& tree = ast(file);
+                currentID = result.instances.size();
+                auto& frame = result.instances.emplace_back(FunctionInstance{tree.decls[id.index].source, id, pattern->parameters, {}, {}});
+                current = &frame;
+                for (std::size_t i = 0; i < params.items.size(); ++i) bind(params.items[i].name, fixedType(frame.arguments[i]));
+                const auto first = result.diagnostics.size();
+                const auto want = checker().valueTypeAt(checker().type(file, vars.type), tree.types[vars.type.index].source);
+                constantExpression(file, item.initializer, {want, checker().writtenPattern(file, vars.type, want)});
+                collectDefinitionDiagnostics(dependencies, frame, tree.exprs[item.initializer.index].source, first, independent);
+                current = nullptr;
+                local = {};
+            }
+        }
+
+        inline GenericDefinitions::OwnershipScope ownershipScope(const DefinitionDependencies& dependencies, SourceRange body) {
+            GenericDefinitions::OwnershipScope scope{body.end};
+            const auto pending = dependencies.pendingControl.find(body.file);
+            if (pending == dependencies.pendingControl.end()) return scope;
+            const auto& tree = ast(body.file);
+            for (auto at : pending->second) {
+                if (!containsExposure(body, at)) continue;
+                scope.pending.push_back(at);
+                auto first = at.begin;
+                if (const auto loops = loopRanges.find(body.file); loops != loopRanges.end())
+                    for (const auto& item : loops->second)
+                        if (containsExposure(item.first, at)) first = std::min(first, item.first.begin);
+                for (const auto& use : names.at(body.file).uses) {
+                    if (!use.target.binding || !containsExposure(at, use.range)) continue;
+                    const auto [found, added] = scope.uses.emplace(*use.target.binding, first);
+                    if (!added) found->second = std::min(found->second, first);
+                }
+                // A skipped arm that can leave the current path affects the
+                // set of incoming states even for bindings it never mentions.
+                const bool canLeave = std::ranges::any_of(tree.stmts, [&](const auto& stmt) {
+                    return containsExposure(at, stmt.source) && (std::holds_alternative<ReturnStmt>(stmt.syntax)
+                        || std::holds_alternative<BreakStmt>(stmt.syntax) || std::holds_alternative<ContinueStmt>(stmt.syntax)
+                        || std::holds_alternative<ForStmt>(stmt.syntax) || std::holds_alternative<YieldStmt>(stmt.syntax));
+                }) || std::ranges::any_of(tree.exprs, [&](const auto& expr) {
+                    return containsExposure(at, expr.source) && (std::holds_alternative<CallExpr>(expr.syntax)
+                        || std::holds_alternative<UnwrapExpr>(expr.syntax));
+                });
+                if (canLeave) scope.before = std::min(scope.before, first);
+            }
+            return scope;
+        }
+
+        // Check definitions with symbolic parameters in a private copy.
+        // Only proved independent diagnostics are returned to compilation.
+        inline void checkDefinitions(GenericDefinitions* definitions, const DefinitionDependencies& dependencies,
+            std::vector<Diagnostic>& independent) try {
             checkingDefinitions = true;
             for (auto& [file, types] : result.files) types.aliasApplications.clear();
             result.checkedBranches.clear();
             for (const auto& [file, input] : index.files) {
                 for (std::size_t i = 0; i < input->ast.decls.size(); ++i) {
                     const auto& node = input->ast.decls[i];
+                    if (const auto* vars = std::get_if<VariableDecl>(&node.syntax)) {
+                        checkConstantDefinitions(file, DeclID{i}, *vars, dependencies, independent);
+                        continue;
+                    }
                     const auto* fn = std::get_if<FunctionDecl>(&node.syntax);
                     const auto* op = std::get_if<OperatorDecl>(&node.syntax);
                     if ((!fn || !fn->name || !fn->body) && (!op || !op->result || !op->body)) continue;
+                    const bool publish = dependencies.bodies.contains({file, i});
+                    if ((!definitions || definitions->ownershipOnly) && !publish) continue;
                     const auto& params = fn ? fn->comptimeParameters : op->comptimeParameters;
                     const auto enclosing = owners.find({file, i});
                     std::optional<ID> owner;
@@ -677,19 +838,30 @@ namespace AOO::Frontend {
                         frame.signature = checker().signature(file, fn ? fn->result : *op->result, fn ? fn->parameters : op->parameters,
                             TypeForm::Closure, owner.value_or(deferred));
                         if (frame.signature.index > inferred.index) {
+                            const auto first = result.diagnostics.size();
                             checkInstance(slot);
-                            definitions.bodies.push_back(slot);
+                            if (publish)
+                                collectDefinitionDiagnostics(dependencies, frame, ast(file).stmts[(fn ? *fn->body : *op->body).index].source,
+                                    first, independent);
+                            if (definitions) {
+                                if (!definitions->ownershipOnly) definitions->bodies.push_back(slot);
+                                if (publish) {
+                                    definitions->ownershipBodies.push_back(slot);
+                                    definitions->ownershipScopes.emplace(slot, ownershipScope(dependencies, node.source));
+                                }
+                            }
                         }
                         current = nullptr;
                         local = {};
                     } catch (const InstantiationLimit&) {
                         // A speculative check must not stop ordinary editor analysis.
-                        definitions.types = std::move(result);
+                        if (definitions) definitions->types = std::move(result);
                         return;
                     }
                 }
             }
-            for (std::size_t i = 0; i < result.table.entries.size(); ++i) {
+            if (!definitions) return;
+            if (!definitions->ownershipOnly) for (std::size_t i = 0; i < result.table.entries.size(); ++i) {
                 const ID id{i};
                 checker().duplication(id);
                 const auto* members = membersOf(id);
@@ -697,9 +869,13 @@ namespace AOO::Frontend {
                 if (members->enumeration && concreteType(id) && !result.enums.contains(id))
                     for (auto ref : members->blocks) checker().checkEnum(ref, std::get<EnumDecl>(ast(ref.file).decls[ref.declaration.index].syntax), id);
             }
-            definitions.types = std::move(result);
+            definitions->types = std::move(result);
         } catch (const InstantiationLimit&) {
-            definitions.bodies.clear();
+            if (definitions) {
+                definitions->bodies.clear();
+                definitions->ownershipBodies.clear();
+                definitions->ownershipScopes.clear();
+            }
         }
     };
 } // namespace AOO::Frontend

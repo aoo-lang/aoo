@@ -182,6 +182,7 @@ namespace AOO::Frontend {
         std::string context = {};
         std::string help = {};
         std::vector<DiagnosticFix> fixes = {};
+        std::optional<SourceRange> definitionOperation = {};
     };
 
     inline std::string diagnosticCode(std::string_view text) {

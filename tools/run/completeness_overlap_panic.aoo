@@ -1,0 +1,24 @@
+import std:io:eprint;
+
+usize index(u8 side) {
+    if (side == 0) eprint("L");
+    else eprint("R");
+    return 0;
+}
+
+u8 later() {
+    eprint("X");
+    return 0;
+}
+
+void called(u8! a, u8! b, u8 value) {
+    eprint("called");
+    a = value;
+    b = value;
+}
+
+i32 main() {
+    u8[2]! data = [1, 2];
+    called(data[index(0)]!, data[index(1)]!, later());
+    return 1;
+}

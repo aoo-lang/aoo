@@ -209,6 +209,16 @@ namespace AOO::Backend {
         inline V* check(const Frontend::MIR::Exit& e) {
             const auto& p = e.inputs[0].place;
             const auto& op = e.operation;
+            if (op == "argument-overlap") {
+                V* distinct = ir.getFalse();
+                const auto index = [&](const auto& operand) {
+                    const auto& place = operand.place;
+                    return ir.CreateIntCast(load(place), ir.getInt64Ty(), signedType(place.type));
+                };
+                for (std::size_t i = 0; i < e.inputs.size(); i += 2)
+                    distinct = ir.CreateOr(distinct, ir.CreateICmpNE(index(e.inputs[i]), index(e.inputs[i + 1])));
+                return distinct;
+            }
             if (op == "index-bounds") return ir.CreateICmpULT(ir.CreateIntCast(load(e.inputs[1].place), ir.getInt64Ty(), signedType(e.inputs[1].place.type)), length(p));
             if (op == "slice-bounds") {
                 const auto& r = e.inputs[1].place;
@@ -264,7 +274,7 @@ namespace AOO::Backend {
                     ir.CreateCondBr(read(ir.getInt1Ty(), liveFlags.at(ins.place.local)), active, done);
                     ir.SetInsertPoint(active);
                 }
-                bool self = body->destructorSelf == ins.place.local && ins.place.path.empty();
+                bool self = body->locals[ins.place.local].destructorRunning && ins.place.path.empty();
                 drop(ins.place.type, address(ins.place), ins.destroyRoot, ins.destructionParts, self);
                 if (done) { ir.CreateBr(done); ir.SetInsertPoint(done); }
             }
@@ -297,7 +307,7 @@ namespace AOO::Backend {
             }
             if (op == "parameter") {
                 auto incoming = function->getArg(parameter++);
-                if (!body->locals[dst.local].owned || body->destructorSelf == dst.local) {
+                if (!body->locals[dst.local].owned || body->locals[dst.local].destructorRunning) {
                     write(incoming, slots[dst.local]);
                     return;
                 }
@@ -345,7 +355,8 @@ namespace AOO::Backend {
             }
             else if (op.starts_with("bits.")) v = bits(T, number(std::string_view(op).substr(5)));
             else if (!op.empty() && op.front() >= '0' && op.front() <= '9') v = bits(T, number(op));
-            else if (op == "copy" || op == "read" || op == "move" || op == "capture-value" || op == "as" || op == "widen" || op == "removeMutability" || op == "nullable" || op == "??" || op == "dup") {
+            else if (op == "copy" || op == "read" || op == "move" || op == "capture-value" || op == "destructure-self"
+                || op == "as" || op == "widen" || op == "removeMutability" || op == "nullable" || op == "??" || op == "dup") {
                 const auto& p = args.at(0).place;
                 if (rangeEnds.contains(p.local)) rangeEnds[dst.local] = rangeEnds.at(p.local);
                 if (op == "dup") drop(p.type, address(p), true, {}, false, true);
@@ -358,10 +369,6 @@ namespace AOO::Backend {
                 v = shape(source.type).form == Frontend::TypeForm::Nullable ?
                     load(source)
                     : read(T, offset(address(source), layout.get(source.type).offsets[1]));
-            }
-            else if (op == "propagate-failure") {
-                propagate(args.at(0).place, dst);
-                return;
             }
             else if (op == "&" && args.size() == 1) v = address(args.front().place);
             else if (op == "condition") v = truth(load(args.at(0).place));
@@ -624,6 +631,8 @@ namespace AOO::Backend {
                     auto& op = e.operation;
                     abortAt(op == "index-bounds" ?
                         "index out of bounds"
+                        : op == "argument-overlap" ?
+                            "overlapping arguments"
                         : op == "slice-bounds" ?
                             "slice out of bounds"
                             : op == "/" || op == "%" ?

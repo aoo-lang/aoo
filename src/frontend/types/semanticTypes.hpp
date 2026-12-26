@@ -607,6 +607,12 @@ namespace AOO::Frontend {
         std::vector<ImplicitConversion> steps;
     };
 
+    struct FailureForwarding {
+        DeclarationRef variant;
+        SemanticTypeID payload;
+        std::vector<ImplicitConversion> conversions;
+    };
+
     struct TypedPattern {
         PatternID pattern;
         std::size_t arm;
@@ -680,6 +686,7 @@ namespace AOO::Frontend {
         std::optional<DeclarationRef> iterationOperator{};
         std::optional<std::size_t> iterationInstance{};
         std::vector<DeclarationRef> failures{};
+        std::vector<FailureForwarding> forwardedFailures{};
         std::vector<TypedPattern> patterns{};
         std::optional<ControlTarget> exit{};
         std::vector<std::size_t> argumentSlots{};
@@ -707,6 +714,7 @@ namespace AOO::Frontend {
         std::optional<std::size_t> packElement{};
         std::vector<ExpansionPath> foldPatterns{};
         bool unevaluatedConstant = false;
+        std::optional<SemanticTypeID> definitionType{};
         // A parametric constant is evaluated in an instance, but it isn't a
         // runtime call. Keep its substitutions out of the call target and dump.
         std::optional<std::size_t> constantInstance{};
@@ -715,7 +723,6 @@ namespace AOO::Frontend {
         std::vector<ValueSpelling> comptimeSpelling{};
         std::vector<SemanticTypeID> symbolicArguments{};
         bool instanceSelectedBranch = false;
-        bool hasSliceBranch = false;
         bool provisionalIndex = false;
         bool explainedError = false;
     };
@@ -963,7 +970,15 @@ namespace AOO::Frontend {
         }
     };
     struct GenericDefinitions {
+        struct OwnershipScope {
+            std::size_t before;
+            std::vector<SourceRange> pending;
+            std::map<SourceRange, std::size_t> uses;
+        };
         ProgramTypes types;
         std::vector<std::size_t> bodies;
+        std::vector<std::size_t> ownershipBodies;
+        std::map<std::size_t, OwnershipScope> ownershipScopes;
+        bool ownershipOnly = false;
     };
 } // namespace AOO::Frontend

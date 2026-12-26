@@ -99,6 +99,7 @@ namespace AOO::Frontend {
             ID type, pattern;
             bool operandProbe;
             bool allowUntyped;
+            ID stringLiteral = deferred;
             Expected(ID type, ID pattern, bool operandProbe = false, bool allowUntyped = false)
                 : type(type), pattern(pattern), operandProbe(operandProbe), allowUntyped(allowUntyped) {}
         };
@@ -492,6 +493,16 @@ namespace AOO::Frontend {
         }
 
         inline const AST& ast(FileID file) const { return index.files.at(file)->ast; }
+
+        inline void markDefinitionOperation(std::size_t first, SourceRange operation) {
+            if (!checkingDefinitions) return;
+            for (auto& diagnostic : result.diagnostics | std::views::drop(first)) {
+                const auto at = diagnostic.range;
+                if (!diagnostic.definitionOperation && at.file == operation.file
+                    && operation.begin <= at.begin && at.end <= operation.end)
+                    diagnostic.definitionOperation = operation;
+            }
+        }
 
         inline ID fail(Diagnostic diagnostic) {
             if (diagnostic.severity == DiagnosticSeverity::Error) explainFailure();

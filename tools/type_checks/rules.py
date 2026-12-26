@@ -18,8 +18,9 @@ def type_cases(executable: Path) -> Iterator[tuple[str, Callable[[], None]]]:
         ("type Cond<type T> if T == u8 { public usize size = T:type:size; } Cond<u8> c = {};", None, ""),
         (twice + "type Gen<type T> { public usize a = twice(2); }", "type.default-constant", "twice(2)"),
         (twice + "type Plain { public usize a = twice(2); }", "type.default-constant", "twice(2)"),
-        ("u8 k<u8 N> = N; u8 a<type A>() => k<1>; u8 b<type B>() => if (true) k else k;"
+        ("u8 k<u8 N> = N; u8 a<type A>() => k<1>; u8 b<type B>() => if (true) k<2> else k;"
          " u8 c<type C>() => (k);", "type.constant-arguments", "k);"),
+        ("u8 k<u8 N> = N; u8 f<type T>() => if (true) k else k;", "type.constant-arguments", "k else"),
         ("void f(bool flag) { if flag {} else if true {} else { missing(); } }", "type.unknown-name", "missing"),
         ("u8 f(bool flag) => if (flag) 1 else if (true) 2 else absent;", "type.unknown-name", "absent"),
         ("void f() { u8 x = 1; if false { auto p = &x; } if (x == 1) {} else { absent(); } }", None, ""),

@@ -36,7 +36,8 @@ namespace AOO::Frontend {
                     return constants.number(id, expected, NumericLiteral(token, kind == TokenKind::Float).suffix);
                 if (kind == TokenKind::String || kind == TokenKind::Character)
                     return LiteralTyper{result.table, result.diagnostics, node.source, record(file, id), expressionError}
-                        .quoted(token, kind == TokenKind::Character, expected);
+                        .quoted(token, kind == TokenKind::Character,
+                            kind == TokenKind::String && expected == deferred ? targetType.stringLiteral : expected);
                 if (token == "void") {
                     if (result.table[expected].name == "void") {
                         setConstant(file, id, result.table.intern({TypeForm::ValueArgument, {}, {expected}}));
@@ -219,12 +220,6 @@ namespace AOO::Frontend {
 
         inline void finishBranches(FileID file, ID common) {
             const auto& frame = controls.back();
-            if (const auto* target = std::get_if<ExprID>(&frame.target.node)) {
-                record(file, *target).hasSliceBranch = std::ranges::any_of(frame.values, [&](ExprID value) {
-                    const auto& checked = record(file, ungroup(file, value));
-                    return checked.hasSliceBranch || result.table[result.table.valueType(checked.type)].form == TypeForm::Slice;
-                });
-            }
             if (common != deferred && common != inferred && common != error && result.table[common].name != "^") {
                 if (current) if (const auto* target = std::get_if<ExprID>(&frame.target.node)) {
                     auto pattern = frame.expected.pattern;
@@ -409,11 +404,42 @@ namespace AOO::Frontend {
             return discarded ? result.table.primitive(normal || !exhaustive ? "void" : "^") : answer;
         }
 
+        inline ID forwardFailures(FileID file, ExprID id, ID source, SourceRange at) {
+            const auto& from = result.table[source];
+            const auto& to = result.table[returnType];
+            const auto unit = result.table.primitive("void");
+            if (returnType == error) return error;
+            if (from.form == TypeForm::Nullable) {
+                if (returnType == deferred || to.form == TypeForm::Parameter || to.form == TypeForm::Nullable) return unit;
+                return fail(at, "type.unwrap-return", "The return type must be nullable to forward `null`.");
+            }
+            if (!concreteType(returnType) || !concreteType(source)) return unit;
+            if (from.declaration != to.declaration)
+                return fail(at, "type.unwrap-return", "Forward a failure to a type of the same enum declaration.");
+
+            std::vector<DeclarationRef> targets;
+            if (checker().successType(at, {returnType, returnPattern}, targets).type == error) return error;
+            auto& checked = record(file, id);
+            for (auto failure : checked.failures) {
+                if (std::ranges::find(targets, failure) == targets.end())
+                    return fail(at, "type.unwrap-return", "The return type does not contain this failure variant.");
+                const auto payload = variantItem(failure).payload;
+                const auto written = payload ? type(failure.file, *payload) : unit;
+                const auto provided = specializeType(source, written);
+                const auto expected = specializeType(returnType, written);
+                if (!result.table.accepts(expected, provided, false))
+                    return fail(at, "type.unwrap-return", "The failure payload cannot convert to the return variant's payload type.");
+                checked.forwardedFailures.push_back({failure, provided, implicitConversions(provided, expected)});
+            }
+            return unit;
+        }
+
         inline ID unwrapType(FileID file, ExprID id, const UnwrapExpr& unwrap) {
             const auto at = ast(file).exprs[id.index].source;
             const auto source = expression(file, unwrap.operand);
             auto& failures = record(file, id).failures;
             failures.clear();
+            record(file, id).forwardedFailures.clear();
             const Expected input{source, expressionPattern(file, unwrap.operand)};
             const auto success = checker().successType(at, input, failures);
             const auto payload = success.type;
@@ -450,31 +476,21 @@ namespace AOO::Frontend {
                 if (operatorOperandRange && op == "return") operandExits.emplace_back();
                 if (reachable && op == "return" && !handler.value) mayReturn = true;
                 if (op == "return" && handler.value) {
-                    const auto type = expression(file, *handler.value, {returnType, returnPattern});
+                    const auto type = result.table[returnType].name == "^"
+                        ? expression(file, *handler.value) : finalExpression(file, *handler.value, {returnType, returnPattern});
+                    if (result.table[returnType].name == "^" && result.table[type].name != "^")
+                        return fail(handler.at.source, "type.noreturn", "A function returning `^` cannot return.");
+                    if (type == error) return error;
                     if (reachable && result.table[type].name != "^") mayReturn = true;
                 }
-                else if (op == "return" && returnType != deferred && result.table[returnType].name != "void") {
-                    if (failures.empty()) {
-                        if (result.table[returnType].form != TypeForm::Nullable) return fail(handler.at.source, "type.unwrap-return", "The function cannot forward a `null` value.");
-                    }
-                    else {
-                        std::vector<DeclarationRef> targets;
-                        if (checker().successType(handler.at.source, {returnType, returnPattern}, targets).type == error) return error;
-                        for (auto failure : failures) {
-                            const auto& v = variantItem(failure);
-                            const bool found = std::ranges::any_of(
-                                targets,
-                                [&](auto ref) {
-                                    const auto& target = variantItem(ref);
-                                    return v.name
-                                        && target.name
-                                        && v.name->symbol == target.name->symbol
-                                        && v.payload.has_value() == target.payload.has_value()
-                                        && (!v.payload || result.table.accepts(type(ref.file, *target.payload), type(failure.file, *v.payload), false));
-                                }
-                            );
-                            if (!found) return fail(handler.at.source, "type.unwrap-return", "The return type has no compatible failure variant.");
-                        }
+                else if (op == "return") {
+                    if (handler.forwardFailure) {
+                        if (forwardFailures(file, id, source, handler.at.source) == error) return error;
+                    } else if (result.table[returnType].name == "^") {
+                        return fail(handler.at.source, "type.noreturn", "A function returning `^` cannot return.");
+                    } else if (concreteType(returnType) && result.table[returnType].name != "void") {
+                        return fail(handler.at.source, "type.return-value",
+                            "A return value of type " + diagnosticCode(result.table.spelling(returnType)) + " is required.");
                     }
                 }
                 else if (op == "break" || op == "continue") record(file, id).exit = checker().checkExit(file, handler.at.source, handler.label, handler.value, op == "continue");

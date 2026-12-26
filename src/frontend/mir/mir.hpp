@@ -35,6 +35,7 @@ namespace AOO::Frontend::MIR {
     struct Operand {
         Place place;
         Access access = Access::Read;
+        std::optional<SourceRange> source{};
     };
     struct Local {
         SemanticTypeID type;
@@ -49,6 +50,9 @@ namespace AOO::Frontend::MIR {
         std::optional<DeclarationRef> global{};
         std::vector<Place> contract{};
         std::optional<Place> packElementView{};
+        bool dismantlesSelf = false;
+        bool destructorRunning = false;
+        bool invalid = false;
     };
     enum struct InstructionKind { Live, Dead, Destroy, Assign, Void, Observe };
     struct Instruction {
@@ -95,6 +99,13 @@ namespace AOO::Frontend::MIR {
     struct Block {
         std::vector<Instruction> instructions{};
         std::optional<Exit> exit{};
+        bool beforeLoopPost = false;
+        std::optional<SourceRange> mergeAt{};
+    };
+    struct OwnershipIssue {
+        Diagnostic diagnostic;
+        LocalID subject;
+        std::optional<LocalID> peer{};
     };
     struct Function {
         DeclarationRef source;
@@ -109,9 +120,9 @@ namespace AOO::Frontend::MIR {
         bool entry = false;
         bool cExport = false;
         SemanticTypeID signature{};
-        std::optional<LocalID> destructorSelf{};
         std::optional<SemanticTypeID> generatorReturn{};
         ExpansionPath lambdaExpansion{};
+        std::vector<OwnershipIssue> definitionIssues{};
         inline SemanticTypeID bodyResult() const { return generatorReturn.value_or(result); }
     };
     struct Field {
@@ -146,5 +157,6 @@ namespace AOO::Frontend::MIR {
     struct Options {
         bool checkWrappable = true;
         bool recordImplicitCopies = false;
+        bool checkDefinitionOwnership = false;
     };
 } // namespace AOO::Frontend::MIR

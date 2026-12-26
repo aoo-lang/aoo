@@ -36,7 +36,7 @@ u32~>void optional<bool enabled>() {
 }
 
 u32~>u32*? nullable(~u32*? input) {
-    auto pointer = input else return;
+    auto pointer = input else return auto;
     yield *pointer;
     return pointer;
 }

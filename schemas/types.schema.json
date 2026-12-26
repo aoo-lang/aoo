@@ -70,6 +70,14 @@
       },
       "required": ["index", "type"]
     },
+    "conversions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {"kind": {"type": "string"}, "target": {"type": "integer"}},
+        "required": ["kind", "target"]
+      }
+    },
     "expression": {
       "type": "object",
       "properties": {
@@ -78,14 +86,7 @@
         "end": {"type": "integer"},
         "type": {"type": "integer"},
         "category": {"enum": ["place", "prvalue"]},
-        "conversions": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {"kind": {"type": "string"}, "target": {"type": "integer"}},
-            "required": ["kind", "target"]
-          }
-        },
+        "conversions": {"$ref": "#/$defs/conversions"},
         "exit": {"$ref": "#/$defs/node"},
         "target": {"$ref": "#/$defs/target"},
         "comparisonReversed": {"type": "boolean"},
@@ -113,6 +114,18 @@
           }
         },
         "failures": {"type": "array", "items": {"$ref": "#/$defs/target"}},
+        "forwardedFailures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "variant": {"$ref": "#/$defs/target"},
+              "payload": {"type": "integer"},
+              "conversions": {"$ref": "#/$defs/conversions"}
+            },
+            "required": ["variant", "payload", "conversions"]
+          }
+        },
         "constantBits": {"type": "string"},
         "compileTimeBranch": {"type": "boolean"},
         "stringSliceLength": {"type": "integer"},

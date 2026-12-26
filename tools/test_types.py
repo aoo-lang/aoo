@@ -24,7 +24,8 @@ from type_checks.completeness import (
 )
 from type_checks.completeness_values import (
     check_array_branch_lengths, check_compiler_diagnostics, check_comptime_use_points, check_enum_equality_cache,
-    check_generic_compile_time_errors, check_pack_use_points, check_parametric_address_diagnostics, check_value_completeness,
+    check_generic_compile_time_errors, check_independent_projections, check_independent_type_errors, check_pack_use_points,
+    check_parametric_address_diagnostics, check_sequence_comparison_context, check_value_completeness,
 )
 from type_checks.deferred_types import check_dependent_types, check_reflection_type_completion
 from type_checks.dump import Dump
@@ -183,8 +184,11 @@ def main() -> None:
         task(check_independent_runtime_declaration_conditions, executable),
         task(check_value_completeness, executable),
         task(check_array_branch_lengths, executable),
+        task(check_sequence_comparison_context, executable),
         task(check_pack_use_points, executable),
         task(check_generic_compile_time_errors, executable),
+        task(check_independent_type_errors, executable),
+        task(check_independent_projections, executable),
         task(check_enum_equality_cache, executable),
         task(check_comptime_use_points, executable),
         task(check_compiler_diagnostics, executable),

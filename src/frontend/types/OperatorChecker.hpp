@@ -280,7 +280,15 @@ namespace AOO::Frontend {
             }
             if (selected) return traitMember(checked, name, owner, selected->identity, true);
             const auto* members = membersOf(owner);
-            if (!concreteType(owner) || (members && !members->completeBody)) return deferred;
+            if (members && !members->completeBody) return deferred;
+            if (!concreteType(owner)) {
+                // A specialization can select a trait method, but it cannot
+                // add member names to a complete nominal declaration.
+                if (!checkingDefinitions || !members || std::ranges::any_of(traits, [&](const auto& entry) {
+                    const auto found = entry.second.names.find(name.symbol);
+                    return found != entry.second.names.end() && found->second.kind == "method";
+                })) return deferred;
+            }
             if (hidden) {
                 const auto trait = declarationOf(hidden->identity);
                 const auto& scope = index.graph.files.at(name.at.source.file);

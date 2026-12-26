@@ -58,6 +58,7 @@ namespace AOO::Frontend {
             const auto at = ast(file).exprs[id.index].source;
             expected = result.table.valueType(expected);
             actual = result.table.valueType(actual);
+            if (checkingDefinitions) record(file, id).definitionType = actual;
             const bool dependentArray = checkingDefinitions && expected != actual && matchDependentArrays(expected, actual);
             if (result.table[actual].name != "^" && !result.table.accepts(expected, actual, exact) && !dependentArray)
                 actual = mismatch(at, expected, actual);

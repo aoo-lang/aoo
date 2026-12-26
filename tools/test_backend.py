@@ -23,6 +23,9 @@ EXITS = {
     "nested_generic_layout": 42, "nested_implemented_types": 42, "expanded_callable_deduction": 42,
     "nested_implementation_packs": 42,
     "completeness_construction": 42, "completeness_comptime": 42,
+    "completeness_access": 42, "completeness_flow": 42,
+    "completeness_consuming": 42, "completeness_nullable": 42,
+    "abandoned_arguments": 42,
     "dependent_types": 20,
     "type_aliases": 42,
     "minimal": 7, "calls": 42, "floating": 42, "layout": 42, "pointer": 42,
@@ -307,6 +310,68 @@ def c_interop(compiler: Path, cwd: Path) -> int:
             check(result.returncode == expected and not result.stdout and not result.stderr,
                   f"{source} {flags} {inputs}: exit {result.returncode}, stderr {result.stderr!r}")
     return 2 * len(cases)
+
+
+def completeness_overlap_panic(compiler: Path, cwd: Path) -> int:
+    source = CASES / "completeness_overlap_panic.aoo"
+    code = source.read_text(encoding="utf-8")
+    marker = code.index("data[index(1)]!", code.index("data[index(0)]!"))
+    line = code.count("\n", 0, marker) + 1
+    column = marker - code.rfind("\n", 0, marker)
+    expected = f"LRXpanic: overlapping arguments\nat {source}:{line}:{column}\n".encode()
+    for flags in ((), ("--no-wrappable-checks", "-O2")):
+        image = cwd / "program.exe"
+        compile_ok(compiler, cwd, source, *flags, "-o", image)
+        result = invoke(image, cwd=cwd)
+        check(result.returncode != 0 and not result.stdout and result.stderr.replace(b"\r\n", b"\n") == expected,
+              f"{flags}: exit {result.returncode}, stdout {result.stdout!r}, stderr {result.stderr!r}, expected {expected!r}")
+    return 2
+
+
+def indirect_overlap(compiler: Path, cwd: Path) -> int:
+    # Both accesses have the same storage path. The runtime indices can
+    # differ, and there must be no call when they designate the same place.
+    common = ('import std:io:eprint; void set(u8! a, u8! b) { eprint("called"); a = 4; b = 2; }\n'
+              'type Holder { public u8[2] xs; }\n')
+    cases = (
+        ("Holder! storage = {xs = [1, 2]}; Holder!* p = &storage!;", "p->xs[i]!", "p->xs[j]!", "storage.xs[0]", "storage.xs[1]"),
+        ("u8[2]! a = [1,2]; u8[2]! b = [3,4]; u8![][2] rows = [a[..], b[..]]; u8![][] s = rows[..];",
+         "s[i][j]!", "s[j][i]!", "a[1]", "b[0]"),
+    )
+    source = cwd / "indirect.aoo"
+    image = cwd / "program.exe"
+    count = 0
+    for setup, first, second, left, right in cases:
+        for overlap in (False, True):
+            source.write_text(common + f"i32 main() {{ {setup}\n"
+                              f"usize! i = 0, j = {int(not overlap)};\n"
+                              f"set({first}, {second});\n"
+                              f"return ({left} as i32) * 10 + ({right} as i32); }}", encoding="utf-8")
+            column = len(f"set({first}, ") + 1
+            for flags in ((), ("-O2",)):
+                compile_ok(compiler, cwd, source, *flags, "-o", image)
+                result = invoke(image, cwd=cwd)
+                if overlap:
+                    expected = f"panic: overlapping arguments\nat {source}:5:{column}\n".encode()
+                    check(result.returncode != 0 and not result.stdout and result.stderr.replace(b"\r\n", b"\n") == expected,
+                          f"{second} {flags}: {result!r}")
+                else:
+                    check(result.returncode == 42 and not result.stdout and result.stderr == b"called", repr(result))
+                count += 1
+    for setup, place, replacement, value in (
+        ("R! a = {n=1}; R! b = {n=2}; R!*! p = &a!;", "p->n!", "p = &b!;", "a.n+b.n"),
+        ("i32[1]! a = [1]; i32[1]! b = [2]; i32![][1] first = [a[..]]; i32![][1] second = [b[..]]; i32![][]! s = first[..];",
+         "s[0][0]!", "s = second[..];", "a[0]+b[0]"),
+    ):
+        source.write_text("type R { public i32 n; } bool yes() => true; void set(i32! a, u8 mid, i32! b) { a = 20; b = 22; }\n"
+                          f"i32 main() {{ {setup} set({place}, if (yes()) {{ {replacement} break 1; }} else 0, {place}); return {value}; }}",
+                          encoding="utf-8")
+        for flags in ((), ("-O2",)):
+            compile_ok(compiler, cwd, source, *flags, "-o", image)
+            result = invoke(image, cwd=cwd)
+            check(result.returncode == 42 and not result.stdout and not result.stderr, repr(result))
+            count += 1
+    return count
 
 
 def c_exports_and_std(compiler: Path, cwd: Path) -> None:
@@ -859,7 +924,8 @@ def main() -> int:
     add_jobs(parser)
     options = parser.parse_args(namespace=RunnerOptions())
     compiler = options.executable.resolve()
-    optimized = ("floating", "destruction", "transfers", "operator_resolution", "comparison_operators", "comptime_values", "parametric_members", "unwrap_blocks",
+    optimized = ("floating", "destruction", "transfers", "completeness_access", "completeness_flow", "completeness_consuming",
+                 "completeness_nullable", "abandoned_arguments", "operator_resolution", "comparison_operators", "comptime_values", "parametric_members", "unwrap_blocks",
                  "static_initializers", "aggregate_parameters", "parametric_constants", "dependent_array_lengths", "comptime_conditions",
                  "lambda_comptime", "call_results", "callable_defaults", "trait_methods", "trait_path_calls", "trait_forwarding", "trait_generic",
                  "trait_dispatch", "trait_slices", "trait_self", "trait_query_order", "trait_private",
@@ -879,6 +945,8 @@ def main() -> int:
         yield isolated(stage_outputs, compiler)
         yield isolated(no_std_if_runs, compiler)
         yield isolated(c_interop, compiler)
+        yield isolated(completeness_overlap_panic, compiler)
+        yield isolated(indirect_overlap, compiler)
         yield isolated(c_exports_and_std, compiler)
         yield isolated(allocator_runs, compiler)
         yield isolated(container_panics, compiler)

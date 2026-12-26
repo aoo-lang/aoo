@@ -392,9 +392,10 @@ namespace AOO::Frontend {
             if (value.segment.name) {
                 NameTarget target{NameStatus::Deferred, "type-dependent"};
                 if (const auto prior = entry(value.base)) {
-                    const auto& base = result.uses[*prior];
+                    auto& base = result.uses[*prior];
                     if (base.target.status == NameStatus::None) {
                         missingRoot(base.range, *base.name, "resolve.path-start");
+                        base.target.status = NameStatus::Error;
                         target = {NameStatus::Error};
                     }
                     else if (base.target.kind == "reflection-namespace" && base.name) {

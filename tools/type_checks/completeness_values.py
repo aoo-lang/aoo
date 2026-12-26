@@ -64,8 +64,14 @@ def check_array_branch_lengths(executable: Path) -> None:
                                           ("bool result = s == (", ");"),
                                           ("bool result = (", ") == a;")):
                         prefix = f"void test({parameters}) {{ " + before
-                        verify(executable, prefix + expression.replace("{}", right) + after + " }", stage="mir", shipped_std=shipped_std)
-                        expect_messages(executable, prefix + expression.replace("{}", bad) + after + " }", "types", shipped_std,
+                        selected = expression
+                        good, wrong = right, bad
+                        if before.startswith("bool"):
+                            if left.startswith("["):
+                                selected = selected.replace(left, f"{element}[2] {left}", 1)
+                                good, wrong = f"{element}[2] {right}", f"{element}[3] {bad}"
+                        verify(executable, prefix + selected.replace("{}", good) + after + " }", stage="mir", shipped_std=shipped_std)
+                        expect_messages(executable, prefix + selected.replace("{}", wrong) + after + " }", "types", shipped_std,
                                         (marker, "error", "type.branch-value"))
         nested = "void test(bool b) { u8[auto][auto] x = if (b) [[1], [2]] else "
         output = run(executable, "--emit", "mir", "--literal-code", nested + "[[3], [4]]; }", shipped_std=shipped_std)
@@ -73,10 +79,38 @@ def check_array_branch_lengths(executable: Path) -> None:
               and b"[auto]" not in output.stdout, output.stderr.decode() + output.stdout.decode())
         expect_messages(executable, nested + "[[3, 4], [5, 6]]; }", "types", shipped_std,
                         ("if (b)", "error", "type.branch-value"))
-        for element in ("u8", "i32"):
-            verify(executable, f"bool same({element}[] x, {element}[] y, bool b, u8 k) => "
-                   "x == (if (b) [] else y) && (match k { 0 => y; else => []; }) == x;",
-                   stage="mir", shipped_std=shipped_std)
+
+
+def check_sequence_comparison_context(executable: Path) -> None:
+    header = "bool same(u8[] v, u8[2] a, bool b, u8 k) => "
+    bare = ("v|[]", "a|[1, 2]", "v|(if (b) v else [])", "v|(if (b) [1, 2] else [1, 3])",
+            "a|(if (b) a else [1, 2])", "a|(match k { 0 => [1, 2]; else => a; })",
+            "v|(match k { 0 => v; else => []; })")
+    for shipped_std in (False, True):
+        for op in ("==", "!="):
+            for reverse in (False, True):
+                for pair in bare:
+                    value, bad = pair.split("|")
+                    left, right = (bad, value) if reverse else (value, bad)
+                    source = header + f"{left} {op} {right};"
+                    offset = source.index("[", source.index("=> ") + 3)
+                    output = run(executable, "--emit", "types", "--literal-code", source, shipped_std=shipped_std)
+                    got = [(int(d[3]), d[7]) for d, _ in diagnostic_messages(output) if d[6] == "error"]
+                    expected = [(offset + 1, "type.initializer")]
+                    if "[1, 3]" in bad:
+                        expected.append((source.index("[1, 3]") + 1, "type.initializer"))
+                    check(got == expected, output.stderr.decode())
+                for branch, mark in (('(if (b) v else "ab")', "if (b)"), ('(match k { 0 => v; else => "ab"; })', "else =>")):
+                    left, right = (branch, "v") if reverse else ("v", branch)
+                    verify(executable, header + f"{left} {op} {right};", mark, "type.branch-value", shipped_std=shipped_std)
+        for element in ("u8", "u16", "u32"):
+            for token in ('"ab"', '(if (b) "ab" else "cd")', '(if (b) a else "ab")',
+                          f'{element}[2] [1, 2]', f'{element}[] []',
+                          f'(match k {{ 0 => {element}[2] [1, 2]; else => "cd"; }})'):
+                source = f"bool same({element}[] v, {element}[2] a, bool b, u8 k) => v == {token};"
+                verify(executable, source, stage="mir", shipped_std=shipped_std)
+        verify(executable, 'type W { bool op==(self, u8[] v) => v.len() == 0; }\nbool same(W w) => w == [];',
+               stage="mir", shipped_std=shipped_std)
 
 
 def check_pack_use_points(executable: Path) -> None:
@@ -254,6 +288,54 @@ def check_enum_equality_cache(executable: Path) -> None:
         verify(executable, chain + f"\nbool same(E22{concrete} a, E22{concrete} b) => a == b;", stage="types")
 
 
+def check_independent_type_errors(executable: Path) -> None:
+    declarations = "type A { public u8 x; }\nu8 h(u8 n) => n;\n"
+    parameters = "bool b, u8 x, u16 y, A a, u8[] v, u16[] w"
+    arguments = "b, x, y, a, v, w"
+    cases = (
+        ("u8 s1 = y;", "type.mismatch"), ("u8! n = 0; n = y;", "type.mismatch"),
+        ("auto s2 = h(y);", "type.mismatch"), ("auto s3 = h(x, x);", "type.argument-count"),
+        ("auto s4 = a.zz;", "type.unknown-member"), ("auto s5 = *x;", "type.dereference"),
+        ("auto s6 = [1, 2];", "type.initializer"), ("bool s7 = v == w;", "type.comparison"),
+        ('auto s8 = if (b) "ab" else "cde";', "type.branch-value"),
+        ("if x {}", "type.condition"), ("return y;", "type.mismatch"),
+    )
+    for statement, code in cases:
+        for method in (False, True):
+            if method:
+                shell = "type ReceiverGENERIC { public void bad(self, " + parameters + ") {\n"
+                call = "Receiver<{}> obj{} {}; obj{}.bad(" + arguments + ");"
+                use = [call.format(t, i, "{}", i) for i, t in enumerate(("u8", "u16"))]
+            else:
+                shell = "void badGENERIC(" + parameters + ") {\n"
+                use = [f"bad<{t}>({arguments});" for t in ("u8", "u16")]
+            tail = "\n}" + (" }" if method else "")
+            template = declarations + shell + "    " + statement + tail
+            ordinary = run(executable, "--emit", "types", "--literal-code", template.replace("GENERIC", ""))
+            expected = [(d[2], d[3], d[7]) for d, _ in diagnostic_messages(ordinary) if d[6] == "error"]
+            check(len(expected) == 1 and expected[0][2] == code, ordinary.stderr.decode())
+            generic = template.replace("GENERIC", "<type T>")
+            for picked in ([], use[:1], use, use[::-1]):
+                source = generic
+                if picked:
+                    source += "\nvoid use(" + parameters + ") { " + " ".join(picked) + " }"
+                output = run(executable, "--emit", "types", "--literal-code", source)
+                actual = [(d[2], d[3], d[7]) for d, _ in diagnostic_messages(output) if d[6] == "error"]
+                check(actual == expected and "Instantiated here" not in output.stderr.decode(),
+                      source + "\n" + output.stderr.decode())
+
+    dependent_bounds = ("void f<usize N>(bool b, u8[2] a, u8[N] c) { auto x = if (b) a else c; }\n"
+                        "void use(bool b, u8[2] a) { f<2>(b, a, a); }")
+    dependent_element = "void f<type T>(bool b, T[2] a, T[3] c) { T[auto] x = if (b) a else c; }"
+    guarded = ("trait Marker {}\ntype A {}\ntrait Marker in A {}\n"
+               "void f<type T>(u16 y) { if Marker in T { u8 x = y; } }\n"
+               "void use(u16 y) { f<u8>(y); }")
+    conditioned = ("type Owner<type T> { public void m(self, u16 y) if T == u8 { u8 x = y; } }\n"
+                   "void use() { Owner<u16> blank = {}; }")
+    for source in (dependent_bounds, dependent_element, guarded, conditioned):
+        verify(executable, source, stage="mir")
+
+
 def check_parametric_address_diagnostics(executable: Path) -> None:
     declarations = "u8 a = 1; u8 b = 1; "
     invalid = "bool same<u8* P> = P == &a; "
@@ -269,3 +351,64 @@ def check_parametric_address_diagnostics(executable: Path) -> None:
         verify(executable, dependent + "bool valid = same<u8, 1>;", stage="mir", shipped_std=shipped_std)
         verify(executable, declarations + dependent + "bool invalid = same<u8*, &a>; bool valid = same<u8, 1>;",
                "P == P", "type.address-constant", stage="mir", shipped_std=shipped_std)
+
+
+def check_independent_projections(executable: Path) -> None:
+    cases = (
+        ("type BoxARG { public u16 n; public u8 f(self) =>\n self.n; }", "self.n", "type.mismatch", "Box"),
+        ("type BoxARG { public void f(self) {\n self.missing(); } }", "missing", "type.unknown-member", "Box"),
+        ("type ItemARG { public u16 n; } type BoxARG { public ItemUSE x; public u8 f(self) =>\n self.x.n; }",
+         "self.x.n", "type.mismatch", "Box"),
+        ("type BoxARG { public u16 get(self) => 5; public u8 f(self) =>\n self.get(); }", "self.get()", "type.mismatch", "Box"),
+        ("type ItemARG { public u16 n; } u8 fARG(ItemUSE p) =>\n p.n;", "p.n", "type.mismatch", "Item"),
+        ("type ItemARG { public u16 n; } u8 fARG(ItemUSE[] p) =>\n p[0].n;", "p[0].n", "type.mismatch", "slice"),
+        ("type ItemARG { public u16 n; } u8 fARG(ItemUSE p) { auto local = p.n;\n return local; }", "local;", "type.mismatch", "Item"),
+        ("void fARG() {\n u8:foo n = 1; }", "foo", "resolve.type-member", "fn"),
+        ("type Text { ~self {} } void fARG(Text t) {\n auto sum = t + t; }", "t + t", "type.binary-operator", "Text"),
+        ("void fARG() {\n auto n = Nope:len; }", "Nope", "resolve.path-start", "fn"),
+        ("u8 KARG =\n missing;", "missing", "type.unknown-name", "constant"),
+        ("u8 KARG =\n 1u16;", "1u16", "type.mismatch", "constant"),
+    )
+    for template, marker, code, kind in cases:
+        anchor = template.splitlines()[1].index(marker) + 1
+        expected = [("2", str(anchor), code)]
+        generic = template.replace("ARG", "<type T>").replace("USE", "<T>")
+        ordinary = template.replace("ARG", "").replace("USE", "")
+        for shipped_std in (False, True):
+            def verify_source(source: str) -> None:
+                output = run(executable, "--emit", "types", "--literal-code", source, shipped_std=shipped_std)
+                actual = [(m[2], m[3], m[7]) for m, _ in diagnostic_messages(output) if m[6] == "error"]
+                check(output.returncode == 1 and actual == expected and b"Instantiated here" not in output.stderr,
+                      source + "\n" + output.stderr.decode())
+
+            verify_source(ordinary)
+            for types in ((), ("u8",), ("u8", "u16"), ("u16", "u8")):
+                source = generic
+                for index, arg in enumerate(types):
+                    call = {
+                        "Box": f"void use{index}(Box<{arg}> p) {{ p.f(); }}",
+                        "Item": f"void use{index}(Item<{arg}> p) {{ f<{arg}>(p); }}",
+                        "slice": f"void use{index}(Item<{arg}>[] p) {{ f<{arg}>(p); }}",
+                        "Text": f"void use{index}(Text t) {{ f<{arg}>(t); }}",
+                        "fn": f"void use{index}() {{ f<{arg}>(); }}",
+                        "constant": f"u8 value{index} = K<{arg}>;",
+                    }
+                    source += "\n" + call[kind]
+                verify_source(source)
+
+    for shipped_std in (False, True):
+        for args in ((), ("",), ("u8",), ("u16", ""), ("", "u16")):
+            template = "void f<type... Ts>(u16 y) { for type U in Ts { u8 s = y; } }"
+            tail = "\nvoid use(u16 y) { " + " ".join(f"f<{arg}>(y);" for arg in args) + " }" if args else ""
+            verify(executable, template + tail, "y;", "type.mismatch", shipped_std=shipped_std)
+        choose = "u8 K<type T> = if (T == u8) 1 else 2u16;"
+        verify(executable, choose, shipped_std=shipped_std)
+        verify(executable, choose + " u8 valid = K<u8>;", shipped_std=shipped_std)
+        verify(executable, choose + " u8 invalid = K<u16>;", "2u16", "type.mismatch", shipped_std=shipped_std)
+        field = "type Box<type T> { public T value; public u8 f(self) => self.value; }"
+        verify(executable, field, shipped_std=shipped_std)
+        verify(executable, field + " u8 use(Box<u8> b) => b.f();", shipped_std=shipped_std)
+        verify(executable, field + " u8 use(Box<u16> b) => b.f();", "self.value", "type.mismatch", shipped_std=shipped_std)
+        loop = "void f<type... Ts>(u16 y) { for type U in Ts { if U == u8 { u8 s = y; } } }"
+        verify(executable, loop + " void use(u16 y) { f<>(y); f<u16>(y); }", shipped_std=shipped_std)
+        verify(executable, loop + " void use(u16 y) { f<u8>(y); }", "y;", "type.mismatch", shipped_std=shipped_std)

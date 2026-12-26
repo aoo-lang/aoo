@@ -231,7 +231,9 @@ namespace AOO::Frontend {
             auto& lexical = scope(at);
             const auto resolve = [&](auto& cached, auto key) {
                 if (const auto found = cached.find(key); found != cached.end()) return found->second;
+                const auto firstDiagnostic = result.diagnostics.size();
                 const auto resolvedType = readType(file, id);
+                markDefinitionOperation(firstDiagnostic, at);
                 cached.emplace(std::move(key), resolvedType);
                 return resolvedType;
             };
@@ -633,6 +635,10 @@ namespace AOO::Frontend {
                 if (const auto* path = std::get_if<PathExpr>(&ast(file).exprs[id.index].syntax)) {
                     const auto explicitType = pathOwner(file, id, *path);
                     if (!genericDeclaration(explicitType)) owner = explicitType;
+                } else if (std::holds_alternative<NameExpr>(ast(file).exprs[id.index].syntax)
+                    && result.table[expected].declaration == key && !genericDeclaration(expected)) {
+                    owner = expected;
+                    pattern = context.pattern;
                 }
                 if (owner == error) return error;
                 if (owner == deferred) {

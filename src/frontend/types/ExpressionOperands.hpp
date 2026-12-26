@@ -182,12 +182,14 @@ namespace AOO::Frontend {
                             + diagnosticCode(std::string(interner.text(name->name->symbol)) + ":" + std::string(interner.text(path->segment.name->symbol))) + " in this form.");
                 }
             }
-            if (const auto* entry = use(file, id); entry && entry->target.binding) {
-                record(file, id).packElement = selectedPackElement(*entry);
-                if (const auto value = valueBinding(entry); value != deferred) {
-                    if (result.table[value].form == TypeForm::ValueArgument) setConstant(file, id, value);
-                    record(file, id).builtin = "comptime-value";
-                    return result.table[value].parts.front();
+            if (const auto* entry = use(file, id)) {
+                if (entry->target.binding) {
+                    record(file, id).packElement = selectedPackElement(*entry);
+                    if (const auto value = valueBinding(entry); value != deferred) {
+                        if (result.table[value].form == TypeForm::ValueArgument) setConstant(file, id, value);
+                        record(file, id).builtin = "comptime-value";
+                        return result.table[value].parts.front();
+                    }
                 }
                 setConstant(file, id, bindingValue(*entry));
             }

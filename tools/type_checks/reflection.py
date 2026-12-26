@@ -209,6 +209,9 @@ def check_reflection_definition_checks(executable: Path) -> None:
         ("2", "void f<type T>(Rows<u8> p) { for auto v in p.items { auto x = E:enum:variants[2]:tag; } }", index_code, index_cause),
         ("2", "void f<type T>(ArrayRow p) { for auto v in p.items { auto x = E:enum:variants[2]:tag; } }", index_code, index_cause),
         ("i]", "void f<type T>() { usize i = 2; if i == 2 { auto x = E:enum:variants[i]:tag; } }", index_code, index_cause),
+        ("i]", "void f<type T>(usize i) { auto x = E:enum:variants[i]:tag; }", index_code, index_cause),
+        ("i]", "void f<type T>(usize i) { auto x = E:enum:variants[i]:tag; } void g(usize i) { f<u8>(i); f<u16>(i); }",
+         index_code, index_cause),
         ("i]", "void f<type T>() { usize i = T:type:size; auto x = E:enum:variants[i]:tag; } void g() { f<u8>(); f<u16>(); }",
          index_code, index_cause),
         ("q:", "void f(S s) { type X = s.q:x:Type; }", "type.private-field", "private"),
@@ -237,7 +240,6 @@ def check_reflection_definition_checks(executable: Path) -> None:
 
     for source in (
         "void f<type T>() { usize i = T:type:size; auto x = E:enum:variants[i]:tag; }",
-        "void f<type T>(usize i) { auto x = E:enum:variants[i]:tag; }",
         "void f<type T>() { for auto field in T:type:fields { auto x = E:enum:variants[2]:tag; } }",
         "void f<type T>() { for auto field in Empty:type:fields { auto x = E:enum:variants[2]:tag; } }",
         "void f<type T>(Rows<> p) { for auto v in p.items { auto x = E:enum:variants[2]:tag; } }",

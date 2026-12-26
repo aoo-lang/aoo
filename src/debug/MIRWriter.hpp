@@ -74,7 +74,10 @@ namespace AOO::Debug {
                 const auto& l = fn.locals[i];
                 out << "{\"name\":"; writeJSONString(out, l.name);
                 out << ",\"type\":"; writeJSONString(out, types.spelling(l.type));
-                out << ",\"owned\":" << (l.owned ? "true" : "false") << ",\"begin\":" << l.at.begin << '}';
+                out << ",\"owned\":" << (l.owned ? "true" : "false") << ",\"begin\":" << l.at.begin;
+                if (l.dismantlesSelf) out << ",\"dismantlesSelf\":true";
+                if (l.destructorRunning) out << ",\"destructorRunning\":true";
+                out << '}';
             }
             out << "],\"blocks\":[";
             for (std::size_t i = 0; i < fn.blocks.size(); ++i) {

@@ -100,9 +100,11 @@ void probe() {
         result = run(executable, "--emit", "types", "--literal-code", text)
         check(any(f"In `broken<{display}>`." in message for _, message in diagnostic_messages(result)), result.stderr.decode())
 
-    for params, args, display in (("type... Left, u8 A, type... Middle, bool B, type... Right", "A := 1, B := true", "1u8, true"),
-                                  ("type... Ts", "", "")):
-        text = f"void broken<{params}>() {{ u8[1] items = [0]; items[99]; }} void call() {{ broken<{args}>(); }}"
+    for params, args, display, index in (
+        ("type... Left, u8 A, type... Middle, bool B, type... Right", "A := 99, B := true", "99u8, true", "A as usize"),
+        ("type... Ts", "", "", "Ts:len + 1"),
+    ):
+        text = f"void broken<{params}>() {{ u8[1] items = [0]; items[{index}]; }} void call() {{ broken<{args}>(); }}"
         result = run(executable, "--emit", "types", "--literal-code", text)
         check(any(f"In `broken<{display}>`." in message for _, message in diagnostic_messages(result)), result.stderr.decode())
 

@@ -12,7 +12,6 @@ namespace AOO::Frontend::MIR {
 
     protected:
         InitializationAnalysis::State incoming;
-        std::size_t nextRegion = 0;
 
         struct Control {
             ControlTarget target;
@@ -36,6 +35,18 @@ namespace AOO::Frontend::MIR {
         inline Place captured(ExprID id, bool consume = false) {
             auto p = consume ? consumed(id) : expression(id);
             return snapshot(std::move(p), ast.exprs[id.index].source, consume);
+        }
+
+        inline bool mayDismantleSelf(const Place& place) const {
+            return place.path.empty() && fn.locals[place.local].dismantlesSelf;
+        }
+
+        inline Place dismantleSelf(Place place, SourceRange at) {
+            const bool running = fn.locals[place.local].destructorRunning;
+            auto subject = value(types.table.valueType(place.type), "destructure-self", at, {{place, Access::Move}});
+            fn.locals[subject.local].dismantlesSelf = true;
+            fn.locals[subject.local].destructorRunning = running;
+            return subject;
         }
 
         inline Place expression(ExprID id) {
@@ -115,10 +126,17 @@ namespace AOO::Frontend::MIR {
         }
 
         inline Place condition(ExprID id) {
+            const auto at = ast.exprs[id.index].source;
+            auto result = local(primitive("bool"), {}, at, false, true, expressionScope.value_or(scopes.size() - 1));
+            scopes.emplace_back();
+            const auto saved = std::exchange(expressionScope, scopes.size() - 1);
             auto p = expression(id);
             if (auto target = info(id).condition)
-                return operatorCall(*target, primitive("bool"), ast.exprs[id.index].source, {{p}}, info(id).conditionInstance);
-            return p;
+                p = operatorCall(*target, primitive("bool"), at, {{p}}, info(id).conditionInstance);
+            assign(result, "condition", at, {{p}});
+            pop(at);
+            expressionScope = saved;
+            return result;
         }
 
         inline void branch(Place p, BlockID yes, BlockID no, SourceRange at, std::optional<std::uint64_t> constant = {}) {
@@ -284,8 +302,16 @@ namespace AOO::Frontend::MIR {
                 if (t.packElement) if (auto p = bound(i->operand, t.packElement)) return *p;
                 auto base = expression(i->operand);
                 const auto& shape = types.table[types.table.valueType(base.type)];
-                if (shape.form == TypeForm::Slice || shape.form == TypeForm::Pointer) base = snapshot(base, at);
+                if (shape.form == TypeForm::Slice && !t.target) base = captureStorage(base, at);
+                else if (shape.form == TypeForm::Pointer) base = snapshot(base, at);
                 auto idx = captured(i->index);
+                if ((shape.form == TypeForm::Array || shape.form == TypeForm::Slice) && !t.target) {
+                    auto indexExpr = i->index;
+                    while (const auto* group = std::get_if<GroupExpr>(&ast.exprs[indexExpr.index].syntax)) indexExpr = group->expression;
+                    if (std::holds_alternative<NameExpr>(ast.exprs[indexExpr.index].syntax))
+                        if (const auto source = bound(indexExpr))
+                            capturedIndices.emplace(idx.local, CapturedIndex{source->local, revisions[source->local]});
+                }
                 if (t.target) {
                     if (t.rangeType != TypeTable::deferred) {
                         const auto usize = primitive("usize");
@@ -497,10 +523,16 @@ namespace AOO::Frontend::MIR {
                 if (marker(m->scrutinee, "~")) {
                     auto subject = m->scrutinee;
                     while (const auto* g = std::get_if<GroupExpr>(&ast.exprs[subject.index].syntax)) subject = g->expression;
-                    if (marker(std::get<PrefixExpr>(ast.exprs[subject.index].syntax).operand, "!"))
+                    const auto operand = std::get<PrefixExpr>(ast.exprs[subject.index].syntax).operand;
+                    if (marker(operand, "!"))
                         error(at, "own.match-grant", "A consuming match cannot grant mutable access.");
+                    auto place = expression(operand);
+                    const auto source = ast.exprs[subject.index].source;
+                    auto input = mayDismantleSelf(place) ? dismantleSelf(place, source)
+                        : value(info(subject).type, "move", source, {{place, Access::Move}});
+                    return lowerer().match(id, input, m->body, true, grants);
                 }
-                return lowerer().match(id, expression(m->scrutinee), m->body, marker(m->scrutinee, "~") || info(m->scrutinee).category == ValueCategory::Prvalue, grants);
+                return lowerer().match(id, expression(m->scrutinee), m->body, info(m->scrutinee).category == ValueCategory::Prvalue, grants);
             }
             if (const auto* u = std::get_if<UnwrapExpr>(&s)) return lowerer().unwrap(id, *u);
             if (const auto* lambda = std::get_if<LambdaExpr>(&s); lambda && type != TypeTable::deferred) {
@@ -542,7 +574,7 @@ namespace AOO::Frontend::MIR {
         }
 
         inline Place dereference(Place p, SourceRange at) {
-            p = snapshot(p, at);
+            p = captureStorage(p, at);
             const auto& shape = types.table[types.table.valueType(p.type)];
             return project(p, {ProjectionKind::Dereference, shape.parts.empty() ? TypeTable::deferred : shape.parts.front()});
         }
@@ -679,6 +711,11 @@ namespace AOO::Frontend::MIR {
 
         inline Place call(ExprID id, const CallExpr& call) {
             const auto at = ast.exprs[id.index].source;
+            const auto stops = [&](const Place& operand, SourceRange source) {
+                if (types.table[operand.type].name == "^") end({ExitKind::Unreachable, source});
+                return !open();
+            };
+            const auto unreachable = [&] { return temp(primitive("^"), at); };
             const auto& t = info(id);
             if (t.builtin == "compiler-error-if") return value(t.type, "unit", at);
             if (t.builtin == "compiler-error") {
@@ -714,6 +751,7 @@ namespace AOO::Frontend::MIR {
             const auto& sig = types.table[callee.type];
             if (sig.form == TypeForm::Iterator) {
                 auto p = expression(calleeID);
+                if (stops(p, ast.exprs[calleeID.index].source)) return unreachable();
                 emit({InstructionKind::Observe, p, at, "resume"});
                 auto result = temp(t.type, at);
                 const auto next = block();
@@ -737,25 +775,32 @@ namespace AOO::Frontend::MIR {
             std::vector<Operand> args;
             std::vector<std::optional<Operand>> slots(callable && !cCall ? sig.parts.size() - 1
                 : t.arguments ? t.arguments->size() : call.arguments.items.size());
-            const auto region = nextRegion++;
+            const auto region = temp(primitive("void"), at).local;
             std::optional<Place> frameSource;
+            std::vector<std::pair<Place, SourceRange>> partialMoves;
             if (bound) {
                 const auto receiver = callee.traitReceiver ? *callee.traitReceiver : member->operand;
                 auto p = expression(receiver);
+                if (stops(p, ast.exprs[receiver.index].source)) return unreachable();
                 if (member && member->dereference) p = dereference(p, at);
                 if (types.table[types.table.valueType(t.type)].form == TypeForm::Iterator && callee.receiver != "~self") frameSource = p;
                 if (marker(receiver, "!"))
                     error(at, "own.receiver-marker", "A method receiver cannot be marked with `!`.", "Call the method directly on its receiver.");
                 if (callee.receiver == "self!") emit({InstructionKind::Observe, p, at, "grant"});
-                hold(p, region, callee.receiver == "~self" ? "consume" : callee.receiver == "self!" ? "borrow-mut" : "borrow", at);
+                auto parts = contract(target, 0, p);
+                const bool partial = !parts.empty();
+                if (partial) {
+                    holdContract(p, region, callee.receiver == "self!", parts, at);
+                    for (auto& part : parts) partialMoves.emplace_back(std::move(part), at);
+                } else hold(p, region, callee.receiver == "~self" ? "consume" : callee.receiver == "self!" ? "borrow-mut" : "borrow", at);
                 if (target && !slots.empty()) {
-                    if (callee.receiver == "~self") p = value(p.type, "move", at, {{p, Access::Move}});
-                    slots[0] = Operand{p, callee.receiver == "~self" ? Access::Move : Access::Read};
+                    slots[0] = Operand{p, partial ? Access::Address : callee.receiver == "~self" ? Access::Move : Access::Read};
                 }
                 else args.push_back({p});
             }
             else if (!variant && !cCall && !direct && !qualifiedOperator && t.builtin != "enum-tag") {
                 auto p = expression(calleeID);
+                if (stops(p, ast.exprs[calleeID.index].source)) return unreachable();
                 if (!t.target && types.table[types.table.valueType(t.type)].form == TypeForm::Iterator
                     && (sig.form == TypeForm::Function || !sig.captures.empty())) frameSource = p;
                 if (sig.captures.empty()) {
@@ -797,6 +842,7 @@ namespace AOO::Frontend::MIR {
                     operand = std::get<PrefixExpr>(ast.exprs[operand.index].syntax).operand;
                 }
                 auto p = iteratorArgument(operand, callable && !consume && !partialSlot);
+                if (stops(p, arg.source)) return unreachable();
                 const bool acceptsMove = consume && (info(argument).category != ValueCategory::Place || implicitDup(p.type));
                 const bool mutableView = callable && slot + 1 < sig.parts.size() && types.table[sig.parts[slot + 1]].form == TypeForm::Mutable && !consume;
                 const bool place = info(operand).category == ValueCategory::Place || (!fn.locals[p.local].temporary && !consumeMarker);
@@ -816,17 +862,12 @@ namespace AOO::Frontend::MIR {
                     if (!marked && place && implicitDup(p.type)) p = snapshot(p, arg.source, true);
                     input = {p, Access::Address};
                     emit({InstructionKind::Observe, p, arg.source});
-                    for (const auto& part : contract(target, sourceSlot, p)) {
-                        hold(part, region, "consume", arg.source);
-                        emit({InstructionKind::Observe, part, arg.source, "consume-part"});
-                    }
-                    // Any writes through the mutable view and moves of the contracted fields
-                    // together cover the argument. Reserve it after consuming the fields.
-                    hold(p, region, mutableView ? "borrow-mut" : "borrow", arg.source);
+                    auto parts = contract(target, sourceSlot, p);
+                    holdContract(p, region, mutableView, parts, arg.source);
+                    for (auto& part : parts) partialMoves.emplace_back(std::move(part), arg.source);
                 } else if (consumeMarker) {
                     hold(p, region, "consume", arg.source);
-                    p = value(p.type, "move", arg.source, {{p, Access::Move}});
-                    input = {p, Access::Move};
+                    input = {p, Access::Move, arg.source};
                 } else if (acceptsMove) {
                     p = snapshot(p, arg.source, true);
                     input = take(p);
@@ -846,10 +887,12 @@ namespace AOO::Frontend::MIR {
                 const auto explicitDefault = t.runtimeDefaults.find(i);
                 if (!slots[i] && target && explicitDefault != t.runtimeDefaults.end()) {
                     auto p = defaultValue(callee.traitDeclaration.value_or(*t.target), explicitDefault->second, sig.parts[i + 1], at, t.instance);
+                    if (stops(p, at)) return unreachable();
                     slots[i] = take(p);
                 }
                 if (!slots[i] && !callee.traitDeclaration && target && sourceSlot < target->parameters.items.size() && !target->parameters.items[sourceSlot].defaults.empty()) {
                     auto p = defaultValue(*t.target, target->parameters.items[sourceSlot].defaults.front(), sig.parts[i + 1], at, t.instance);
+                    if (stops(p, at)) return unreachable();
                     slots[i] = take(p);
                 }
                 if (slots[i]) args.push_back(*slots[i]);
@@ -860,6 +903,8 @@ namespace AOO::Frontend::MIR {
                 return tag;
             }
             hold(resultSlot, region, "release", at);
+            for (const auto& [part, source] : partialMoves)
+                emit({InstructionKind::Observe, part, source, "consume-part"});
             if (variant) return value(t.type, "variant", at, std::move(args), t.target);
             if (!callable && sig.form != TypeForm::Iterator) fn.complete = false;
             auto result = temp(t.type, at);

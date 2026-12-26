@@ -106,8 +106,9 @@ namespace AOO::Frontend {
             checked.constantBits.reset();
             checked.unevaluatedConstant = false;
             const auto pattern = result.table.valueType(context.pattern);
-            auto actual = expected == error || syntaxError ? error
-                : checker().infer(file, id, {expected, pattern, context.operandProbe, context.allowUntyped}, use);
+            context.type = expected;
+            context.pattern = pattern;
+            auto actual = expected == error || syntaxError ? error : checker().infer(file, id, context, use);
             if (actual != error && childDiverges(file, node.syntax)) actual = result.table.primitive("^");
             if (use == ExpressionUse::Discarded && actual.index > inferred.index && result.table[actual].name != "^"
                 && category(file, id) == ValueCategory::Place)
@@ -128,6 +129,7 @@ namespace AOO::Frontend {
                 && std::ranges::none_of(result.diagnostics | std::views::drop(firstDiagnostic),
                     [](const Diagnostic& diagnostic) { return diagnostic.severity == DiagnosticSeverity::Error; }))
                 checkedOperandOperators.insert_or_assign(std::move(*key), actual);
+            markDefinitionOperation(firstDiagnostic, at);
             return finished;
         }
 

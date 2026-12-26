@@ -11,6 +11,40 @@ namespace AOO::Frontend::MIR {
         using ExpressionLowerer::ExpressionLowerer;
 
     private:
+        struct UnwrappingHead {
+            Place subject;
+            std::vector<LocalID> temporaries;
+        };
+
+        inline Place unwrapSubject(Place source, SourceRange at) {
+            const auto record = program.records.find(types.table.valueType(source.type));
+            if (record != program.records.end() && record->second.destructor) {
+                if (mayDismantleSelf(source)) return dismantleSelf(source, at);
+                error(at, "own.destructor-field", "Cannot unwrap a value whose type has a destructor.");
+                fn.complete = false;
+                const auto invalid = temp(source.type, at);
+                fn.locals[invalid.local].invalid = true;
+                return invalid;
+            }
+            return snapshot(source, at, true);
+        }
+
+        inline Place unwrapPayload(Place tagged, SemanticTypeID payload, SourceRange at) {
+            if (types.table[types.table.valueType(tagged.type)].form == TypeForm::Nullable)
+                return value(payload, "success", at, {take(tagged)});
+            return project(tagged, {ProjectionKind::Payload, payload});
+        }
+
+        inline UnwrappingHead unwrappingHead(ExprID expressionID) {
+            scopes.emplace_back();
+            const auto saved = std::exchange(expressionScope, scopes.size() - 1);
+            auto subject = unwrapSubject(expression(expressionID), ast.exprs[expressionID.index].source);
+            auto temporaries = std::move(scopes.back());
+            scopes.pop_back();
+            expressionScope = saved;
+            return {std::move(subject), std::move(temporaries)};
+        }
+
         inline void body(BodySyntax b, std::optional<Place> dst, std::size_t tempScope) {
             if (const auto* stmt = std::get_if<StmtID>(&b)) statement(*stmt);
             else {
@@ -34,11 +68,8 @@ namespace AOO::Frontend::MIR {
                 assign(binding, "unit", at);
                 return;
             }
-            if (types.table.valueType(binding.type) == payload) assign(binding, "success", at, {take(tagged)});
-            else {
-                auto item = value(payload, "success", at, {take(tagged)});
-                assign(binding, "copy", at, {take(item)});
-            }
+            if (types.table[payload].name == "void") assign(binding, "unit", at);
+            else assign(binding, "copy", at, {{unwrapPayload(tagged, payload, at), Access::Move}});
         }
 
         template<typename ID>
@@ -61,18 +92,30 @@ namespace AOO::Frontend::MIR {
                 return result;
             }
             const auto yes = block(), no = block(), done = block();
-            auto test = head.name ? snapshot(expression(head.condition), ast.exprs[head.condition.index].source, true) : condition(head.condition);
-            if (head.name) end({ExitKind::Switch, at, {yes, no}, {{test}}, "unwrap", {}, {}, {}, {}, {"success", "failure"}});
-            else branch(test, yes, no, at);
+            auto joined = [&] {
+                if constexpr (std::is_same_v<ID, ExprID>) return ast.exprs[id.index].source;
+                else return ast.stmts[id.index].source;
+            }();
+            if (joined.end > joined.begin) joined.begin = joined.end - 1;
+            fn.blocks[done].mergeAt = joined;
+            std::optional<UnwrappingHead> unwrapped;
+            if (head.name) {
+                unwrapped = unwrappingHead(head.condition);
+                end({ExitKind::Switch, at, {yes, no}, {{unwrapped->subject}}, "unwrap", {}, {}, {}, {}, {"success", "failure"}});
+            } else branch(condition(head.condition), yes, no, at);
             controls.push_back({{id}, done, {}, scopes.size(), result});
             current = yes;
             scopes.emplace_back();
-            if (head.name) bindUnwrapped(head, test);
+            if (unwrapped) {
+                bindUnwrapped(head, unwrapped->subject);
+                cleanupLocals(unwrapped->temporaries, head.at.source);
+            }
             body(yesBody, result, scopes.size() - 2);
             pop(at);
             jump(done, at);
             current = no;
             scopes.emplace_back();
+            if (unwrapped) cleanupLocals(unwrapped->temporaries, head.at.source);
             if (noBody) body(*noBody, result, scopes.size() - 2);
             pop(at);
             jump(done, at);
@@ -81,11 +124,12 @@ namespace AOO::Frontend::MIR {
             return result;
         }
 
+        static inline std::string variantLabel(DeclarationRef ref) {
+            return "variant." + std::to_string(ref.file) + "." + std::to_string(ref.declaration.index) + "." + std::to_string(ref.declarator);
+        }
+
         inline std::string patternLabel(PatternID id, const TypedPattern* pattern) const {
-            if (pattern && pattern->variant) {
-                const auto ref = *pattern->variant;
-                return "variant." + std::to_string(ref.file) + "." + std::to_string(ref.declaration.index) + "." + std::to_string(ref.declarator);
-            }
+            if (pattern && pattern->variant) return variantLabel(*pattern->variant);
             const auto* p = std::get_if<OperandPattern>(&ast.patterns[id.index].syntax);
             if (!p) return "?";
             const auto bits = [&](ExprID e) { const auto n = info(e).constantBits; return n ? std::to_string(*n) : "?"; };
@@ -165,21 +209,49 @@ namespace AOO::Frontend::MIR {
             end({ExitKind::Unreachable, at});
         }
 
+        inline void forwardUnwrap(Place subject, const TypedExpression& checked, SourceRange at) {
+            if (types.table[subject.type].form == TypeForm::Nullable) {
+                finishReturn(value(fn.bodyResult(), "void", at), at);
+                return;
+            }
+            const auto entry = current;
+            Exit sw{ExitKind::Switch, at, {}, {{subject}}, "match"};
+            for (const auto& failure : checked.forwardedFailures) {
+                current = block();
+                sw.edges.push_back(current);
+                sw.labels.push_back(variantLabel(failure.variant));
+                scopes.emplace_back();
+                const auto saved = std::exchange(expressionScope, scopes.size() - 1);
+                std::vector<Operand> args;
+                if (types.table[failure.payload].name != "void") {
+                    auto payload = project(subject, {ProjectionKind::Payload, failure.payload});
+                    args.push_back(take(convert(payload, at, failure.conversions)));
+                }
+                finishReturn(value(fn.bodyResult(), "variant", at, std::move(args), failure.variant), at);
+                scopes.pop_back();
+                expressionScope = saved;
+            }
+            current = entry;
+            if (sw.edges.empty()) end({ExitKind::Unreachable, at});
+            else end(std::move(sw));
+        }
+
         inline Place unwrap(ExprID id, const UnwrapExpr& u) {
             const auto at = ast.exprs[id.index].source;
             const auto& t = info(id);
             auto result = temp(t.type, at);
-            auto operand = expression(u.operand);
             const auto enclosing = expressionScope.value_or(scopes.size() - 1);
+            auto operand = expression(u.operand);
             scopes.emplace_back();
             auto saved = std::exchange(expressionScope, scopes.size() - 1);
-            auto src = snapshot(operand, ast.exprs[u.operand.index].source, true);
+            auto src = unwrapSubject(operand, ast.exprs[u.operand.index].source);
             expressionScope = enclosing;
             const auto success = block(), failed = block(), done = block();
             end({ExitKind::Switch, at, {success, failed}, {{src}}, "unwrap", {}, {}, {}, {}, {"success", "failure"}});
             current = success;
             const bool hasPayload = types.table[t.type].name != "void";
-            assign(result, hasPayload ? "success" : "unit", at, {take(src)});
+            if (hasPayload) assign(result, "copy", at, {{unwrapPayload(src, t.type, at), Access::Move}});
+            else assign(result, "unit", at);
             jump(done, at);
             current = failed;
             if (u.handler.block) {
@@ -191,12 +263,13 @@ namespace AOO::Frontend::MIR {
             else if (u.handler.match) assign(result, "copy", at, {take(match(id, src, *u.handler.match, true))});
             else if (u.handler.action) {
                 const auto op = names.text(*u.handler.action);
-                std::optional<Place> v;
-                if (u.handler.value) v = expression(*u.handler.value);
                 if (op == "return") {
-                    if (!v && types.table[fn.bodyResult()].name != "void") v = value(fn.bodyResult(), "propagate-failure", at, {take(src)});
-                    finishReturn(v, at);
-                } else if (op == "break" || op == "continue") leave(t.exit, op == "continue", v, at);
+                    if (u.handler.forwardFailure) forwardUnwrap(src, t, u.handler.at.source);
+                    else finishReturn(u.handler.value ? std::optional{expression(*u.handler.value)} : std::nullopt, at);
+                } else if (op == "break" || op == "continue") {
+                    const auto v = u.handler.value ? std::optional{expression(*u.handler.value)} : std::nullopt;
+                    leave(t.exit, op == "continue", v, at);
+                }
             }
             else if (u.handler.value) assign(result, "copy", at, {take(consumed(*u.handler.value))});
             jump(done, at);
@@ -343,24 +416,24 @@ namespace AOO::Frontend::MIR {
                     emit(std::move(loan));
                 }
             }
-            const auto head = block(), bodyBlock = block(), step = block(), done = block();
+            const auto head = block(), bodyBlock = block(), step = c && c->step ? block() : head, done = block();
+            if (step != head) fn.blocks[step].beforeLoopPost = true;
             jump(head, at);
             current = head;
             std::optional<Place> nextItem;
-            std::optional<Place> unwrapped;
+            std::optional<UnwrappingHead> unwrapped;
             const auto loopDepth = scopes.size();
             if (conditionExpr) {
                 const auto expr = *conditionExpr;
-                scopes.emplace_back();
                 const auto no = block();
                 if (unwrap) {
-                    const auto exprAt = ast.exprs[expr.index].source;
-                    unwrapped = snapshot(consumed(expr), exprAt, true);
-                    end({ExitKind::Switch, at, {bodyBlock, no}, {{*unwrapped}}, "unwrap", {}, {}, {}, {}, {"success", "failure"}});
+                    unwrapped = unwrappingHead(expr);
+                    end({ExitKind::Switch, at, {bodyBlock, no}, {{unwrapped->subject}}, "unwrap", {}, {}, {}, {}, {"success", "failure"}});
                     current = no;
-                    cleanup(loopDepth, at);
+                    cleanupLocals(unwrapped->temporaries, unwrap->at.source);
                     jump(done, at);
                 } else {
+                    scopes.emplace_back();
                     auto p = condition(expr);
                     const auto yes = block();
                     branch(p, yes, no, at, info(expr).constantBits);
@@ -389,8 +462,11 @@ namespace AOO::Frontend::MIR {
             } else jump(bodyBlock, at);
             controls.push_back({{id}, done, step, loopDepth, {}});
             current = bodyBlock;
-            if (unwrap) bindUnwrapped(*unwrap, *unwrapped);
-            else if (!iterator) scopes.emplace_back();
+            if (!iterator) scopes.emplace_back();
+            if (unwrapped) {
+                bindUnwrapped(*unwrap, unwrapped->subject);
+                cleanupLocals(unwrapped->temporaries, unwrap->at.source);
+            }
             if (it && it->name && nextItem) {
                 const auto* checked = statementInfo(id);
                 const bool view = checked && checked->iterationView;
@@ -405,14 +481,15 @@ namespace AOO::Frontend::MIR {
             }
             statement(f.body);
             pop(at);
-            jump(step, at);
-            current = step;
-            if (c && c->step) {
+            const auto bodyEnd = ast.stmts[f.body.index].source;
+            jump(step, {bodyEnd.file, bodyEnd.end - 1, bodyEnd.end});
+            if (step != head) {
+                current = step;
                 scopes.emplace_back();
                 expression(*c->step);
                 pop(at);
+                jump(head, ast.exprs[c->step->index].source);
             }
-            jump(head, at);
             controls.pop_back();
             current = done;
             pop(at);
@@ -447,7 +524,6 @@ namespace AOO::Frontend::MIR {
             tail.fn.locals = fn.locals;
             tail.fn.result = fn.result;
             tail.fn.generatorReturn = fn.generatorReturn;
-            tail.fn.destructorSelf = fn.destructorSelf;
             tail.resultSlot = resultSlot;
             tail.locals = locals;
             tail.scopes = scopes;
@@ -456,8 +532,8 @@ namespace AOO::Frontend::MIR {
                 const auto at = ast.stmts[items.front().index].source;
                 items = tail.lowerSequence(items, exit);
                 tail.end({ExitKind::Unreachable, at});
-                AccessAnalysis(tail.fn, program, types.table).run();
-                InitializationAnalysis(tail.fn, program, types.table).run(&tail.incoming);
+                AccessAnalysis accesses(tail.fn, program, types.table);
+                InitializationAnalysis(tail.fn, program, types.table).run(&tail.incoming, &accesses.run());
                 if (items.empty()) break;
                 tail.incoming = InitializationAnalysis(tail.fn, program, types.table).afterExit(tail.current, exit, std::move(tail.incoming));
                 tail.fn.blocks.assign(1, {});
@@ -677,12 +753,14 @@ namespace AOO::Frontend::MIR {
                 }
                 auto parameter = declare(*p.name, 0, p.transfer);
                 fn.locals[parameter.local].parameter = true;
+                fn.locals[parameter.local].dismantlesSelf = p.receiver && p.transfer;
                 if (!lambda) fn.locals[parameter.local].contract = contract(function, &p - params->items.data(), parameter, true);
                 assign(parameter, "parameter", p.at.source);
             }
             if (!lambda && destructor && destructor->receiver) {
                 auto receiver = declare(*destructor->receiver, 0, true);
-                fn.destructorSelf = receiver.local;
+                fn.locals[receiver.local].dismantlesSelf = true;
+                fn.locals[receiver.local].destructorRunning = true;
                 assign(receiver, "parameter", destructor->receiver->at.source);
             }
             if (fn.generatorReturn) {

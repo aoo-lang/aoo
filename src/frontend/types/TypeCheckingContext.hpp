@@ -435,16 +435,19 @@ namespace AOO::Frontend {
             std::optional<Expected> yielded;
         };
 
-        inline void generatorParameters(const Parameters& parameters) {
+        inline void generatorParameters(const Parameters& parameters, const std::optional<VoidContracts>& contracts = {}) {
             for (const auto& parameter : parameters.items)
                 if (!parameter.receiver && !parameter.transfer)
                     fail(parameter.at.source, "type.generator-parameter", "A generator parameter must use a void contract.");
+            if (contracts)
+                fail(contracts->at.source, "type.generator-contract", "A generator function cannot use a partial void contract.");
         }
 
-        inline GeneratorType generatorType(FileID file, StmtID body, Expected output, const Parameters& parameters) {
+        inline GeneratorType generatorType(FileID file, StmtID body, Expected output, const Parameters& parameters,
+            const std::optional<VoidContracts>& contracts = {}) {
             const auto& iter = result.table[output.type];
             if (iter.form != TypeForm::Iterator || !hasSourceYield(ast(file), body)) return {output, {}};
-            generatorParameters(parameters);
+            generatorParameters(parameters, contracts);
             const auto& pattern = result.table[output.pattern];
             const auto& parts = pattern.form == TypeForm::Iterator ? pattern.parts : iter.parts;
             return {{iter.parts.back(), parts.back()}, Expected{iter.parts.front(), parts.front()}};

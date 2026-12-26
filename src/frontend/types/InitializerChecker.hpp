@@ -295,11 +295,27 @@ namespace AOO::Frontend {
             return result.table[value].parts.front();
         }
 
+        inline bool initializeGlobal(DeclarationRef ref, const VariableDecl& vars, Expected expected) {
+            // Reserve the initializer before reading its dependencies, including
+            // inferred declarations and cycles.
+            auto& state = scope(ast(ref.file).decls[ref.declaration.index].source);
+            if (!state.initialized.insert({ref.file, ref.declaration.index, ref.declarator}).second) return true;
+            const auto& item = vars.declarators[ref.declarator];
+            if (!checker().checkObjectSize(expected.type, item.at.source)) return false;
+            if (expected.type != deferred) constantExpression(ref.file, item.initializer, expected);
+            else checker().expression(ref.file, item.initializer, unboundOperand());
+            return true;
+        }
+
         inline ID bindingValue(const NameUse& use) {
-            if (!use.target.binding) return deferred;
-            const auto at = *use.target.binding;
-            const Site site{at.file, at.begin};
             const auto* ref = identity(&use);
+            const auto* vars = ref ? std::get_if<VariableDecl>(&ast(ref->file).decls[ref->declaration.index].syntax) : nullptr;
+            auto binding = use.target.binding;
+            if (!binding && vars && vars->declarators[ref->declarator].name)
+                binding = vars->declarators[ref->declarator].name->at.source;
+            if (!binding) return deferred;
+            const auto at = *binding;
+            const Site site{at.file, at.begin};
             if (ref && evaluatingDefault && evaluatingDefault->contains(use.range)) {
                 if (const auto found = exposures.find(site); found != exposures.end()) {
                     // Taking an address for a compile-time argument does not read the stored value.
@@ -315,13 +331,21 @@ namespace AOO::Frontend {
                 const auto it = constantsByBinding.find({environment(at).instance, site});
                 return it == constantsByBinding.end() ? deferred : it->second;
             }
-            const auto* vars = std::get_if<VariableDecl>(&ast(ref->file).decls[ref->declaration.index].syntax);
             if (!vars || index.cImports.external(*ref)) return deferred;
+            // An initializer has its own arithmetic context even if its first
+            // read happens inside a wrapping or short-circuited expression.
+            struct RestoreArithmetic {
+                Derived& checker;
+                bool wrapping, shortCircuited;
+                ~RestoreArithmetic() {
+                    checker.wrapping = wrapping;
+                    checker.shortCircuited = shortCircuited;
+                }
+            } restore{checker(), std::exchange(wrapping, false), std::exchange(shortCircuited, false)};
             const auto declared = declarationType(*ref);
             if (declared.index <= inferred.index || result.table[declared].form == TypeForm::Mutable) return deferred;
             const auto init = vars->declarators[ref->declarator].initializer;
-            if (needConstant && global.initialized.insert({ref->file, ref->declaration.index, ref->declarator}).second)
-                expression(ref->file, init, {declared, writtenPattern(ref->file, vars->type, declared)});
+            if (!initializeGlobal(*ref, *vars, {declared, writtenPattern(ref->file, vars->type, declared)})) return deferred;
             const auto value = knownValue(ref->file, init, declared);
             return value != deferred && !needsRelocation(value) && !hasStoredResource(value) ? value : deferred;
         }

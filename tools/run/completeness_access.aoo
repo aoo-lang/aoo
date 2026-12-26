@@ -1,0 +1,35 @@
+u32! events = 0;
+
+usize index(usize n) {
+    events = events * 10 + (n as u32) + 1;
+    return n;
+}
+
+void exchange(u8! a, u8! b) {
+    u8 old = a;
+    a = b;
+    b = old;
+}
+
+void mark(u8! a, u8! b) {
+    a = 4;
+    b = 8;
+}
+
+void sliceExchange(u8![] data, usize i, usize j) {
+    exchange(data[i]!, data[j]!);
+}
+
+i32 main() {
+    u8[3]! values = [1, 2, 3];
+    exchange(values[index(0)]!, values[index(2)]!);
+    if (values[0] != 3 || values[2] != 1 || events != 13) return 1;
+    sliceExchange(values[..], 0, 2);
+    if (values[0] != 1 || values[2] != 3) return 2;
+    u8[2][2]! grid = [[1, 2], [3, 4]];
+    usize i = index(1);
+    usize j = index(1);
+    mark(grid[i][0]!, grid[j][1]!);
+    if (grid[1][0] != 4 || grid[1][1] != 8 || events != 1322) return 3;
+    return 42;
+}

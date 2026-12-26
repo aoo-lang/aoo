@@ -713,38 +713,6 @@ namespace AOO::Backend {
             }
         }
 
-        inline void propagate(const Frontend::MIR::Place& src, const Frontend::MIR::Place& dst) {
-            if (types.valueType(src.type) == types.valueType(dst.type)) {
-                write(load(src), address(dst));
-                return;
-            }
-            const auto& from = mir.records.at(types.valueType(src.type));
-            const auto& to = mir.records.at(types.valueType(dst.type));
-            auto input = address(src), output = address(dst);
-            auto tag = read(type(from.tag.value()), input);
-            auto invalid = llvm::BasicBlock::Create(mod.getContext(), "propagate.invalid", function);
-            auto done = llvm::BasicBlock::Create(mod.getContext(), "propagate.done", function);
-            auto select = ir.CreateSwitch(tag, invalid);
-            ir.SetInsertPoint(invalid);
-            ir.CreateUnreachable();
-            for (const auto& variant : from.variants)
-                if (variant.failure) {
-                    auto target = std::ranges::find(to.variants, variant.name, &Frontend::MIR::VariantLayout::name);
-                    if (target == to.variants.end() || !target->failure) fail("missing failure variant " + variant.name);
-                    auto block = llvm::BasicBlock::Create(mod.getContext(), "propagate." + variant.name, function);
-                    select->addCase(llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(tag->getType()), variant.tag), block);
-                    ir.SetInsertPoint(block);
-                    write(llvm::Constant::getNullValue(type(dst.type)), output);
-                    write(bits(type(to.tag.value()), target->tag), output);
-                    if (variant.payload != Frontend::TypeTable::deferred) {
-                        auto payload = read(type(variant.payload), offset(input, layout.get(src.type).offsets[1]));
-                        write(cast(payload, variant.payload, target->payload), offset(output, layout.get(dst.type).offsets[1]));
-                    }
-                    ir.CreateBr(done);
-                }
-            ir.SetInsertPoint(done);
-        }
-
         inline llvm::BasicBlock* block(const char* name) { return llvm::BasicBlock::Create(mod.getContext(), name, function); }
 
         using DropParts = decltype(Frontend::MIR::Instruction::destructionParts);
@@ -905,7 +873,8 @@ namespace AOO::Backend {
                 return;
             }
             const auto& record = mir.records.at(types.valueType(id));
-            if (record.destructor && !fieldsOnly && !retain) {
+            if (record.destructor && live && !fieldsOnly && !retain
+                && std::ranges::all_of(parts, [](const auto& part) { return part.second; })) {
                 ir.CreateCall(reference(targets.at(key(*record.destructor, record.destructorInstance))), {addr});
                 return;
             }

@@ -1,0 +1,45 @@
+u32! order = 0;
+
+type Item {
+    public u32 id;
+    ~self { order = order * 10 + self.id; }
+}
+
+trait Extract {
+    Item extract(~self);
+}
+
+type Vault {
+    Item hidden;
+    Item kept;
+    public Vault new() => {hidden = Item {id = 2}, kept = Item {id = 4}};
+    ~self { order = order * 10 + 1; }
+}
+
+trait Extract in Vault {
+    Item extract(~self) => self.hidden;
+}
+
+type Rebuilt {
+    Item item;
+    public Rebuilt new() => {item = Item {id = 4}};
+    public u32 renew(~self!) {
+        Item old = self.item;
+        self.item = Item {id = 2};
+        return old.id;
+    }
+    ~self { order = order * 10 + 1; }
+}
+
+i32 main() {
+    {
+        Vault vault = Vault:new();
+        Item payload = vault.extract();
+        if (order != 4 || payload.id != 2) return 1;
+    }
+    if (order != 42) return 2;
+    order = 0;
+    Rebuilt rebuilt = Rebuilt:new();
+    if (rebuilt.renew() != 4 || order != 412) return 3;
+    return 42;
+}

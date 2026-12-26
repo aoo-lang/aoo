@@ -164,7 +164,8 @@ namespace AOO::Boot {
                 if (ready) ready(Stage::Names);
                 if (last >= Stage::Types) {
                     if (phase) phase("types");
-                    auto* definitions = editorHints ? &genericDefinitions.emplace() : nullptr;
+                    auto* definitions = editorHints || last >= Stage::MIR ? &genericDefinitions.emplace() : nullptr;
+                    if (definitions) definitions->ownershipOnly = !editorHints;
                     types = Frontend::checkTypes(*index, resolved, names, options.instantiationDepth, definitions);
                     for (auto& [file, result] : resolved)
                         std::erase_if(result.diagnostics, [&](const Frontend::Diagnostic& d) { return types.discarded(d.range); });
@@ -175,6 +176,15 @@ namespace AOO::Boot {
                         mir = Frontend::lowerMIR(*index, resolved, names, types, options);
                         if (definitions && !definitions->bodies.empty())
                             definitionMIR = Frontend::MIR::lower(*index, resolved, names, definitions->types, options, definitions->bodies);
+                        if (definitions && !definitions->ownershipBodies.empty()) {
+                            auto proof = options;
+                            proof.recordImplicitCopies = false;
+                            proof.checkDefinitionOwnership = true;
+                            auto symbolic = Frontend::MIR::lower(*index, resolved, names, definitions->types, proof, definitions->ownershipBodies);
+                            Frontend::GenericBodyChecks::publishIndependent(
+                                Frontend::MIR::definitionOwnership(symbolic, *definitions), mir.diagnostics);
+                        }
+                        if (!editorHints) genericDefinitions.reset();
                     }
                 }
             }

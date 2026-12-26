@@ -19,8 +19,9 @@ namespace AOO::Frontend::MIR {
         const TypeTable& types;
         const std::map<SemanticTypeID, std::uint64_t>& sizes;
         std::vector<Diagnostic>& diagnostics;
+        OwnershipProof independent;
+        const AccessAnalysis::RejectedMoves* rejectedMoves = nullptr;
         bool diagnosing = false;
-        bool detached = false;
         bool prefix = false;
         std::vector<bool> panicSinks;
         std::set<std::uint64_t> boundaries;
@@ -37,6 +38,7 @@ namespace AOO::Frontend::MIR {
         static constexpr auto conflict = Initialization::Conflict;
 
         inline void error(const Place& p, SourceRange at, std::string code, std::string message, std::string help = {}) {
+            if (independent && !independent(at, p.local, {})) return;
             if (prefix || (!diagnosing && code != "own.merge-state") || (fn.locals[p.local].temporary && !fn.locals[p.local].global && code == "own.merge-state") || !reported.emplace(at.begin, p.local, code).second) return;
             const auto& name = fn.locals[p.local].name;
             diagnostics.push_back({
@@ -78,11 +80,12 @@ namespace AOO::Frontend::MIR {
             const auto current = state[source].at(path);
             bool valid = true;
             if (!writing || dynamic) {
-                if (current == conflict || (fn.locals[p.local].temporary && !fn.locals[p.local].global && current != initialized)) return false;
+                if ((current == conflict && mode != Access::Move)
+                    || (fn.locals[p.local].temporary && !fn.locals[p.local].global && current != initialized)) return false;
                 valid = current == initialized && !state[source].partial(path);
                 if (current == Initialization::Voided) error(p, at, "own.use-void", "has been voided at this place.");
-                else if (current != initialized) error(p, at, "own.use-uninitialized", "is used before initialization.");
-                else if (!valid) error(p, at, "own.use-partial", "is partially voided at this place.");
+                else if (current != initialized && current != conflict) error(p, at, "own.use-uninitialized", "is used before initialization.");
+                else if (current == initialized && !valid) error(p, at, "own.use-partial", "is partially voided at this place.");
             }
             if (!dynamic && (writing || mode == Access::Move)) {
                 const auto newState = writing ? initialized : Initialization::Voided;
@@ -106,8 +109,13 @@ namespace AOO::Frontend::MIR {
             }
             return valid;
         }
-        inline bool canMove(const Place& p, SourceRange at, bool allowIndirect) {
+        inline bool canMove(const Place& p, SourceRange at, bool allowIndirect, bool destroyingSelf = false) {
             const auto& local = fn.locals[p.local];
+            if (local.invalid) return false;
+            if (local.destructorRunning && p.path.empty() && !destroyingSelf) {
+                error(p, at, "own.destructor-self", "Cannot hand over the whole receiver while its destructor is running.");
+                return false;
+            }
             auto id = local.type;
             bool protectedField = false;
             for (std::size_t i = 0; i < p.path.size(); ++i) {
@@ -118,7 +126,7 @@ namespace AOO::Frontend::MIR {
                     if (
                         r != program.records.end()
                         && (
-                            (r->second.destructor && !(fn.destructorSelf == p.local && i == 0))
+                            (r->second.destructor && !(local.dismantlesSelf && i == 0))
                             || (step.kind == ProjectionKind::Payload && r->second.tag && types[*r->second.tag].name == "void")
                         )
                     ) protectedField = true;
@@ -150,17 +158,22 @@ namespace AOO::Frontend::MIR {
             return false;
         }
         inline void use(State& state, const Operand& arg, SourceRange at) {
+            at = arg.source.value_or(at);
+            if (arg.access == Access::Move && rejectedMoves && rejectedMoves->contains({at, arg.place.local})) return;
             if ((arg.access == Access::Move || arg.access == Access::Transfer) && !canMove(arg.place, at, arg.access == Access::Transfer)) return;
             access(state, arg.place, at, arg.access);
         }
         inline void apply(State& state, const Instruction& op) {
             const bool selfAssignment = op.kind == InstructionKind::Observe && op.operation == "self-assignment";
-            if (!selfAssignment) for (const auto& input : op.inputs) use(state, input, op.at);
+            if (!selfAssignment) for (const auto& input : op.inputs) {
+                if (op.operation == "destructure-self") access(state, input.place, op.at, input.access);
+                else use(state, input, op.at);
+            }
             switch (op.kind) {
                 case InstructionKind::Live: state.set(op.place.local, {}, Initialization::Uninitialized); break;
                 case InstructionKind::Dead: state.set(op.place.local, {}, Initialization::Dead); break;
                 case InstructionKind::Void:
-                    if (canMove(op.place, op.at, true)) access(state, op.place, op.at, Access::Move);
+                    if (canMove(op.place, op.at, true, true)) access(state, op.place, op.at, Access::Move);
                     break;
                 case InstructionKind::Observe: {
                     if (op.region) break;
@@ -176,7 +189,7 @@ namespace AOO::Frontend::MIR {
                     }
                     const auto& local = state[p.local];
                     const bool empty = !indirect(p) && local.at(path) == Initialization::Voided && !local.partial(path);
-                    const bool unknown = detached && local.at(path) == conflict;
+                    const bool unknown = local.at(path) == conflict;
                     if (op.operation == "transfer-destination" && !indirect(p) && !empty && !unknown)
                         error(p, op.at, "own.transfer-live", "must be wholly voided before transferring into it.");
                     const bool immutable =
@@ -199,14 +212,15 @@ namespace AOO::Frontend::MIR {
                         !op.inputs.empty()
                         && op.inputs.front().place.local == op.place.local
                         && op.place.path.empty()
-                        && state[op.place.local].base == Initialization::Voided
+                        && state[op.place.local].base != initialized
                     ) break;
                     access(state, op.place, op.at, Access::Read, true);
                     break;
                 case InstructionKind::Destroy: break;
             }
         }
-        inline bool merge(State& input, const State& incoming, SourceRange at, bool* orderSensitive = nullptr) {
+        inline bool merge(State& input, const State& incoming, SourceRange at, bool* orderSensitive = nullptr, bool report = true,
+            const State* afterPost = nullptr) {
             bool changed = false;
             const auto previous = input;
             previous.forEachDifference(incoming, [&](LocalID id, const LocalState& old, const LocalState& next) {
@@ -214,7 +228,8 @@ namespace AOO::Frontend::MIR {
                 if (orderSensitive) {
                     // Keep the existing worklist and its diagnostic order for user bindings.
                     if (!fn.locals[id].temporary || fn.locals[id].global) *orderSensitive = true;
-                } else if (old.base != Initialization::Dead && next.base != Initialization::Dead) {
+                } else if (report && next.base != conflict && old.base != Initialization::Dead && next.base != Initialization::Dead
+                    && (!afterPost || (*afterPost)[id].base == conflict)) {
                     error({id, fn.locals[id].type}, at, "own.merge-state", "has different initialization states on incoming paths.");
                 }
                 input.set(id, {}, conflict);
@@ -274,22 +289,45 @@ namespace AOO::Frontend::MIR {
         }
 
         inline void solveWorklist(Inputs& inputs, std::optional<BlockID> stop = {}) {
+            std::vector<std::vector<BlockID>> predecessors(fn.blocks.size());
+            for (BlockID id = 0; id < fn.blocks.size(); ++id)
+                if (fn.blocks[id].exit) for (auto target : fn.blocks[id].exit->edges)
+                    if (!panicSinks[target]) predecessors[target].push_back(id);
+            Inputs outputs(fn.blocks.size());
             std::deque<BlockID> queue{0};
             while (!queue.empty()) {
                 const auto id = queue.front();
                 queue.pop_front();
                 if (id == stop || !fn.blocks[id].exit) continue;
-                auto state = transfer(id, *inputs[id]);
+                outputs[id] = transfer(id, *inputs[id]);
                 const auto& exit = *fn.blocks[id].exit;
                 const auto end = propagationEnd(exit);
                 for (auto edge = exit.edges.begin(); edge != end; ++edge) {
                     const auto target = *edge;
                     if (panicSinks[target]) continue;
-                    if (!inputs[target]) {
-                        inputs[target] = std::next(edge) == end ? std::move(state) : state;
+                    // Re-evaluating an edge replaces its previous state. Iterations of
+                    // the solver are not distinct control-flow paths.
+                    std::optional<State> updated;
+                    for (auto source : predecessors[target]) {
+                        if (!outputs[source]) continue;
+                        if (!updated) updated = *outputs[source];
+                        else merge(*updated, *outputs[source], {}, nullptr, false);
+                    }
+                    bool changed = !inputs[target];
+                    if (!changed) inputs[target]->forEachDifference(*updated, [&](auto, const auto&, const auto&) { changed = true; });
+                    if (changed) {
+                        inputs[target] = std::move(updated);
                         queue.push_back(target);
                     }
-                    else if (merge(*inputs[target], state, exit.at)) queue.push_back(target);
+                }
+            }
+            if (!stop) for (BlockID target = 0; target < fn.blocks.size(); ++target) {
+                const auto* afterPost = fn.blocks[target].beforeLoopPost && outputs[target] ? &*outputs[target] : nullptr;
+                std::optional<State> combined;
+                for (auto source : predecessors[target]) {
+                    if (!outputs[source]) continue;
+                    if (!combined) combined = *outputs[source];
+                    else merge(*combined, *outputs[source], fn.blocks[target].mergeAt.value_or(fn.blocks[source].exit->at), nullptr, true, afterPost);
                 }
             }
         }
@@ -338,7 +376,8 @@ namespace AOO::Frontend::MIR {
             return wholeLocalWrites;
         }
     public:
-        inline InitializationAnalysis(Function& fn, Program& program, const TypeTable& types) : fn(fn), program(program), types(types), sizes(program.aggregateSizes), diagnostics(program.diagnostics) {}
+        inline InitializationAnalysis(Function& fn, Program& program, const TypeTable& types, OwnershipProof independent = {}) :
+            fn(fn), program(program), types(types), sizes(program.aggregateSizes), diagnostics(program.diagnostics), independent(independent) {}
 
         // The enclosing CFG may still be under construction. Follow only paths
         // leading to this exit and leave all diagnostics to the normal pass.
@@ -366,10 +405,10 @@ namespace AOO::Frontend::MIR {
             return State(fn.locals.size(), conflict);
         }
 
-        inline void run(const State* incoming = nullptr) {
+        inline void run(const State* incoming = nullptr, const AccessAnalysis::RejectedMoves* rejected = nullptr) {
+            rejectedMoves = rejected;
             const bool wholeLocalWrites = prepare();
             Inputs inputs(fn.blocks.size());
-            detached = incoming != nullptr;
             const auto initialize = [&] {
                 auto& state = inputs.front().emplace(incoming ? *incoming : State{});
                 state.resize(fn.locals.size());
@@ -451,7 +490,8 @@ namespace AOO::Frontend::MIR {
                 if (!valid(op.place)) return failure(op.at, "invalid destination.");
                 for (const auto& arg : op.inputs) if (!valid(arg.place)) return failure(op.at, "invalid operand.");
                 if (op.kind != InstructionKind::Assign) continue;
-                if (op.operation == "copy" || op.operation == "read" || op.operation == "move" || op.operation == "capture-value") {
+                if (op.operation == "copy" || op.operation == "read" || op.operation == "move" || op.operation == "capture-value"
+                    || op.operation == "destructure-self") {
                     if (op.inputs.size() != 1) return failure(op.at, "assignment requires one source.");
                     const auto src = op.inputs.front().place.type;
                     if (!types.accepts(op.place.type, src, false) && types[src].name != "^")
@@ -528,21 +568,91 @@ namespace AOO::Frontend::MIR {
             if (auto error = validate(fn, types)) program.diagnostics.push_back(std::move(*error));
             else {
                 const auto first = program.diagnostics.size();
-                AccessAnalysis(fn, program, types).run();
-                InitializationAnalysis(fn, program, types).run();
+                AccessAnalysis accesses(fn, program, types);
+                InitializationAnalysis(fn, program, types).run(nullptr, &accesses.run());
                 if (fn.instance && program.diagnostics.size() != first)
                     checked.instances[*fn.instance].annotate(program.diagnostics, first, index.files.at(fn.source.file)->ast, types, names);
             }
         }
-        if (program.selfAssignments.empty()) return;
         // A source assignment can be checked in several specializations.
         std::set<SourceRange> failedAssignments;
         for (const auto& d : program.diagnostics)
             if (d.severity == DiagnosticSeverity::Error && program.selfAssignments.contains(d.range)) failedAssignments.insert(d.range);
         std::set<std::pair<SourceRange, std::string>> reported;
+        std::set<std::tuple<SourceRange, std::string, std::string, std::string>> overlaps;
         std::erase_if(program.diagnostics, [&](const Diagnostic& d) {
+            if (d.code == "own.access-overlap" && !overlaps.emplace(d.range, d.code, d.message, d.context).second) return true;
             return d.code.starts_with("own.") && program.selfAssignments.contains(d.range)
                 && ((d.code == "own.self-assignment" && failedAssignments.contains(d.range)) || !reported.emplace(d.range, d.code).second);
         });
+    }
+
+    inline std::vector<Diagnostic> definitionOwnership(Program& program, const GenericDefinitions& definitions) {
+        const auto& types = definitions.types.table;
+        std::vector<Diagnostic> independent;
+        std::map<SemanticTypeID, bool> dependence;
+        const auto depends = [&](this const auto& inspect, SemanticTypeID type) -> bool {
+            if (const auto it = dependence.find(type); it != dependence.end()) return it->second;
+            const auto& shape = types[type];
+            const bool answer = type.index <= TypeTable::inferred.index || shape.form == TypeForm::Parameter
+                || shape.form == TypeForm::TraitSelf || shape.form == TypeForm::DependentType
+                || shape.form == TypeForm::ValueParameter || shape.form == TypeForm::ValueExpression
+                || shape.form == TypeForm::PackElement || shape.lengthParameter.has_value() || shape.dependentExpression
+                || std::ranges::any_of(shape.parts, inspect) || std::ranges::any_of(shape.captures, inspect);
+            return dependence.emplace(type, answer).first->second;
+        };
+        for (auto& fn : program.functions) {
+            if (validate(fn, types)) continue;
+            const auto& scope = definitions.ownershipScopes.at(*fn.instance);
+            std::vector<std::size_t> unknown(fn.locals.size(), scope.before);
+            std::vector<bool> produced(fn.locals.size());
+            for (LocalID id = 0; id < fn.locals.size(); ++id)
+                if (const auto use = scope.uses.find(fn.locals[id].at); use != scope.uses.end())
+                    unknown[id] = std::min(unknown[id], use->second);
+            const auto unstable = [&](const Place& p, SourceRange at) {
+                unknown[p.local] = std::min(unknown[p.local], at.begin);
+            };
+            const auto read = [&](const Operand& arg, SourceRange at) {
+                const auto type = types.valueType(arg.place.type);
+                const auto form = types[type].form;
+                // A pointer or slice has a fixed ownership rule even when
+                // its element is symbolic. A marked transfer is explicit.
+                const bool unknownShape = form == TypeForm::Parameter || form == TypeForm::Deferred || form == TypeForm::DependentType
+                    || form == TypeForm::TraitSelf || form == TypeForm::PackElement;
+                if (form != TypeForm::Pointer && form != TypeForm::Slice && depends(type) && !arg.source
+                    && (arg.access != Access::Read || unknownShape))
+                    unstable(arg.place, at);
+                if (const auto& view = fn.locals[arg.place.local].packElementView; view && depends(type))
+                    unstable(*view, at);
+            };
+            for (const auto& block : fn.blocks) {
+                if (block.exit->result) produced[block.exit->result->local] = true;
+                if (block.exit->iteratorReturn) produced[block.exit->iteratorReturn->local] = true;
+                for (const auto& arg : block.exit->inputs) read(arg, block.exit->at);
+                for (const auto& op : block.instructions) {
+                    if (op.kind == InstructionKind::Assign) produced[op.place.local] = true;
+                    for (const auto& arg : op.inputs) read(arg, op.at);
+                    if (op.place.type.index <= TypeTable::inferred.index) unstable(op.place, op.at);
+                }
+            }
+            // A missing specialization can leave a slot for its result in
+            // symbolic MIR without a producer. Its address proves nothing
+            // about the storage an eventual call or subscript refers to.
+            for (LocalID id = 0; id < fn.locals.size(); ++id)
+                if (fn.locals[id].temporary && !produced[id]) unknown[id] = 0;
+            const auto proof = [&](SourceRange at, LocalID root, std::optional<LocalID> peer) {
+                return at.file == fn.source.file && at.end <= unknown[root] && (!peer || at.end <= unknown[*peer])
+                    && std::ranges::none_of(scope.pending, [&](SourceRange range) { return range.begin < at.end && at.begin < range.end; });
+            };
+            for (auto& issue : fn.definitionIssues)
+                if (proof(issue.diagnostic.range, issue.subject, issue.peer)) independent.push_back(std::move(issue.diagnostic));
+            const auto first = program.diagnostics.size();
+            AccessAnalysis accesses(fn, program, types, proof);
+            InitializationAnalysis(fn, program, types, proof).run(nullptr, &accesses.run());
+            for (auto& diagnostic : program.diagnostics | std::views::drop(first))
+                if (diagnostic.severity == DiagnosticSeverity::Error) independent.push_back(std::move(diagnostic));
+            program.diagnostics.resize(first);
+        }
+        return independent;
     }
 } // namespace AOO::Frontend::MIR

@@ -458,56 +458,57 @@ namespace AOO::Frontend {
                     return type ? *type : simple ? deferred : checker.expression(file, operand);
                 };
                 auto x = independently(*left, a, simpleLeft), y = independently(*right, b, simpleRight);
+                const auto sequence = [&](ID type) {
+                    const auto form = checker.result.table[type].form;
+                    return form == TypeForm::Array || form == TypeForm::Slice;
+                };
+                const auto encoding = [&](ID type) {
+                    const auto& name = checker.result.table[checker.result.table.valueType(type)].name;
+                    return name == "u8" || name == "u16" || name == "u32";
+                };
+                const auto stringArray = [&](ID other) {
+                    if (sequence(other)) {
+                        const auto element = checker.result.table.valueType(checker.result.table[other].parts.front());
+                        if (encoding(element)) return checker.result.table.wrap(TypeForm::Array, element);
+                    }
+                    return deferred;
+                };
+                const auto branched = [&](ExprID operand) {
+                    const auto& syntax = ast(file).exprs[ungroup(file, operand).index].syntax;
+                    return std::holds_alternative<IfExpr>(syntax) || std::holds_alternative<MatchExpr>(syntax);
+                };
                 const auto builtinContext = [&](ID other, ExprID operand) {
                     if (other.index <= inferred.index) return false;
                     const auto& type = checker.result.table[other];
                     auto numbers = checker.literals(file);
                     if (numbers.matches(operand)) return TypeTable::width(type.name) && numbers.fits(operand, other);
                     const auto& syntax = ast(file).exprs[ungroup(file, operand).index].syntax;
-                    const bool branched = std::holds_alternative<IfExpr>(syntax) || std::holds_alternative<MatchExpr>(syntax);
-                    if (branched && TypeTable::width(type.name)) return true;
+                    if (branched(operand) && TypeTable::width(type.name)) return true;
                     if (op != "==" && op != "!=") return false;
-                    if (branched && (type.form == TypeForm::Array || type.form == TypeForm::Slice)) return true;
                     if (const auto* literal = std::get_if<LiteralExpr>(&syntax); literal && interner.text(literal->spelling) == "void")
                         return type.form == TypeForm::Nullable;
                     if (const auto* members = checker.membersOf(other))
                         return members->enumeration && checker.enumTag(*members) != checker.result.table.primitive("void");
                     return false;
                 };
-                const auto branchContext = [&](ExprID operand, ID other) {
-                    const auto& shape = checker.result.table[other];
-                    if (shape.form == TypeForm::Array || shape.form == TypeForm::Slice) {
-                        const auto branch = ungroup(file, operand);
-                        const auto& syntax = ast(file).exprs[branch.index].syntax;
-                        const auto element = checker.result.table.valueType(shape.parts.front());
-                        if (std::holds_alternative<IfExpr>(syntax) || std::holds_alternative<MatchExpr>(syntax)) {
-                            const auto form = checker.record(file, branch).hasSliceBranch ? TypeForm::Slice : TypeForm::Array;
-                            return fixedType(checker.result.table.wrap(form, element));
-                        }
-                    }
-                    return fixedType(other);
-                };
                 if (x == error || y == error) return std::pair{x, y};
                 const auto quote = [&](ExprID operand, ID other) {
-                    const auto& t = checker.result.table[other];
                     const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[ungroup(file, operand).index].syntax);
                     const bool character = literal && literal->tokenKind == TokenKind::Character;
-                    const auto encoding = [&](ID id) {
-                        const auto& n = checker.result.table[checker.result.table.valueType(id)].name;
-                        return n == "u8" || n == "u16" || n == "u32";
-                    };
-                    auto expected = deferred;
-                    if (character && encoding(other)) expected = other;
-                    if (!character && (t.form == TypeForm::Array || t.form == TypeForm::Slice) && encoding(t.parts.front()))
-                        expected = checker.result.table.wrap(TypeForm::Array, checker.result.table.valueType(t.parts.front()));
+                    const auto expected = character ? (encoding(other) ? other : deferred) : stringArray(other);
                     return checker.expression(file, operand, fixedType(expected));
                 };
                 if (leftKind == ArgumentKind::Quoted && rightKind != ArgumentKind::Quoted) x = quote(*left, y);
                 if (rightKind == ArgumentKind::Quoted) y = quote(*right, x);
                 if (leftKind == ArgumentKind::Quoted && rightKind == ArgumentKind::Quoted) x = quote(*left, y);
                 const auto contextual = [&](ExprID operand, ArgumentKind kind, ID other) {
+                    if (sequence(other)) {
+                        auto context = fixedType(deferred);
+                        if ((op == "==" || op == "!=") && branched(operand)) context.stringLiteral = stringArray(other);
+                        return fallback || context.stringLiteral != deferred ? checker.expression(file, operand, context) : deferred;
+                    }
                     if (builtinContext(other, operand) || (fallback && kind == ArgumentKind::Contextual))
-                        return checker.expression(file, operand, branchContext(operand, other));
+                        return checker.expression(file, operand, fixedType(other));
                     return fallback ? checker.expression(file, operand) : deferred;
                 };
                 if (!a && leftKind != ArgumentKind::Quoted) x = contextual(*left, leftKind, y);
@@ -515,8 +516,26 @@ namespace AOO::Frontend {
                 return std::pair{x, y};
             };
             const auto primary = op == "!=" ? std::string_view{"=="} : op == "<=" || op == ">=" ? op.substr(0, 1) : op;
+            const auto numeric = [&](ID type) {
+                const auto& operand = result.table[type];
+                return operand.form == TypeForm::Primitive && TypeTable::width(operand.name) != 0;
+            };
+            const bool numericLeft = a && !b && numeric(*a) && constants.matches(*right);
+            const bool numericRight = b && !a && numeric(*b) && constants.matches(*left);
             if (a && b) {
                 if (auto builtin = builtinComparison(file, id, left, *a, right, *b, op)) return *builtin;
+            } else if (numericLeft || numericRight) {
+                // A pure numeric literal tree has no declarations or candidate
+                // side effects to roll back. A fitting primitive context gives
+                // the same built-in result as the speculative check.
+                const auto operand = numericLeft ? *right : *left;
+                const auto other = numericLeft ? *a : *b;
+                if (constants.fits(operand, other)) {
+                    const auto actual = checker().expression(file, operand, fixedType(other));
+                    if (actual == error) return error;
+                    if (auto builtin = builtinComparison(file, id, left, numericLeft ? other : actual,
+                        right, numericLeft ? actual : other, op)) return *builtin;
+                }
             }
             else if ((!a || builtinOperator(*a, primary, 2)) && (!b || builtinOperator(*b, primary, 2))) {
                 const bool builtinApplies = checkingTrial([&](Derived& trial) {

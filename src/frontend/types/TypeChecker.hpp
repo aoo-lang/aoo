@@ -421,6 +421,7 @@ namespace AOO::Frontend {
                 if (!definitionTypeEvaluation) definitionTypeEvaluation.emplace(*this);
                 return *definitionTypeEvaluation;
             };
+            DefinitionDependencies definitionDependencies;
             GenericBodyChecks::check(index, names, interner, exposures, implementationDefinitions,
                 [&](FileID file, ExprID id, bool independent) -> std::optional<bool> {
                     auto& checker = definitionTypeEvaluation ? *definitionTypeEvaluation : definitionEvaluation;
@@ -537,10 +538,12 @@ namespace AOO::Frontend {
                     const auto iterations = checker.definitionPackIterations(file, iterable);
                     checker.result.diagnostics.resize(before);
                     return iterations;
-                }, result);
-            if (definitions) {
+                }, result, definitionDependencies);
+            if (definitions || !definitionDependencies.bodies.empty() || !parametricBindings.empty()) {
                 TypeChecker evaluation = *this;
-                evaluation.checkDefinitions(*definitions);
+                std::vector<Diagnostic> independent;
+                evaluation.checkDefinitions(definitions, definitionDependencies, independent);
+                GenericBodyChecks::publishIndependent(std::move(independent), result.diagnostics);
             }
             return std::move(result);
         } catch (const InstantiationLimit& limit) {
@@ -945,6 +948,18 @@ namespace AOO::Frontend {
             if (field && pack == deferred) return {};
             if (!reflected && result.table[pack].form != TypeForm::Pack) {
                 if (selectedPackElement(*name)) return {};
+                if (checkingDefinitions && !field && packParameters.contains(pack)) {
+                    auto saved = local;
+                    const auto operandExitsBefore = operandExits.size();
+                    const auto returned = mayReturn;
+                    bind(head.name, fixedType(pack));
+                    controls.push_back({ControlKind::Loop, loop.label, {id}});
+                    statement(file, loop.body, returns);
+                    controls.pop_back();
+                    local = std::move(saved);
+                    mayReturn = returned;
+                    operandExits.resize(operandExitsBefore);
+                }
                 return true;
             }
             const auto at = ast(file).stmts[id.index].source;
@@ -1014,7 +1029,9 @@ namespace AOO::Frontend {
         inline bool statement(FileID file, StmtID id, ID returns, bool* specializedExit = nullptr) {
             const bool entry = reachable;
             bool specialized = false;
+            const auto firstDiagnostic = result.diagnostics.size();
             const bool normal = checkStatement(file, id, returns, specialized);
+            markDefinitionOperation(firstDiagnostic, ast(file).stmts[id.index].source);
             auto& checked = statementRecord(file, id);
             checked.type = result.table.primitive(normal ? "void" : "^");
             checked.reachable = entry;
@@ -1243,7 +1260,11 @@ namespace AOO::Frontend {
             }
             if (fn.body) {
                 const auto pattern = output ? writtenPattern(file, *output, parts.front()) : parts.front();
-                const auto generator = generatorType(file, *fn.body, {parts.front(), pattern}, fn.parameters);
+                const auto generator = [&] {
+                    if constexpr (std::is_same_v<Callable, FunctionDecl>)
+                        return generatorType(file, *fn.body, {parts.front(), pattern}, fn.parameters, fn.contracts);
+                    else return generatorType(file, *fn.body, {parts.front(), pattern}, fn.parameters);
+                }();
                 const auto savedYield = std::exchange(yielding, generator.yielded);
                 const auto savedReturn = std::exchange(returnType, generator.returned.type);
                 const auto savedPattern = std::exchange(returnPattern, generator.returned.pattern);

@@ -18,17 +18,22 @@ namespace AOO::Debug {
             std::size_t slot, start, length;
         };
 
+        inline void writeConversions(const std::vector<Frontend::ImplicitConversion>& conversions) {
+            output << '[';
+            for (std::size_t i = 0; i < conversions.size(); ++i) {
+                const auto& step = conversions[i];
+                if (i) output << ',';
+                output << "{\"kind\":\"" << step.kind << "\",\"target\":" << step.target.index << '}';
+            }
+            output << ']';
+        }
+
         inline void writeExpression(std::size_t index, Frontend::SourceRange range, const Frontend::TypedExpression& expr) {
             output << "{\"index\":" << index << ",\"begin\":" << range.begin << ",\"end\":" << range.end << ",\"type\":" << expr.type.index;
             if (expr.category != Frontend::ValueCategory::Unknown) output << ",\"category\":\"" << (expr.category == Frontend::ValueCategory::Place ? "place" : "prvalue") << '"';
             if (!expr.conversions.empty()) {
-                output << ",\"conversions\":[";
-                for (std::size_t i = 0; i < expr.conversions.size(); ++i) {
-                    const auto& step = expr.conversions[i];
-                    if (i) output << ',';
-                    output << "{\"kind\":\"" << step.kind << "\",\"target\":" << step.target.index << '}';
-                }
-                output << ']';
+                output << ",\"conversions\":";
+                writeConversions(expr.conversions);
             }
             if (expr.exit) { output << ",\"exit\":"; writeControl(*expr.exit); }
             if (expr.target) {
@@ -69,6 +74,19 @@ namespace AOO::Debug {
                 for (std::size_t i = 0; i < expr.failures.size(); ++i) {
                     if (i) output << ',';
                     writeTarget(expr.failures[i]);
+                }
+                output << ']';
+            }
+            if (!expr.forwardedFailures.empty()) {
+                output << ",\"forwardedFailures\":[";
+                for (std::size_t i = 0; i < expr.forwardedFailures.size(); ++i) {
+                    const auto& branch = expr.forwardedFailures[i];
+                    if (i) output << ',';
+                    output << "{\"variant\":";
+                    writeTarget(branch.variant);
+                    output << ",\"payload\":" << branch.payload.index << ",\"conversions\":";
+                    writeConversions(branch.conversions);
+                    output << '}';
                 }
                 output << ']';
             }

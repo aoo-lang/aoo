@@ -1,0 +1,18 @@
+[]i32()? closure(u8*? input) {
+    auto p = input else return auto;
+    return [] i32 () => 42;
+}
+
+u8*? pointer([]i32()? callable, u8* result) {
+    auto f = callable else return auto;
+    return result;
+}
+
+i32 main() {
+    if (closure(void) != void || pointer(void, &answer) != void) return 1;
+    auto f = closure(&answer as u8*?) else return 2;
+    auto p = pointer(f as []i32()?, &answer) else return 3;
+    return f() + (*p as i32) - 5;
+}
+
+u8 answer = 5;

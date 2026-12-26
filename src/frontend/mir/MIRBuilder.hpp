@@ -1,5 +1,7 @@
 #pragma once
 
+#include <span>
+
 #include <algorithm>
 #include <map>
 #include <ranges>
@@ -54,6 +56,29 @@ namespace AOO::Frontend::MIR {
         std::vector<std::vector<LocalID>> scopes{{}};
 
         std::optional<std::size_t> expressionScope{};
+
+        struct CapturedIndex {
+            LocalID binding;
+            std::size_t revision;
+        };
+        struct CapturedStorage {
+            Place source;
+            std::size_t writes;
+        };
+        struct ArgumentPath {
+            Place place;
+            std::vector<std::pair<std::size_t, std::size_t>> indirectReads;
+        };
+        struct HeldArgument {
+            Place place;
+            SourceRange at;
+            bool exclusive;
+        };
+        std::map<LocalID, std::size_t> revisions;
+        std::map<LocalID, CapturedIndex> capturedIndices;
+        std::map<LocalID, CapturedStorage> capturedStorage;
+        std::vector<Place> storageWrites;
+        std::map<std::size_t, std::vector<HeldArgument>> heldArguments;
 
         inline const TypedExpression& info(ExprID id) const {
             if (const auto* expanded = currentExpansion()) {
@@ -114,6 +139,12 @@ namespace AOO::Frontend::MIR {
             diagnostics.push_back({std::move(code), std::move(message), at, {}, DiagnosticSeverity::Error, {}, std::move(help)});
         }
 
+        inline void ownershipError(SourceRange at, std::string code, std::string message, LocalID subject,
+            std::optional<LocalID> peer = {}) {
+            if (definition) fn.definitionIssues.push_back({{std::move(code), std::move(message), at}, subject, peer});
+            else error(at, std::move(code), std::move(message));
+        }
+
         inline BlockID block() { fn.blocks.emplace_back(); return fn.blocks.size() - 1; }
 
         inline bool open() const { return !fn.blocks[current].exit; }
@@ -122,7 +153,15 @@ namespace AOO::Frontend::MIR {
 
         inline void jump(BlockID to, SourceRange at) { end({ExitKind::Jump, at, {to}}); }
 
-        inline void emit(Instruction op) { if (open()) fn.blocks[current].instructions.push_back(std::move(op)); }
+        inline void emit(Instruction op) {
+            if (!open()) return;
+            if (op.kind == InstructionKind::Observe && (op.operation == "grant" || op.operation == "mutate"
+                || op.operation == "write-destination" || op.operation == "transfer-destination")) {
+                ++revisions[op.place.local];
+                storageWrites.push_back(argumentPath(op.place).place);
+            }
+            fn.blocks[current].instructions.push_back(std::move(op));
+        }
 
         inline Place root(LocalID id) const { return {id, fn.locals[id].type}; }
 
@@ -152,13 +191,16 @@ namespace AOO::Frontend::MIR {
             return p;
         }
 
+        inline void cleanupLocals(const std::vector<LocalID>& scope, SourceRange at) {
+            for (auto id : std::views::reverse(scope)) {
+                if (fn.locals[id].owned) emit({InstructionKind::Destroy, root(id), at, "remaining"});
+                for (const auto& p : std::views::reverse(fn.locals[id].contract)) emit({InstructionKind::Destroy, p, at, "remaining"});
+                emit({InstructionKind::Dead, root(id), at});
+            }
+        }
+
         inline void cleanup(std::size_t depth, SourceRange at) {
-            for (auto i = scopes.size(); i > depth; --i)
-                for (auto id : std::views::reverse(scopes[i - 1])) {
-                    if (fn.locals[id].owned) emit({InstructionKind::Destroy, root(id), at, "remaining"});
-                    for (const auto& p : std::views::reverse(fn.locals[id].contract)) emit({InstructionKind::Destroy, p, at, "remaining"});
-                    emit({InstructionKind::Dead, root(id), at});
-                }
+            for (auto i = scopes.size(); i > depth; --i) cleanupLocals(scopes[i - 1], at);
         }
 
         inline void pop(SourceRange at) { cleanup(scopes.size() - 1, at); scopes.pop_back(); }
@@ -179,10 +221,12 @@ namespace AOO::Frontend::MIR {
             const auto& parameter = f->parameters.items[slot];
             if (parameter.transfer || !parameter.name) return parts;
             std::map<std::vector<std::size_t>, Place> ordered;
+            bool valid = true;
             for (const auto& c : f->contracts->items) {
                 if (c.path.size() < 2 || c.path.front().symbol != parameter.name->symbol) continue;
                 auto p = base;
                 std::vector<std::size_t> order;
+                bool protectedField = false;
                 for (std::size_t i = 1; i < c.path.size(); ++i) {
                     const auto step = std::string(names.text(c.path[i].symbol));
                     const auto parent = types.table.valueType(p.type);
@@ -191,10 +235,12 @@ namespace AOO::Frontend::MIR {
                     if (it != records.end()) {
                         auto found = std::ranges::find(it->second.fields, step, &Field::name);
                         if (found != it->second.fields.end()) field = found->type;
-                        else if (declaration) error(c.path[i].at.source, "own.contract-field", "A partial void contract must name a field.");
+                        else {
+                            if (declaration) ownershipError(c.path[i].at.source, "own.contract-field", "A partial void contract must name a field.", base.local);
+                            valid = false;
+                        }
                         order.push_back(found - it->second.fields.begin());
-                        if (declaration && it->second.destructor)
-                            error(c.at.source, "own.destructor-field", "Fields of a type with a destructor cannot be included in a void contract.");
+                        protectedField |= it->second.destructor.has_value();
                         if (
                             declaration
                             && types.table[parent].declaration
@@ -204,25 +250,127 @@ namespace AOO::Frontend::MIR {
                     } else order.push_back(c.path[i].symbol.index);
                     p = project(p, {ProjectionKind::Field, field, step});
                 }
-                if (
-                    declaration
-                    && std::ranges::any_of(
+                if (protectedField) {
+                    if (declaration) ownershipError(c.at.source, "own.destructor-field", "Fields of a type with a destructor cannot be included in a void contract.", base.local);
+                    valid = false;
+                }
+                if (std::ranges::any_of(
                         ordered,
                         [&](const auto& pair) {
                             auto n = std::min(order.size(), pair.first.size());
                             return std::equal(order.begin(), order.begin() + n, pair.first.begin());
                         }
                     )
-                ) error(c.at.source, "own.contract-overlap", "The contract already includes this field.");
+                ) {
+                    if (declaration) ownershipError(c.at.source, "own.contract-overlap", "The contract already includes this field.", base.local);
+                    valid = false;
+                }
                 ordered.emplace(std::move(order), std::move(p));
             }
+            if (!valid) return parts;
             for (auto& [order, part] : ordered) parts.push_back(std::move(part));
             return parts;
         }
 
+        inline ArgumentPath argumentPath(const Place& place) const {
+            const auto saved = capturedStorage.find(place.local);
+            if (saved == capturedStorage.end() || place.path.empty() || place.path.front().kind != ProjectionKind::Dereference)
+                return {place, {}};
+            auto path = argumentPath(saved->second.source);
+            path.indirectReads.emplace_back(path.place.path.size(), saved->second.writes);
+            path.place.path.insert(path.place.path.end(), place.path.begin(), place.path.end());
+            return path;
+        }
+
+        inline bool sameStorageRoot(LocalID a, LocalID b) const {
+            return a == b || (fn.locals[a].global && fn.locals[a].global == fn.locals[b].global);
+        }
+
+        static inline bool differentPart(const Projection& a, const Projection& b) {
+            return a.kind != b.kind || a.member != b.member
+                || (a.kind == ProjectionKind::Element && a.constantIndex && b.constantIndex && a.constantIndex != b.constantIndex);
+        }
+
+        inline bool sameIndirectReads(const ArgumentPath& a, const ArgumentPath& b, std::size_t count) const {
+            const auto& left = a.indirectReads;
+            const auto& right = b.indirectReads;
+            for (std::size_t n = 0; n < left.size() && left[n].first < count; ++n) {
+                if (n >= right.size() || left[n].first != right[n].first) return false;
+                const auto [prefix, first] = left[n];
+                const auto last = right[n].second;
+                for (std::size_t i = std::min(first, last); i < std::max(first, last); ++i) {
+                    const auto& write = storageWrites[i];
+                    if (sameStorageRoot(write.local, a.place.local) && write.path.size() <= prefix
+                        && std::ranges::equal(write.path, std::span(a.place.path).first(write.path.size()),
+                            [](const auto& x, const auto& y) { return !differentPart(x, y); }))
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        inline bool sameIndex(LocalID left, LocalID right) const {
+            if (left == right) return true;
+            const auto a = capturedIndices.find(left), b = capturedIndices.find(right);
+            if (a == capturedIndices.end() || b == capturedIndices.end() || a->second.binding != b->second.binding
+                || a->second.revision != b->second.revision) return false;
+            const auto latest = revisions.find(a->second.binding);
+            return latest == revisions.end() || latest->second == a->second.revision;
+        }
+
+        inline void checkArgumentPaths(const HeldArgument& left, const HeldArgument& right) {
+            if (!left.exclusive && !right.exclusive) return;
+            const auto a = argumentPath(left.place), b = argumentPath(right.place);
+            if (!sameStorageRoot(a.place.local, b.place.local)) return;
+
+            bool indexed = false;
+            std::vector<Operand> pairs;
+            const auto count = std::min(a.place.path.size(), b.place.path.size());
+            const auto& longer = a.place.path.size() > b.place.path.size() ? a.place.path : b.place.path;
+            if (std::ranges::any_of(std::span(longer).subspan(count), [](const auto& step) {
+                return step.kind == ProjectionKind::Dereference;
+            })) return;
+            if (!sameIndirectReads(a, b, count)) return;
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto& x = a.place.path[i];
+                const auto& y = b.place.path[i];
+                if (differentPart(x, y)) return;
+                if (x.kind != ProjectionKind::Element) continue;
+                indexed = true;
+                if (x.constantIndex && y.constantIndex) {
+                    if (x.constantIndex != y.constantIndex) return;
+                } else if (x.index && y.index && !sameIndex(*x.index, *y.index)) {
+                    pairs.push_back({root(*x.index)});
+                    pairs.push_back({root(*y.index)});
+                }
+            }
+            if (!indexed && a.indirectReads.empty()) return;
+            if (pairs.empty()) ownershipError(right.at, "own.access-overlap", "These arguments keep overlapping accesses alive.", a.place.local, b.place.local);
+            else check("argument-overlap", right.at, std::move(pairs));
+        }
+
         inline void hold(const Place& p, std::size_t region, std::string mode, SourceRange at) {
+            if (mode == "release") {
+                if (const auto found = heldArguments.find(region); found != heldArguments.end()) {
+                    const auto& args = found->second;
+                    for (std::size_t right = 1; right < args.size(); ++right)
+                        for (std::size_t left = 0; left < right; ++left) checkArgumentPaths(args[left], args[right]);
+                    heldArguments.erase(found);
+                }
+            } else if (mode == "borrow" || mode == "borrow-mut" || mode == "callee" || mode == "callee-mut") {
+                heldArguments[region].push_back({p, at, mode == "borrow-mut" || mode == "callee-mut"});
+            }
             Instruction op{InstructionKind::Observe, p, at, std::move(mode)};
             op.region = region;
+            emit(std::move(op));
+        }
+
+        inline void holdContract(const Place& p, std::size_t region, bool writable,
+            const std::vector<Place>& parts, SourceRange at) {
+            Instruction op{InstructionKind::Observe, p, at, writable ? "borrow-mut" : "borrow"};
+            op.region = region;
+            for (const auto& part : parts) op.inputs.push_back({part, Access::Address});
+            heldArguments[region].push_back({p, at, writable});
             emit(std::move(op));
         }
 
@@ -241,6 +389,12 @@ namespace AOO::Frontend::MIR {
             fn.locals[dst.local].owned = consume || implicitDup(src.type);
             assign(dst, consume ? "capture-value" : "read", at, {consume ? take(src) : Operand{src}});
             return dst;
+        }
+
+        inline Place captureStorage(Place source, SourceRange at) {
+            const auto saved = snapshot(source, at);
+            capturedStorage.emplace(saved.local, CapturedStorage{std::move(source), storageWrites.size()});
+            return saved;
         }
 
         inline void implicitCopy(ExprID id, const Place& source) {
