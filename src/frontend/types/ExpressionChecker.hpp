@@ -38,6 +38,10 @@ namespace AOO::Frontend {
                     return LiteralTyper{result.table, result.diagnostics, node.source, record(file, id), expressionError}
                         .quoted(token, kind == TokenKind::Character, expected);
                 if (token == "void") {
+                    if (result.table[expected].name == "void") {
+                        setConstant(file, id, result.table.intern({TypeForm::ValueArgument, {}, {expected}}));
+                        return expected;
+                    }
                     if (result.table[expected].form == TypeForm::Nullable) {
                         record(file, id).constantBits = 0;
                         return expected;
@@ -214,8 +218,14 @@ namespace AOO::Frontend {
         }
 
         inline void finishBranches(FileID file, ID common) {
+            const auto& frame = controls.back();
+            if (const auto* target = std::get_if<ExprID>(&frame.target.node)) {
+                record(file, *target).hasSliceBranch = std::ranges::any_of(frame.values, [&](ExprID value) {
+                    const auto& checked = record(file, ungroup(file, value));
+                    return checked.hasSliceBranch || result.table[result.table.valueType(checked.type)].form == TypeForm::Slice;
+                });
+            }
             if (common != deferred && common != inferred && common != error && result.table[common].name != "^") {
-                const auto& frame = controls.back();
                 if (current) if (const auto* target = std::get_if<ExprID>(&frame.target.node)) {
                     auto pattern = frame.expected.pattern;
                     if (frame.expected.type.index <= inferred.index) {

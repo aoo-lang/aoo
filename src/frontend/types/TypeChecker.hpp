@@ -26,6 +26,29 @@ namespace AOO::Frontend {
             CallChecker(index, names, interner, depth)
         {}
 
+        inline void markStoredGlobalValue(FileID file, ExprID id) {
+            id = ungroup(file, id);
+            storedGlobalValues.emplace(file, id.index);
+            const auto& syntax = ast(file).exprs[id.index].syntax;
+            const auto arm = [&](BodySyntax body) {
+                if (const auto* value = std::get_if<ExprID>(&body)) markStoredGlobalValue(file, *value);
+            };
+            if (const auto* value = std::get_if<ConstructionExpr>(&syntax)) markStoredGlobalValue(file, value->initializer);
+            else if (const auto* init = std::get_if<InitializerExpr>(&syntax)) {
+                for (const auto& item : init->items) if (item.value && !item.spread) markStoredGlobalValue(file, *item.value);
+            }
+            else if (const auto* branch = std::get_if<IfExpr>(&syntax)) {
+                arm(branch->thenBranch);
+                arm(branch->otherwise);
+            }
+            else if (const auto* call = std::get_if<CallExpr>(&syntax)) {
+                // A call-shaped construction can be an enum variant. Other
+                // calls cannot produce a compile-time known global value.
+                storedGlobalValues.emplace(file, ungroup(file, call->callee).index);
+                for (const auto& arg : call->arguments.items) if (arg.value) markStoredGlobalValue(file, *arg.value);
+            }
+        }
+
         inline ProgramTypes check(GenericDefinitions* definitions = nullptr) try {
             recordingAliasApplications = definitions != nullptr;
             auto displayNames = std::make_shared<ConstantDisplayNames>();
@@ -43,6 +66,10 @@ namespace AOO::Frontend {
             }
             result.table.constantNames = std::move(displayNames);
             for (const auto& [file, input] : index.files) {
+                for (const auto root : input->ast.declarations)
+                    if (const auto* vars = std::get_if<VariableDecl>(&input->ast.decls[root.index].syntax))
+                        for (const auto& item : vars->declarators)
+                            if (!item.comptimeParameters) markStoredGlobalValue(file, item.initializer);
                 result.files[file].expressions.resize(input->ast.exprs.size());
                 literalSubtrees[file].resize(input->ast.exprs.size());
                 auto& uses = parameterUses[file];
@@ -68,13 +95,23 @@ namespace AOO::Frontend {
                 std::ranges::sort(typeOperands);
                 SourceRangeIndex unevaluatedRanges;
                 for (auto at : typeOperands) unevaluatedRanges.append(at.begin, at.end);
-                for (const auto& node : input->ast.stmts) {
+                for (std::size_t i = 0; i < input->ast.stmts.size(); ++i) {
+                    const auto& node = input->ast.stmts[i];
                     if (const auto* branch = std::get_if<IfStmt>(&node.syntax))
                         indexGuard(file, node.source, branch->head, branch->thenBranch, branch->otherwise);
+                    if (std::holds_alternative<ForStmt>(node.syntax)) loopRanges[file].emplace_back(node.source, StmtID{i});
                 }
+                if (const auto loops = loopRanges.find(file); loops != loopRanges.end())
+                    std::ranges::sort(loops->second, {}, [](const auto& loop) {
+                        return std::pair{loop.first.begin, std::numeric_limits<std::size_t>::max() - loop.first.end};
+                    });
                 for (const auto& node : input->ast.exprs) {
                     if (const auto* branch = std::get_if<IfExpr>(&node.syntax))
                         indexGuard(file, node.source, branch->head, branch->thenBranch, branch->otherwise);
+                    if (const auto* match = std::get_if<MatchExpr>(&node.syntax)) {
+                        auto& arms = matchArmRanges[file].emplace_back();
+                        for (const auto& arm : match->body.arms) arms.push_back(bodyRange(file, arm.body));
+                    }
                     const auto* prefix = std::get_if<PrefixExpr>(&node.syntax);
                     if (!prefix) continue;
                     const auto op = interner.text(prefix->operation);
@@ -106,12 +143,18 @@ namespace AOO::Frontend {
                     if (!block) continue;
                     for (auto child : block->statements) {
                         const auto& item = input->ast.stmts[child.index];
+                        blockStatements[file].emplace_back(stmt.source, child);
                         const auto* decl = std::get_if<DeclarationStmt>(&item.syntax);
                         if (!decl) continue;
                         const auto* alias = std::get_if<AliasDecl>(&input->ast.decls[decl->declaration.index].syntax);
                         if (alias && alias->trait)
                             localTraits[file].emplace_back(SourceRange{file, item.source.end, stmt.source.end}, DeclarationRef{file, decl->declaration});
                     }
+                }
+                for (std::size_t i = 0; i < input->ast.stmts.size(); ++i) {
+                    const auto& syntax = input->ast.stmts[i].syntax;
+                    if (std::holds_alternative<BreakStmt>(syntax) || std::holds_alternative<ContinueStmt>(syntax))
+                        jumpStatements[file].push_back(StmtID{i});
                 }
                 for (const auto& node : input->ast.types)
                     if (const auto* qual = std::get_if<QualifierType>(&node.syntax); qual && interner.text(qual->qualifier) == "!")
@@ -241,9 +284,11 @@ namespace AOO::Frontend {
             for (const auto& [site, generic] : generics)
                 checkGenericSignature(site.first, std::get<FunctionDecl>(ast(site.first).decls[site.second].syntax));
             for (const auto& [site, owner] : owners) {
-                if (!typeParameters.contains(owner) || generics.contains(site)) continue;
-                if (const auto* method = std::get_if<FunctionDecl>(&ast(site.first).decls[site.second].syntax))
-                    checkGenericSignature(site.first, *method);
+                if (!typeParameters.contains(owner)) continue;
+                if (const auto* method = std::get_if<FunctionDecl>(&ast(site.first).decls[site.second].syntax)) {
+                    if (!generics.contains(site)) checkGenericSignature(site.first, *method);
+                    checkIndependentRuntimeCondition({site.first, DeclID{site.second}}, method->condition, method->name);
+                }
             }
             checkingRuntime = true;
             for (const auto& [file, input] : index.files)
@@ -459,6 +504,20 @@ namespace AOO::Frontend {
                         return issue.code != "type.null-context" && issue.code != "type.initializer"
                             && issue.code != "type.binary-operator" && issue.code != "type.comparison";
                     });
+                    return issues;
+                }, [&](FileID file, ExprID condition) {
+                    auto& checker = reflectionEvaluation();
+                    const auto before = checker.result.diagnostics.size();
+                    std::vector<Diagnostic> issues;
+                    try {
+                        const auto actual = checker.constantExpression(file, condition, fixedType(deferred));
+                        checker.conditionType(file, condition, actual);
+                        for (const auto& issue : checker.result.diagnostics | std::views::drop(before))
+                            if (issue.code == "type.condition") issues.push_back(issue);
+                    } catch (const InstantiationLimit&) {
+                        // A concrete instantiation owns evaluation limits.
+                    }
+                    checker.result.diagnostics.resize(before);
                     return issues;
                 }, [&](FileID file, TypeOrExpr id, const std::vector<SourceRange>& frames) {
                     auto& checker = reflectionEvaluation();
@@ -953,9 +1012,12 @@ namespace AOO::Frontend {
         }
 
         inline bool statement(FileID file, StmtID id, ID returns, bool* specializedExit = nullptr) {
+            const bool entry = reachable;
             bool specialized = false;
             const bool normal = checkStatement(file, id, returns, specialized);
-            statementRecord(file, id).type = result.table.primitive(normal ? "void" : "^");
+            auto& checked = statementRecord(file, id);
+            checked.type = result.table.primitive(normal ? "void" : "^");
+            checked.reachable = entry;
             if (specializedExit) *specializedExit = !normal && specialized;
             return normal;
         }

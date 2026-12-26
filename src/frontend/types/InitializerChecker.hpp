@@ -79,6 +79,15 @@ namespace AOO::Frontend {
             return runtimePresence(file, id) == RuntimePresence::Always;
         }
 
+        inline bool invalidAtConstantDefinition(FileID file, TypeID written, ExprID initializer) {
+            if (runtimeInput(file, initializer)) return true;
+            const auto id = ungroup(file, initializer);
+            if (argumentKind(file, id) != ArgumentKind::Quoted) return false;
+            if (const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[id.index].syntax);
+                literal && literal->tokenKind != TokenKind::String) return false;
+            return result.table[type(file, written)].form == TypeForm::Slice;
+        }
+
         inline RuntimePresence runtimePresence(FileID file, ExprID id, const DefinitionRuntimeInputs* definition = nullptr) {
             using Input = RuntimePresence;
             id = ungroup(file, id);
@@ -175,6 +184,7 @@ namespace AOO::Frontend {
             if (const auto* cast = std::get_if<ConversionExpr>(&syntax)) return operation(reads(cast->operand));
             if (const auto* op = std::get_if<PrefixExpr>(&syntax)) {
                 const auto token = interner.text(op->operation);
+                if (token == "&" && definition && definition->allowStorageAddress) return Input::Possible;
                 if (token == "*" || token == "&" || token == "~") return Input::Always;
                 const auto input = reads(op->operand, token == "!");
                 return token == "!" ? input : operation(input);
@@ -230,6 +240,10 @@ namespace AOO::Frontend {
             if (!std::ranges::all_of(arguments, [&](ID argument) { return concreteType(argument); })) return deferred;
             auto [cached, fresh] = constantInstances.try_emplace({site, parent, arguments});
             if (fresh) {
+                if (invalidAtConstantDefinition(ref.file, vars.type, item.initializer)) {
+                    cached->second.value = error;
+                    return invalidConstantInitializer(ast(ref.file).exprs[item.initializer.index].source);
+                }
                 // A failed constant has a cache slot of its own. Propagate
                 // the error through its callers and keep checking other uses.
                 if (auto limit = evaluationLimit(constantUse.value_or(at))) {
@@ -250,7 +264,11 @@ namespace AOO::Frontend {
                 const auto actual = constantExpression(ref.file, item.initializer, {want, writtenPattern(ref.file, vars.type, want)});
                 auto value = knownValue(ref.file, item.initializer, want);
                 if (actual == error || want == error) value = error;
-                else if (value == deferred ? !pendingConstant(ref.file, item.initializer) : needsRelocation(value))
+                else if (value != deferred && needsRelocation(value))
+                    value = fail(at, "type.constant-initializer", "This parametric constant requires a compile-time known initializer.", {}, {
+                        {ast(ref.file).exprs[item.initializer.index].source, "The initializer produces an address constant."}
+                    });
+                else if (value == deferred && !pendingConstant(ref.file, item.initializer))
                     value = invalidConstantInitializer(ast(ref.file).exprs[item.initializer.index].source);
                 cached->second.value = value;
                 current->signature = value.index <= inferred.index ? value : result.table[value].parts.front();
@@ -290,7 +308,7 @@ namespace AOO::Frontend {
                     defaultReads.emplace_back(evaluatingDefault->expression, site);
                 }
             }
-            else if (addressExposed(site)) return deferred;
+            else if (addressExposed(site, ref ? std::nullopt : std::optional{use.range})) return deferred;
             if (const auto param = valueBinding(&use); result.table[param].form == TypeForm::ValueArgument) return param;
             if (!ref) {
                 checker().bindDefinitionLocal(site);
@@ -305,7 +323,7 @@ namespace AOO::Frontend {
             if (needConstant && global.initialized.insert({ref->file, ref->declaration.index, ref->declarator}).second)
                 expression(ref->file, init, {declared, writtenPattern(ref->file, vars->type, declared)});
             const auto value = knownValue(ref->file, init, declared);
-            return value != deferred && !needsRelocation(value) ? value : deferred;
+            return value != deferred && !needsRelocation(value) && !hasStoredResource(value) ? value : deferred;
         }
 
         inline ID initializer(FileID file, ExprID id, const InitializerExpr& init, Expected context) {
@@ -315,6 +333,12 @@ namespace AOO::Frontend {
             if (init.hole || expected == error) return expected;
             if (valueTypeAt(expected, at) == error) return error;
             const auto& shape = result.table[expected];
+            if (shape.form == TypeForm::Slice && !init.named && init.items.empty()) {
+                SemanticType value{TypeForm::ValueArgument, {}, {expected}};
+                value.emptySlice = true;
+                setConstant(file, id, result.table.intern(std::move(value)));
+                return expected;
+            }
             const auto* members = membersOf(expected);
             if (members && !members->complete && shape.parts.empty()) return expected;
             if (members && members->enumeration) {
@@ -332,7 +356,8 @@ namespace AOO::Frontend {
             for (const auto& item : init.items) {
                 if (!item.expansion) initializers.emplace_back(item, expansionContext());
                 else {
-                    if (!item.value || init.named) return fail(item.at.source, "type.pack-expansion", "A pack expansion requires a positional initializer.");
+                    if (!item.value || (init.named && !item.fieldHandle))
+                        return fail(item.at.source, "type.pack-expansion", "A named initializer expansion needs a field handle.");
                     const auto before = result.diagnostics.size();
                     const auto frames = expand(item.at.source);
                     if (!frames) return before == result.diagnostics.size() ? deferred : error;
@@ -341,7 +366,7 @@ namespace AOO::Frontend {
             }
             auto& lowered = record(file, id).initializers;
             lowered.emplace();
-            for (const auto& [item, frame] : initializers) lowered->emplace_back(item, frame.path);
+            for (const auto& [item, frame] : initializers) lowered->push_back({item, frame.path});
             std::set<std::tuple<FileID, std::size_t, std::optional<std::size_t>>> supplied;
             std::vector<std::uint64_t> counts;
             std::uint64_t explicitCount = 0;
@@ -362,15 +387,28 @@ namespace AOO::Frontend {
             }
             std::uint64_t position = 0;
             bool expanded = false, bad = false;
-            bool known = !members || (members->completeBody && members->destructors.empty());
+            bool known = !members || (members->completeBody && (members->destructors.empty() || storedGlobalValues.contains({file, id.index})));
             std::vector<ID> fields(members ? members->fields.size() : 0, deferred);
             ConstantElements elements;
             ID spreadValue = deferred;
+            auto arrayElement = members ? deferred : shape.parts.front();
+            const bool inferElement = result.table.inferredArray(arrayElement);
+            const auto inferArrayElement = [&](SourceRange source, ID actual) {
+                if (!inferElement || actual.index <= inferred.index) return;
+                if (result.table.inferredArray(arrayElement)) arrayElement = actual;
+                else if (arrayElement != actual) {
+                    mismatch(source, arrayElement, actual);
+                    bad = true;
+                }
+            };
             for (std::size_t i = 0; i < initializers.size(); ++i) {
                 const auto& [item, frame] = initializers[i];
                 if (item.spread && item.value) {
+                    const auto first = position;
                     const auto source = finalExpression(file, *item.value, context);
                     bad |= source == error;
+                    if (!members && result.table[source].form == TypeForm::Array)
+                        inferArrayElement(operandRange(file, *item.value), result.table[source].parts.front());
                     spreadValue = knownValue(file, *item.value, expected);
                     known &= spreadValue != deferred;
                     if (!init.named) {
@@ -390,16 +428,32 @@ namespace AOO::Frontend {
                             position = end;
                         }
                     }
+                    (*lowered)[i].firstField = first;
+                    (*lowered)[i].count = position - first;
                     expanded = true;
                     continue;
                 }
                 const auto count = counts[i];
                 ID element = members ? deferred : shape.parts.front();
                 ID pattern = members ? deferred : elementPattern(context.pattern);
+                if (!members && item.useDefault)
+                    return fail(item.at.source, "type.field-default", "An array element has no default value.");
                 std::size_t firstField = static_cast<std::size_t>(position);
                 if (members) {
                     const SpelledName* field = item.field ? &*item.field : nullptr;
-                    if (!field && init.named && item.value) {
+                    std::optional<DeclarationRef> designator;
+                    if (item.fieldHandle) {
+                        if (const auto* used = operandName(file, ungroup(file, *item.fieldHandle)); used && used->target.status == NameStatus::Error) {
+                            explainFailure();
+                            return error;
+                        }
+                        const auto selected = inExpansion(frame, [&] { return reflectedField(file, *item.fieldHandle); });
+                        if (!selected || (selected->second != expected && selected->second.index > inferred.index))
+                            return fail(item.at.source, "type.initializer-field", "The handle must denote a field of the constructed type.");
+                        if (selected->second.index <= inferred.index) return selected->second;
+                        designator = selected->first;
+                    }
+                    if (!field && !designator && init.named && item.value) {
                         const auto* name = std::get_if<NameExpr>(&ast(file).exprs[item.value->index].syntax);
                         if (name && name->name) field = &*name->name;
                     }
@@ -409,12 +463,16 @@ namespace AOO::Frontend {
                         DeclarationRef ref{};
                         if (!init.named) ref = members->fields[static_cast<std::size_t>(position + n)];
                         else {
-                            if (!field) return error;
-                            const auto found = members->names.find(field->symbol);
-                            if (found == members->names.end() || found->second.kind != "field")
-                                return fail(field->at.source, "type.initializer-field", "This type has no field with that name.");
-                            ref = *identityOf(found->second);
+                            if (designator) ref = *designator;
+                            else {
+                                if (!field) return error;
+                                const auto found = members->names.find(field->symbol);
+                                if (found == members->names.end() || found->second.kind != "field")
+                                    return fail(field->at.source, "type.initializer-field", "This type has no field with that name.");
+                                ref = *identityOf(found->second);
+                            }
                             firstField = std::ranges::find_if(members->fields, [&](const auto& f) { return f == ref; }) - members->fields.begin();
+                            if (firstField == members->fields.size()) return error;
                         }
                         const auto& binding = fieldBinding(ref);
                         if (!binding.name) continue;
@@ -430,7 +488,18 @@ namespace AOO::Frontend {
                             return fail(item.at.source, "type.field-default", "This field has no default value.");
                     }
                 }
-                if (item.value && inExpansion(frame, [&] { return finalExpression(file, *item.value, {element, pattern}); }) == error) bad = true;
+                (*lowered)[i].firstField = firstField;
+                (*lowered)[i].count = count;
+                if (item.repeat && item.value && concreteType(element) && duplication(element) == DupMode::Disabled)
+                    return fail(item.at.source, "own.dup-disabled", "Repeated initialization requires a type that supports `dup`.");
+                if (item.value) inExpansion(frame, [&] {
+                    const auto actual = finalExpression(file, *item.value, {element, pattern});
+                    if (actual == error) bad = true;
+                    else if (inferElement) {
+                        element = convertedType(file, *item.value, actual);
+                        inferArrayElement(operandRange(file, *item.value), element);
+                    }
+                });
                 ID shorthandValue = deferred;
                 if (!item.value && item.field && !item.useDefault) {
                     const auto offset = item.field->at.source.begin;
@@ -461,7 +530,9 @@ namespace AOO::Frontend {
             if (!members) {
                 if (shape.length && position != *shape.length) return fail(closing(at), "type.initializer-count", "The initializer must fill every array element.");
                 if (bad) return error;
-                const auto array = result.table.wrap(TypeForm::Array, shape.parts.front(), position);
+                if (result.table.inferredArray(arrayElement))
+                    return fail(at, "type.array-length", "The element array length cannot be inferred without a concrete element.");
+                const auto array = result.table.wrap(TypeForm::Array, arrayElement, position);
                 if (known && elements.size() == position) {
                     SemanticType value{TypeForm::ValueArgument, {}, {array}};
                     value.elements = std::move(elements);

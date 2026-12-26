@@ -1,0 +1,71 @@
+enum Level { Off, On(u8) }
+type Arguments<type... A, type... B, usize Last := 4> {}
+trait TraitArguments<type... A, type... B, usize Last := 4> {}
+type Flat = Arguments<B := u16; u32>;
+trait TraitFlat = TraitArguments<A := u8; u16>;
+
+type Resource {
+    public u32 count = 12;
+    ~self {}
+}
+type Holder { public Resource resource; }
+type Ref { public u32* target; public u8 id = 0; }
+type Address<Ref R> {
+    public u32* first = R.target;
+    public u32* second = Address<R>:type:args[0]:value.target;
+}
+u8 id<Ref R> = R.id;
+
+Holder stored = {resource = {}};
+u32[2] values = [10, 20];
+u8* text = c"hi";
+u32 load(u32* target := &values[1]) => *target;
+u8 textStart(u8* target := c"ok") => target[0];
+
+void verifyConstants() if (Level:On(3) == Level:On(3)) && (u8[2] [1, 2] == u8[2] [1, 2]) {}
+
+void remember<[]usize() F>([]usize()![] targets, usize i) { targets[i] = F; }
+
+i32 instances<type... Ts, usize... Ns>() {
+    []usize()[2]! left = [[] usize () => 0, [] usize () => 0];
+    []usize()[2]! right = [[] usize () => 0, [] usize () => 0];
+    usize! index = 0;
+    for type T in Ts {
+        auto handler = [] usize () => T:type:size;
+        remember<handler>(left[..], index);
+        index += 1;
+    }
+    right! = [...([] usize () => Ns)];
+    if (left[0] == left[1] || right[0] == right[1]) return 1;
+    if (left[0]() != 1 || left[1]() != 1 || right[0]() != 7 || right[1]() != 7) return 2;
+    return 42;
+}
+
+i32 main() {
+    verifyConstants();
+    if (stored.resource.count != 12 || load() != 20 || text[1] != 'i' || textStart() != 'o') return 3;
+    Address<(Ref {target = &values[1], id = 4})> addresses = {};
+    if (*addresses.first != 20 || addresses.first != addresses.second) return 4;
+    if (id<(Ref {target = &values[1], id = 4})> != 4) return 5;
+    if (Flat:type:args[0]:index != 0 || Flat:type:args[0]:parameter_index != 1) return 6;
+    if (Flat:type:args[2]:parameter_index != 2 || Flat:type:args[2]:value != 4) return 7;
+    if (TraitFlat:trait:args[1]:parameter_index != 0 || TraitFlat:trait:args[2]:parameter_index != 2) return 8;
+    (u8..u8)! span = 2..5;
+    span.((u8..u8):type:fields[0])! = 3;
+    if (span.start != 3 || span.((u8..u8):type:fields[1]) != 5) return 9;
+    if ((u8..u8):type:fields[1]:offset != 1) return 10;
+    if (packExit<u8, u16>(true) != 7 || packExit<u8, u16>(false) != 2 || packExit<>(true) != 2) return 11;
+    return instances<Ts := u8; u8, Ns := 7; 7>();
+}
+
+u8 storedTag<u8 N> = N;
+u8 packExit<type... Ts>(bool leave) {
+    u8 n = 2;
+    for type T in Ts {
+        if leave {
+            auto address = &n;
+            return *address + 5;
+        }
+    }
+    return storedTag<n>;
+}

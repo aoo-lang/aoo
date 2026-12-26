@@ -43,5 +43,6 @@ namespace AOO::Frontend {
         std::map<std::size_t, std::size_t> shorthandFields;
         std::map<std::size_t, std::vector<std::size_t>> expansionUses;
         std::map<std::size_t, ReflectionBinding> reflectionBindings;
+        std::map<std::size_t, std::vector<Diagnostic>> compilerMessageDiagnostics;
     };
 } // namespace AOO::Frontend

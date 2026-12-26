@@ -72,7 +72,6 @@ def check_lambda_comptime(executable: Path) -> None:
 def check_defaults(executable: Path) -> None:
     twice = "usize twice(usize n) => n * 2; "
     constant = "type.default-constant"
-    address = "type.default-address"
 
     def verify(source: str, code: str | None = None, marker: str = "") -> None:
         result = run(executable, "--emit", "types", "--literal-code", source)
@@ -85,8 +84,8 @@ def check_defaults(executable: Path) -> None:
         (twice, "usize", "[twice(2), 1][0]", constant),
         (twice, "usize", "if (twice(2) == 4) 1 else 2", constant),
         ("usize! M = 2; ", "usize", "M + 1", constant),
-        ("usize g = 2; ", "usize*", "&g", address),
-        ("", "u8[]", '"abc"', address),
+        ("usize g = 2; ", "usize*", "&g", None),
+        ("", "u8[]", '"abc"', None),
         ("type R { public usize v; ~self {} } ", "R", "R {v = 1}", constant),
         ("type B { bool op if(self) => true; } B b = {}; ", "usize", "if (b) 1 else 2", constant),
         ("usize g = 2; usize* p = &g; ", "usize", "g + 1", constant),
@@ -122,7 +121,8 @@ def check_defaults(executable: Path) -> None:
     verify("void f([usize]usize() cb := [usize n = 2] usize () => n) {}", constant, "[usize n")
     verify(twice + "type A { public void f(self, usize a := twice(2) + 1) {} }", constant, "twice(2)")
     verify(twice + "void f() { auto cb = [] usize (usize n := twice(2) + 1) => n; }", constant, "twice(2)")
-    verify("usize g = 1; type P { public usize* v; } void f(P p := P {v = &g}) {}", address, "&g")
+    verify("usize g = 1; type P { public usize* v; } void f(P p := P {v = &g}) {}")
+    verify('void f(u8* text := c"abc" + 1) {}', "type.address-constant", 'c"abc"')
     verify("usize g = 1; void f(usize n := g) {} usize* p = &g;", constant, "g)")
     exposure = ("usize g = 1; void f(usize n := g) {} "
                 "void take<type T>() { if T == u16 { auto p = &g; } } ")

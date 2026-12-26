@@ -452,6 +452,116 @@ namespace AOO::Frontend {
             return types.front();
         }
 
+        inline bool compilerMessagePiece(FileID file, ExprID id, std::string& message) {
+            id = ungroup(file, id);
+            const auto& node = ast(file).exprs[id.index];
+            if (const auto* format = std::get_if<FormatExpr>(&node.syntax)) {
+                const auto opening = interner.text(format->opening);
+                const bool raw = opening.contains('r') || opening.contains('#');
+                for (const auto& piece : format->pieces) {
+                    if (const auto* literal = std::get_if<FormatText>(&piece)) {
+                        auto spelling = raw ? std::string("r\"") : std::string("\"");
+                        appendFormatText(spelling, interner.text(literal->spelling), raw);
+                        TypedExpression checked;
+                        LiteralTyper{result.table, result.diagnostics, literal->at.source, checked, expressionError}
+                            .quoted(spelling + '"', false, deferred);
+                        if (!checked.stringUnits) return false;
+                        for (auto unit : *checked.stringUnits) message += static_cast<char>(unit);
+                    }
+                    else if (!compilerMessagePiece(file, std::get<Interpolation>(piece).expression, message)) return false;
+                }
+                return true;
+            }
+            if (namesType(file, id) || writtenTraitCombination(file, id)) {
+                const auto value = writtenTraitCombination(file, id) ? traitOperand(file, id) : aliasOperand(file, id);
+                if (value.index <= inferred.index) return false;
+                message += result.table.spelling(value);
+                return true;
+            }
+            const auto actual = constantExpression(file, id, fixedType(deferred));
+            if (actual == error) return false;
+            const auto value = knownValue(file, id, actual);
+            if (value.index > inferred.index && !needsRelocation(value)) {
+                const auto& constant = result.table[value];
+                const auto& shape = result.table[result.table.valueType(actual)];
+                if (shape.form == TypeForm::Array && result.table[result.table.valueType(shape.parts.front())].name == "u8") {
+                    std::uint64_t begin = 0;
+                    for (const auto [end, item] : constant.elements.runs) {
+                        message.append(end - begin, static_cast<char>(result.table[item].bits.value()));
+                        begin = end;
+                    }
+                    return true;
+                }
+                if (shape.form == TypeForm::Primitive && constant.bits) {
+                    message += result.table.spelling(value, true);
+                    return true;
+                }
+                if (constant.variant) if (const auto* members = membersOf(actual); members && members->enumeration
+                    && enumTag(*members) != result.table.primitive("void")) {
+                    const auto [source, decl, slot] = *constant.variant;
+                    const auto& item = variantItem({source, DeclID{decl}, slot});
+                    if (item.name) {
+                        message += interner.text(item.name->symbol);
+                        return true;
+                    }
+                }
+            }
+            fail(node.source, "type.compiler-message", "Each diagnostic piece must denote a type, a trait or supported compile-time value.");
+            return false;
+        }
+
+        std::set<std::tuple<FileID, std::size_t, std::optional<std::size_t>, ExpansionPath>> compilerDiagnostics;
+
+        inline ID compilerError(FileID file, ExprID id, const Arguments& arguments, bool conditional) {
+            const auto at = ast(file).exprs[id.index].source;
+            const auto returns = result.table.primitive(conditional ? "void" : "^");
+            record(file, id).builtin = conditional ? "compiler-error-if" : "compiler-error";
+            if (checkingDefinitions) return returns;
+            if (std::ranges::any_of(arguments.items, [](const auto& item) { return item.name.has_value(); }))
+                return fail(arguments.at.source, "type.compiler-message", "A compiler diagnostic takes only positional arguments.");
+            std::optional<ExprID> condition;
+            if (conditional) {
+                if (arguments.items.empty() || !arguments.items.front().value || arguments.items.front().expansion)
+                    return fail(arguments.at.source, "type.compiler-condition", "Supply a compile-time known condition.");
+                condition = arguments.items.front().value;
+                const auto actual = constantExpression(file, *condition, fixedType(deferred));
+                if (this->condition(file, *condition, actual) == error) return error;
+                const auto selected = knownCondition(file, *condition);
+                if (!selected) return fail(operandRange(file, *condition), "type.compiler-condition", "The condition must be known at compile time.");
+                for (const auto& item : arguments.items | std::views::drop(1)) if (item.value) markBranch(operandRange(file, *item.value), *selected);
+                if (!*selected) return returns;
+            }
+            const auto instance = current && current->contains(at) ? std::optional{currentID} : std::nullopt;
+            if (!compilerDiagnostics.emplace(file, id.index, instance, expansionContext().path).second) return returns;
+            std::string message;
+            const auto append = [&](const Argument& item) {
+                const auto& deferred = names.at(file).compilerMessageDiagnostics;
+                if (const auto pending = deferred.find(item.value->index); pending != deferred.end()) {
+                    result.diagnostics.append_range(pending->second);
+                    return false;
+                }
+                return compilerMessagePiece(file, *item.value, message);
+            };
+            for (const auto& item : arguments.items | std::views::drop(conditional ? 1 : 0)) {
+                if (!item.value)
+                    return fail(item.at.source, "type.compiler-message", "Supply a diagnostic message piece.");
+                if (item.expansion) {
+                    const auto frames = expand(item.at.source);
+                    if (!frames) return error;
+                    for (const auto& frame : *frames) if (!inExpansion(frame, [&] { return append(item); })) return error;
+                }
+                else if (!append(item)) return error;
+            }
+            if (condition && arguments.items.size() == 1) {
+                const auto expression = operandRange(file, *condition);
+                const auto bytes = index.files.at(file)->sourceBytes;
+                const auto text = bytes.substr(std::min(bytes.size(), expression.begin), expression.end - expression.begin);
+                message = "The condition " + diagnosticCode(text) + " is true.";
+            }
+            result.diagnostics.push_back({"type.compiler-error", std::move(message), at});
+            return returns;
+        }
+
         inline ID callType(FileID file, ExprID id, const CallExpr& call, Expected expected, DeductionMode mode = DeductionMode::Final) {
             if (pathBase && pathBase->file == file) {
                 const auto at = ast(file).exprs[id.index].source;
@@ -459,6 +569,12 @@ namespace AOO::Frontend {
                     result.diagnostics.push_back({"type.unevaluated-path", "A path uses only the static type. This call is never evaluated.", at, {}, DiagnosticSeverity::Warning});
             }
             const auto calleeID = ungroup(file, call.callee);
+            const auto* name = std::get_if<NameExpr>(&ast(file).exprs[calleeID.index].syntax);
+            if (name && name->compiler && name->name) {
+                const auto* directive = compilerIdentifier(interner.text(name->name->symbol));
+                if (directive && compilerDiagnostic(directive->arguments))
+                    return compilerError(file, id, call.arguments, directive->arguments == CompilerArguments::ConditionAndMessage);
+            }
             if (const auto* path = std::get_if<PathExpr>(&ast(file).exprs[calleeID.index].syntax); path && path->segment.name) {
                 const auto* base = std::get_if<ExprID>(&path->base);
                 const auto* name = base ? std::get_if<NameExpr>(&ast(file).exprs[base->index].syntax) : nullptr;

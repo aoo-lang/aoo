@@ -10,40 +10,167 @@ namespace AOO::Frontend {
     protected:
         inline Derived& checker() { return static_cast<Derived&>(*this); }
 
-        inline ID equalityType(ID value, std::set<ID>& visiting, bool builtinOnly = false) {
+        inline ID elementOperator(FileID file, ExprID id, ID element, ElementEquality& operators) {
+            const auto boolean = result.table.primitive("bool");
+            if (operators.contains(element)) return boolean;
+            const auto at = ast(file).exprs[id.index].source;
+            auto match = lookupOperator(at, element, "==", 2, 0, {}, deferred, false);
+            if (match.failed) return error;
+            if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies equality for this element type.");
+            if (!match.ref) return deferred;
+            ArgumentFailure rejected;
+            const auto signature = selectOperator(file, id, match, element, 0, id, element, &rejected,
+                nullptr, deferred, nullptr, nullptr, true);
+            if (signature.index <= inferred.index) return signature;
+            const auto& parts = result.table[signature].parts;
+            if (parts.size() != 3 || parts.front() != boolean || !result.table.accepts(parts[2], element, true)) return deferred;
+            if (!match.instance) {
+                const auto found = result.operatorInstances.find({match.ref->file, match.ref->declaration.index, element});
+                if (found != result.operatorInstances.end()) match.instance = found->second;
+            }
+            operators.emplace(element, EqualityOperator{*match.ref, match.instance});
+            return boolean;
+        }
+
+        struct EqualityResult {
+            ID type;
+            std::set<ID> assumptions{};
+            std::set<ID> specializations{};
+            bool blockedBySpecialization = false;
+        };
+
+        struct EqualityQuery {
+            FileID file;
+            ExprID expression;
+            ElementEquality* operators;
+            std::set<ID> visiting{};
+            std::map<std::pair<ID, bool>, EqualityResult> results{};
+        };
+
+        inline ID equalityType(ID value, bool builtinOnly = false, FileID file = {}, ExprID id = {},
+            ElementEquality* operators = nullptr) {
+            EqualityQuery query{file, id, operators};
+            return equalityType(query, value, builtinOnly).type;
+        }
+
+        inline EqualityResult equalityType(EqualityQuery& query, ID value, bool builtinOnly = false) {
             const auto boolean = result.table.primitive("bool");
             value = result.table.valueType(value);
             const auto& shape = result.table[value];
             if (
                 TypeTable::width(shape.name)
-                || shape.name == "bool"
+                || shape.name == "bool" || shape.name == "void"
                 || shape.form == TypeForm::Pointer
                 || shape.form == TypeForm::Nullable
                 || comparableCallable(shape)
-            ) return boolean;
-            if (shape.form == TypeForm::Array) {
-                const auto& element = result.table[shape.parts.front()];
-                return TypeTable::width(element.name) || element.name == "bool" ? boolean : error;
-            }
-            if (value == deferred || shape.form == TypeForm::Parameter) return deferred;
-            if (!builtinOnly && (ownOperator(value, "==", 2, 0) || mayHaveTraitMembers(value))) return deferred;
-            const auto* members = membersOf(value);
-            if (!members || !members->enumeration || result.table[enumTag(*members)].name == "void") return error;
-            for (auto parent : visiting)
-                if (result.table[parent].declaration == shape.declaration && !hasTypeArgument(parent, value)) return deferred;
-            visiting.insert(value);
-            ID answer = boolean;
-            for (const auto& [name, target] : members->names) {
-                if (target.kind != "variant") continue;
-                const auto ref = *identityOf(target);
-                if (const auto payload = variantItem(ref).payload) {
-                    const auto supports = equalityType(specializeType(value, type(ref.file, *payload)), visiting);
-                    if (supports != boolean) answer = supports;
-                    if (answer == error) break;
+            ) return {boolean};
+            if (value == deferred || shape.form == TypeForm::Parameter) return {deferred};
+            const auto overloaded = [&]() -> EqualityResult {
+                if (!builtinOnly && query.operators) return {elementOperator(query.file, query.expression, value, *query.operators)};
+                if (!builtinOnly && (ownOperator(value, "==", 2, 0) || mayHaveTraitMembers(value))) return {deferred};
+                return {error};
+            };
+            if (query.visiting.contains(value)) return {boolean, {value}};
+            const auto blocks = [&](ID parent, ID child) {
+                return parent != child && result.table[parent].declaration == result.table[child].declaration
+                    && !hasTypeArgument(parent, child);
+            };
+            const auto key = std::pair{value, builtinOnly};
+            // Only an ancestor of the same generic declaration can change
+            // the expansion limit for enums visited by this answer.
+            if (const auto found = query.results.find(key); found != query.results.end()
+                && std::ranges::none_of(found->second.specializations, [&](ID child) {
+                    return std::ranges::any_of(query.visiting, [&](ID parent) { return blocks(parent, child); });
+                })) return found->second;
+            const auto check = [&]() -> EqualityResult {
+                if (shape.form == TypeForm::Array || shape.form == TypeForm::Slice) {
+                    auto element = equalityType(query, shape.parts.front());
+                    if (element.type != boolean) {
+                        element.type = overloaded().type;
+                        element.assumptions.clear();
+                    }
+                    return element;
                 }
-            }
-            visiting.erase(value);
+                const auto* members = membersOf(value);
+                if (!members || !members->enumeration || result.table[enumTag(*members)].name == "void") return overloaded();
+                if (std::ranges::any_of(query.visiting, [&](ID parent) { return blocks(parent, value); }))
+                    return {.type = deferred, .blockedBySpecialization = true};
+                query.visiting.insert(value);
+                EqualityResult answer{boolean};
+                if (!shape.parts.empty()) answer.specializations.insert(value);
+                for (const auto& [name, target] : members->names) {
+                    if (target.kind != "variant") continue;
+                    const auto ref = *identityOf(target);
+                    if (const auto payload = variantItem(ref).payload) {
+                        auto child = equalityType(query, specializeType(value, type(ref.file, *payload)));
+                        if (child.type != boolean) answer.type = child.type;
+                        answer.specializations.merge(child.specializations);
+                        answer.blockedBySpecialization |= child.blockedBySpecialization;
+                        if (answer.type == error) break;
+                        answer.assumptions.merge(child.assumptions);
+                    }
+                }
+                query.visiting.erase(value);
+                answer.assumptions.erase(value);
+                // A back edge assumes this enum can use structural equality.
+                // Resolve that assumption transitively, or discard dependent
+                // answers so an overload can be selected on a later visit.
+                for (auto it = query.results.begin(); it != query.results.end();) {
+                    auto& assumptions = it->second.assumptions;
+                    if (!assumptions.erase(value)) ++it;
+                    else if (answer.type == boolean && !answer.blockedBySpecialization) {
+                        assumptions.insert(answer.assumptions.begin(), answer.assumptions.end());
+                        it->second.specializations.insert(answer.specializations.begin(), answer.specializations.end());
+                        ++it;
+                    } else it = query.results.erase(it);
+                }
+                if (answer.type != boolean) {
+                    answer.type = overloaded().type;
+                    answer.assumptions.clear();
+                }
+                return answer;
+            };
+            auto answer = check();
+            if (!answer.blockedBySpecialization) query.results.emplace(key, answer);
             return answer;
+        }
+
+        inline bool constantEqualityType(ID id, std::map<ID, bool>& memo) {
+            const auto& type = result.table[id];
+            if (type.form == TypeForm::Primitive) return type.name != "^";
+            if (type.form == TypeForm::Array) return constantEqualityType(result.table.valueType(type.parts.front()), memo);
+            const auto* members = membersOf(id);
+            if (!members || !members->enumeration || result.table[enumTag(*members)].name == "void") return false;
+            auto [saved, fresh] = memo.try_emplace(id, false);
+            if (!fresh) return saved->second;
+            const bool known = std::ranges::all_of(members->names, [&](const auto& item) {
+                const auto& target = item.second;
+                if (target.kind != "variant") return true;
+                const auto ref = *identityOf(target);
+                const auto payload = variantItem(ref).payload;
+                return !payload || constantEqualityType(specializeType(id, this->type(ref.file, *payload)), memo);
+            });
+            return saved->second = known;
+        }
+
+        inline bool equalConstants(ID left, ID right) const {
+            const auto& a = result.table[left];
+            const auto& b = result.table[right];
+            if (a.variant != b.variant || a.elements.size() != b.elements.size()) return false;
+            if (a.bits && b.bits) {
+                const auto& name = result.table[a.parts.front()].name;
+                if (name == "f32") return std::bit_cast<float>(static_cast<std::uint32_t>(*a.bits)) == std::bit_cast<float>(static_cast<std::uint32_t>(*b.bits));
+                if (name == "f64") return std::bit_cast<double>(*a.bits) == std::bit_cast<double>(*b.bits);
+                return a.bits == b.bits;
+            }
+            for (std::size_t i = 0, j = 0; i < a.elements.runs.size(); ) {
+                const auto [endA, partA] = a.elements.runs[i];
+                const auto [endB, partB] = b.elements.runs[j];
+                if (!equalConstants(partA, partB)) return false;
+                if (endA <= endB) ++i;
+                if (endB <= endA) ++j;
+            }
+            return true;
         }
 
         inline std::optional<ID> builtinComparison(FileID file, ExprID id, const ExprID* left, ID a,
@@ -53,6 +180,11 @@ namespace AOO::Frontend {
             const bool equality = op == "==" || op == "!=";
             const auto& x = result.table[a];
             const auto& y = result.table[b];
+            const auto foldEquality = [&] {
+                const auto l = knownValue(file, *left, a), r = knownValue(file, *right, b);
+                if (l != deferred && r != deferred && !needsRelocation(l) && !needsRelocation(r))
+                    record(file, id).constantBits = equalConstants(l, r) == (op == "==");
+            };
             if (x.name == "^" || y.name == "^") return result.table.primitive("^");
             if (TypeTable::width(x.name) && TypeTable::width(y.name)) {
                 if (result.table.accepts(a, b, false)) {
@@ -66,34 +198,28 @@ namespace AOO::Frontend {
                     return boolean;
                 }
             }
-            if (
-                equality
-                && x.form == TypeForm::Array
-                && y.form == TypeForm::Array
-                && x.parts == y.parts
-                && result.table[x.parts.front()].form == TypeForm::Primitive
-            ) {
-                const auto l = record(file, *left).constantValue, r = record(file, *right).constantValue;
-                if (l && r) {
-                    const auto& one = result.table[*l].elements;
-                    const auto& two = result.table[*r].elements;
-                    bool same = one.size() == two.size();
-                    const auto& element = result.table[x.parts.front()].name;
-                    for (std::size_t i = 0, j = 0; same && i < one.runs.size(); ) {
-                        const auto [endA, partA] = one.runs[i];
-                        const auto [endB, partB] = two.runs[j];
-                        const auto aBits = *result.table[partA].bits, bBits = *result.table[partB].bits;
-                        if (element == "f32") same = std::bit_cast<float>(static_cast<std::uint32_t>(aBits)) == std::bit_cast<float>(static_cast<std::uint32_t>(bBits));
-                        else if (element == "f64") same = std::bit_cast<double>(aBits) == std::bit_cast<double>(bBits);
-                        else same = aBits == bBits;
-                        if (endA <= endB) ++i;
-                        if (endB <= endA) ++j;
-                    }
-                    record(file, id).constantBits = same == (op == "==");
-                }
+            const auto sequence = [](TypeForm form) { return form == TypeForm::Array || form == TypeForm::Slice; };
+            if (equality && sequence(x.form) && sequence(y.form)
+                && result.table.valueType(x.parts.front()) == result.table.valueType(y.parts.front())) {
+                const auto element = result.table.valueType(x.parts.front());
+                std::map<ID, bool> constants;
+                ElementEquality operators;
+                if (equalityType(element, false, file, id, &operators) != boolean) return {};
+                if (operators.empty() && x.form == TypeForm::Array && y.form == TypeForm::Array && constantEqualityType(element, constants)) foldEquality();
+                record(file, id).elementEquality = std::move(operators);
                 return boolean;
             }
             if (equality && a == b) {
+                if (x.name == "void") {
+                    const auto nullLiteral = [&](ExprID operand) {
+                        const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[ungroup(file, operand).index].syntax);
+                        return literal && interner.text(literal->spelling) == "void";
+                    };
+                    if (nullLiteral(*left) || nullLiteral(*right)) return {};
+                    record(file, id).builtin = "void-comparison";
+                    foldEquality();
+                    return boolean;
+                }
                 if (x.name == "bool") {
                     foldComparison(file, id, *left, *right, a, op);
                     return boolean;
@@ -101,21 +227,20 @@ namespace AOO::Frontend {
                 if (comparableCallable(x)) return boolean;
                 if (const auto* members = membersOf(a); members && members->enumeration) {
                     if (enumTag(*members) != result.table.primitive("void")) {
-                        std::set<ID> visiting;
-                        if (equalityType(a, visiting, true) == boolean) {
-                            if (left && right) {
-                                const auto l = knownValue(file, *left, a);
-                                const auto r = knownValue(file, *right, a);
-                                if (result.table[l].variant && result.table[r].variant
-                                    && result.table[l].elements.size() == 0 && result.table[r].elements.size() == 0)
-                                    record(file, id).constantBits = (result.table[l].variant == result.table[r].variant) == (op == "==");
-                            }
+                        std::map<ID, bool> constants;
+                        ElementEquality operators;
+                        if (equalityType(a, true, file, id, &operators) == boolean) {
+                            if (operators.empty() && constantEqualityType(a, constants)) foldEquality();
+                            record(file, id).elementEquality = std::move(operators);
                             return boolean;
                         }
                     }
                 }
             }
             if (equality && (x.form == TypeForm::Pointer || x.form == TypeForm::Nullable || y.form == TypeForm::Pointer || y.form == TypeForm::Nullable)) {
+                if ((evaluatingDefault || constantUse || storedGlobalValues.contains({file, id.index}))
+                    && (needsRelocation(knownValue(file, *left, a)) || needsRelocation(knownValue(file, *right, b))))
+                    return fail(ast(file).exprs[id.index].source, "type.address-constant", "An address constant cannot be compared at compile time.");
                 if (result.table.accepts(a, b, false)) { finish(file, *right, b, a, false); return boolean; }
                 if (result.table.accepts(b, a, false)) { finish(file, *left, a, b, false); return boolean; }
             }
@@ -293,6 +418,7 @@ namespace AOO::Frontend {
             checked.target.reset();
             checked.instance.reset();
             checked.equalityOperator.reset();
+            checked.elementEquality.clear();
             checked.equalityInstance.reset();
             checked.equalityConversion.reset();
             checked.comparisonReversed = false;
@@ -315,40 +441,77 @@ namespace AOO::Frontend {
             if (constants.matches(*left) && constants.matches(*right)) return constants.compare(id, *left, *right, op);
             const auto at = ast(file).exprs[id.index].source;
             const OperatorOperandScope reuse{checker(), at};
-            const auto a = probeOperand(file, *left);
-            const auto b = probeOperand(file, *right);
+            const auto leftKind = argumentKind(file, *left), rightKind = argumentKind(file, *right);
+            const auto a = leftKind == ArgumentKind::Quoted ? std::nullopt : probeOperand(file, *left);
+            const auto b = rightKind == ArgumentKind::Quoted ? std::nullopt : probeOperand(file, *right);
             if (a == error || b == error) return error;
             const auto traitObject = [&](std::optional<ID> type) {
                 return type && result.table[*type].form == TypeForm::TraitImplementation;
             };
             if (traitObject(a) || traitObject(b))
                 return fail(at, "type.operator-operand", "A trait implementation object cannot be an operator operand.");
-            const auto leftKind = argumentKind(file, *left), rightKind = argumentKind(file, *right);
-            const bool simpleLeft = leftKind == ArgumentKind::Contextual, simpleRight = rightKind == ArgumentKind::Contextual;
+            const bool simpleLeft = !a || leftKind == ArgumentKind::Contextual;
+            const bool simpleRight = !b || rightKind == ArgumentKind::Contextual;
             const auto needsType = [&](ExprID operand) { return requiresOperandType(file, operand) || constants.matches(operand); };
             const auto natural = [&](Derived& checker, bool fallback) {
                 const auto independently = [&](ExprID operand, std::optional<ID> type, bool simple) {
                     return type ? *type : simple ? deferred : checker.expression(file, operand);
                 };
                 auto x = independently(*left, a, simpleLeft), y = independently(*right, b, simpleRight);
-                // The built-in contexts apply to the operand itself. They don't
-                // propagate a type into the branches of if or match.
                 const auto builtinContext = [&](ID other, ExprID operand) {
                     if (other.index <= inferred.index) return false;
                     const auto& type = checker.result.table[other];
                     auto numbers = checker.literals(file);
                     if (numbers.matches(operand)) return TypeTable::width(type.name) && numbers.fits(operand, other);
-                    if (op != "==" && op != "!=") return false;
                     const auto& syntax = ast(file).exprs[ungroup(file, operand).index].syntax;
+                    const bool branched = std::holds_alternative<IfExpr>(syntax) || std::holds_alternative<MatchExpr>(syntax);
+                    if (branched && TypeTable::width(type.name)) return true;
+                    if (op != "==" && op != "!=") return false;
+                    if (branched && (type.form == TypeForm::Array || type.form == TypeForm::Slice)) return true;
                     if (const auto* literal = std::get_if<LiteralExpr>(&syntax); literal && interner.text(literal->spelling) == "void")
                         return type.form == TypeForm::Nullable;
                     if (const auto* members = checker.membersOf(other))
                         return members->enumeration && checker.enumTag(*members) != checker.result.table.primitive("void");
                     return false;
                 };
+                const auto branchContext = [&](ExprID operand, ID other) {
+                    const auto& shape = checker.result.table[other];
+                    if (shape.form == TypeForm::Array || shape.form == TypeForm::Slice) {
+                        const auto branch = ungroup(file, operand);
+                        const auto& syntax = ast(file).exprs[branch.index].syntax;
+                        const auto element = checker.result.table.valueType(shape.parts.front());
+                        if (std::holds_alternative<IfExpr>(syntax) || std::holds_alternative<MatchExpr>(syntax)) {
+                            const auto form = checker.record(file, branch).hasSliceBranch ? TypeForm::Slice : TypeForm::Array;
+                            return fixedType(checker.result.table.wrap(form, element));
+                        }
+                    }
+                    return fixedType(other);
+                };
                 if (x == error || y == error) return std::pair{x, y};
-                if (!a && simpleLeft && (fallback || builtinContext(y, *left))) x = checker.expression(file, *left, fixedType(y));
-                if (!b && simpleRight && (fallback || builtinContext(x, *right))) y = checker.expression(file, *right, fixedType(x));
+                const auto quote = [&](ExprID operand, ID other) {
+                    const auto& t = checker.result.table[other];
+                    const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[ungroup(file, operand).index].syntax);
+                    const bool character = literal && literal->tokenKind == TokenKind::Character;
+                    const auto encoding = [&](ID id) {
+                        const auto& n = checker.result.table[checker.result.table.valueType(id)].name;
+                        return n == "u8" || n == "u16" || n == "u32";
+                    };
+                    auto expected = deferred;
+                    if (character && encoding(other)) expected = other;
+                    if (!character && (t.form == TypeForm::Array || t.form == TypeForm::Slice) && encoding(t.parts.front()))
+                        expected = checker.result.table.wrap(TypeForm::Array, checker.result.table.valueType(t.parts.front()));
+                    return checker.expression(file, operand, fixedType(expected));
+                };
+                if (leftKind == ArgumentKind::Quoted && rightKind != ArgumentKind::Quoted) x = quote(*left, y);
+                if (rightKind == ArgumentKind::Quoted) y = quote(*right, x);
+                if (leftKind == ArgumentKind::Quoted && rightKind == ArgumentKind::Quoted) x = quote(*left, y);
+                const auto contextual = [&](ExprID operand, ArgumentKind kind, ID other) {
+                    if (builtinContext(other, operand) || (fallback && kind == ArgumentKind::Contextual))
+                        return checker.expression(file, operand, branchContext(operand, other));
+                    return fallback ? checker.expression(file, operand) : deferred;
+                };
+                if (!a && leftKind != ArgumentKind::Quoted) x = contextual(*left, leftKind, y);
+                if (!b && rightKind != ArgumentKind::Quoted) y = contextual(*right, rightKind, x);
                 return std::pair{x, y};
             };
             const auto primary = op == "!=" ? std::string_view{"=="} : op == "<=" || op == ">=" ? op.substr(0, 1) : op;
@@ -371,8 +534,7 @@ namespace AOO::Frontend {
             if (auto value = comparisonOperator(file, id, primary, *left, a, *right, b, false)) {
                 if (*value == error || primary == op || op == "!=") return *value;
                 const auto x = record(file, *left).type, y = record(file, *right).type;
-                std::set<ID> visiting;
-                if (x == y && equalityType(x, visiting, true) == boolean) {
+                if (x == y && equalityType(x, true) == boolean) {
                     record(file, id).builtin = "inclusive-comparison";
                     return boolean;
                 }
@@ -412,11 +574,19 @@ namespace AOO::Frontend {
                 if (const auto* members = membersOf(x); members && members->enumeration) {
                     if (enumTag(*members) == result.table.primitive("void"))
                         return fail(at, "type.untagged-equality", "An untagged enum has no equality operator.");
-                    std::set<ID> visiting;
-                    const auto supports = equalityType(x, visiting, true);
+                    const auto supports = equalityType(x, true);
                     return supports == error ? fail(at, "type.comparison", "Each enum payload must support equality.") : supports;
                 }
             }
+            const auto sequenceElement = [&](ID id) -> std::optional<ID> {
+                const auto& type = result.table[id];
+                if (type.form == TypeForm::Slice || type.form == TypeForm::Array) return result.table.valueType(type.parts.front());
+                return {};
+            };
+            if ((op == "==" || op == "!="))
+                if (const auto p = sequenceElement(x), q = sequenceElement(y); p && q)
+                    return fail(at, "type.comparison", "These sequences cannot compare elements of type "
+                        + diagnosticCode(result.table.spelling(*p)) + " and " + diagnosticCode(result.table.spelling(*q)) + ".");
             return unsupported();
         }
 

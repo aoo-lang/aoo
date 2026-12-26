@@ -161,7 +161,11 @@ namespace AOO::Frontend {
             bool yes;
         };
         std::map<FileID, std::vector<Guard>> guards;
-        std::set<Site> queryingExposure;
+        std::map<FileID, std::vector<std::pair<SourceRange, StmtID>>> loopRanges;
+        std::map<FileID, std::vector<std::vector<SourceRange>>> matchArmRanges;
+        std::map<FileID, std::vector<std::pair<SourceRange, StmtID>>> blockStatements;
+        std::map<FileID, std::vector<StmtID>> jumpStatements;
+        std::set<std::pair<Site, std::optional<SourceRange>>> queryingExposure;
         std::vector<Diagnostic> guardDiagnostics;
 
         inline void indexGuard(FileID file, SourceRange at, const ConditionHead& head, BodySyntax yes, std::optional<BodySyntax> no) {
@@ -187,6 +191,7 @@ namespace AOO::Frontend {
             std::map<Site, TypeAlias> aliases;
             std::map<Site, ID> bindings;
             std::map<Site, ID> syntaxTypes;
+            std::map<std::tuple<FileID, std::size_t, ExpansionPath>, ID> expandedSyntaxTypes;
             std::map<Key, ID> declared;
             std::set<Key> active;
             std::set<Key> initialized;
@@ -341,9 +346,31 @@ namespace AOO::Frontend {
             return convertConstant(checked.constantValue.value_or(deferred), want);
         }
 
+        inline bool ownsLiteralStorage(ID value) const {
+            const auto& v = result.table[value];
+            if (v.form != TypeForm::ValueArgument) return false;
+            if (v.literalAddress || (!v.emptySlice && result.table[v.parts.front()].form == TypeForm::Slice)) return true;
+            return std::ranges::any_of(v.elements.runs, [&](const auto& run) { return ownsLiteralStorage(run.second); });
+        }
+
+        std::set<Site> storedGlobalValues;
+        std::set<SourceRange> literalComptimeDefaults;
+
+        inline bool hasStoredResource(ID value) const {
+            const auto& v = result.table[value];
+            if (v.form != TypeForm::ValueArgument) return false;
+            const auto& type = result.table[v.parts.front()];
+            if (type.declaration) {
+                const auto members = index.members.find(*type.declaration);
+                if (members != index.members.end() && !members->second.destructors.empty()) return true;
+            }
+            return std::ranges::any_of(v.elements.runs, [&](const auto& run) { return hasStoredResource(run.second); });
+        }
+
         inline bool needsRelocation(ID value) const {
             const auto& v = result.table[value];
-            if (v.address || result.table[v.parts.front()].form == TypeForm::Slice) return true;
+            if (v.form != TypeForm::ValueArgument) return false;
+            if (v.address || v.literalAddress || (!v.emptySlice && result.table[v.parts.front()].form == TypeForm::Slice)) return true;
             return std::ranges::any_of(v.elements.runs, [&](const auto& run) { return needsRelocation(run.second); });
         }
 
@@ -860,6 +887,7 @@ namespace AOO::Frontend {
             Value,
             Consuming,
             Index,
+            StructuralOperand,
             MutablePlace,
             Projection,
             Discarded,

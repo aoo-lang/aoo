@@ -130,7 +130,10 @@ namespace AOO::Boot {
                     file.local->ast = Frontend::lowerAST(*source, file.lexed, file.parsed, file.local->names);
                 }
                 if (last == Stage::AST) continue;
-                auto& unit = program.emplace_back(Frontend::ProgramFile{Frontend::lowerAST(*source, file.lexed, file.parsed, names), {}, source->path(), options.buildOptions});
+                auto& unit = program.emplace_back(Frontend::ProgramFile{
+                    .ast = Frontend::lowerAST(*source, file.lexed, file.parsed, names), .path = source->path(),
+                    .buildOptions = options.buildOptions, .sourceBytes = source->bytes()
+                });
                 for (const auto& diagnostic : file.lexed.diagnostics)
                     if (diagnostic.severity == Frontend::DiagnosticSeverity::Error) unit.syntaxErrors.push_back(diagnostic.range);
                 for (const auto& diagnostic : file.parsed.diagnostics)

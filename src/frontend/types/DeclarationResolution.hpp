@@ -51,10 +51,6 @@ namespace AOO::Frontend {
             return entry->second;
         }
 
-        inline bool independentRuntimeCondition(FileID file, ExprID expr) {
-            return parameterUses.contains(file) && !dependsOnParameter(ast(file).exprs[expr.index].source) && checker().runtimeInput(file, expr);
-        }
-
         inline bool permits(
             DeclarationRef ref,
             const std::optional<DeclarationCondition>& clause,
@@ -75,7 +71,7 @@ namespace AOO::Frontend {
             explainFailure();
             if (evaluated.invalid) return false;
             const auto at = ast(ref.file).exprs[clause->expression.index].source;
-            if ((!params && (!owner || result.table[*owner].parts.empty())) || (!answer && independentRuntimeCondition(ref.file, clause->expression)))
+            if ((!params && (!owner || result.table[*owner].parts.empty())) || (!answer && checker().runtimeInput(ref.file, clause->expression)))
                 site = clause->at.source;
             if (conditionErrors.emplace(site.file, site.begin, at.file, at.begin).second) {
                 const auto subject = name ? "The condition of " + diagnosticCode(interner.text(name->symbol)) : "The declaration condition";
@@ -91,7 +87,7 @@ namespace AOO::Frontend {
 
         inline void checkIndependentRuntimeCondition(DeclarationRef ref, const std::optional<DeclarationCondition>& clause,
                                                      const std::optional<SpelledName>& name) {
-            if (!clause || !independentRuntimeCondition(ref.file, clause->expression)) return;
+            if (!clause || !checker().runtimeInput(ref.file, clause->expression)) return;
             // Leave other condition errors to normal checking. This pass only
             // reports valid tests that require a runtime value.
             const bool runtime = checker().checkingTrial([&](Derived& trial) {

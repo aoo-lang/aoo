@@ -48,7 +48,7 @@ namespace AOO::Frontend {
                             else fail(node.source, "type.index", "This value has no matching index operator.");
                             return false;
                         }
-                        const auto sig = indexOperatorSignature(file, id, match, owner, index->index, result.table.primitive("usize"));
+                        const auto sig = indexOperatorSignature(file, id, match, owner, index->index, record(file, index->index).type);
                         if (sig.index <= inferred.index) return false;
                         checked.target = match.ref;
                         checked.instance = match.instance;
@@ -117,6 +117,19 @@ namespace AOO::Frontend {
             std::optional<std::size_t> reflectedElement;
             if (member.handle) {
                 const auto at = ast(file).exprs[member.handle->index].source;
+                if (const auto handle = reflectionHandle(file, *member.handle)) {
+                    if (const auto name = rangeFieldName(*handle); !name.empty()) {
+                        auto receiver = owner;
+                        if (member.dereference) {
+                            if (result.table[owner].form != TypeForm::Pointer)
+                                return fail(at, "type.member-pointer", "The `->` operator requires a non-nullable pointer.");
+                            receiver = result.table.valueType(result.table[owner].parts.front());
+                        }
+                        if (receiver != handle->owner) return fail(at, "type.field-handle", "This handle does not denote a field of the receiver's type.");
+                        record(file, id).builtin = name;
+                        return result.table[receiver].parts.front();
+                    }
+                }
                 const auto field = reflectedField(file, *member.handle);
                 if (!field) return fail(at, "type.field-handle", "Member access requires a field handle.");
                 fieldOwner = field->second;
@@ -257,9 +270,8 @@ namespace AOO::Frontend {
 
             const auto value = knownValue(file, id, want);
             if (value == deferred && checker().pendingConstant(file, id)) return deferred;
-            if (value != deferred && !needsRelocation(value)) return value;
+            if (value != deferred) return value;
             if (std::ranges::any_of(names.at(file).diagnostics, inside)) return error;
-            if (value != deferred && !evaluation.address) evaluation.address = at;
             return rejectDefault(at, evaluation.address);
         }
 

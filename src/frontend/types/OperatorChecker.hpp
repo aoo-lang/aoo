@@ -392,36 +392,84 @@ namespace AOO::Frontend {
             const auto parameter = slice ? result.table.wrap(TypeForm::Range, usize) : usize;
             if (
                 parts.size() != 3
-                || parts[2] != parameter
+                || op.parameters.items.size() != 2
                 || !op.parameters.items.front().receiver
                 || op.parameters.items.front().mutableReceiver != mut
                 || op.parameters.items.front().transfer
+                || op.parameters.items[1].transfer
+                || result.table[parts[2]].form == TypeForm::Mutable
+                || (slice ? parts[2] != parameter
+                    : result.table[parts[2]].form == TypeForm::Range || result.table[parts[2]].form == TypeForm::InclusiveRange)
             ) {
-                fail(at, "type.index-signature", "Expected the appropriate `self` receiver and a " + diagnosticCode(result.table.spelling(parameter)) + " parameter.");
+                fail(at, "type.index-signature", slice ? "Expected the appropriate `self` receiver and a `usize..usize` view parameter."
+                    : "Expected the appropriate `self` receiver and an immutable view parameter of a non-range type.");
                 return;
             }
             const auto& returned = result.table[parts.front()];
             if (
                 returned.form != (slice ? TypeForm::Slice : TypeForm::Pointer)
                 || (mut && result.table[returned.parts.front()].form != TypeForm::Mutable)
+                || (!slice && (result.table[result.table.valueType(returned.parts.front())].name == "void"
+                    || result.table.pointedTrait(parts.front()) != deferred))
             ) {
                 fail(
                     at,
                     "type.index-result",
                     slice ?
                         "A slicing operator must return a slice with the required mutability."
-                        : "An indexing operator must return a non-nullable pointer with the required mutability."
+                        : "An indexing operator must return a dereferenceable, non-nullable pointer with the required mutability."
                 );
                 return;
             }
             if (!mut) return;
             if (auto read = ownOperator(owner, slice ? "[..]" : "[]", 2, 0)) {
                 const auto readSig = operatorSignature(*read, owner);
-                if (readSig.index <= inferred.index) return;
-                const auto& other = result.table[result.table[readSig].parts.front()];
+                if (readSig.index <= inferred.index || result.table[readSig].parts.size() != 3) return;
+                const auto& readParts = result.table[readSig].parts;
+                if (readParts[2] != parts[2]) fail(at, "type.index-signature", "Read and write index operators must take the same index type.");
+                const auto& other = result.table[readParts.front()];
                 if (other.form == returned.form && result.table.valueType(other.parts.front()) != result.table.valueType(returned.parts.front()))
                     fail(at, "type.index-result", "Read and write operators must agree on the element type.");
             }
+        }
+
+        inline void validateGenericIndexPair(DeclarationRef ref, ID owner) {
+            const auto& write = operatorDecl(ref);
+            if (!write.operation.spelling || interner.text(*write.operation.spelling) != "[]!") return;
+            const auto read = ownOperator(owner, "[]", 2, 0);
+            if (!read) return;
+            const auto& a = operatorDecl(*read).comptimeParameters;
+            const auto& b = write.comptimeParameters;
+            if (!a && !b) return;
+            const auto at = write.operation.at.source;
+            const auto mismatch = [&] {
+                fail(at, "type.index-signature", "Read and write index operators must declare the same compile-time parameters and index type.");
+            };
+            if (!a || !b || a->items.size() != b->items.size()) return mismatch();
+            const auto left = methodPattern(*read);
+            const auto right = methodPattern(ref);
+            if (!left || !right) return;
+            for (std::size_t i = 0; i < a->items.size(); ++i) {
+                const auto& x = a->items[i];
+                const auto& y = b->items[i];
+                if (x.category != y.category || x.pack != y.pack || bool(x.constraint) != bool(y.constraint)
+                    || x.defaults.size() != y.defaults.size()) return mismatch();
+                if (x.constraint && type(read->file, *x.constraint) != substitute(*right, type(ref.file, *y.constraint), left->parameters))
+                    return mismatch();
+                if (!x.defaults.empty()) {
+                    const bool different = checker().checkingTrial([&](Derived& trial) {
+                        const auto first = trial.defaultArgument(*a, *left, left->parameters, i, owner);
+                        const auto second = trial.defaultArgument(*b, *right, left->parameters, i, owner);
+                        return first.index > inferred.index && second.index > inferred.index && first != second;
+                    });
+                    if (different) return mismatch();
+                }
+            }
+            const auto& l = result.table[traitSignature(*read, owner, {}, left->parameters)].parts;
+            const auto& r = result.table[traitSignature(ref, owner, {}, left->parameters)].parts;
+            if (l.size() == 3 && r.size() == 3 && (l[2] != r[2]
+                || (result.table[l.front()].form == TypeForm::Pointer && result.table[r.front()].form == TypeForm::Pointer
+                    && result.table.valueType(result.table[l.front()].parts.front()) != result.table.valueType(result.table[r.front()].parts.front())))) mismatch();
         }
 
         inline ID operatorSignature(DeclarationRef ref, ID owner) {
@@ -468,6 +516,7 @@ namespace AOO::Frontend {
                 return number
                     || t.name == "bool"
                     || t.form == TypeForm::Array
+                    || t.form == TypeForm::Slice
                     || t.form == TypeForm::Pointer
                     || t.form == TypeForm::Nullable
                     || t.form == TypeForm::Function
@@ -551,7 +600,8 @@ namespace AOO::Frontend {
             const ComptimeArgumentList* explicitArgs = nullptr,
             ID expectedClosure = deferred,
             ComparisonProbe* probe = nullptr,
-            const ExpansionFrame* operandFrame = nullptr
+            const ExpansionFrame* operandFrame = nullptr,
+            bool structuralOperand = false
         ) {
             const auto ref = *match.ref;
             const auto& op = operatorDecl(ref);
@@ -608,7 +658,7 @@ namespace AOO::Frontend {
                     *operand,
                     other,
                     kind,
-                    indexed ? ExpressionUse::Index : ExpressionUse::Value,
+                    structuralOperand ? ExpressionUse::StructuralOperand : indexed ? ExpressionUse::Index : ExpressionUse::Value,
                     actual == deferred ? std::nullopt : std::optional{actual},
                     operandFrame
                 });
@@ -786,12 +836,19 @@ namespace AOO::Frontend {
             return true;
         }
 
-        inline ID indexOperatorSignature(FileID file, ExprID id, OperatorMatch& match, ID owner, ExprID index, ID argument) {
+        inline ID indexOperatorSignature(FileID file, ExprID id, OperatorMatch& match, ID owner, ExprID index,
+                                         std::optional<ID> argument, bool slice = false) {
+            ID sig;
             if (!checkingDefinitions || concreteType(owner) || result.table[owner].form == TypeForm::TraitSelf)
-                return selectOperator(file, id, match, owner, 0, index, argument);
-            const auto& op = operatorDecl(*match.ref);
-            if (match.trait || op.condition || op.comptimeParameters || !op.result) return deferred;
-            return specializeType(owner, memberSignature(*match.ref, *op.result, op.parameters, owner));
+                sig = selectOperator(file, id, match, owner, 0, index, argument.value_or(deferred));
+            else {
+                const auto& op = operatorDecl(*match.ref);
+                if (match.trait || op.condition || op.comptimeParameters || !op.result) return deferred;
+                sig = specializeType(owner, memberSignature(*match.ref, *op.result, op.parameters, owner));
+            }
+            if (!slice && sig.index > inferred.index && result.table[sig].parts.size() == 3
+                && checker().checkOperatorOperand(file, index, argument, result.table[sig].parts[2], ExpressionUse::Index) == error) return error;
+            return sig;
         }
     };
 } // namespace AOO::Frontend

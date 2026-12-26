@@ -416,7 +416,7 @@ namespace AOO::Frontend::detail {
                 auto& values = expandedValues ? *expandedValues : item;
                 const auto designator = values.take(K::FieldDesignator);
                 const bool useDefault = values.has("auto");
-                const auto value = optionalExpr(values);
+                const auto value = useDefault ? std::nullopt : optionalExpr(values);
                 const auto repeat = kind == K::RepeatInitializer ? optionalExpr(item) : std::nullopt;
                 std::optional<ExprID> handle;
                 std::vector<ASTRef> errors;

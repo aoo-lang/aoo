@@ -22,6 +22,7 @@ EXITS = {
     "callable_type_expansion": 42, "constructed_trait": 42, "noreturn_adapter": 42,
     "nested_generic_layout": 42, "nested_implemented_types": 42, "expanded_callable_deduction": 42,
     "nested_implementation_packs": 42,
+    "completeness_construction": 42, "completeness_comptime": 42,
     "dependent_types": 20,
     "type_aliases": 42,
     "minimal": 7, "calls": 42, "floating": 42, "layout": 42, "pointer": 42,
@@ -66,6 +67,8 @@ UNREACHABLE = {
     "comptime_conditions": (31, 32, 34),
     "comptime_mutability": (79,),
     "comptime_values": (14, 15),
+    "completeness_construction": (57, 58, 73),
+    "completeness_comptime": (49, 50, 51, 52, 56),
     "container_clone": (27, 28),
     "container_ownership": (17,),
     "dup_modes": (14, 17, 18, 19, 20),
@@ -891,6 +894,9 @@ def main() -> int:
         yield from (native(name, expected) for name, expected in EXITS.items())
         yield native("nested_implemented_types", EXITS["nested_implemented_types"], "--no-std")
         yield native("nested_implementation_packs", EXITS["nested_implementation_packs"], "--no-std")
+        for name in ("completeness_construction", "completeness_comptime"):
+            yield native(name, EXITS[name], "--no-std")
+            yield native(name, EXITS[name], "--no-std", "-O2")
         yield from (native(name, EXITS[name], "-O2") for name in optimized)
         yield isolated(trait_order, compiler)
         yield from (native(name, panic) for name, panic in PANICS.items())

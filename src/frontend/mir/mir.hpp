@@ -69,6 +69,8 @@ namespace AOO::Frontend::MIR {
         std::optional<std::size_t> region{};
         std::optional<SemanticTypeID> layoutType{};
         bool inlineFrame = false;
+        ElementEquality elementEquality{};
+        ExpansionPath lambdaExpansion{};
     };
     enum struct ExitKind { Jump, Branch, Switch, Call, Check, Return, Panic, Unreachable, Yield, GeneratorStart };
     struct Exit {
@@ -109,6 +111,7 @@ namespace AOO::Frontend::MIR {
         SemanticTypeID signature{};
         std::optional<LocalID> destructorSelf{};
         std::optional<SemanticTypeID> generatorReturn{};
+        ExpansionPath lambdaExpansion{};
         inline SemanticTypeID bodyResult() const { return generatorReturn.value_or(result); }
     };
     struct Field {

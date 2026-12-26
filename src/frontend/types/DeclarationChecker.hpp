@@ -518,6 +518,7 @@ namespace AOO::Frontend {
                 if (owner == deferred || index.files.at(file)->hasError(op->parameters.at.source)) return;
                 const auto name = op->operation.spelling ? interner.text(*op->operation.spelling) : std::string_view{};
                 const auto at = op->operation.at.source;
+                validateGenericIndexPair(ref, owner);
                 if (std::ranges::none_of(op->parameters.items, [](const Parameter& p) { return p.receiver; }))
                     fail(at, "type.operator-receiver", "An operator function needs a `self` receiver.");
                 const auto sig = declarationType(ref);
@@ -603,8 +604,8 @@ namespace AOO::Frontend {
                                 && (namesType(file, binary->left) || namesType(file, binary->right))
                             )
                                 fail(expr.source, "type.trait-operand", "The trait expression needs grouping for the `in` query.", "Enclose the trait expression in parentheses.");
-                            if (checker().runtimeInput(file, item.initializer))
-                                invalidConstantInitializer(ast(file).exprs[item.initializer.index].source);
+                            if (checker().invalidAtConstantDefinition(file, vars->type, item.initializer))
+                                invalidConstantInitializer(expr.source);
                         }
                         continue;
                     }

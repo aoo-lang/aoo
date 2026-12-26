@@ -1,6 +1,7 @@
 #pragma once
 
 #include "reflection.hpp"
+#include "syntax/CompilerIdentifiers.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -500,6 +501,25 @@ namespace AOO::Frontend {
             if (arg.name) record(*arg.name, {NameStatus::Deferred, "named-argument"});
             if (arg.expansion) expanding(arg.at.source, arg.expansionLabel, [&] { walk(arg.value); });
             else walk(arg.value);
+        }
+
+        inline void walk(const CallExpr& call) {
+            auto callee = call.callee;
+            while (const auto* group = std::get_if<GroupExpr>(&file.ast.exprs[callee.index].syntax)) callee = group->expression;
+            const auto* name = std::get_if<NameExpr>(&file.ast.exprs[callee.index].syntax);
+            const auto* directive = name && name->compiler && name->name ? compilerIdentifier(interner.text(name->name->symbol)) : nullptr;
+            walk(call.callee);
+            if (!directive || !compilerDiagnostic(directive->arguments)) return walk(call.arguments);
+            bool condition = directive->arguments == CompilerArguments::ConditionAndMessage;
+            for (const auto& arg : call.arguments.items) {
+                const auto before = result.diagnostics.size();
+                walk(arg);
+                if (!std::exchange(condition, false) && arg.value && result.diagnostics.size() > before) {
+                    auto& deferred = result.compilerMessageDiagnostics[arg.value->index];
+                    deferred.append_range(result.diagnostics | std::views::drop(before));
+                    result.diagnostics.resize(before);
+                }
+            }
         }
         inline void walk(const ComptimeArgument& arg) {
             if (arg.name) record(*arg.name, {NameStatus::Deferred, "named-argument"});

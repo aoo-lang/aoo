@@ -201,6 +201,7 @@ namespace AOO::Frontend {
         std::span<const std::string> buildOptions{};
         bool compilerProvided = false;
         std::vector<GuardedError> guardedSyntaxErrors{};
+        std::string_view sourceBytes{};
 
         inline bool hasError(SourceRange at, bool includeNestedBranches = true) const {
             const auto overlaps = [&](SourceRange error) {

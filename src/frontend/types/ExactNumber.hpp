@@ -69,7 +69,7 @@ namespace AOO::Frontend {
         inline bool integral() const { return mp_rat_is_integer(value.get()); }
 
         inline void negate() {
-            if (!sign()) negativeZero = !negativeZero;
+            if (floating && !sign()) negativeZero = !negativeZero;
             check(mp_rat_neg(value.get(), value.get()));
         }
 
@@ -102,7 +102,7 @@ namespace AOO::Frontend {
                 else if (op == "<<" || op == ">>") shift(other, op == "<<");
                 else bitwise(other, op);
             }
-            negativeZero = !sign() && ((op == "*" || op == "/") ?
+            negativeZero = floating && !sign() && ((op == "*" || op == "/") ?
                 negativeLeft != negativeRight
                 : op == "+" ?
                     negativeLeft && negativeRight

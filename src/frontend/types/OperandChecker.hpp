@@ -439,6 +439,9 @@ namespace AOO::Frontend {
                 result.diagnostics.push_back({"type.redundant-cast", "This value already has the target type.", at, {}, DiagnosticSeverity::Warning});
             const auto& from = result.table[source];
             const auto& to = result.table[target];
+            if ((evaluatingDefault || constantUse || storedGlobalValues.contains({file, id.index}))
+                && needsRelocation(knownValue(file, cast.operand, source)))
+                return fail(at, "type.address-constant", "An address constant has no value to convert at compile time.");
             if (result.table.sameShape(source, target)) {
                 record(file, id).constantBits = record(file, cast.operand).constantBits;
                 record(file, id).unevaluatedConstant = record(file, cast.operand).unevaluatedConstant;
@@ -606,6 +609,10 @@ namespace AOO::Frontend {
                 return shape.form == TypeForm::Pointer || (shape.form == TypeForm::Nullable && result.table[shape.parts.front()].form == TypeForm::Pointer);
             };
             if ((pointerLike(left) || pointerLike(right)) && (op == "+" || op == "-")) {
+                if ((evaluatingDefault || constantUse || storedGlobalValues.contains({file, id.index}))
+                    && (inLeft([&] { return needsRelocation(knownValue(file, lhs, left)); })
+                    || needsRelocation(knownValue(file, rhs, right))))
+                    return fail(at, "type.address-constant", "An address constant cannot be used in compile-time pointer arithmetic.");
                 if (leftLiteral) left = inLeft([&] { return expression(file, lhs); });
                 if (rightLiteral) right = expression(file, rhs);
                 const auto ptr = pointerLike(left) ? left : right;

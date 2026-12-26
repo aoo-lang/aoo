@@ -596,7 +596,7 @@ namespace AOO::Frontend::MIR {
             return std::move(fn);
         }
 
-        inline std::optional<Function> run(std::optional<ExprID> lambda = {}) {
+        inline std::optional<Function> run(std::optional<ExprID> lambda = {}, ExpansionPath path = {}) {
             const auto& node = ast.decls[fn.source.declaration.index];
             if (!lambda && fn.instance && types.forwarding.contains(*fn.instance))
                 return forward(types.forwarding.at(*fn.instance), node.source);
@@ -607,6 +607,7 @@ namespace AOO::Frontend::MIR {
             BodySyntax b;
             SemanticTypeID signature{};
             if (lambda) {
+                expansionPath = std::move(path);
                 const auto& expr = std::get<LambdaExpr>(ast.exprs[lambda->index].syntax);
                 signature = info(*lambda).type;
                 if (types.table[signature].form != TypeForm::Closure) return {};
@@ -614,6 +615,7 @@ namespace AOO::Frontend::MIR {
                 params = &expr.parameters;
                 fn.name = "lambda." + std::to_string(lambda->index);
                 fn.lambda = lambda;
+                fn.lambdaExpansion = expansionPath;
             } else if (function && function->body && function->name && statementInfo(*function->body)) {
                 const auto* n = binding(function->name->at.source);
                 signature = instance ? instance->signature : n ? n->type : TypeTable::deferred;

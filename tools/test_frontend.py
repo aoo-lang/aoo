@@ -107,6 +107,7 @@ DEFERRED: dict[str, dict[bytes, str]] = {
         b"bool bytesAndWide = bytes == wide": "comparison operand types",
         b'bool wrongElements = signed == "if"': "comparison operand types",
         b"bool tooLarge = unit ==": "character literal type and encoding",
+        rb"bool byte = unit == '\x41'": "byte escape checked against the comparison operand's type",
         b"u8 middle8 =": "UTF-8 character length",
         b"u16 smile =": "UTF-16 character length",
         b"u16 byte16 =": "UTF-8 byte escape type",
@@ -129,7 +130,7 @@ MARKER = re.compile(rb"//[ \t]*(OK|Error)\b")
 TRIVIA = re.compile(rb"\A\xef\xbb\xbf|[ \t\r\n]+|//[^\n]*|/\*.*?(?:\*/|\Z)", re.DOTALL)
 DIAGNOSTIC = re.compile(
     r"^(.+?):([1-9][0-9]*):([1-9][0-9]*)(?:-([1-9][0-9]*):([1-9][0-9]*))?"
-    r": (error|warning)\[([a-z][a-z0-9.-]*)\]: (.+)$"
+    r": (error|warning)\[([a-z][a-z0-9.-]*)\]: (.*)$"
 )
 SNIPPET = re.compile(r" *(?:[1-9][0-9]* \| .*|\| (?: *\^~*|\.\.\.))")
 NOTE = re.compile(r"note: .+ at .+:[1-9][0-9]*:[1-9][0-9]*\.")

@@ -56,6 +56,18 @@ namespace AOO::Frontend {
             return *checked.constantValue;
         }
 
+        static inline void appendFormatText(std::string& text, std::string_view spelling, bool raw) {
+            for (std::size_t i = 0; i < spelling.size(); ++i) {
+                text += spelling[i];
+                if (!raw && spelling[i] == '\\' && i + 1 < spelling.size()) {
+                    text += spelling[++i];
+                    if (spelling[i] == 'u' && i + 1 < spelling.size() && spelling[i + 1] == '{')
+                        do { text += spelling[++i]; } while (i + 1 < spelling.size() && spelling[i] != '}');
+                }
+                else if ((spelling[i] == '{' || spelling[i] == '}') && i + 1 < spelling.size() && spelling[i + 1] == spelling[i]) ++i;
+            }
+        }
+
         inline std::optional<NormalizedCall> normalizeCall(FileID file, const Arguments& source) {
             NormalizedCall result{Arguments{source.at, {}, source.errors}, {}};
             bool named = false;
@@ -102,18 +114,7 @@ namespace AOO::Frontend {
                 for (const auto& piece : format->pieces) {
                     if (const auto* literal = std::get_if<FormatText>(&piece)) {
                         start.end = literal->at.source.end;
-                        const auto spelling = interner.text(literal->spelling);
-                        for (std::size_t i = 0; i < spelling.size(); ++i) {
-                            text += spelling[i];
-                            if (!raw && spelling[i] == '\\' && i + 1 < spelling.size()) {
-                                // A Unicode escape owns its braces. Leave doubled
-                                // literal braces to the formatted string here.
-                                text += spelling[++i];
-                                if (spelling[i] == 'u' && i + 1 < spelling.size() && spelling[i + 1] == '{')
-                                    do { text += spelling[++i]; } while (i + 1 < spelling.size() && spelling[i] != '}');
-                            }
-                            else if ((spelling[i] == '{' || spelling[i] == '}') && i + 1 < spelling.size() && spelling[i + 1] == spelling[i]) ++i;
-                        }
+                        appendFormatText(text, interner.text(literal->spelling), raw);
                     }
                     else {
                         const auto& hole = std::get<Interpolation>(piece);
@@ -507,7 +508,7 @@ namespace AOO::Frontend {
                 if (result.table[actual].name == "^") return {};
                 const auto match = generic.match(result.table, input.pattern, actual, types, locked);
                 if (match == GenericFunction::Match::Success) {
-                    if (current && input.use != ExpressionUse::Index)
+                    if (current && input.use != ExpressionUse::Index && input.use != ExpressionUse::StructuralOperand)
                         generic.match(result.table, input.pattern, expressionPattern(file, input.id), argumentPatterns, locked);
                     return {};
                 }
@@ -610,7 +611,14 @@ namespace AOO::Frontend {
             for (std::size_t i = 0; i < types.size(); ++i) locked[i] = fixed[i] || types[i] != deferred;
             for (auto& input : inputs) {
                 if (input.kind != ArgumentKind::Quoted || substitute(generic, input.pattern, contextualTypes) != deferred) continue;
-                const auto actual = inInput(input, [&] { return expression(file, input.id); });
+                auto encoding = deferred;
+                const auto& shape = result.table[result.table.valueType(input.pattern)];
+                if (shape.form == TypeForm::Array) {
+                    const auto element = substitute(generic, shape.parts.front(), contextualTypes);
+                    if (element.index > inferred.index && !hasDependentType(element))
+                        encoding = result.table.wrap(TypeForm::Array, element);
+                }
+                const auto actual = inInput(input, [&] { return expression(file, input.id, fixedType(encoding), false, input.use); });
                 if (auto issue = inInput(input, [&] { return deduce(input, actual, locked); })) return *issue;
                 if (substitute(generic, input.pattern, types) == actual) input.actual = actual;
             }
@@ -664,7 +672,7 @@ namespace AOO::Frontend {
                     "The instantiated signature does not match the expected closure signature.");
             bool valid = true;
             for (const auto& input : inputs) {
-                if (input.use == ExpressionUse::Index && input.actual) continue; // Already converted to usize or a range.
+                if (input.actual && (input.use == ExpressionUse::Index || input.use == ExpressionUse::StructuralOperand)) continue;
                 const auto want = substitute(generic, input.pattern, types);
                 const auto actual = inInput(input, [&] {
                     const auto checked = input.actual ? finish(file, input.id, *input.actual, want, true)

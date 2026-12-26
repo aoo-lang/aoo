@@ -314,12 +314,14 @@ def check_contextual_comparisons(executable: Path) -> None:
             check([(line, col, code) for _, line, col, _, _, code in diagnostics(result)]
                   == [(1, len(setup) + call.rindex(marker) + 1, kind)], result.stderr.decode())
 
-    builtin = "bool f(u16 k, bool b) => k <= (if (b) 1 else 2) && (match k { 0 => 1; else => 2; }) >= k;"
-    result = run(executable, "--no-std", "--emit", "mir", "--literal-code", builtin)
-    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+    for builtin in (
+        "bool f(u16 k, bool b) => k <= (if (b) 1 else 2) && (match k { 0 => 1; else => 2; }) >= k;",
+        "bool f(i32 k, bool b) => k == (if (b) 1 else 2);",
+        "enum C { Red, Blue } bool f(C c, bool b) => c == (if (b) Red else C:Blue);",
+    ):
+        result = run(executable, "--no-std", "--emit", "mir", "--literal-code", builtin)
+        check(result.returncode == 0 and not result.stderr, result.stderr.decode())
     for source, kind in (
-        ("bool f(i32 k, bool b) => k == (if (b) 1 else 2);", "type.comparison"),
-        ("enum C { Red, Blue } bool f(C c, bool b) => c == (if (b) Red else C:Blue);", "type.unknown-name"),
         ("type A { bool op<(self, B b) => true; } type B { bool op>(self, A a) => true; } "
          "bool f(A a, B b) => a < b;", "type.ambiguous-operator"),
         ("type M { bool op<(self, i64 r) => true; bool op==(self, u64 r) => true; } "

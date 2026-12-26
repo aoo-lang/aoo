@@ -86,9 +86,11 @@ namespace AOO::Frontend {
             if (a == error || b == error) return error;
             if (result.table[b].name == "^") return a;
             if (result.table[a].name == "^") return b;
-            if (expected != deferred && expected != inferred) return expected;
+            const bool inferLength = result.table.inferredArray(expected);
+            if (expected != deferred && expected != inferred && !inferLength) return expected;
             if (a == b) return a;
             if (a == deferred || b == deferred) return deferred;
+            if (inferLength && checkingDefinitions && matchDependentArrays(a, b)) return deferred;
             if (result.table.accepts(a, b, false)) return a;
             if (result.table.accepts(b, a, false)) return b;
             return fail(at, "type.branch-value", "The branches must produce values of a common type.");
@@ -228,6 +230,11 @@ namespace AOO::Frontend {
                 if (lit->tokenKind == TokenKind::Character || lit->tokenKind == TokenKind::String) return ArgumentKind::Quoted;
                 if (interner.text(lit->spelling) == "void") return ArgumentKind::Contextual;
             }
+            if (const auto* path = std::get_if<PathExpr>(&node); path && path->segment.name) {
+                const auto* target = use(file, id);
+                const auto word = interner.text(path->segment.name->symbol);
+                if (target && target->target.kind == "reflection" && (word == "name" || word == "module")) return ArgumentKind::Quoted;
+            }
             if (literals(file).matches(id) || std::holds_alternative<InitializerExpr>(node)) return ArgumentKind::Contextual;
             auto name = id;
             if (const auto* call = std::get_if<CallExpr>(&node)) {
@@ -341,6 +348,7 @@ namespace AOO::Frontend {
 
         inline void markBranch(SourceRange at, bool checked) {
             result.checkedBranches[at.file].mark(at, checked);
+            if (auto* expansion = activeExpansion(at)) expansion->checkedBranches[{at.begin, at.end}] = checked;
             if (current && current->contains(at)) current->checkedBranches[{at.begin, at.end}] = checked;
         }
 
@@ -387,6 +395,39 @@ namespace AOO::Frontend {
             const auto at = ast(file).stmts[id.index].source;
             if (auto* expansion = activeExpansion(at)) return expansion->statements[id.index];
             return current && current->contains(at) ? current->statements[id.index] : result.files.at(file).statements[id.index];
+        }
+
+        template <typename Map, typename Key>
+        inline const typename Map::mapped_type* observedExpansion(FileID file, FunctionInstance* frame, Map TypedExpansion::*member, const Key& key) {
+            if (frame != expansionOwner) return nullptr;
+            auto path = expansionPath;
+            while (!path.empty()) {
+                const TypedExpansion* expansion = nullptr;
+                if (frame) {
+                    const auto found = frame->expansions.find(path);
+                    if (found != frame->expansions.end()) expansion = &found->second;
+                } else {
+                    const auto found = result.fileExpansions.find({file, path});
+                    if (found != result.fileExpansions.end()) expansion = &found->second;
+                }
+                if (expansion) if (const auto found = (expansion->*member).find(key); found != (expansion->*member).end())
+                    return &found->second;
+                path.pop_back();
+            }
+            return nullptr;
+        }
+
+        inline const TypedStatement* observedStatement(FileID file, StmtID id) {
+            const auto at = ast(file).stmts[id.index].source;
+            const auto frame = environment(at).instance;
+            const auto find = [&](const auto& statements) -> const TypedStatement* {
+                const auto record = statements.find(id.index);
+                return record == statements.end() ? nullptr : &record->second;
+            };
+            if (const auto* typed = observedExpansion(file, frame, &TypedExpansion::statements, id.index)) return typed;
+            if (frame) return find(frame->statements);
+            const auto checked = result.files.find(file);
+            return checked == result.files.end() ? nullptr : find(checked->second.statements);
         }
 
         struct GeneratorType {

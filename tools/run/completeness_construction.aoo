@@ -1,0 +1,119 @@
+u32! comparisons = 0;
+u32! initializers = 0;
+u32! receiverCalls = 0, keyCalls = 0, indexCalls = 0;
+
+type Item {
+    public u8 value;
+
+    bool op==(self, Item other) {
+        comparisons += 1;
+        return self.value == other.value;
+    }
+}
+
+enum Tree { Leaf(Item), Children(Tree[]) }
+enum Outcome<type T> { Ok(T), Bad }
+
+type Quad [ public u32 a = 1, b = 2, c = 3, d = 4; ]
+type Ages {
+    public u32 age = 19;
+
+    u32* op[]<usize N>(self, u16[N] key) => &self.age;
+    u32!* op[]!<usize N>(self!, u16[N] key) {
+        indexCalls += 1;
+        return &self.age!;
+    }
+}
+
+Ages! ages = {};
+Ages!* receiver() { receiverCalls += 1; return &ages!; }
+u16[3] getKey() { keyCalls += 1; return "Ada"; }
+u32 next() { initializers += 1; return initializers; }
+Quad setFields<type Q>() => Q {...'f(.(Q:type:fields'f) = 2)};
+
+void finish() { initializers += 1; }
+
+bool isOk(Outcome<void> value) => match value { Ok => true; Bad => false; };
+
+u32[] empty = [];
+type Buffer { public u64![] data = []; }
+
+i32 main() {
+    Item[2] items = [{value = 1}, {value = 2}];
+    Item[2] others = [{value = 2}, {value = 2}];
+    if (items[0..1] == others || comparisons != 0) return 1;
+    if (items[..] == others || comparisons != 1) return 2;
+    Tree[1] leaves = [Leaf(Item {value = 3})];
+    Tree tree = Children(leaves[..]);
+    if (tree != tree || comparisons != 2) return 3;
+    if (!isOk(Outcome<void>:Ok(void)) || !isOk(Outcome<void>:Ok(finish()))) return 4;
+    if (!(finish() == finish()) || initializers != 3) return 5;
+
+    Quad original = [1, 12, 12, 12];
+    Quad ends = [... = original, auto; 2];
+    Quad all = [auto; 4];
+    Quad repeated = [next(); 4];
+    Quad handles = setFields<Quad>();
+    if (ends.a != 1 || ends.b != 12 || ends.c != 3 || ends.d != 4) return 6;
+    if (all.a != 1 || all.b != 2 || all.c != 3 || all.d != 4) return 7;
+    if (repeated.a != 4 || repeated.d != 4 || initializers != 4 || handles.d != 2) return 8;
+    (*receiver())[getKey()] += 1;
+    if (receiverCalls != 1 || keyCalls != 1 || indexCalls != 1 || ages["😀"] != 20) return 9;
+
+    Buffer buffer = {};
+    auto written = u16[] [];
+    if (empty.len() != 0 || buffer.data.len() != 0 || written.len() != 0) return 10;
+    if ((buffer.data.ptr() as usize) % u64:type:align != 0) return 11;
+    u16[] encoded = Ages:type:name;
+    u16[2] smile = "😀";
+    u32 ideograph = '中';
+    if (encoded != "Ages" || "😀" != smile || ideograph != '中') return 12;
+    f64 integerZero = -0;
+    f64 floatingZero = -0.0;
+    if (integerZero.toBits() != 0 || floatingZero.toBits() != 0x8000'0000'0000'0000) return 13;
+    return spreadWithNoFields();
+}
+
+type Empty {}
+Empty makeEmpty() { initializers += 1; return {}; }
+Quad makeQuad() { initializers += 1; return [4, 3, 2, 1]; }
+usize[2] emptyPack<usize... Ns>() => [1, ...Ns, 2];
+
+i32 spreadWithNoFields() {
+    Empty nothing = {... = makeEmpty()};
+    Quad ready = [1, 2, ... = makeQuad(), 3, 4];
+    auto values = emptyPack<>();
+    if (initializers != 6 || ready.a != 1 || ready.d != 4 || values[0] != 1 || values[1] != 2) return 16;
+    return repeatedOwnership();
+}
+
+u32! destroyed = 0;
+type Resource {
+    public i32 id = 42;
+    ~self { destroyed += 1; }
+}
+type Callbacks [ public i32() first, second; ]
+
+i32() newCallback() => ([Resource r = {}] i32 () => r.id) as auto;
+
+i32 repeatedOwnership() {
+    {
+        Callbacks callbacks = [newCallback(); 2];
+        ~callbacks.first;
+        if (destroyed != 0 || callbacks.second() != 42) return 14;
+    }
+    if (destroyed != 1) return 15;
+    return if (checkInferredBranches(false) && checkInferredBranches(true)) 42 else 17;
+}
+
+bool checkInferredBranches(bool flag) {
+    u8[auto][auto] table = if (flag) [[1], [2]] else [[3], [4]];
+    u16[auto] word = match (if (flag) 1u8 else 2u8) { 1 => "😀"; else => "😎"; };
+    u16[2] written = if (flag) [0xd83d, 0xde00] else [0xd83d, 0xde0e];
+    u16[3] longer = [0xd83d, 0xde00, 0];
+    u16[] view = written[..];
+    return table[1][0] == (if (flag) 2 else 4)
+        && view == (if (flag) "😀" else "😎")
+        && (if (flag) "😀" else "😎") != longer
+        && word == view;
+}

@@ -33,7 +33,8 @@ namespace AOO::Backend {
         std::map<ID, llvm::Function*> enumTagFunctions;
         std::map<std::vector<ID>, llvm::Function*> captureDestructors;
         std::vector<std::size_t> pending;
-        std::map<Ref, std::size_t> targets, lambdas;
+        std::map<Ref, std::size_t> targets;
+        std::map<std::tuple<Frontend::FileID, std::size_t, std::optional<std::size_t>, Frontend::ExpansionPath>, std::size_t> lambdas;
         std::map<std::tuple<Frontend::FileID, std::size_t, std::size_t>, llvm::GlobalVariable*> globals;
 
         const Frontend::MIR::Function* body{};
@@ -539,6 +540,22 @@ namespace AOO::Backend {
             const auto& t = shape(id);
             if (unit(id)) return llvm::Constant::getNullValue(type(id));
             if (value.bits) return llvm::cast<llvm::Constant>(bits(type(id), *value.bits));
+            if (value.emptySlice) {
+                auto* pointer = llvm::ConstantExpr::getIntToPtr(ir.getInt64(layout.get(t.parts.front()).alignment), ir.getPtrTy());
+                return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(type(id)), {pointer, ir.getInt64(0)});
+            }
+            if (value.literalAddress) {
+                const auto pointer = t.form == Frontend::TypeForm::Nullable ? shape(t.parts.front()) : t;
+                auto* codeUnit = llvm::cast<llvm::IntegerType>(type(pointer.parts.front()));
+                std::vector<llvm::Constant*> units;
+                for (std::uint64_t i = 0; i < value.elements.size(); ++i)
+                    units.push_back(llvm::ConstantInt::get(codeUnit, types[value.elements.at(i)].bits.value()));
+                units.push_back(llvm::ConstantInt::get(codeUnit, 0));
+                auto* text = llvm::ConstantArray::get(llvm::ArrayType::get(codeUnit, units.size()), units);
+                auto* storage = new llvm::GlobalVariable(mod, text->getType(), true, llvm::GlobalValue::PrivateLinkage, text, "literal");
+                storage->setAlignment(llvm::Align(layout.get(pointer.parts.front()).alignment));
+                return storage;
+            }
             if (value.function) {
                 const auto& fn = *value.function;
                 const Frontend::DeclarationRef ref{fn.file, Frontend::DeclID{fn.index}};
@@ -546,7 +563,7 @@ namespace AOO::Backend {
                 using Builtin = Frontend::ConstantFunction::Builtin;
                 if (fn.builtin == Builtin::EnumTag) address = enumTagFunction(id);
                 else if (fn.builtin != Builtin::None) address = floatBitConversion(fn.builtin, id);
-                else if (fn.lambda) address = closureAddress(lambdas.at({fn.file, fn.index, fn.instance}));
+                else if (fn.lambda) address = closureAddress(lambdas.at({fn.file, fn.index, fn.instance, fn.expansion}));
                 else if (cABI.hasFunction(ref)) address = cABI.functionAddress(ref);
                 else address = closureAddress(targets.at(key(ref, fn.instance)));
                 if (t.form == Frontend::TypeForm::Function) return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(type(id)), {address, llvm::ConstantPointerNull::get(ir.getPtrTy())});
@@ -671,10 +688,21 @@ namespace AOO::Backend {
                     ir.SetInsertPoint(loop);
                     auto counter = ir.CreatePHI(ir.getInt64Ty(), 2);
                     counter->addIncoming(ir.getInt64(0), prev);
-                    write(v, element(first, p.type, counter));
+                    auto* item = element(first, p.type, counter);
+                    write(v, item);
                     auto following = ir.CreateAdd(counter, ir.getInt64(1));
-                    counter->addIncoming(following, loop);
-                    ir.CreateCondBr(ir.CreateICmpULT(following, ir.getInt64(times)), loop, done);
+                    auto more = ir.CreateICmpULT(following, ir.getInt64(times));
+                    if (needsDrop(p.type)) {
+                        auto repeat = block("repeat.dup");
+                        ir.CreateCondBr(more, repeat, done);
+                        ir.SetInsertPoint(repeat);
+                        drop(p.type, item, true, {}, false, true);
+                        counter->addIncoming(following, ir.GetInsertBlock());
+                        ir.CreateBr(loop);
+                    } else {
+                        counter->addIncoming(following, loop);
+                        ir.CreateCondBr(more, loop, done);
+                    }
                     ir.SetInsertPoint(done);
                     position += times;
                 }

@@ -226,13 +226,17 @@ namespace AOO::Frontend {
         }
 
         inline ID type(FileID file, TypeID id) {
-            const Site key{file, id.index};
-            if (readingPackPattern || activeExpansion(ast(file).types[id.index].source)) return readType(file, id);
-            auto& syntaxTypes = scope(ast(file).types[id.index].source).syntaxTypes;
-            if (const auto found = syntaxTypes.find(key); found != syntaxTypes.end()) return found->second;
-            auto resolvedType = readType(file, id);
-            syntaxTypes.emplace(key, resolvedType);
-            return resolvedType;
+            if (readingPackPattern) return readType(file, id);
+            const auto at = ast(file).types[id.index].source;
+            auto& lexical = scope(at);
+            const auto resolve = [&](auto& cached, auto key) {
+                if (const auto found = cached.find(key); found != cached.end()) return found->second;
+                const auto resolvedType = readType(file, id);
+                cached.emplace(std::move(key), resolvedType);
+                return resolvedType;
+            };
+            if (activeExpansion(at)) return resolve(lexical.expandedSyntaxTypes, patternSite(file, id.index));
+            return resolve(lexical.syntaxTypes, Site{file, id.index});
         }
 
         inline ID readType(FileID file, TypeID id) {
@@ -705,8 +709,12 @@ namespace AOO::Frontend {
                 value.elements.append(known);
             }
             else if (args) return fail(at, "type.variant-payload", "Write a payload-free variant without parentheses.");
+            else if (item.payload) {
+                const auto unit = result.table.primitive("void");
+                value.elements.append(result.table.intern({TypeForm::ValueArgument, {}, {unit}}));
+            }
             const auto* members = membersOf(owner);
-            if (members && members->destructors.empty()) {
+            if (members && (members->destructors.empty() || storedGlobalValues.contains({file, id.index}))) {
                 const auto known = result.table.intern(std::move(value));
                 record(file, id).constantValue = known;
                 if (access) record(file, original).constantValue = known;

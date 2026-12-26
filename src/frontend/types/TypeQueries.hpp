@@ -394,7 +394,11 @@ namespace AOO::Frontend {
             if (const auto* compare = std::get_if<ComparisonExpr>(&syntax)) {
                 const auto* left = std::get_if<ExprID>(&compare->left);
                 const auto* right = std::get_if<ExprID>(&compare->right);
-                return left && right && pair(*left, *right);
+                const auto nullLiteral = [&](ExprID id) {
+                    const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[ungroup(file, id).index].syntax);
+                    return literal && interner.text(literal->spelling) == "void";
+                };
+                return left && right && (pair(*left, *right) || nullLiteral(*left) || nullLiteral(*right));
             }
             return false;
         }
@@ -562,7 +566,7 @@ namespace AOO::Frontend {
             const Site site{at.file, at.begin};
             if (defaultErrors.contains(site)) return error;
             if (address)
-                defaultDiagnostics.try_emplace(site, "type.default-address", "Field and parameter defaults cannot contain address constants or string slices.", *address);
+                defaultDiagnostics.try_emplace(site, "type.default-address", "The default cannot use an address constant in a value computation.", *address);
             else
                 defaultDiagnostics.try_emplace(site, "type.default-constant", "A field or parameter default must be known at compile time.", at);
             return error;

@@ -29,7 +29,11 @@ namespace AOO::Backend {
         }
 
         // Compare typed values. Padding and inactive payload bytes never participate.
-        inline V* equal(ID id, V* left, V* right) {
+        inline V* equal(ID id, ID other, V* left, V* right, const Frontend::ElementEquality& operators, std::size_t plan) {
+            if (auto found = operators.find(id); found != operators.end()) {
+                const auto& operation = found->second;
+                return ir.CreateCall(reference(targets.at(key(operation.target, operation.instance))), {left, right});
+            }
             const auto& t = shape(id);
             auto repr = type(id);
             if (unit(id)) return ir.getTrue();
@@ -43,20 +47,48 @@ namespace AOO::Backend {
                 );
             }
 
-            auto start = ir.GetInsertBlock();
+            auto [found, fresh] = equalityFunctions.try_emplace({id, other, plan});
+            if (fresh) {
+                auto* signature = llvm::FunctionType::get(ir.getInt1Ty(), {ir.getPtrTy(), ir.getPtrTy()}, false);
+                auto* compare = llvm::Function::Create(signature, llvm::GlobalValue::InternalLinkage, "aoo.equal", mod);
+                found->second = compare;
+                const auto caller = ir.saveIP();
+                ir.SetInsertPoint(llvm::BasicBlock::Create(mod.getContext(), "entry", compare));
+                ir.CreateRet(aggregateEqual(id, other, compare->getArg(0), compare->getArg(1), operators, plan));
+                ir.restoreIP(caller);
+            }
+            return ir.CreateCall(found->second, {left, right});
+        }
+
+        std::map<std::tuple<ID, ID, std::size_t>, llvm::Function*> equalityFunctions;
+        std::vector<Frontend::ElementEquality> equalityPlans;
+
+        inline V* aggregateEqual(ID id, ID other, V* left, V* right, const Frontend::ElementEquality& operators, std::size_t plan) {
+            const auto& t = shape(id);
+            auto* start = ir.GetInsertBlock();
+            const auto block = [&](const char* name) { return llvm::BasicBlock::Create(mod.getContext(), name, start->getParent()); };
             auto done = block("equal.done");
             auto result = llvm::PHINode::Create(ir.getInt1Ty(), 2, "equal", done);
-            if (t.form == Frontend::TypeForm::Array) {
+            if (t.form == Frontend::TypeForm::Array || t.form == Frontend::TypeForm::Slice) {
+                const auto sequence = [&](ID typeID, V* address) -> std::pair<V*, V*> {
+                    const auto& container = shape(typeID);
+                    if (container.form == Frontend::TypeForm::Array) return {address, ir.getInt64(*container.length)};
+                    auto* value = read(type(typeID), address);
+                    return {ir.CreateExtractValue(value, 0), ir.CreateExtractValue(value, 1)};
+                };
+                const auto [a, length] = sequence(id, left);
+                const auto [b, otherLength] = sequence(other, right);
                 auto head = block("equal.element"), body = block("equal.compare");
-                ir.CreateBr(head);
+                ir.CreateCondBr(ir.CreateICmpEQ(length, otherLength), head, done);
+                result->addIncoming(ir.getFalse(), start);
                 ir.SetInsertPoint(head);
                 auto i = ir.CreatePHI(ir.getInt64Ty(), 2);
                 i->addIncoming(ir.getInt64(0), start);
-                ir.CreateCondBr(ir.CreateICmpEQ(i, ir.getInt64(*t.length)), done, body);
+                ir.CreateCondBr(ir.CreateICmpEQ(i, length), done, body);
                 result->addIncoming(ir.getTrue(), head);
                 ir.SetInsertPoint(body);
                 auto item = t.parts.front();
-                auto same = equal(item, element(left, item, i), element(right, item, i));
+                auto same = equal(types.valueType(item), types.valueType(item), element(a, item, i), element(b, item, i), operators, plan);
                 i->addIncoming(ir.CreateAdd(i, ir.getInt64(1)), ir.GetInsertBlock());
                 result->addIncoming(ir.getFalse(), ir.GetInsertBlock());
                 ir.CreateCondBr(same, head, done);
@@ -77,7 +109,7 @@ namespace AOO::Backend {
                         auto test = block("equal.payload");
                         sw->addCase(llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(tagType), variant.tag), test);
                         ir.SetInsertPoint(test);
-                        auto same = equal(variant.payload, offset(left, payload), offset(right, payload));
+                        auto same = equal(variant.payload, variant.payload, offset(left, payload), offset(right, payload), operators, plan);
                         result->addIncoming(same, ir.GetInsertBlock());
                         ir.CreateBr(done);
                     }
@@ -87,13 +119,14 @@ namespace AOO::Backend {
             return result;
         }
 
-        inline V* operation(std::string_view op, ID dst, const std::vector<Frontend::MIR::Operand>& in) {
+        inline V* operation(std::string_view op, ID dst, const std::vector<Frontend::MIR::Operand>& in,
+            const Frontend::ElementEquality& operators) {
             if (in.empty()) fail("missing operand for " + std::string(op));
             ID leftID = in[0].place.type;
             if ((op == "==" || op == "!=") && type(leftID)->isAggregateType()) {
-                auto same = shape(leftID).form == Frontend::TypeForm::Array && shape(leftID).length != shape(in[1].place.type).length ?
-                    static_cast<V*>(ir.getFalse())
-                    : equal(leftID, address(in[0].place), address(in[1].place));
+                const auto plan = std::ranges::find(equalityPlans, operators) - equalityPlans.begin();
+                if (plan == equalityPlans.size()) equalityPlans.push_back(operators);
+                auto same = equal(leftID, in[1].place.type, address(in[0].place), address(in[1].place), operators, plan);
                 return op == "!=" ? ir.CreateNot(same) : same;
             }
             V* a = load(in[0].place);
@@ -337,7 +370,7 @@ namespace AOO::Backend {
                 return;
             }
             else if (op.starts_with("lambda.")) {
-                v = closureAddress(lambdas.at({body->source.file, number(std::string_view(op).substr(7)), body->instance}));
+                v = closureAddress(lambdas.at({body->source.file, number(std::string_view(op).substr(7)), body->instance, ins.lambdaExpansion}));
                 if (!t.captures.empty()) {
                     auto storage = address(dst);
                     write(v, storage);
@@ -395,7 +428,7 @@ namespace AOO::Backend {
                 else if (auto it = targets.find(key(*ins.target, ins.instance)); it != targets.end()) v = closureAddress(it->second);
                 else fail("missing function " + op);
             }
-            else v = operation(op, id, args);
+            else v = operation(op, id, args, ins.elementEquality);
             if (!v || v->getType() != T) fail("inconsistent MIR result for " + op);
             write(v, address(dst));
         }
@@ -780,7 +813,7 @@ namespace AOO::Backend {
                 if (f.generatorReturn) for (const auto& block : f.blocks)
                     generatorResidents[i].insert(block.exit->suspendedLocals.begin(), block.exit->suspendedLocals.end());
                 if (f.initializer) constants.emplace(std::pair{f.source.file, f.initializer->index}, i);
-                else if (f.lambda) lambdas.emplace(Ref{f.source.file, f.lambda->index, f.instance}, i);
+                else if (f.lambda) lambdas.emplace(std::tuple{f.source.file, f.lambda->index, f.instance, f.lambdaExpansion}, i);
                 else targets.emplace(key(f.source, f.instance), i);
                 if (f.entry) {
                     main = reference(i);

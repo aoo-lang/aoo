@@ -57,6 +57,7 @@ ROUND_13_DIAGNOSTICS: dict[str, dict[int, set[str]]] = {
 }
 # An unlisted Error in the checking core must be diagnosed by the type checker.
 FAMILIES: dict[str, dict[str, set[int]]] = {
+    "compiler-identifiers/error_if.aoo": {"resolve.path-start": {10}},
     "c-interop/c_types.aoo": {"resolve.c-type": {17, 20}, "parse.": {21}, "own.immutable": {66}},
     "c-interop/exporting_functions_to_c.aoo": {"parse.": {18, 19, 22}},
     "c-interop/importing_c_declarations.aoo": {"parse.": {10, 11, 12, 15, 23}, "resolve.": {13, 14, 20}},

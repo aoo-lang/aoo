@@ -36,6 +36,12 @@ namespace AOO::Frontend {
                         case ReflectionKind::Type: case ReflectionKind::Trait:
                             return fail(path->segment.name->at.source, "type.name-category", "This reflection item does not denote a value.");
                         case ReflectionKind::Value: case ReflectionKind::Function:
+                            if (reflection->text) {
+                                auto& checked = record(file, id);
+                                checked.builtin = "comptime-value";
+                                return LiteralTyper{result.table, result.diagnostics, node.source, checked, expressionError}
+                                    .quoted("r\"" + *reflection->text + '"', false, expected);
+                            }
                             if (reflection->layoutType) {
                                 auto& checked = record(file, id);
                                 checked.layoutType = reflection->layoutType;
@@ -275,6 +281,7 @@ namespace AOO::Frontend {
             if (lambda.captures.items.empty()) {
                 SemanticType function{TypeForm::ValueArgument, {}, {callable}};
                 ConstantFunction target{file, id.index, true};
+                target.expansion = expansionContext().path;
                 if (current && currentID < result.instances.size() && &result.instances[currentID] == current && current->contains(node.source))
                     target.instance = currentID;
                 function.function = target;
@@ -328,11 +335,12 @@ namespace AOO::Frontend {
                 if (shape.name == "^") return container;
                 if (container == deferred || shape.form == TypeForm::Parameter) return deferred;
                 const auto usize = result.table.primitive("usize");
-                const auto index = expression(file, subscript.index, fixedType(usize), false, ExpressionUse::Index);
-                if (index == error) return error;
-                const auto form = result.table[index].form;
+                const auto key = !subscript.slice && argumentKind(file, subscript.index) == ArgumentKind::Typed
+                    ? probeOperand(file, subscript.index, ExpressionUse::Index) : std::nullopt;
+                if (key == error) return error;
+                const auto form = result.table[key.value_or(deferred)].form;
                 if (form == TypeForm::TraitImplementation) return fail(node.source, "type.operator-operand", "A trait implementation object cannot be an index.");
-                if (checkingDefinitions && !subscript.slice && (index == deferred || form == TypeForm::Parameter)) return deferred;
+                if (checkingDefinitions && key && (*key == deferred || form == TypeForm::Parameter)) return deferred;
                 const bool slice = subscript.slice || form == TypeForm::Range || form == TypeForm::InclusiveRange;
                 if (slice && targetType.operandProbe) {
                     const auto mutableSlice = lookupOperator(node.source, container, "[..]!", 2, 0);
@@ -354,8 +362,12 @@ namespace AOO::Frontend {
                 if (match.failed) return error;
                 if (match.ambiguous) return fail(node.source, "type.ambiguous-operator", "More than one visible trait supplies this indexing operator.");
                 if (match.ref) {
-                    const auto argument = slice ? result.table.wrap(TypeForm::Range, usize) : usize;
-                    const auto sig = indexOperatorSignature(file, id, match, container, subscript.index, argument);
+                    auto argument = key;
+                    if (slice) {
+                        if (expression(file, subscript.index, fixedType(usize), false, ExpressionUse::Index) == error) return error;
+                        argument = result.table.wrap(TypeForm::Range, usize);
+                    }
+                    const auto sig = indexOperatorSignature(file, id, match, container, subscript.index, argument, slice);
                     if (sig == error) return error;
                     const auto& signature = result.table[sig];
                     if (signature.parts.size() != 3) return deferred;
@@ -385,7 +397,8 @@ namespace AOO::Frontend {
                     record(file, id).target = match.ref;
                     record(file, id).instance = match.instance;
                     record(file, id).provisionalIndex = checkingDefinitions && !slice && context == ExpressionUse::Projection;
-                    if (!targetType.operandProbe && context != ExpressionUse::Projection) requireExpression(file, subscript.index, index);
+                    if (!targetType.operandProbe && context != ExpressionUse::Projection)
+                        requireExpression(file, subscript.index, record(file, subscript.index).type);
                     return slice ? signature.parts.front() : result.table.valueType(ret.parts.front());
                 }
                 if (shape.form == TypeForm::Nominal && membersOf(container) && !membersOf(container)->completeBody) return deferred;

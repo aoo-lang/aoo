@@ -47,4 +47,8 @@ namespace AOO::Frontend {
         });
         return found == std::end(compilerIdentifiers) ? nullptr : found;
     }
+
+    [[nodiscard]] inline bool compilerDiagnostic(CompilerArguments kind) {
+        return kind == CompilerArguments::Message || kind == CompilerArguments::ConditionAndMessage;
+    }
 } // namespace AOO::Frontend

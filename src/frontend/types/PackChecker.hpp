@@ -50,30 +50,132 @@ namespace AOO::Frontend {
             return known;
         }
 
-        inline bool addressExposed(Site site) {
+        static inline bool containsExposure(SourceRange outer, SourceRange inner) {
+            return outer.file == inner.file && outer.begin <= inner.begin && inner.end <= outer.end;
+        }
+
+        inline bool mutuallyExclusive(SourceRange left, SourceRange right) const {
+            if (left.file != right.file) return false;
+            if (const auto matches = matchArmRanges.find(left.file); matches != matchArmRanges.end())
+                for (const auto& arms : matches->second) {
+                    const auto a = std::ranges::find_if(arms, [&](auto arm) { return containsExposure(arm, left); });
+                    const auto b = std::ranges::find_if(arms, [&](auto arm) { return containsExposure(arm, right); });
+                    if (a != arms.end() && b != arms.end() && a != b) return true;
+                }
+            const auto branches = guards.find(left.file);
+            if (branches == guards.end()) return false;
+            for (const auto& a : branches->second) if (containsExposure(a.arm, left))
+                for (const auto& b : branches->second)
+                    if (a.statement == b.statement && a.yes != b.yes && containsExposure(b.arm, right)) return true;
+            return false;
+        }
+
+        inline bool stopsBeforeUse(SourceRange at, SourceRange use, std::optional<StmtID> repeat) {
+            const auto prior = blockStatements.find(use.file);
+            if (prior == blockStatements.end()) return false;
+            for (const auto& [block, id] : prior->second) {
+                const auto exit = ast(use.file).stmts[id.index].source;
+                if (!containsExposure(block, at) || exit.end > use.begin) continue;
+                const auto* typed = observedStatement(use.file, id);
+                if (!typed || !typed->reachable || result.table[typed->type].name != "^") continue;
+                if (exit.end <= at.begin) return true;
+                // A jump can prevent this statement from ending the path
+                // only when it lands between the statement and the use.
+                const auto jumps = jumpStatements.find(use.file);
+                if (jumps == jumpStatements.end()) return true;
+                const bool bypassed = std::ranges::any_of(jumps->second, [&](StmtID jump) {
+                    const auto source = ast(use.file).stmts[jump.index].source;
+                    if (source.end < at.end || source.end > exit.end || mutuallyExclusive(at, source)) return false;
+                    const auto* checked = observedStatement(use.file, jump);
+                    if (!checked || !checked->reachable || !checked->target) return false;
+                    if (repeat && checked->target->node == ControlTarget{*repeat}.node)
+                        return std::holds_alternative<ContinueStmt>(ast(use.file).stmts[jump.index].syntax);
+                    const auto target = bodyRange(use.file, checked->target->node);
+                    return exit.end <= target.end && target.end <= use.begin;
+                });
+                if (!bypassed) return true;
+            }
+            return false;
+        }
+
+        inline bool activeExposure(SourceRange at) {
+            auto* frame = environment(at).instance;
+            if (!frame && expansionPath.empty() && result.discarded(at)) return false;
+            std::optional<std::size_t> runtimeTail;
+            for (const auto& guard : guards[at.file]) {
+                if (!containsExposure(guard.arm, at)) continue;
+                const auto range = std::pair{guard.arm.begin, guard.arm.end};
+                if (const auto* typed = observedExpansion(at.file, frame, &TypedExpansion::checkedBranches, range)) {
+                    if (!*typed) return false;
+                    continue;
+                }
+                if (frame && expansionPath.empty()) {
+                    const auto it = frame->checkedBranches.find(range);
+                    if (it != frame->checkedBranches.end() && !it->second) return false;
+                }
+                const auto known = runtimeTail == guard.statement.begin ? std::nullopt : exposureGuard(guard, frame);
+                if (known && *known != guard.yes) return false;
+                runtimeTail = !known && !guard.yes ? std::optional{guard.arm.begin} : std::nullopt;
+            }
+            if (const auto blocks = blockStatements.find(at.file); blocks != blockStatements.end()) {
+                for (const auto& [block, id] : blocks->second) {
+                    if (!containsExposure(ast(at.file).stmts[id.index].source, at)) continue;
+                    if (const auto* typed = observedStatement(at.file, id); typed && typed->type != deferred && !typed->reachable)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        inline bool addressExposed(Site site, std::optional<SourceRange> use = {}) {
             const auto found = exposures.find(site);
             if (found == exposures.end()) return false;
-            if (!queryingExposure.insert(site).second) return true;
-            const bool exposed = std::ranges::any_of(
-                found->second,
-                [&](SourceRange at) {
-                    auto frame = environment(at).instance;
-                    if (!frame && result.discarded(at)) return false;
-                    std::optional<std::size_t> runtimeTail;
-                    for (const auto& guard : guards[at.file]) {
-                        if (at.begin < guard.arm.begin || at.end > guard.arm.end) continue;
-                        if (frame) {
-                            const auto it = frame->checkedBranches.find({guard.arm.begin, guard.arm.end});
-                            if (it != frame->checkedBranches.end() && !it->second) return false;
+            const auto query = std::pair{site, use};
+            if (!queryingExposure.insert(query).second) return true;
+            const auto usePath = expansionContext().path;
+            const bool exposed = std::ranges::any_of(found->second, [&](SourceRange at) {
+                using Loop = std::pair<SourceRange, StmtID>;
+                std::vector<Loop> containing;
+                if (const auto loops = loopRanges.find(at.file); loops != loopRanges.end())
+                    for (const auto& loop : loops->second)
+                        if (containsExposure(loop.first, at)) containing.push_back(loop);
+
+                const auto reaches = [&](this const auto& scan, std::size_t depth, std::optional<SourceRange> next,
+                                         std::optional<StmtID> repeat) -> bool {
+                    if (depth == containing.size()) {
+                        if (next) {
+                            if (at.file == next->file && at.end > next->begin) return false;
+                            if (mutuallyExclusive(at, *next) || stopsBeforeUse(at, *next, repeat)) return false;
                         }
-                        const auto known = runtimeTail == guard.statement.begin ? std::nullopt : exposureGuard(guard, frame);
-                        if (known && *known != guard.yes) return false;
-                        runtimeTail = !known && !guard.yes ? std::optional{guard.arm.begin} : std::nullopt;
+                        return activeExposure(at);
                     }
-                    return true;
-                }
-            );
-            queryingExposure.erase(site);
+                    const auto [loop, id] = containing[depth];
+                    const auto* typed = observedStatement(at.file, id);
+                    const auto count = typed ? typed->packIterations : std::nullopt;
+                    const auto iteration = std::ranges::find(usePath, loop.begin, &ExpansionPath::value_type::first);
+                    const bool useInLoop = next && containsExposure(loop, *next);
+                    if (!count) {
+                        // An ordinary loop can reach this use on its next pass.
+                        if (useInLoop && site.first == at.file && site.second < loop.begin)
+                            return true;
+                        return scan(depth + 1, next, repeat);
+                    }
+                    const bool bindingInLoop = site.first == at.file && loop.begin <= site.second && site.second < loop.end;
+                    const std::size_t limit = useInLoop && iteration != usePath.end() ? iteration->second + 1 : *count;
+                    for (std::size_t i = 0; i < limit; ++i) {
+                        if (bindingInLoop && iteration != usePath.end() && iteration->second != i) continue;
+                        auto frame = expansionContext();
+                        frame.path.emplace_back(loop.begin, i);
+                        const bool earlier = useInLoop && iteration != usePath.end() && i < iteration->second;
+                        if (inExpansion(frame, [&] {
+                            return earlier ? scan(depth + 1, SourceRange{loop.file, loop.end, loop.end}, id) : scan(depth + 1, next, repeat);
+                        })) return true;
+                    }
+                    return false;
+                };
+                return inExpansion({}, [&] { return reaches(0, use, {}); });
+            });
+            queryingExposure.erase(query);
             return exposed;
         }
 
@@ -151,6 +253,13 @@ namespace AOO::Frontend {
                     }
                     shape.form = TypeForm::ValueParameter;
                     shape.parts.push_back(t);
+                    for (const auto& operand : param.defaults) if (const auto* expr = std::get_if<ExprID>(&operand)) {
+                        const auto& node = ast(owner.first).exprs[ungroup(owner.first, *expr).index];
+                        if (const auto* literal = std::get_if<LiteralExpr>(&node.syntax); literal && literal->tokenKind == TokenKind::String
+                            && interner.text(literal->spelling).starts_with('c'))
+                            if (literalComptimeDefaults.insert(node.source).second)
+                                fail(node.source, "type.comptime-value", "A text literal's address cannot be used as a compile-time argument.");
+                    }
                 }
                 else if (!param.category) return {};
                 append(*param.name, std::move(shape));
@@ -378,7 +487,13 @@ namespace AOO::Frontend {
             if (!expr) return fail(at, "type.comptime-value", "Supply a compile-time value here.");
             const auto actual = constantExpression(file, *expr, {want, pattern.parts.front()}, true);
             if (actual == error) return error;
-            if (const auto value = knownValue(file, *expr, want); value != deferred) return value;
+            if (const auto value = knownValue(file, *expr, want); value != deferred) {
+                if (ownsLiteralStorage(value)) {
+                    if (literalComptimeDefaults.contains(at)) return error;
+                    return fail(at, "type.comptime-value", "A text literal's address cannot be used as a compile-time argument.");
+                }
+                return value;
+            }
             const auto binding = valueBinding(use(file, ungroup(file, *expr)));
             if (binding != deferred && result.table[binding].parts.front() == want) return binding;
             if (validatingDefault() && checker().pendingConstant(file, *expr)) return deferred;

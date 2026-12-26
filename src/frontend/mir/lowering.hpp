@@ -63,22 +63,39 @@ namespace AOO::Frontend::MIR {
                 }
             }
         }
-        std::set<std::pair<FileID, std::size_t>> lambdas;
+        std::set<std::tuple<FileID, std::size_t, std::optional<std::size_t>, ExpansionPath>> lambdas;
+        const auto addLambda = [&](DeclarationRef ref, std::optional<std::size_t> instance, ExprID id, const ExpansionPath& path) {
+            if (lambdas.contains({ref.file, id.index, instance, path})) return;
+            if (auto child = Lowerer(index, names, types, resolved.at(ref.file), ref, instance, options, program, !definitions.empty()).run(id, path)) {
+                lambdas.emplace(ref.file, id.index, instance, path);
+                program.functions.push_back(std::move(*child));
+            }
+        };
+        const auto addLambdas = [&](DeclarationRef ref, std::optional<std::size_t> instance, SourceRange range) {
+            const auto& ast = index.files.at(ref.file)->ast;
+            const auto inOwner = [&](const auto& node) {
+                return node.source.begin >= range.begin && node.source.end <= range.end && std::holds_alternative<LambdaExpr>(node.syntax);
+            };
+            for (std::size_t i = 0; i < ast.exprs.size(); ++i)
+                if (inOwner(ast.exprs[i])) addLambda(ref, instance, ExprID{i}, {});
+            const auto visit = [&](const ExpansionPath& path, const TypedExpansion& expansion) {
+                for (const auto& [expr, checked] : expansion.expressions)
+                    if (inOwner(ast.exprs[expr])) addLambda(ref, instance, ExprID{expr}, path);
+            };
+            if (instance) {
+                for (const auto& [path, expansion] : types.instances[*instance].expansions) visit(path, expansion);
+            } else {
+                for (const auto& [key, expansion] : types.fileExpansions)
+                    if (key.first == ref.file) visit(key.second, expansion);
+            }
+        };
         const auto add = [&](DeclarationRef ref, std::optional<std::size_t> instance) {
             const auto& ast = index.files.at(ref.file)->ast;
             if (index.cImports.external(ref)) return;
             const auto make = [&] { return Lowerer(index, names, types, resolved.at(ref.file), ref, instance, options, program, !definitions.empty()); };
             if (auto fn = make().run()) {
                 program.functions.push_back(std::move(*fn));
-                const auto at = ast.decls[ref.declaration.index].source;
-                for (std::size_t i = 0; i < ast.exprs.size(); ++i) {
-                    const auto& n = ast.exprs[i];
-                    if (n.source.begin >= at.begin && n.source.end <= at.end && std::holds_alternative<LambdaExpr>(n.syntax))
-                        if (auto child = make().run(ExprID{i})) {
-                            if (!instance && !lambdas.emplace(ref.file, i).second) continue;
-                            program.functions.push_back(std::move(*child));
-                        }
-                }
+                addLambdas(ref, instance, ast.decls[ref.declaration.index].source);
             }
         };
         if (!definitions.empty()) {
@@ -97,7 +114,7 @@ namespace AOO::Frontend::MIR {
                 const auto& expr = ast.exprs[i];
                 if (
                     !std::holds_alternative<LambdaExpr>(expr.syntax)
-                    || lambdas.contains({file, i})
+                    || lambdas.contains({file, i, {}, {}})
                     || types.table[types.files.at(file).expressions[i].type].form != TypeForm::Closure
                 ) continue;
                 auto owner = std::ranges::find_if(
@@ -108,9 +125,16 @@ namespace AOO::Frontend::MIR {
                 );
                 if (owner == ast.decls.end()) continue;
                 DeclarationRef ref{file, DeclID{static_cast<std::size_t>(owner - ast.decls.begin())}};
-                if (auto fn = Lowerer(index, names, types, resolved.at(file), ref, {}, options, program).run(ExprID{i}))
-                    program.functions.push_back(std::move(*fn));
+                addLambda(ref, {}, ExprID{i}, {});
             }
+            for (const auto& [key, expansion] : types.fileExpansions) if (key.first == file)
+                for (const auto& [i, checked] : expansion.expressions) if (std::holds_alternative<LambdaExpr>(ast.exprs[i].syntax)) {
+                    const auto range = ast.exprs[i].source;
+                    const auto owner = std::ranges::find_if(ast.decls, [&](const auto& decl) {
+                        return decl.source.begin <= range.begin && range.end <= decl.source.end;
+                    });
+                    if (owner != ast.decls.end()) addLambda({file, DeclID{static_cast<std::size_t>(owner - ast.decls.begin())}}, {}, ExprID{i}, key.second);
+                }
         }
         for (std::size_t i = 0; i < types.instances.size(); ++i) {
             const auto& instance = types.instances[i];
@@ -119,10 +143,7 @@ namespace AOO::Frontend::MIR {
             const auto& ast = index.files.at(ref.file)->ast;
             const auto& declaration = ast.decls[ref.declaration.index].syntax;
             if (std::holds_alternative<VariableDecl>(declaration) || std::holds_alternative<FieldDecl>(declaration)) {
-                for (const auto& [expr, checked] : instance.expressions)
-                    if (std::holds_alternative<LambdaExpr>(ast.exprs[expr].syntax))
-                        if (auto lambda = Lowerer(index, names, types, resolved.at(ref.file), ref, i, options, program).run(ExprID{expr}))
-                            program.functions.push_back(std::move(*lambda));
+                addLambdas(ref, i, instance.source);
             } else add(ref, i);
             instance.annotate(program.diagnostics, firstDiagnostic, ast, types.table, names);
         }

@@ -469,13 +469,18 @@ def check_independent_runtime_declaration_conditions(executable: Path) -> None:
     for shipped_std in (False, True):
         for declaration, tail in (
             ("void f<type T>() if gm {}", "void use() { f<u8>(); f<u16>(); }"),
+            ("void f<type T>() if gm && T == u8 {}", "void use() { f<u8>(); f<u16>(); }"),
+            ("void f<type T>() if T == u8 && gm {}", "void use() { f<u8>(); f<u16>(); }"),
             ("type A<type T> if gm {}", "void use(A<u8> a, A<u16> b) {}"),
+            ("type A<type T> { public void m(self) if gm {} }", "void use(A<u8> a, A<u16> b) { a.m(); b.m(); }"),
             ("enum A<type T> if gm { One }", "void use(A<u8> a, A<u16> b) {}"),
         ):
             source = "bool! gm = true;\n" + declaration
-            expect_messages(executable, source, "types", shipped_std, diagnostic)
-            expect_messages(executable, source + "\n" + tail, "mir", shipped_std, diagnostic)
-            verify(executable, source.replace("bool!", "bool") + "\n" + tail, stage="mir", shipped_std=shipped_std)
+            marker = ("if T" if "if T" in declaration else diagnostic[0], *diagnostic[1:])
+            expect_messages(executable, source, "types", shipped_std, marker)
+            expect_messages(executable, source + "\n" + tail, "mir", shipped_std, marker)
+            legalTail = tail.replace("f<u16>();", "f<u8>();") if "T == u8" in declaration else tail
+            verify(executable, source.replace("bool!", "bool") + "\n" + legalTail, stage="mir", shipped_std=shipped_std)
 
 
 def check_nested_implementation_packs(executable: Path) -> None:

@@ -24,6 +24,7 @@ namespace AOO::Frontend {
         std::function<std::optional<RuntimePresence>(const NameUse&)> local;
         std::function<std::optional<bool>(ExprID)> boolean;
         std::function<RuntimePresence(ExprID, bool)> operation;
+        bool allowStorageAddress = false;
     };
 
     inline bool canSelectCompileTimeBranch(const ConditionHead& head, bool runtimeElseIf) {
@@ -67,6 +68,7 @@ namespace AOO::Frontend {
         using EquivalentTypes = std::function<bool(FileID, TypeID, TypeID)>;
         using DuplicatesImplicitly = std::function<std::optional<bool>(FileID, TypeID)>;
         using IndependentOperand = std::function<std::vector<Diagnostic>(FileID, ExprID, std::optional<WrittenType>)>;
+        using CompilerCondition = std::function<std::vector<Diagnostic>(FileID, ExprID)>;
         using InspectReflection = std::function<std::vector<Diagnostic>(FileID, TypeOrExpr, const std::vector<SourceRange>&)>;
         struct ValueBinding { TypeID written; std::optional<ExprID> initializer; };
         struct IteratorBinding { StmtID statement; const IteratorFor* head; };
@@ -101,6 +103,7 @@ namespace AOO::Frontend {
         const EquivalentTypes& equivalentTypes;
         const DuplicatesImplicitly& duplicatesImplicitly;
         const IndependentOperand& independentOperand;
+        const CompilerCondition& compilerCondition;
         const InspectReflection& inspectReflection;
         const BindLocal& bindLocal;
         const CountPackIterations& countPackIterations;
@@ -116,6 +119,7 @@ namespace AOO::Frontend {
 
         enum class Flow { Next, Stops, Pending };
         enum class Choice { Yes, No, Both, Pending };
+        enum class RuntimeProof { Flow, Inherent, ComptimeArgument };
         struct Binding {
             std::optional<bool> immutable;
             bool live;
@@ -383,15 +387,16 @@ namespace AOO::Frontend {
             }
             return runtimeOperation(tree.file, id, condition);
         }
-        inline RuntimePresence runtime(ExprID id, bool condition = false) const {
+        inline RuntimePresence runtime(ExprID id, bool condition = false, RuntimeProof proof = RuntimeProof::Flow) const {
             const DefinitionRuntimeInputs inputs{[&](const NameUse& use) -> std::optional<RuntimePresence> {
                 if (const auto* p = pack(&use)) return p->runtime ? RuntimePresence::Always : RuntimePresence::None;
                 if (!use.target.binding || use.target.binding->file != tree.file) return {};
                 const auto found = locals.find(use.target.binding->begin);
                 if (found == locals.end()) return {};
                 const auto& binding = found->second;
-                return binding.immutable == false || !binding.live ? RuntimePresence::Always : binding.runtime;
-            }, [&](ExprID test) { return foldBool(test); }, [&](ExprID expr, bool condition) { return operationPresence(expr, condition); }};
+                return binding.immutable == false || (proof == RuntimeProof::Flow && !binding.live) ? RuntimePresence::Always : binding.runtime;
+            }, [&](ExprID test) { return foldBool(test); }, [&](ExprID expr, bool condition) { return operationPresence(expr, condition); },
+                proof == RuntimeProof::ComptimeArgument};
             const auto presence = runtimeInput(tree.file, id, inputs);
             return condition && presence != RuntimePresence::Always ? std::max(presence, operationPresence(id, true)) : presence;
         }
@@ -501,6 +506,14 @@ namespace AOO::Frontend {
             walk(operand);
             unevaluated = previous;
         }
+        inline bool checkDefinition(SourceRange at) const {
+            return selectedDeclaration && !pendingPackLoop && !index.files.at(tree.file)->hasError(at);
+        }
+        inline void requireConstant(ExprID id, RuntimeProof proof, std::string_view code, std::string_view message) {
+            const auto at = tree.exprs[id.index].source;
+            if (checkDefinition(at) && runtime(id, false, proof) == RuntimePresence::Always)
+                diagnostics.push_back({std::string(code), std::string(message), at});
+        }
         inline void walk(TypeID id) {
             const auto& s = tree.types[id.index].syntax;
             if (std::holds_alternative<NamedType>(s)) {
@@ -519,6 +532,8 @@ namespace AOO::Frontend {
                     diagnostics.push_back({"type.pack-index", "A parameter pack needs a concrete index.", tree.types[id.index].source});
                     return;
                 }
+                if (array->length) requireConstant(*array->length, RuntimeProof::Inherent,
+                    "type.array-length", "An array length must be known at compile time.");
             }
             if (const auto* slice = std::get_if<SliceType>(&s)) {
                 if (const auto* name = directName(slice->element); pack(name) && !name->expansion) {
@@ -566,8 +581,28 @@ namespace AOO::Frontend {
         }
         inline void walk(const ComptimeArgument& arg) {
             if (!arg.value) return;
-            if (const auto* expr = std::get_if<ExprID>(&*arg.value)) walk(*expr, PendingExpectedType{});
+            if (const auto* expr = std::get_if<ExprID>(&*arg.value)) {
+                requireConstant(*expr, RuntimeProof::ComptimeArgument, "type.comptime-value", "The argument must be known at compile time.");
+                walk(*expr, PendingExpectedType{});
+            }
             else walk(std::get<TypeID>(*arg.value));
+        }
+        inline void checkCompilerCondition(const Arguments& args) {
+            const auto condition = args.items.empty() ? std::nullopt : args.items.front().value;
+            if (checkDefinition(args.at.source)) {
+                if (std::ranges::any_of(args.items, [](const auto& item) { return item.name.has_value(); })) {
+                    diagnostics.push_back({"type.compiler-message", "A compiler diagnostic takes only positional arguments.", args.at.source});
+                } else if (!condition || args.items.front().expansion) {
+                    diagnostics.push_back({"type.compiler-condition", "Supply a compile-time known condition.", args.at.source});
+                } else {
+                    const auto at = tree.exprs[condition->index].source;
+                    auto typeIssues = dependsOnParameter(at) ? std::vector<Diagnostic>{} : compilerCondition(tree.file, *condition);
+                    if (!typeIssues.empty()) diagnostics.append_range(std::move(typeIssues));
+                    else if (runtime(*condition, true, RuntimeProof::Inherent) == RuntimePresence::Always)
+                        diagnostics.push_back({"type.compiler-condition", "The condition must be known at compile time.", at});
+                }
+            }
+            walk(condition);
         }
         inline void checkExpansionMarker(ExprID callee, const Arguments& args, std::size_t argument) {
             const auto& arg = args.items[argument];
@@ -743,6 +778,15 @@ namespace AOO::Frontend {
                 } else walk(op->operand);
             } else if (const auto* call = std::get_if<CallExpr>(&s)) {
                 const auto callee = ungroup(call->callee);
+                const auto* compiler = std::get_if<NameExpr>(&tree.exprs[callee.index].syntax);
+                if (compiler && compiler->compiler && compiler->name) {
+                    const auto* directive = compilerIdentifier(interner.text(compiler->name->symbol));
+                    if (directive && compilerDiagnostic(directive->arguments)) {
+                        if (directive->arguments == CompilerArguments::ConditionAndMessage)
+                            checkCompilerCondition(call->arguments);
+                        return;
+                    }
+                }
                 const bool bare = std::holds_alternative<NameExpr>(tree.exprs[callee.index].syntax);
                 walk(call->callee, bare ? expected : Expected{NoExpectedType{}});
                 const auto types = argumentTypes(tree.file, callee, call->arguments);
@@ -1128,6 +1172,7 @@ namespace AOO::Frontend {
                                  const RuntimeInput& runtimeInput, const RuntimeOperation& runtimeOperation, const ParameterDependency& parameterDependency,
                                  const ArgumentTypes& argumentTypes, const EquivalentTypes& equivalentTypes,
                                  const DuplicatesImplicitly& duplicatesImplicitly, const IndependentOperand& independentOperand,
+                                 const CompilerCondition& compilerCondition,
                                  const InspectReflection& inspectReflection, const BindLocal& bindLocal,
                                  const CountPackIterations& countPackIterations, std::vector<Diagnostic>& diagnostics,
                                  std::vector<Diagnostic>& writes, FileBranches& checkedBranches)
@@ -1135,7 +1180,7 @@ namespace AOO::Frontend {
               implementationDefinitions(implementationDefinitions), variants(variants),
               evaluateCondition(evaluateCondition), runtimeInput(runtimeInput), runtimeOperation(runtimeOperation), parameterDependency(parameterDependency),
               argumentTypes(argumentTypes), equivalentTypes(equivalentTypes),
-              duplicatesImplicitly(duplicatesImplicitly), independentOperand(independentOperand), inspectReflection(inspectReflection),
+              duplicatesImplicitly(duplicatesImplicitly), independentOperand(independentOperand), compilerCondition(compilerCondition), inspectReflection(inspectReflection),
               bindLocal(bindLocal), countPackIterations(countPackIterations),
               checkedBranches(checkedBranches), diagnostics(diagnostics), writes(writes) {
             for (const auto& use : this->names.uses) {
@@ -1155,6 +1200,7 @@ namespace AOO::Frontend {
                                  const RuntimeInput& runtimeInput, const RuntimeOperation& runtimeOperation, const ParameterDependency& parameterDependency,
                                  const ArgumentTypes& argumentTypes, const EquivalentTypes& equivalentTypes,
                                  const DuplicatesImplicitly& duplicatesImplicitly, const IndependentOperand& independentOperand,
+                                 const CompilerCondition& compilerCondition,
                                  const InspectReflection& inspectReflection, const BindLocal& bindLocal,
                                  const CountPackIterations& countPackIterations, ProgramTypes& result) {
             std::set<std::size_t> variants;
@@ -1165,7 +1211,7 @@ namespace AOO::Frontend {
             for (const auto& [file, input] : index.files) {
                 GenericBodyChecks checker(index, input->ast, names, interner, exposures, implementationDefinitions, variants, evaluateCondition,
                     runtimeInput, runtimeOperation, parameterDependency, argumentTypes,
-                    equivalentTypes, duplicatesImplicitly, independentOperand, inspectReflection, bindLocal, countPackIterations,
+                    equivalentTypes, duplicatesImplicitly, independentOperand, compilerCondition, inspectReflection, bindLocal, countPackIterations,
                     definitions, result.definitionWrites, result.checkedBranches[file]);
                 for (auto decl : input->ast.declarations) checker.declaration(decl, false);
             }
@@ -1177,7 +1223,10 @@ namespace AOO::Frontend {
         static inline void publish(const std::vector<Diagnostic>& definitions, std::vector<Diagnostic>& output) {
             if (definitions.empty()) return;
             std::set<std::pair<SourceRange, std::string_view>> sites;
-            for (const auto& d : definitions) sites.emplace(d.range, d.code);
+            for (const auto& d : definitions) {
+                sites.emplace(d.range, d.code);
+                if (d.code == "type.compiler-condition") sites.emplace(d.range, "type.condition");
+            }
             std::erase_if(output, [&](const Diagnostic& d) { return sites.contains({d.range, d.code}); });
             output.insert(output.end(), definitions.begin(), definitions.end());
         }

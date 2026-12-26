@@ -62,6 +62,7 @@ namespace AOO::Frontend {
             std::optional<HandlePack> pack{};
             std::optional<ID> value{};
             std::optional<ID> layoutType{};
+            std::optional<std::string> text{};
         };
 
         std::map<Site, Handle> loopHandles;
@@ -129,6 +130,11 @@ namespace AOO::Frontend {
         inline ID reflectionSubject(FileID file, TypeOrExpr base) {
             if (const auto* expr = std::get_if<ExprID>(&base); expr && !checker().namesType(file, *expr)
                 && !checker().writtenTraitCombination(file, base)) {
+                const auto& node = ast(file).exprs[ungroup(file, *expr).index];
+                if (const auto* range = std::get_if<RangeExpr>(&node.syntax); range && range->first && range->last
+                    && checker().namesType(file, *range->first) && checker().namesType(file, *range->last))
+                    return checker().rangeType(node.source, checker().typeArgument(file, *range->first),
+                        checker().typeArgument(file, *range->last), range->inclusive);
                 const auto previous = std::exchange(pathBase, operandRange(file, base));
                 const auto subject = checker().unevaluatedType(file, *expr);
                 pathBase = previous;
@@ -171,7 +177,7 @@ namespace AOO::Frontend {
             const auto array = result.table.wrap(TypeForm::Array, byte, bytes.size());
             SemanticType value{TypeForm::ValueArgument, {}, {array}};
             for (unsigned char c : bytes) value.elements.append(result.table.valueArgument(byte, c));
-            return {ReflectionKind::Value, array, {}, result.table.intern(std::move(value))};
+            return {ReflectionKind::Value, array, {}, result.table.intern(std::move(value)), {}, std::string(bytes)};
         }
 
         inline std::string reflectionModule(const SemanticType& shape) const {
@@ -197,16 +203,24 @@ namespace AOO::Frontend {
             return count;
         }
 
-        inline ID reflectionArgument(const Handle& handle) const {
+        inline std::pair<ID, std::size_t> reflectionArgument(const Handle& handle) const {
             auto offset = handle.index;
+            std::size_t parameter = 0;
             for (const auto arg : result.table[handle.owner].parts) {
                 const auto& type = result.table[arg];
                 if (type.form == TypeForm::Pack) {
-                    if (offset < type.parts.size()) return type.parts[offset];
+                    if (offset < type.parts.size()) return {type.parts[offset], parameter};
                     offset -= type.parts.size();
-                } else if (offset-- == 0) return arg;
+                } else if (offset-- == 0) return {arg, parameter};
+                ++parameter;
             }
-            return error;
+            return {error, parameter};
+        }
+
+        inline std::string_view rangeFieldName(Handle handle) const {
+            const auto form = result.table[handle.owner].form;
+            if (handle.kind != HandleKind::Field || (form != TypeForm::Range && form != TypeForm::InclusiveRange)) return {};
+            return handle.index == 0 ? "start" : "end";
         }
 
         inline ID ensureEnumTag(ID owner) {
@@ -361,7 +375,7 @@ namespace AOO::Frontend {
             }
             if (word == "ElementTrait" && pointedTrait != deferred) return {kind, pointedTrait};
             if (word == "is_element_mutable" && pointedTrait != deferred) return reflectionBool(peeled.parts.front() != pointedTrait);
-            if (word == "fields" && compound) return pack(HandleKind::Field, members->fields.size());
+            if (word == "fields" && (compound || range)) return pack(HandleKind::Field, range ? 2 : members->fields.size());
             if (word == "params" && (closure || function)) return pack(HandleKind::Parameter, peeled.parts.size() - 1);
             if (word == "captures" && closure) return pack(HandleKind::Capture, peeled.captures.size());
             if (word == "YieldType" && iterator) return {kind, shape.parts.front()};
@@ -419,7 +433,10 @@ namespace AOO::Frontend {
             ReflectionSelection selected{handle.kind, handle.index};
             if (handle.owner.index > inferred.index) {
                 const auto& owner = result.table[handle.owner];
-                if (handle.kind == HandleKind::Field || handle.kind == HandleKind::Variant) {
+                if (const auto field = rangeFieldName(handle); !field.empty()) {
+                    selected.name = interner.find(field);
+                    selected.memberType = owner.parts.front();
+                } else if (handle.kind == HandleKind::Field || handle.kind == HandleKind::Variant) {
                     selected.member = handleMember(handle);
                     const auto ref = *selected.member;
                     if (handle.kind == HandleKind::Field) {
@@ -430,7 +447,7 @@ namespace AOO::Frontend {
                         if (!item.payload) selected.memberType = result.table.primitive("void");
                     }
                 } else if (handle.kind == HandleKind::Argument) {
-                    selected.argument = reflectionArgument(handle);
+                    selected.argument = reflectionArgument(handle).first;
                     const auto& arg = result.table[*selected.argument];
                     selected.memberType = arg.form == TypeForm::ValueArgument ? arg.parts.front() : *selected.argument;
                 } else {
@@ -608,6 +625,16 @@ namespace AOO::Frontend {
             if (!item) return invalid("type.handle-item", "This " + std::string(handleKindName(handle.kind)) + " handle has no " + diagnosticCode(word) + " item.");
             if (owner.index <= inferred.index) return {kind, owner};
             if (word == "index") return reflectionCount(handle.index);
+            if (const auto field = rangeFieldName(handle); !field.empty()) {
+                if (word == "Type") return {kind, shape.parts.front()};
+                if (word == "is_named" || word == "is_public") return reflectionBool(true);
+                if (word == "name") return reflectionText(field);
+                if (word == "offset") {
+                    const auto layout = checkedLayout(owner, at);
+                    if (layout.value) return reflectionCount(layout.value->offsets.at(handle.index));
+                    return {kind, layout.oversized ? error : deferred};
+                }
+            }
             if (handle.kind == HandleKind::Field) {
                 const auto ref = handleMember(handle);
                 const auto& name = fieldBinding(ref).name;
@@ -643,7 +670,8 @@ namespace AOO::Frontend {
                 }
             }
             if (handle.kind == HandleKind::Argument) {
-                const auto arg = reflectionArgument(handle);
+                const auto [arg, parameter] = reflectionArgument(handle);
+                if (word == "parameter_index") return reflectionCount(parameter);
                 const bool value = result.table[arg].form == TypeForm::ValueArgument;
                 const bool trait = reflectedTrait(arg);
                 if (word == "is_value") return reflectionBool(value);

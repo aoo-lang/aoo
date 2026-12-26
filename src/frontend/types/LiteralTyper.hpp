@@ -110,7 +110,12 @@ namespace AOO::Frontend {
             }
             if (!cString) return table.wrap(TypeForm::Array, element, units);
             auto pointer = table.wrap(TypeForm::Pointer, table.valueType(element));
-            return table[expected].form == TypeForm::Nullable ? table.wrap(TypeForm::Nullable, pointer) : pointer;
+            if (table[expected].form == TypeForm::Nullable) pointer = table.wrap(TypeForm::Nullable, pointer);
+            SemanticType value{TypeForm::ValueArgument, {}, {pointer}};
+            value.literalAddress = site;
+            for (const auto unit : *record.stringUnits) value.elements.append(table.valueArgument(table.valueType(element), unit));
+            record.constantValue = table.intern(std::move(value));
+            return pointer;
         }
     };
 } // namespace AOO::Frontend

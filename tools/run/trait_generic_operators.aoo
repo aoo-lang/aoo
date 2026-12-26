@@ -54,13 +54,13 @@ i32 main() {
     Item item {n = 3};
     if b * item != 15 { return 4; }
     u8[3] a = [1, 2, 3];
-    if b - a != 2 || b[0] != 5 { return 5; }
-    b[0] = 7;
-    if b[0] != 7 || b != 7u8 { return 6; }
+    if b - a != 2 || b[0usize] != 5 { return 5; }
+    b[0usize] = 7;
+    if b[0usize] != 7 || b != 7u8 { return 6; }
     Cell c {n = 9};
     Wrapper w = Wrapper:Held(Cell {n = 10});
-    if c + 2u8 != 11 || 4u16 + c != 8 || c[0] != 9 || c != 4u8 { return 7; }
-    if w + 3u16 != 13 || 6u8 + w != 12 || w[0] != 10 || !(Ops in Wrapper):op==(w, 4u16) { return 8; }
+    if c + 2u8 != 11 || 4u16 + c != 8 || c[0usize] != 9 || c != 4u8 { return 7; }
+    if w + 3u16 != 13 || 6u8 + w != 12 || w[0usize] != 10 || !(Ops in Wrapper):op==(w, 4u16) { return 8; }
     if ((Ops in Cell):op+(c, 5u8) != 14 || c.twice() != 11 || w.twice() != 12) { return 9; }
     Left l {};
     Right<u8> r {};

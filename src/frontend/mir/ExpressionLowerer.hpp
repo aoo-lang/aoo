@@ -256,7 +256,8 @@ namespace AOO::Frontend::MIR {
                 auto base = expression(t.traitReceiver.value_or(m->operand));
                 if (m->dereference) base = dereference(base, at);
                 auto field = m->member.name ? std::string(names.text(m->member.name->symbol)) : std::string{};
-                if (m->handle) {
+                if (m->handle && (t.builtin == "start" || t.builtin == "end")) field = t.builtin;
+                else if (m->handle) {
                     const auto* declaration = t.target ? std::get_if<FieldDecl>(
                         &index.files.at(t.target->file)->ast.decls[t.target->declaration.index].syntax) : nullptr;
                     if (!declaration) {
@@ -453,7 +454,12 @@ namespace AOO::Frontend::MIR {
                     return result;
                 }
                 if (t.constantBits) return value(type, *t.constantBits ? "true" : "false", at);
-                return value(type, std::string(names.text(c->operation)), at, std::move(args));
+                if (t.builtin == "void-comparison") return value(type, names.text(c->operation) == "==" ? "true" : "false", at);
+                auto output = temp(type, at);
+                Instruction compare{InstructionKind::Assign, output, at, std::string(names.text(c->operation)), std::move(args)};
+                compare.elementEquality = t.elementEquality;
+                emit(std::move(compare));
+                return output;
             }
             if (const auto* r = std::get_if<RangeExpr>(&s)) {
                 std::vector<Operand> args;
@@ -524,7 +530,11 @@ namespace AOO::Frontend::MIR {
                     }
                 }
                 if (inputs.size() != lambda->captures.items.size()) fn.complete = false;
-                return value(type, "lambda." + std::to_string(id.index), at, std::move(inputs));
+                auto output = temp(type, at);
+                Instruction closure{InstructionKind::Assign, output, at, "lambda." + std::to_string(id.index), std::move(inputs)};
+                closure.lambdaExpansion = expansionPath;
+                emit(std::move(closure));
+                return output;
             }
             if (t.constantBits) return value(type, std::to_string(*t.constantBits), at);
             fn.complete = false;
@@ -557,51 +567,52 @@ namespace AOO::Frontend::MIR {
             const auto at = ast.exprs[id.index].source;
             const auto* init = std::get_if<InitializerExpr>(&ast.exprs[id.index].syntax);
             if (!init) return expression(id);
+            const auto& checked = info(id);
+            if (checked.constantValue && types.table[*checked.constantValue].emptySlice)
+                return value(type, "comptime." + std::to_string(checked.constantValue->index), at);
             std::vector<Operand> values;
             std::string op = "aggregate";
             std::map<std::size_t, std::uint64_t> repeats;
-            std::set<std::string_view> supplied;
+            std::set<std::size_t> supplied, covered;
             const auto& shape = types.table[types.table.valueType(type)];
             const auto members = shape.declaration ? index.members.find(*shape.declaration) : index.members.end();
-            for (const auto& item : init->items)
-                if (item.field) supplied.insert(names.text(item.field->symbol));
-            std::vector<std::pair<InitializerItem, ExpansionPath>> ordinary;
+            const auto record = records.find(types.table.valueType(type));
+            const auto* fields = members != index.members.end() && record != records.end() ? &record->second.fields : nullptr;
+            std::vector<TypedInitializer> ordinary;
             if (!info(id).initializers)
-                for (const auto& item : init->items) ordinary.emplace_back(item, expansionPath);
+                for (const auto& item : init->items) ordinary.push_back({item, expansionPath});
             const auto& items = info(id).initializers ? *info(id).initializers : ordinary;
-            const auto lastSpread = std::ranges::find_if(items | std::views::reverse, [](const auto& item) { return item.first.spread; });
+            const auto lastSpread = std::ranges::find_if(items | std::views::reverse, [](const auto& item) { return item.item.spread; });
             std::uint64_t explicitCount = 0, position = 0;
-            for (const auto& [item, path] : items) if (!item.spread) {
-                InExpansion frame(expansionPath, path);
-                explicitCount += item.repeat ? info(*item.repeat).constantBits.value_or(1) : 1;
+            for (const auto& [item, path, first, count] : items) if (!item.spread) {
+                explicitCount += count;
+                if (fields) for (std::size_t i = first; i < first + count; ++i) {
+                    supplied.insert(i);
+                    if (!item.useDefault) covered.insert(i);
+                }
             }
-            bool spread = false;
-            for (const auto& [item, path] : items) {
+            for (const auto& [item, path, first, count] : items) {
                 InExpansion frame(expansionPath, path);
                 const auto start = position;
-                if (!item.spread) position += item.repeat ? info(*item.repeat).constantBits.value_or(1) : 1;
-                if (item.spread && item.value && members != index.members.end()) {
-                    spread = true;
+                if (!item.spread) position += count;
+                if (item.spread && item.value && fields) {
                     auto src = expression(*item.value);
-                    if (&item != &lastSpread->first) continue;
-                    // The MIR record already has the field types of this instance.
-                    const auto record = records.find(types.table.valueType(type));
-                    if (record == records.end()) {
-                        fn.complete = false;
-                        continue;
-                    }
-                    const auto& fields = record->second.fields;
-                    const auto length = fields.size();
-                    if (!init->named && length >= explicitCount) position += length - explicitCount;
-                    for (std::size_t i = 0; i < length; ++i) {
-                        if (!init->named && (i < start || i >= position)) continue;
-                        const auto& name = fields[i].name;
-                        if (supplied.contains(name)) continue;
-                        auto part = project(src, {ProjectionKind::Field, fields[i].type, name});
-                        auto captured = snapshot(part, item.at.source, true);
+                    if (&item != &lastSpread->item) continue;
+                    for (std::size_t i = 0; i < fields->size(); ++i) {
+                        if (!init->named && (i < first || i >= first + count)) continue;
+                        if (supplied.contains(i)) continue;
+                        const auto& field = (*fields)[i];
+                        auto part = project(src, {ProjectionKind::Field, field.type, field.name});
+                        auto captured = snapshot(part, item.at.source, !implicitDup(part.type));
                         values.push_back(take(captured));
-                        op += "." + name;
+                        op += "." + field.name;
+                        covered.insert(i);
                     }
+                    continue;
+                }
+                if (item.spread && item.value && members != index.members.end()) {
+                    expression(*item.value);
+                    fn.complete = false;
                     continue;
                 }
                 if (item.spread && item.value && shape.form == TypeForm::Array && shape.length && *shape.length >= explicitCount) {
@@ -637,36 +648,27 @@ namespace AOO::Frontend::MIR {
                 if (!item.value) continue;
                 auto p = item.spread ? snapshot(expression(*item.value), ast.exprs[item.value->index].source, true) : captured(*item.value, true);
                 values.push_back(take(p));
-                op += item.field ? "." + std::string(names.text(item.field->symbol)) : ".item";
-                if (item.spread) { op += "-spread"; spread = true; }
+                op += fields && first < fields->size() ? "." + (*fields)[first].name : ".item";
+                if (item.spread) op += "-spread";
                 if (item.repeat) {
                     op += "-repeat";
                     if (auto count = info(*item.repeat).constantBits) repeats.emplace(values.size(), *count);
                     values.push_back({captured(*item.repeat)});
                 }
             }
-            if (!spread && members != index.members.end()) {
+            if (fields) {
                 for (std::size_t i = 0; i < types.fieldsOf(type, members->second.fields).size(); ++i) {
+                    if (covered.contains(i)) continue;
                     auto ref = types.fieldsOf(type, members->second.fields)[i];
                     const auto& field = std::get<FieldDecl>(index.files.at(ref.file)->ast.decls[ref.declaration.index].syntax).fields[ref.declarator];
                     if (!field.name) continue;
-                    const bool requestsDefault = std::ranges::any_of(
-                        init->items,
-                        [&](const auto& item) {
-                            return item.field && item.field->symbol == field.name->symbol && item.useDefault;
-                        }
-                    );
-                    if (
-                        (!requestsDefault && supplied.contains(names.text(field.name->symbol)))
-                        || (!init->named && i < items.size() && !items[i].first.useDefault)
-                    ) continue;
                     if (!field.initializer) continue;
                     const auto init = *field.initializer;
                     const auto found = types.fieldDefaultInstances.find({types.table.valueType(type), ref.file, init.index});
                     const auto specialized = found == types.fieldDefaultInstances.end() ? std::nullopt : std::optional{found->second};
                     const auto element = specialized ? types.instances[*specialized].signature : types.files.at(ref.file).expressions[init.index].type;
                     auto p = defaultValue(ref, init, element, at, specialized);
-                    op += "." + std::string(names.text(field.name->symbol));
+                    op += "." + (*fields)[i].name;
                     values.push_back(take(p));
                 }
             }
@@ -678,6 +680,11 @@ namespace AOO::Frontend::MIR {
         inline Place call(ExprID id, const CallExpr& call) {
             const auto at = ast.exprs[id.index].source;
             const auto& t = info(id);
+            if (t.builtin == "compiler-error-if") return value(t.type, "unit", at);
+            if (t.builtin == "compiler-error") {
+                end({ExitKind::Unreachable, at});
+                return temp(t.type, at);
+            }
             if (t.builtin == "wrapping" && !call.arguments.items.empty() && call.arguments.items.front().value) {
                 const auto saved = std::exchange(checkedArithmetic, false);
                 auto result = expression(*call.arguments.items.front().value);

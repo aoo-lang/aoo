@@ -22,6 +22,10 @@ from type_checks.completeness import (
     check_noreturn_constructs, check_parameter_blocks, check_implementation_definitions, check_duplicate_implementations,
     check_object_size_uses, check_trait_condition_cycles, check_independent_implementation_conditions, check_noreturn_field_aliases,
 )
+from type_checks.completeness_values import (
+    check_array_branch_lengths, check_compiler_diagnostics, check_comptime_use_points, check_enum_equality_cache,
+    check_generic_compile_time_errors, check_pack_use_points, check_parametric_address_diagnostics, check_value_completeness,
+)
 from type_checks.deferred_types import check_dependent_types, check_reflection_type_completion
 from type_checks.dump import Dump
 from type_checks.instances import (
@@ -177,6 +181,14 @@ def main() -> None:
         task(check_dependent_branch_inputs, executable),
         task(check_generic_binding_conditions, executable),
         task(check_independent_runtime_declaration_conditions, executable),
+        task(check_value_completeness, executable),
+        task(check_array_branch_lengths, executable),
+        task(check_pack_use_points, executable),
+        task(check_generic_compile_time_errors, executable),
+        task(check_enum_equality_cache, executable),
+        task(check_comptime_use_points, executable),
+        task(check_compiler_diagnostics, executable),
+        task(check_parametric_address_diagnostics, executable),
         task(check_nested_implementation_packs, executable),
         task(check_trait_field_instance_sites, executable),
         task(check_independent_definition_names, executable),

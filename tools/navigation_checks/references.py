@@ -232,7 +232,40 @@ def patterns_and_fields(compiler: Path, root: Path) -> None:
         }, "split operator path")
 
 
+def construction_handles(compiler: Path, root: Path) -> None:
+    path = root / "designators.aoo"
+    uri = path.as_uri()
+    source = ("type Point { public u32 x; }\n"
+              "Point make() => Point {.(Point:x) = 1};\n"
+              "u32 read(Point p) => p.x;\n"
+              "type Zip<type... A, type... B> {}\n"
+              "usize ownerIndex = Zip<B := u16>:type:args[0]:parameter_index;\n")
+    with server(compiler, root) as client:
+        client.open(path, source)
+        for version, code in ((1, source), (2, source.replace("Point:x", "Point:missing")),
+                              (3, source.replace("= 1", "= 7"))):
+            if version != 1:
+                client.edit(path, version, code)
+            issues = client.diagnostics(path, version)
+            if version == 2:
+                check(len(issues) == 1 and issues[0]["severity"] == 1 and issues[0]["code"] == "resolve.type-member", repr(issues))
+                continue
+            check(not issues, repr(issues))
+            marked = token_map(client, uri, code)
+            check_use(client, path, code, marked, "Point:x", "x", "u32 x", "property", "(field) u32 Point:x")
+            use = code.index("Point:x") + len("Point:")
+            locations = client.request("textDocument/references", textDocument={"uri": uri}, position=point(code, use),
+                                       context={"includeDeclaration": True})
+            for offset in (use, code.index("u32 x") + 4, code.index("p.x") + 2):
+                check({"uri": uri, "range": span(code, offset, "x")} in locations, repr(locations))
+            item = "parameter_index"
+            offset = code.index(item)
+            hover(client, uri, code, offset, item, "(reflection item) parameter_index\nProduces usize")
+            check(definition(client, uri, code, offset) is None, "Unexpected declaration for a reflection item")
+
+
 def reflection(compiler: Path, root: Path) -> None:
+    construction_handles(compiler, root)
     path = root / "reflection.aoo"
     uri = path.as_uri()
     source = ("type P { /* Member documentation. */ public u64 id; }\n"

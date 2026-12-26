@@ -403,7 +403,7 @@ def check_trait_specialization(executable: Path) -> None:
         ("i32 hid() => 1; trait S { i32 f(self, i32 a := hid()); } type B { trait S { i32 f(self, i32 x) => x; } } "
          "i32 main() { B t {}; return t.f(); }", "type.default-constant"),
         ("i32 n = 1; trait S { i32 f(self, i32* a := &n); } type B { trait S { i32 f(self, i32* x) => *x; } } "
-         "i32 main() { B t {}; return t.f(); }", "type.default-address"),
+         "i32 main() { B t {}; return t.f(); }", None),
         ("i32 g() => 2; trait S { i32 f(self, i32 n := g()); } type T { trait S { i32 f(self, i32 n) => n; } } "
          "i32 f(S* p) => p->f();", "type.default-constant"),
         ("i32 g() => 2; trait S { i32 f<type U>(self, U x, i32 n := g()); } "
@@ -413,4 +413,4 @@ def check_trait_specialization(executable: Path) -> None:
         for stage in ("types", "mir"):
             result = run(executable, "--emit", stage, "--literal-code", code)
             actual = [kind for *_, kind in diagnostics(result)]
-            check(actual == [expected], f"{stage}: {code}: {actual} {result.stderr.decode()}")
+            check(actual == ([expected] if expected else []), f"{stage}: {code}: {actual} {result.stderr.decode()}")

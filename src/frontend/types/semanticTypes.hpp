@@ -62,6 +62,7 @@ namespace AOO::Frontend {
     };
 
     using ConstantTarget = std::tuple<FileID, std::size_t, std::size_t>;
+    using ExpansionPath = std::vector<std::pair<std::size_t, std::size_t>>;
     struct ConstantFunction {
         enum struct Builtin { None, F32FromBits, F64FromBits, F32ToBits, F64ToBits, EnumTag };
         FileID file;
@@ -69,6 +70,7 @@ namespace AOO::Frontend {
         bool lambda;
         std::optional<std::size_t> instance{};
         Builtin builtin = Builtin::None;
+        ExpansionPath expansion{};
         inline auto operator<=>(const ConstantFunction&) const = default;
     };
     struct StaticAddress {
@@ -134,6 +136,8 @@ namespace AOO::Frontend {
         std::optional<DependentExpression> dependentExpression{};
         std::optional<SourceRange> packIndexSource{};
         std::optional<SemanticTypeID> packPatternParameter{};
+        bool emptySlice = false;
+        std::optional<SourceRange> literalAddress{};
         inline std::strong_ordering operator<=>(const SemanticType&) const = default;
     };
 
@@ -623,9 +627,9 @@ namespace AOO::Frontend {
         bool runtimePack = false;
         bool iterationView = false;
         std::vector<ImplicitConversion> itemConversions{};
+        bool reachable = false;
     };
 
-    using ExpansionPath = std::vector<std::pair<std::size_t, std::size_t>>;
 
     struct TypedArgument {
         ExprID value;
@@ -639,6 +643,20 @@ namespace AOO::Frontend {
         SemanticTypeID type;
         std::vector<ImplicitConversion> conversions;
     };
+
+    struct TypedInitializer {
+        InitializerItem item;
+        ExpansionPath path;
+        std::size_t firstField = 0;
+        std::uint64_t count = 0;
+    };
+
+    struct EqualityOperator {
+        DeclarationRef target;
+        std::optional<std::size_t> instance;
+        inline bool operator==(const EqualityOperator&) const = default;
+    };
+    using ElementEquality = std::map<SemanticTypeID, EqualityOperator>;
 
     struct TypedExpression {
         SemanticTypeID type{};
@@ -656,6 +674,7 @@ namespace AOO::Frontend {
         std::optional<std::size_t> conditionInstance{};
         std::optional<SemanticTypeID> unwrapBindingPayload{};
         std::optional<DeclarationRef> equalityOperator{};
+        ElementEquality elementEquality{};
         bool comparisonReversed = false;
         bool equalityReversed = false;
         std::optional<DeclarationRef> iterationOperator{};
@@ -684,7 +703,7 @@ namespace AOO::Frontend {
         std::optional<std::vector<TypedArgument>> arguments{};
         std::vector<std::size_t> parameterSlots{};
         std::map<std::size_t, ExprID> runtimeDefaults{};
-        std::optional<std::vector<std::pair<InitializerItem, ExpansionPath>>> initializers{};
+        std::optional<std::vector<TypedInitializer>> initializers{};
         std::optional<std::size_t> packElement{};
         std::vector<ExpansionPath> foldPatterns{};
         bool unevaluatedConstant = false;
@@ -696,6 +715,7 @@ namespace AOO::Frontend {
         std::vector<ValueSpelling> comptimeSpelling{};
         std::vector<SemanticTypeID> symbolicArguments{};
         bool instanceSelectedBranch = false;
+        bool hasSliceBranch = false;
         bool provisionalIndex = false;
         bool explainedError = false;
     };
@@ -722,6 +742,7 @@ namespace AOO::Frontend {
         std::map<std::size_t, TypedStatement> statements;
         std::vector<TypedBinding> declarations;
         std::map<std::size_t, SemanticTypeID> comptimeTypes{};
+        std::map<std::pair<std::size_t, std::size_t>, bool> checkedBranches{};
     };
 
     struct FunctionInstance {

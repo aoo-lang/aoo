@@ -79,6 +79,7 @@ namespace AOO::Frontend {
         {HandleKind::Variant, "PayloadType", ReflectionKind::Type, "type", "The payload type of the variant, or void if it has no payload."},
         {HandleKind::Variant, "name", ReflectionKind::Value, "u8[N]", "The name of the variant."},
         {HandleKind::Argument, "index", ReflectionKind::Value, "usize", "The position of the argument, starting from 0."},
+        {HandleKind::Argument, "parameter_index", ReflectionKind::Value, "usize", "The position of the parameter that received the argument, starting from 0."},
         {HandleKind::Argument, "is_type", ReflectionKind::Value, "bool", "Whether the argument is a type, including an enum type."},
         {HandleKind::Argument, "is_trait", ReflectionKind::Value, "bool", "Whether the argument is a trait."},
         {HandleKind::Argument, "is_value", ReflectionKind::Value, "bool", "Whether the argument is a comptime value."},

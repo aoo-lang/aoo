@@ -26,17 +26,17 @@ def evaluations(depth: int) -> dict[str, str]:
         arrays.append(f"{prefix} {{ public u8[{length}] arr; }}")
         fields.append(f"{prefix} {{ public usize x = {initial}; }}")
     use = "void use(G0<1> g) {}"
-    # Reading a0 needs to know whether its address can be taken. Each guard
-    # in turn reads the next immutable binding.
+    # Other functions may expose a global before the first call to test.
+    # Each guard reads the next immutable binding.
     guards = [f"u8 a{i} = 1;" for i in range(depth + 1)]
-    guards.append("if a0 == 1 {}")
-    guards.extend(f"if a{i + 1} == 0 {{ auto p = &a{i}; }}" for i in range(depth))
+    guards.append("void test() { if a0 == 1 {} }")
+    guards.extend(f"void expose{i}() {{ if a{i + 1} == 0 {{ auto p = &a{i}; }} }}" for i in range(depth))
     return {
         "constant": COUNTER + f"u64 x = count<{depth - 1}>;",
         "condition": "\n".join([*conditions, use]),
         "array": "\n".join([*arrays, use]),
         "field": "\n".join([*fields, use]),
-        "guard": "\n".join(["void test() {", *guards, "}"]),
+        "guard": "\n".join(guards),
     }
 
 

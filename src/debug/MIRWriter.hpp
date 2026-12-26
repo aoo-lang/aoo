@@ -45,6 +45,16 @@ namespace AOO::Debug {
             out << ",\"begin\":" << at.begin << ",\"end\":" << at.end << ",\"op\":";
             writeJSONString(out, name);
         }
+        inline void lambdaExpansion(const Frontend::ExpansionPath& path) {
+            if (path.empty()) return;
+            out << ",\"lambdaExpansion\":[";
+            bool first = true;
+            for (const auto& [offset, element] : path) {
+                if (!std::exchange(first, false)) out << ',';
+                out << "{\"offset\":" << offset << ",\"element\":" << element << '}';
+            }
+            out << ']';
+        }
         inline void write(const Frontend::SourceFile& source, const Frontend::MIR::Function& fn) {
             out << "{\"file\":";
             writeJSONString(out, source.path());
@@ -53,6 +63,7 @@ namespace AOO::Debug {
             if (fn.instance) out << ",\"instance\":" << *fn.instance;
             if (fn.initializer) out << ",\"initializer\":" << fn.initializer->index;
             if (fn.lambda) out << ",\"lambda\":" << fn.lambda->index;
+            lambdaExpansion(fn.lambdaExpansion);
             if (fn.cExport) out << ",\"cExport\":true";
             out << ",\"complete\":" << (fn.complete ? "true" : "false") << ",\"result\":";
             writeJSONString(out, types.spelling(fn.result));
@@ -93,6 +104,19 @@ namespace AOO::Debug {
                     target(ins.target);
                     if (ins.inlineFrame) out << ",\"inlineFrame\":true";
                     if (ins.instance) out << ",\"instance\":" << *ins.instance;
+                    lambdaExpansion(ins.lambdaExpansion);
+                    if (!ins.elementEquality.empty()) {
+                        out << ",\"elementEquality\":[";
+                        bool first = true;
+                        for (const auto& [type, op] : ins.elementEquality) {
+                            if (!std::exchange(first, false)) out << ',';
+                            out << "{\"typeID\":" << type.index;
+                            target(op.target);
+                            if (op.instance) out << ",\"instance\":" << *op.instance;
+                            out << '}';
+                        }
+                        out << ']';
+                    }
                     if (ins.layoutType) { out << ",\"layoutType\":"; writeJSONString(out, types.spelling(*ins.layoutType)); }
                     if (ins.constant) out << ",\"constant\":{\"file\":" << ins.constant->first << ",\"expr\":" << ins.constant->second.index << '}';
                     out << '}';

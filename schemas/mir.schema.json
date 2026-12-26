@@ -6,6 +6,7 @@
     "fileID": {"type": "integer"},
     "decl": {"type": "integer"},
     "function": {"type": "string"},
+    "lambdaExpansion": {"$ref": "#/$defs/expansionPath"},
     "complete": {"type": "boolean"},
     "result": {"type": "string"},
     "generatorReturn": {"type": "string"},
@@ -40,6 +41,14 @@
   },
   "required": ["file", "fileID", "decl", "function", "complete", "result", "locals", "blocks"],
   "$defs": {
+    "expansionPath": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {"offset": {"type": "integer"}, "element": {"type": "integer"}},
+        "required": ["offset", "element"]
+      }
+    },
     "place": {
       "type": "object",
       "properties": {
@@ -87,10 +96,23 @@
             "end": {"type": "integer"},
             "op": {"type": "string"},
             "layoutType": {"type": "string"},
+            "lambdaExpansion": {"$ref": "#/$defs/expansionPath"},
             "inlineFrame": {"type": "boolean"},
             "inputs": {"type": "array", "items": {"$ref": "#/$defs/operand"}},
             "target": {"$ref": "#/$defs/target"},
             "instance": {"type": "integer"},
+            "elementEquality": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "typeID": {"type": "integer"},
+                  "target": {"$ref": "#/$defs/target"},
+                  "instance": {"type": "integer"}
+                },
+                "required": ["typeID", "target"]
+              }
+            },
             "constant": {
               "type": "object",
               "properties": {"file": {"type": "integer"}, "expr": {"type": "integer"}},
