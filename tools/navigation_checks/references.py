@@ -5,7 +5,7 @@ from pathlib import Path
 from test_frontend import ROOT, check
 from lsp_checks.client import Message, server
 
-from .support import Token, point, span, token_map, tokens, definition, hover_text, hover, check_use, MARKDOWN
+from .support import Token, point, span, token_map, tokens, definition, hover_text, hover, check_use, exact, MARKDOWN
 
 
 def repository(compiler: Path) -> None:
@@ -230,6 +230,54 @@ def patterns_and_fields(compiler: Path, root: Path) -> None:
         check(definition(client, path.as_uri(), code, hyphen) == {
             "uri": path.as_uri(), "range": span(code, code.index("op-"), "op-")
         }, "split operator path")
+
+
+def compiler_identifiers(compiler: Path, root: Path) -> None:
+    path = root / "compiler_identifiers.aoo"
+    source = (
+        'type OS = #target:Os;\n'
+        'type CPU = #target:Arch;\n'
+        'type Library = #target:CLibrary;\n'
+        'OS os = #target:os; CPU arch = #target:arch; Library libc = #target:c_library;\n'
+        'bool flag = #build:option("trace");\n'
+        'u8 wrap(u8 n) => #arith:wrapping(n + 1);\n'
+        'void unused<type T>() { #error("message"); #error_if(false); }\n'
+    )
+    members = (
+        ('#target:os;', 'os', '#target:Os', 'The target operating system.'),
+        ('#target:arch;', 'arch', '#target:Arch', 'The target processor architecture.'),
+        ('#target:c_library;', 'c_library', '#target:CLibrary', 'The target C library.'),
+        ('#target:Os;', 'Os', '', 'The enum of target operating systems.'),
+        ('#target:Arch;', 'Arch', '', 'The enum of target processor architectures.'),
+        ('#target:CLibrary;', 'CLibrary', '', 'The enum of target C libraries.'),
+        ('#build:option(', 'option', 'bool', 'Tells whether the build sets the named option.'),
+        ('#arith:wrapping(', 'wrapping', 'the type of its argument',
+         'Evaluates the argument with wrapping arithmetic for every wrappable operation.'),
+        ('#error(', '#error', '^', 'Reports a compile error with a message supplied by the program.'),
+        ('#error_if(', '#error_if', 'void', 'Reports a compile error if the condition is `true`.'),
+    )
+    with server(compiler, root, capabilities=MARKDOWN, stdio=True) as client:
+        client.open(path, source)
+        check(not client.diagnostics(path, 1), source)
+        for snippet, token, produces, docs in members:
+            full_path = snippet.rstrip(';(')
+            display = "(compiler identifier) " + full_path
+            if produces:
+                display += "\nProduces " + produces
+            exact(client, path, source, snippet, token, display, docs)
+        exact(client, path, source, "#target:Os;", "#target", "(compiler module) #target",
+              "Describes the platform that the program is compiled for.")
+        exact(client, path, source, "#arith:wrapping(", "#arith", "(compiler module) #arith")
+        exact(client, path, source, "#build:option(", "#build", "(compiler module) #build")
+        source += '#error_if(1 == 1);\n#error(f"caught {3} errors");\n'
+        client.edit(path, 2, source)
+        diagnostics = client.diagnostics(path, 2)
+        check([(d["code"], d["message"], d["range"]) for d in diagnostics] == [
+            ("type.compiler-error", "The condition `1 == 1` is true.",
+             span(source, source.index("#error_if(1"), "#error_if(1 == 1)")),
+            ("type.compiler-error", "caught 3 errors",
+             span(source, source.index('#error(f"'), '#error(f"caught {3} errors")')),
+        ] and not any(d.get("relatedInformation") for d in diagnostics), repr(diagnostics))
 
 
 def construction_handles(compiler: Path, root: Path) -> None:

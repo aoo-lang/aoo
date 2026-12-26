@@ -25,20 +25,33 @@ namespace AOO::Frontend {
         CompilerIdentifierForm form;
         CompilerArguments arguments = CompilerArguments::None;
         bool topLevelStatement = false;
+        std::string_view produces{};
+        std::string_view meaning{};
     };
 
     inline constexpr CompilerIdentifier compilerIdentifiers[]{
-        {"#target", {}, CompilerIdentifierForm::Module},
-        {"#target", "Os", CompilerIdentifierForm::Type},
-        {"#target", "Arch", CompilerIdentifierForm::Type},
-        {"#target", "CLibrary", CompilerIdentifierForm::Type},
-        {"#target", "os", CompilerIdentifierForm::Value},
-        {"#target", "arch", CompilerIdentifierForm::Value},
-        {"#target", "c_library", CompilerIdentifierForm::Value},
-        {"#arith", "wrapping", CompilerIdentifierForm::Call, CompilerArguments::Expression},
-        {"#build", "option", CompilerIdentifierForm::Call, CompilerArguments::OptionName},
-        {"#error", {}, CompilerIdentifierForm::Call, CompilerArguments::Message, true},
-        {"#error_if", {}, CompilerIdentifierForm::Call, CompilerArguments::ConditionAndMessage, true},
+        {"#target", {}, CompilerIdentifierForm::Module, CompilerArguments::None, false,
+            {}, "Describes the platform that the program is compiled for."},
+        {"#target", "Os", CompilerIdentifierForm::Type, CompilerArguments::None, false,
+            {}, "The enum of target operating systems."},
+        {"#target", "Arch", CompilerIdentifierForm::Type, CompilerArguments::None, false,
+            {}, "The enum of target processor architectures."},
+        {"#target", "CLibrary", CompilerIdentifierForm::Type, CompilerArguments::None, false,
+            {}, "The enum of target C libraries."},
+        {"#target", "os", CompilerIdentifierForm::Value, CompilerArguments::None, false,
+            "#target:Os", "The target operating system."},
+        {"#target", "arch", CompilerIdentifierForm::Value, CompilerArguments::None, false,
+            "#target:Arch", "The target processor architecture."},
+        {"#target", "c_library", CompilerIdentifierForm::Value, CompilerArguments::None, false,
+            "#target:CLibrary", "The target C library."},
+        {"#arith", "wrapping", CompilerIdentifierForm::Call, CompilerArguments::Expression, false,
+            "the type of its argument", "Evaluates the argument with wrapping arithmetic for every wrappable operation."},
+        {"#build", "option", CompilerIdentifierForm::Call, CompilerArguments::OptionName, false,
+            "bool", "Tells whether the build sets the named option."},
+        {"#error", {}, CompilerIdentifierForm::Call, CompilerArguments::Message, true,
+            "^", "Reports a compile error with a message supplied by the program."},
+        {"#error_if", {}, CompilerIdentifierForm::Call, CompilerArguments::ConditionAndMessage, true,
+            "void", "Reports a compile error if the condition is `true`."},
     };
 
     [[nodiscard]] inline const CompilerIdentifier* compilerIdentifier(std::string_view root, std::string_view member = {}) {
@@ -50,5 +63,11 @@ namespace AOO::Frontend {
 
     [[nodiscard]] inline bool compilerDiagnostic(CompilerArguments kind) {
         return kind == CompilerArguments::Message || kind == CompilerArguments::ConditionAndMessage;
+    }
+
+    [[nodiscard]] inline bool compilerModule(std::string_view root) {
+        return std::ranges::any_of(compilerIdentifiers, [&](const auto& item) {
+            return item.root == root && !item.member.empty();
+        });
     }
 } // namespace AOO::Frontend

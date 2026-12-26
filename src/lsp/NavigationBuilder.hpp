@@ -327,10 +327,45 @@ namespace AOO::LSP {
             }
         }
 
+        inline void compilerHover(const Frontend::NameUse& use) {
+            using namespace Frontend;
+            if (!use.name) return;
+            auto root = session.names.text(*use.name);
+            std::string_view member;
+            const auto prefix = [&](const auto* path) -> std::string_view {
+                if (!path || !path->segment.name || path->segment.name->at.source != use.range) return {};
+                if (const auto* expr = std::get_if<ExprID>(&path->base)) {
+                    if (const auto* name = std::get_if<NameExpr>(&ast.exprs[expr->index].syntax); name && name->compiler && name->name)
+                        return session.names.text(name->name->symbol);
+                } else {
+                    const auto base = std::get<TypeID>(path->base);
+                    if (const auto* name = std::get_if<NamedType>(&ast.types[base.index].syntax); name && name->name)
+                        return session.names.text(name->name->symbol);
+                }
+                return {};
+            };
+            if (!root.starts_with('#')) {
+                member = root;
+                if (const auto* expr = std::get_if<ExprID>(&use.node)) root = prefix(std::get_if<PathExpr>(&ast.exprs[expr->index].syntax));
+                else if (const auto* type = std::get_if<TypeID>(&use.node)) root = prefix(std::get_if<PathType>(&ast.types[type->index].syntax));
+                if (!root.starts_with('#')) return;
+            }
+            const auto* item = compilerIdentifier(root, member);
+            const bool module = member.empty() && compilerModule(root);
+            if (!item && !module) return;
+            std::string code = module ? "(compiler module) " : "(compiler identifier) ";
+            code += root;
+            if (!member.empty()) code += ':' + std::string(member);
+            if (item && !item->produces.empty()) code += "\nProduces " + std::string(item->produces);
+            result.hovers.try_emplace(use.range.begin, Navigation::Hover{use.range, std::move(code),
+                item ? std::string(item->meaning) : std::string{}});
+        }
+
         inline void reference(const Frontend::NameUse& use) {
             auto at = use.range;
             const auto& target = use.target;
             if (at.begin >= at.end || target.status == Frontend::NameStatus::Error || target.kind == "literal") return;
+            compilerHover(use);
             if (target.kind == "current-module") {
                 const auto* entry = declarations.find(target);
                 const auto label = entry ? entry->signature : "module <root>";
