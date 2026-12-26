@@ -47,7 +47,7 @@ A type meets a trait through an implementation, which is written in one of two w
 1. In the body of the type, as `trait Trait { ... }`, which implements the trait for the type being declared.
 2. Out of line, at the top level of a file, as `trait Trait in Type { ... }`.
 
-The body of an implementation defines the member functions of the trait for the type: every required function, and any function with a default implementation that the type replaces. A field requirement is met by the field of the type with the same name, so it isn't written in the implementation, and an implementation with nothing to define is written `trait Trait {}`. Defining a function that the trait doesn't declare is a compile error. Each function must have the signature that the trait declares ([Signatures of implementations](#signatures-of-implementations)). A type has at most one implementation of a trait. Each instantiation of a parametric trait is a trait of its own ([Type identity](types.md#type-identity)), so a type can implement both `Into<u8>` and `Into<u16>`, with at most one implementation of each.
+The body of an implementation defines the member functions of the trait for the type: every required function, and any function with a default implementation that the type replaces, which a forwarding implementation of the trait can rule out ([Forwarding implementations](#forwarding-implementations)). A field requirement is met by the field of the type with the same name, so it isn't written in the implementation, and an implementation with nothing to define is written `trait Trait {}`. Defining a function that the trait doesn't declare is a compile error. Each function must have the signature that the trait declares ([Signatures of implementations](#signatures-of-implementations)). A type has at most one implementation of a trait. Each instantiation of a parametric trait is a trait of its own ([Type identity](types.md#type-identity)), so a type can implement both `Into<u8>` and `Into<u16>`, with at most one implementation of each.
 
 A function defined by an implementation can name its parameters differently from the trait, but these names are only used in its own body. A call of the function uses the parameter names and the default values of the trait's declaration ([Named arguments](functions.md#named-arguments), [Default values](functions.md#default-values)), however the call is written: on an instance, through a trait implementation object ([Trait queries](#trait-queries)) or through a trait pointer ([Trait pointers](#trait-pointers)). So the meaning of a call that only relies on the trait doesn't depend on the type that implements it. A parameter in an implementation can't have a default value, and writing one is a compile error. These rules apply to runtime and comptime parameters.
 
@@ -409,6 +409,55 @@ An available field requirement is reached through the pointer with `->`, as in `
 A trait pointer can't be dereferenced as a whole with `*`, because there is no value whose type is the trait itself. Only member function calls and field requirements with `->` are allowed.
 
 Converting a trait pointer to `void*` or `usize` with `as` gives the address of the value and drops the dispatch table. A `void*` can't be converted back to a trait pointer, because nothing tells which dispatch table to use; it's converted to a pointer to the concrete type first, as in `raw as Square* as Shape*` ([`as`](expressions.md#as)).
+
+### Forwarding implementations
+
+A trait pointer doesn't implement its trait by itself, so a function `u32 total<Shape T>(T[] items)` doesn't accept a slice of `Shape*`. The value it points to can't be passed either, because a trait pointer can't be dereferenced. A forwarding implementation declares that the pointers to a trait implement the trait. It's written with `;` instead of a body, as in `trait Shape in Shape*;`, and the compiler writes the functions, which forward to the pointee. So using the pointer as a value that implements the trait means using the value it points to.
+
+An implementation of a trait for a pointer to the same trait can't have any other meaning, so writing it with a body, as in `trait Shape in Shape* { ... }`, is a compile error. The `;` can't be used for any other implementation, so `trait Shape in Square;` is a compile error too. Like any implementation for a type built by a type construct, a forwarding implementation is written in the module of the trait ([Trait implementations](#trait-implementations)). It's never implied, because a trait can also describe the type itself, such as a trait without members for the types that can be shared between threads, and that doesn't have to be true for a pointer.
+
+`trait Shape in Shape*;` covers `Shape*` and `Shape!*`, and `trait Shape in Shape!*;` covers only `Shape!*`. If a function of the trait has a `self!` receiver, `trait Shape in Shape*;` is a compile error and only the second form can be written, because the function can't be called through a `Shape*`. The receiver of such a function is the pointer, so calling it needs a mutable place that holds the pointer, or a prvalue, although only the pointee is modified. Nullable trait pointers and pointers to intersections aren't covered, and implementations of a trait for them or for a pointer to another trait are ordinary implementations with a body.
+
+Each member of the trait is treated by the first of these rules that applies:
+
+1. A function whose condition is `false` for the pointer type doesn't exist for it ([Signatures of implementations](#signatures-of-implementations)). So a trait can leave a function out for its pointers with the condition `if !(type(self):type:is_trait_pointer)`.
+2. A function that can be called through the pointer, as defined above, is forwarded: `area` is implemented as `self->area()`. This also holds for a function with a default implementation, so a type that replaces the default is respected.
+3. A function that can't be called through the pointer only because it has comptime parameters of its own uses its default implementation, if it has one, with the pointer as `self`. The functions that the default implementation calls on `self` follow these rules in turn.
+4. Any other member is a compile error at the forwarding implementation, which names the member. This includes a field requirement, because a pointer has no fields.
+
+If a trait has a forwarding implementation, no implementation of the trait can replace the default implementation of a function that rule 3 applies to, and doing so is a compile error. Otherwise, the function could do something else for a value than for a pointer to it. A default implementation that asks about `type(self)`, for example about its size, still gets the answer for the pointer type.
+
+```aoo
+trait Shape {
+    u32 area(self);
+    u32 scaled<type N>(self, N factor) => self.area() * (factor as u32);
+}
+
+trait Shape in Shape*; // `area` is forwarded, and `scaled` uses its default implementation.
+
+type Square {
+    public u32 side;
+
+    trait Shape {
+        u32 area(self) => self.side * self.side;
+        u32 scaled<type N>(self, N factor) => 0; // Error: `Shape` has a forwarding implementation, which relies on the default.
+    }
+}
+
+u32 total<Shape T>(T[] items) {
+    u32! sum = 0;
+    for auto item in items { sum += item.area(); }
+    return sum;
+}
+
+u32 mixed(Shape*[] shapes) => total(shapes); // OK: `Shape*` implements `Shape`.
+
+trait Convert {
+    T convert<type T>(self);
+}
+
+trait Convert in Convert*; // Error: `convert` has a comptime parameter and no default implementation.
+```
 
 ### Converting back to a concrete type
 

@@ -1,0 +1,93 @@
+trait Shape {
+    u32 area(self);
+    u32 doubled(self) => self.area() * 2;
+    u32 scaled<type N>(self, N factor) => self.area() * (factor as u32);
+}
+
+trait Shape in Shape*; // OK: Covers `Shape*` and `Shape!*`.
+
+type Square {
+    public u32 side;
+
+    trait Shape {
+        u32 area(self) => self.side * self.side;
+        u32 doubled(self) => 1; // OK: `doubled` is forwarded, so the pointer uses this one too.
+    }
+}
+
+type Odd {
+    trait Shape {
+        u32 area(self) => 1;
+        u32 scaled<type N>(self, N factor) => 0; // Error: The forwarding implementation relies on the default of `scaled`.
+    }
+}
+
+void accept<Shape T>() {}
+u32 total<Shape T>(T[] items) {
+    u32! sum = 0;
+    for auto item in items { sum += item.area(); }
+    return sum;
+}
+u32 scaledBy<Shape T>(T item, u8 factor) => item.scaled(factor);
+
+void pointers(Square* square, Shape*[] shapes, Shape!*[] editable) {
+    u32 a = total(shapes); // OK
+    u32 b = total(editable); // OK
+    u32 c = scaledBy(square as Shape*, 2); // OK: The default of `scaled` calls the forwarded `area`.
+    accept<Square*>(); // Error: A forwarding implementation covers trait pointers, not pointers to types.
+    accept<Shape*?>(); // Error: A nullable pointer isn't covered.
+}
+
+trait Grow { void grow(self!); }
+trait Grow in Grow*; // Error: `grow` has a `self!` receiver. Write `Grow!*`.
+
+trait Shrink { void shrink(self!); }
+trait Shrink in Shrink!*; // OK
+
+void acceptShrink<Shrink T>() {}
+void shrinkAll<Shrink T>(T! item) { item.shrink(); }
+
+void mutability(~Shrink!* p) {
+    acceptShrink<Shrink!*>(); // OK
+    acceptShrink<Shrink*>(); // Error: Only `Shrink!*` is covered.
+    Shrink!*! q = p;
+    shrinkAll(q!); // OK: The receiver is the pointer, which is in a mutable place.
+    shrinkAll(p); // Error: `p` is immutable, and a mutable view is written with `!`.
+}
+
+trait Written { u32 id(self); }
+trait Written in Written* { u32 id(self) => 0; } // Error: Write `trait Written in Written*;`.
+trait Written in Square; // Error: Only an implementation for a pointer to the trait is written with `;`.
+
+trait Convert { T convert<type T>(self); }
+trait Convert in Convert*; // Error: `convert` has a comptime parameter and no default implementation.
+
+trait Copy { type(self) copy(self); }
+trait Copy in Copy*; // Error: The return type of `copy` mentions `type(self)`.
+
+trait Consume { void consume(~self); }
+trait Consume in Consume*; // Error: `consume` has a `~self` receiver.
+
+trait Make { u32 make(); }
+trait Make in Make*; // Error: `make` has no receiver.
+
+trait Id { u32 id; }
+trait Id in Id*; // Error: A pointer has no field `id`.
+
+trait Partial {
+    u32 id(self);
+    u32 convert<type N>(self, N value) if !(type(self):type:is_trait_pointer);
+}
+trait Partial in Partial*; // OK: `convert` doesn't exist for a trait pointer.
+
+u32 convertIt<Partial T>(T item) => item.convert(1u8); // Error: For `Partial*`, the condition of `convert` is `false`.
+void partial(Partial* p) {
+    convertIt(p);
+}
+
+trait Marker {}
+trait Marker in Marker*; // OK: The trait has no members.
+
+trait Other { u32 other(self); }
+trait Other in Shape* { u32 other(self) => self->area(); } // OK: An ordinary implementation of another trait.
+trait Other in Other*? { u32 other(self) => if (auto p = self) p->other() else 0; } // OK: An ordinary implementation for another type.

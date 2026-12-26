@@ -212,13 +212,13 @@ TraitMember     = Visibility ":"
 FieldRequirement = Type IDENT ";" ;
 TraitAlias      = "trait" IDENT ComptimeParams? "=" TraitExpr ";" ;
 
-TraitImpl       = "trait" TraitRef "in" Type DeclCondition? ImplBody ;
+TraitImpl       = "trait" TraitRef "in" Type DeclCondition? ( ImplBody | ";" ) ;  (* ";" only for a pointer to the trait itself *)
 InlineTraitImpl = "trait" TraitRef DeclCondition? ImplBody ;
 TraitRef        = ( IDENT | ModuleItem ) ( · ComptimeArgs )? ( · ":" · IDENT ( · ComptimeArgs )? )* ;
 ImplBody        = "{" ( "..." | ( FunctionDecl | OperatorDecl )* ) "}" ;
 ```
 
-In the `Type` of a `TraitImpl`, a comptime argument can be a `ComptimeParam`, as in `trait Clone in Vec<type T> { ... }`. `"type" IDENT` can also be written as the `TypeAtom` of a pointee, an element type, a yield type or a return type of an iterator type, as in `type T[]` and `type Y~>type R`, and `"usize" IDENT` as the length of an array type, as in `u8[usize N]` ([Implementations for constructed types](traits.md#implementations-for-constructed-types)). See [Trait declarations](traits.md#trait-declarations), [Trait implementations](traits.md#trait-implementations) and [Trait aliases](traits.md#trait-aliases).
+In the `Type` of a `TraitImpl`, a comptime argument can be a `ComptimeParam`, as in `trait Clone in Vec<type T> { ... }`. `"type" IDENT` can also be written as the `TypeAtom` of a pointee, an element type, a yield type or a return type of an iterator type, as in `type T[]` and `type Y~>type R`, and `"usize" IDENT` as the length of an array type, as in `u8[usize N]` ([Implementations for constructed types](traits.md#implementations-for-constructed-types)). See [Trait declarations](traits.md#trait-declarations), [Trait implementations](traits.md#trait-implementations), [Forwarding implementations](traits.md#forwarding-implementations) and [Trait aliases](traits.md#trait-aliases).
 
 ### Functions
 
