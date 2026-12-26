@@ -196,3 +196,23 @@ void adjacentTypePacks() {
     usize e = Zip<Ks := u8; u16>:type:size; // OK: `Vs` is empty.
     usize f = Zip<Vs := u32, u8>:type:size; // Error: A positional type follows a named argument.
 }
+
+trait Show { void show(self); }
+trait Show in u8 { void show(self) {} }
+trait Show in u16 { void show(self) {} }
+
+void showAll<Show... Ts>(Ts... args) { // OK: `Ts` holds types that implement `Show`.
+    for auto arg in args { arg.show(); } // OK
+}
+
+type Shown<Show... Ts> [
+    public Ts... items; // OK
+]
+
+void requirements() {
+    showAll(1u8, 2u16); // OK
+    showAll(); // OK: An empty pack has no element that could fail the requirement.
+    showAll(1u8, true); // Error: `bool` doesn't implement `Show`.
+    Shown<u8, u16> pair = [1, 2]; // OK
+    usize size = Shown<u8, bool>:type:size; // Error: `bool` doesn't implement `Show`.
+}
