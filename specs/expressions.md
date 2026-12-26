@@ -82,7 +82,7 @@ Value operators use the following precedence and associativity, from highest pre
 | Value `if` | `if (condition) then-expression else else-expression` ([`if`](statements.md#if)) | Right |
 | Assignment | `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, `>>=`, `&=`, `^=`, `\|=`, transfer `:=` ([Transfers](ownership.md#transfers)) | None |
 
-A [value fold](compile-time.md#folds) such as `...+(args)` is a primary expression. Its closing parenthesis ends the pattern, so `...+(args) * 2` multiplies the result. A list expansion occupies a whole list item and has no precedence as an expression. A postfix label selects a pack element before any subsequent postfix operation, as in `xs'a[0]` ([Binding pack elements](compile-time.md#binding-pack-elements)).
+A [value fold](compile-time.md#folds) such as `...+(args)` is a primary expression. Its closing parenthesis ends the pattern, so `...+(args) * 2` multiplies the result. A list expansion occupies a whole list item, an [expansion statement](compile-time.md#expansion-statements) is a whole statement, and neither has a precedence as an expression. A postfix label selects a pack element before any subsequent postfix operation, as in `xs'a[0]` ([Binding pack elements](compile-time.md#binding-pack-elements)).
 
 Prefix `in` has lower precedence than every binary operator except assignment, so its operand is a whole range expression: `in 0..n` is `in (0..n)`, and `in a + b` is `in (a + b)`. An `in` expression used as an operand of a higher-precedence operator is written in parentheses, as in `(in bag)()`.
 

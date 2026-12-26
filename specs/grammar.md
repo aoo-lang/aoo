@@ -100,7 +100,7 @@ The productions below are context-free, but some tokens can only be classified, 
 7. The parameter list of a closure type and of a lambda is the first `(` after the return type, so a return type that is a function type is written in grouping parentheses ([Closure type construct](types.md#closure-type-construct), [Lambdas and captures](functions.md#lambdas-and-captures)). Of a conversion operator, as in `op T(~self)`, the last parenthesized list before the body is the parameter list.
 8. When `if` or `for` is directly followed by `(`, the matching `)` ends the condition or the head ([`if`](statements.md#if), [Loops](statements.md#loops)). After `op`, `if` is the name of the condition operator, and the `(` after it begins its parameter list ([Condition operator](expressions.md#condition-operator)).
 9. The `else` branch of a value `if` and the expression body of a lambda extend as far to the right as possible ([`if`](statements.md#if), [Converting closure values to function values](types.md#converting-closure-values-to-function-values)).
-10. A `...` alone in a body is a [hole](program.md#holes). In parameter declarations it follows the complete kind or type. In an initializer, `...` separated from `=` by trivia introduces a spread. A binary operator touching a leading `...` introduces a fold, even if the operator also has a unary form. A leading `...` followed immediately by `(` or a label starts a delimited list expansion. The short list form is available only outside all other expansion patterns, and its first token cannot be `(`, a label or a prefix operator. See [Expansion](compile-time.md#expansion).
+10. A `...` alone in a body is a [hole](program.md#holes). In parameter declarations it follows the complete kind or type. In an initializer, `...` separated from `=` by trivia introduces a spread. A binary operator touching a leading `...` introduces a fold, even if the operator also has a unary form. A leading `...` followed immediately by `(` or a label starts a delimited list expansion or expansion statement. The short form of both is available only outside all other expansion patterns, and its first token cannot be `(`, a label or a prefix operator. See [Expansion](compile-time.md#expansion).
 11. A prefix `in` has no left operand, and a trait query `Trait in Type` has one ([Iteration](statements.md#iteration), [Operator precedence](expressions.md#operator-precedence)).
 12. `:=` in a parameter declaration or after the parameter name of a named argument is a delimiter, and elsewhere it's the transfer operator ([Operator precedence](expressions.md#operator-precedence)).
 13. A `module` directly followed by `:` begins a path to a declaration of the file's own module ([Paths](program.md#paths)), and any other `module` begins a module declaration or belongs to an import.
@@ -322,10 +322,11 @@ Statement       = Block
                 | "break" LABEL? Expr? ";"
                 | "continue" LABEL? ";"
                 | UnwrapStatement
+                | ExpansionStatement
                 | Expr ";" ;
 ```
 
-An expression statement can't consist only of a place. See [Blocks](statements.md#blocks), [`return`](statements.md#return), [Generator functions](functions.md#generator-functions) and [`break` and `continue`](statements.md#break-and-continue).
+An expression statement can't consist only of a place, and neither can the pattern of an expansion statement. See [Blocks](statements.md#blocks), [Expansion statements](compile-time.md#expansion-statements), [`return`](statements.md#return), [Generator functions](functions.md#generator-functions) and [`break` and `continue`](statements.md#break-and-continue).
 
 ### Declarations in blocks
 
@@ -478,6 +479,9 @@ ValueExpansion  = "..." · PostfixExpr
 ComptimeExpansion
                 = "..." · ( PostfixType | PostfixExpr )
                 | "..." · PatternOpen ComptimeArg ")" ;
+ExpansionStatement
+                = "..." · PostfixExpr ";"
+                | "..." · PatternOpen Expr ")" ";" ;
 PatternOpen     = "(" | LABEL · "(" ;
 ValueFold       = "..." · FoldOp · PatternOpen IfLevel ")" ;
 TraitFold       = "..." · ( "|" | "&" ) · PatternOpen TraitExpr ")" ;
@@ -485,7 +489,7 @@ FoldOp          = "+" | "-" | "*" | "/" | "%" | "<<" | ">>"
                 | "&" | "|" | "^" | "&&" | "||" ;
 ```
 
-The short alternatives of `ValueExpansion`, `ComptimeExpansion` and `CallableParam` are subject to rule 10 above. A value pattern is used in a runtime argument or positional initializer and a comptime pattern in a comptime argument. The `...` of a fold starts a single operand even at the beginning of a list item. A delimited expansion ends at its matching `)`. Only a fold can be an operand. A postfix `LABEL` selects an element of a pack at an enclosing expansion. Parentheses around a pattern preserve the argument position of a call-site marker. See [Expansion](compile-time.md#expansion).
+The short alternatives of `ValueExpansion`, `ComptimeExpansion`, `ExpansionStatement` and `CallableParam` are subject to rule 10 above. A value pattern is used in a runtime argument or positional initializer and a comptime pattern in a comptime argument. The `...` of a fold starts a single operand even at the beginning of a list item. A delimited expansion ends at its matching `)`. Only a fold can be an operand. A postfix `LABEL` selects an element of a pack at an enclosing expansion. Parentheses around a pattern preserve the argument position of a call-site marker. See [Expansion](compile-time.md#expansion).
 
 ### Initializer lists and lambdas
 

@@ -55,6 +55,8 @@ A `;` alone isn't a statement, so `if (ready);` and `f();;` are compile errors.
 
 An expression followed by `;` is a statement, and its value is discarded. If the expression is only a place ([Places and prvalues](expressions.md#places-and-prvalues)), like `text;`, `p->count;` or `(items[i]);`, it's a compile error, because the statement would do nothing. The error suggests `~text;`, in case the value was meant to be destroyed ([Moving and voiding](ownership.md#moving-and-voiding)). The same applies wherever else the value of an expression is discarded: after `=>` in an arm of a statement match ([Arm bodies](#arm-bodies)), and in `init` and `post` of a C-style loop ([Loops](#loops)).
 
+A pattern written after `...` and followed by `;`, as in `...log(args);`, is an expansion statement, which runs the pattern once for each element of a parameter pack ([Expansion statements](compile-time.md#expansion-statements)). A fold such as `...&&(check(args))` is an expression instead, so `...&&(check(args));` is an ordinary expression statement ([Folds](compile-time.md#folds)).
+
 A block `{ statements }` is a sequence of statements in a scope of its own, which can access the variables of the enclosing scopes. A block can be written as the body of a function, a lambda, a loop or a `match` arm, as a branch of an `if`, as the handler of `expr else` ([Unwrapping with `else`](#unwrapping-with-else)), and as a statement. A block isn't an expression and has no value, so a `{` where only an expression can be written begins an initializer list ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)).
 
 ## `if`

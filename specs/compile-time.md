@@ -199,7 +199,7 @@ void pairs() {
 
 ### Expansion
 
-A pack declaration keeps the suffix on the complete kind or type, as in `type... Ts`, `u8[auto]... Pieces` and `Ts... args`. At a use, `...` starts an expansion. The part repeated for each element is its *pattern*. A list expansion supplies zero or more consecutive items to one list. A fold combines the instances of the pattern into one result.
+A pack declaration keeps the suffix on the complete kind or type, as in `type... Ts`, `u8[auto]... Pieces` and `Ts... args`. At a use, `...` starts an expansion. The part repeated for each element is its *pattern*. A list expansion supplies zero or more consecutive items to one list. An expansion statement runs the instances of the pattern as consecutive statements. A fold combines the instances into one result.
 
 #### List expansion
 
@@ -211,9 +211,31 @@ Only an outermost, unlabeled list expansion may omit its parentheses. In this fo
 
 Expand the items before [distributing arguments](#distributing-arguments) or assigning positional fields. Each resulting item has the same expected type, access checks and effects as if written there directly. In particular, `consume(...(~args))` supplies `~a, ~b`, `bump(...args!)` supplies `a!, b!`, and `Triple [...args]` initializes its fields in order with one item per element using the ordinary move and `dup` rules. The pattern delimiters preserve the argument position of `~` and `!` ([Void contracts](functions.md#void-contracts), [Access overlap](ownership.md#access-overlap)). A named argument or a single formatted string interpolation can't receive a list expansion directly.
 
+#### Expansion statements
+
+An expansion statement runs a pattern once per element, as consecutive statements. It's written like a list expansion followed by `;`, with the same rules for the parentheses and the label, as in `...log(args);`, `...(~args);` and `...'a(row(...(combine(xs'a, ys))));`. The pattern is an expression that can be written as an expression statement ([Blocks](statements.md#blocks)), including an assignment, which needs the parentheses, as in `...(total += args);`. It can't be `expr else handler` ([Unwrapping with `else`](statements.md#unwrapping-with-else)).
+
+Each instance is an expression statement of its own, and the instances run in order. The value of an instance is discarded, and the prvalues created in it are destroyed before the next instance runs ([Evaluation order](expressions.md#evaluation-order)). An empty pack runs nothing.
+
+```aoo
+void appendPieces<u8[auto]... Pieces, type... Ts>(String! out, Ts... args) {
+    ...appendPiece<Pieces>(out!, args);
+}
+
+void assign<type... Ts>(Tuple<...Ts>! target, ~Tuple<...Ts> source) {
+    ...(target.items = source.items);
+}
+```
+
+If both packs of `appendPieces` have two elements, its body means `appendPiece<Pieces[0]>(out!, args[0]); appendPiece<Pieces[1]>(out!, args[1]);`. The body of `assign` assigns the elements of the field pack `items` one by one ([Field packs](types.md#field-packs)).
+
+A pattern that is only a place is a compile error, like any other statement that consists only of a place, so `...args;` is an error. Write `...(~args);` to destroy the elements of a pack that the function owns.
+
+An expansion statement is a single statement, whatever the number of elements. So it can be a branch of an `if` or the body of a loop without braces, and `if (ready) ...log(args);` runs either all of the instances or none. It isn't an expression and has no result, so it can't be an initializer, an operand, the expression after `=>`, or `init` or `post` of a C-style loop. A function whose body only expands a statement is written with a block, as in `void logAll<type... Ts>(Ts... args) { ...log(args); }`.
+
 #### Binding pack elements
 
-Each list expansion and each fold introduces a boundary. Resolve every occurrence of a pack independently, using the following rules:
+Each list expansion, each expansion statement and each fold introduces a boundary. Resolve every occurrence of a pack independently, using the following rules:
 
 1. An explicit suffix label, as in `xs'outer`, selects the element for that enclosing boundary. The label touches the pack. The selected element retains its kind and, for a runtime parameter or an element of a field pack, its access rights and whether it's a place or a prvalue. Selection never copies or moves it. Further operations apply to that element.
 2. A pack immediately followed by a path step `:` or a directly attached `[` is the whole pack. This holds for every bracket form, including an index, a slice, `[]` and `[auto]`. Grouping the operand makes no difference. If the operation doesn't exist on the pack, the use is an error even if every element supports it. A positional initializer list separated by trivia is a different construct. A pack used as the sequence of a [pack loop](#iterating-a-pack) also denotes the whole pack.
@@ -257,7 +279,9 @@ For example, `...+(args) * 2` doubles the sum. In `...+'a(...*(combine(xs'a, ys)
 
 Iterating a pack with `for ... in` is unrolled at compile time: the body is instantiated once per element, in order, and the loop variable binds that element. The loop variable is declared with the kind of the elements: `for type U in Ts { body }` for a pack of types, where `enum` can be written instead of `type` if the pack is declared with `enum...`, `for trait R in Rs { body }` for a pack of traits, and `for Type x in values { body }` for a pack of values, where `Type` is usually `auto`, because the elements may have different types. A type or trait loop variable names its element like a comptime parameter. The loop variable of a pack of compile-time values, such as a comptime value pack or a pack of reflection handles, is the element itself, and it's compile-time known ([Compile-time known expressions](#compile-time-known-expressions)), so `auto!` can't be written for it. `break` leaves the whole loop, and `continue` goes on with the next element.
 
-Iterating a value pack of runtime parameters with `for Type arg in args { body }`, or the elements of a field pack with `for Type item in value.items { body }`, binds each element as a view, like a loop over an array ([Iteration](statements.md#iteration)): `auto arg` is an immutable view, and `auto! arg` is a mutable view and requires `in args!` or `in value.items!` ([Mutability](ownership.md#mutability)). A loop never voids the pack, so `~auto arg` and `in ~args` are compile errors ([Void contracts](functions.md#void-contracts), [Moving and voiding](ownership.md#moving-and-voiding)). To consume the elements, expand the pack into a consuming position instead, as in `consumeAll(...(~args))` or `Type [...args]`.
+Iterating a value pack of runtime parameters with `for Type arg in args { body }`, or the elements of a field pack with `for Type item in value.items { body }`, binds each element as a view, like a loop over an array ([Iteration](statements.md#iteration)): `auto arg` is an immutable view, and `auto! arg` is a mutable view and requires `in args!` or `in value.items!` ([Mutability](ownership.md#mutability)). A loop never voids the pack, so `~auto arg` and `in ~args` are compile errors ([Void contracts](functions.md#void-contracts), [Moving and voiding](ownership.md#moving-and-voiding)). To consume the elements, expand the pack into a consuming position instead, as in `consumeAll(...(~args))`, `...consume(~args);` or `Type [...args]`.
+
+A loop goes through one pack, and its body can have any number of statements and use `break` and `continue`. To go through several packs together, or to run a single expression for each element, use an [expansion statement](#expansion-statements).
 
 ### Length and indexing
 

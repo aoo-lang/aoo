@@ -1,0 +1,82 @@
+import std:container:String;
+
+type Tuple<type... Ts> [
+public:
+    Ts... items;
+]
+
+enum Result<type T, type E> {
+    Ok(T),
+else:
+    Err(E),
+}
+
+type Sep {}
+
+void log<type T>(T value) {}
+void consume<type T>(~T value) {}
+void add(u64! total, u64 value) { total += value; }
+void pair(i32 x, i32 y) {}
+i32 combine(i32 x, i32 y) => x + y;
+i32 row(i32... values) => values:len as i32;
+bool check(i32 x) => x > 0;
+u32 next() {...}
+Result<u32, u8> parse(i32 x) {...}
+
+void forms<type... Ts>(Ts... args) {
+    ...log(args); // OK: `log(args[0]); log(args[1]); ...`.
+    ...(log(args)); // OK: Same as above.
+    ...'a(log(args'a)); // OK: Same as above.
+    ... log(args); // Error: The pattern must touch `...`.
+    ...log(args) // Error: A statement ends with `;`.
+}
+
+void appendPiece<u8[auto] Piece, type T>(String! out, T value) {}
+void appendPieces<u8[auto]... Pieces, type... Ts>(String! out, Ts... args) {
+    ...appendPiece<Pieces>(out!, args); // OK: Both packs advance together.
+}
+
+void pieces(String! out) {
+    appendPieces<"a", "b">(out!, 1u8, 2u16); // OK
+    appendPieces(out!); // OK: Empty packs run nothing.
+    appendPieces<"a", "b">(out!, 1u8); // Error: The packs in the pattern have different lengths.
+}
+
+void nested(i32... xs, Sep sep, i32... ys) {
+    ...'a(row(...(combine(xs'a, ys)))); // OK: One call of `row` per element of `xs`.
+    ...'a(row(...combine(xs'a, ys))); // Error: A nested list expansion requires parentheses.
+    ...(row(...(xs))); // Error: Only the inner boundary selects elements.
+    ...next(); // Error: No pack participates.
+}
+
+void assignments<type... Ts>(u64! total, u64... values, Tuple<...Ts>! target, ~Tuple<...Ts> source) {
+    ...(total += values); // OK
+    ...add(total!, values); // OK
+    ...(target.items = source.items); // OK: Moves the elements one by one.
+    ...total += values; // Error: An assignment needs the pattern parentheses.
+}
+
+void places<type... Ts>(~Ts... args) {
+    ...args; // Error: The statement does nothing. Write `...(~args);` to destroy the elements.
+    ...(args); // Error: The parentheses don't change that.
+    ...(~args); // OK: Destroys every element.
+    ...log(args); // Error: The elements are voided.
+}
+
+void owned<type... Ts>(~Ts... args) {
+    ...consume(~args); // OK
+}
+
+void singleStatement(bool ready, i32... xs) {
+    if (ready) ...log(xs); // OK: The branch is the whole expansion.
+    else ...pair(xs, 0); // OK
+    for (0..3) ...log(xs); // OK
+    ...log(xs) + 1; // Error: An expansion statement has no result.
+    auto x = ...log(xs); // Error: An expansion statement isn't an expression.
+    ...(parse(xs) else return); // Error: The pattern can't contain `expr else handler`.
+    ...&&(check(xs)); // OK: A fold is an expression.
+}
+
+void block(i32... xs) { ...log(xs); } // OK
+void hole(i32... xs) {...} // OK
+void expressionBody(i32... xs) => ...log(xs); // Error: Write `{ ...log(xs); }`.
