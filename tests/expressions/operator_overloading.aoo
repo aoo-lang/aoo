@@ -428,14 +428,14 @@ enum Holder {
     Many(Holder[]),
 }
 
-void sequenceEquality(u8[] a, u8![] b, u8[3] fixed, u16[] wide, Tag[] tags, Tag[2] pair, u8[][] words, u8*[] pointers) {
+void sequenceEquality(u8[] a, u8![] b, u8[3] fixed, u32[] wide, Tag[] tags, Tag[2] pair, u8[][] words, u8*[] pointers) {
     bool slices = a == b; // OK: The `!` of the elements doesn't matter.
     bool mixed = a == fixed; // OK: `false` if `a` doesn't have 3 elements.
     bool reversed = fixed != a; // OK
     bool elements = tags == pair; // OK: Calls `Tag:op==` for each pair of elements if the lengths are equal.
     bool nested = words == words; // OK: The inner slices are compared by their elements.
     bool addresses = pointers == pointers; // OK: Pointers are compared by their addresses.
-    bool widths = a == wide; // Error: The element types `u8` and `u16` are different.
+    bool widths = a == wide; // Error: The element types `u8` and `u32` are different, and no trait supplies the comparison.
     bool less = a < b; // Error: Slices have no relational operators.
 }
 
