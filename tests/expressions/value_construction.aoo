@@ -256,3 +256,12 @@ void handles(Point old) {
     Point first = firstOnly<Point>(5); // OK: `y` takes its default value.
     Fields hidden = build<Fields>();
 }
+
+void shortenedPositional(Triple base) {
+    Triple a [1, 2, 3]; // OK: The same as `Triple a = [1, 2, 3];`.
+    Triple b[1, 2, 3]; // OK: Trivia before the `[` is optional.
+    Triple c [0; 3], d [4, ...=base]; // OK
+    u8[4] e [1, 2, 3, 4]; // OK
+    u8[auto] f [1, 2, 3]; // OK: `f` is a `u8[3]`.
+    u8 g[4]; // Error: `u8` can't be initialized with the positional syntax. An array of 4 elements is declared with the type `u8[4]`.
+}

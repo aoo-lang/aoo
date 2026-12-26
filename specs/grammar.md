@@ -334,7 +334,8 @@ An expression statement can't consist only of a place, and neither can the patte
 VariableDecl    = Type Declarator ( "," Declarator )* ";" ;
 Declarator      = IDENT ComptimeParams? "=" ( IfLevel | UnwrapExpr )
                 | IDENT ":=" Expr
-                | IDENT "{" ( "..." | List(FieldInit) )? "}" ;
+                | IDENT "{" ( "..." | List(FieldInit) )? "}"
+                | IDENT "[" ( "..." | List(PositionalInit) )? "]" ;
 Destructuring   = "auto" ( · "!" )? "[" List(IDENT | "void") "]" "=" Expr ";"
                 | "auto" ( · "!" )? "{" List(NamedBinding) "}" "=" Expr ";" ;
 NamedBinding    = ( IDENT "=" )? IDENT ;                (* a new name, then the field it's initialized from *)
