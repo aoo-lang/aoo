@@ -162,7 +162,7 @@ See [Imports](program.md#imports) and [Re-exports](program.md#re-exports). With 
 Modifier        = HASH_IDENT ( · ":" · IDENT )* ( · "(" List(Argument)? ")" )? ;
 ```
 
-Any number of `Modifier`s can be written before a `TopLevelItem`, a `TypeMember`, a `TraitMember`, a `Variant`, a `Param`, a `Capture` and a `Statement`. The productions don't repeat this. See [Forms and positions](compiler-identifiers.md#forms-and-positions).
+Any number of `Modifier`s can be written before a `TopLevelItem`, a `TypeMember`, a `TraitMember`, a `Variant`, a `Param`, a `Capture` and a `Statement`. The productions don't repeat this. A `Modifier` that is an extension of another compiler can have any tokens with matching brackets as its arguments. See [Forms and positions](compiler-identifiers.md#forms-and-positions) and [Modifiers of other compilers](compiler-identifiers.md#modifiers-of-other-compilers).
 
 ### Types
 

@@ -25,7 +25,15 @@ The compiler identifiers that this chapter defines are either required or option
 | `#target:arch`, `#target:os`, `#target:c_library` | Required | [`#target`](#target) |
 | `#target:Arch`, `#target:Os`, `#target:CLibrary` | Required | [`#target`](#target) |
 
-A compiler can also provide extensions, whose meaning it decides itself. An extension is always in a compiler module named after the compiler, as in `#aoo:trace` for a compiler named `aoo`, so it never collides with a compiler identifier that a later version of this specification defines. This specification reserves every other compiler identifier and never defines one in a compiler module that is named after a compiler. A compiler doesn't have to provide the extensions of another one, but it can, with the same names and meanings. Using a compiler identifier that the compiler doesn't provide is a compile error, except in a branch that is discarded at compile time ([Identifiers in discarded branches](#identifiers-in-discarded-branches)).
+A compiler can also provide extensions, whose meaning it decides itself. An extension is always in a compiler module named after the compiler, as in `#aoo:trace` for a compiler named `aoo`. The names `arith`, `build`, `error`, `error_if`, `restrict`, `target` and `volatile` are reserved for this specification, so a compiler can't use them for the compiler module of its extensions. A later version of this specification can reserve more names, but never one that is already the name of a compiler. A compiler doesn't have to provide the extensions of another one, but it can, with the same names and meanings.
+
+The path of a compiler identifier that the compiler doesn't provide tells where it would come from:
+
+1. If the path has only one part, as in `#name`, or starts with a reserved name, only this specification could define it.
+2. If the path starts with the name of the compiler itself, it would be one of its own extensions.
+3. Otherwise, it's an extension of another compiler.
+
+Using a compiler identifier that the compiler doesn't provide is a compile error, with two exceptions: an extension of another compiler is ignored where a modifier can be written ([Modifiers of other compilers](#modifiers-of-other-compilers)), and a branch that is discarded at compile time can contain any of them ([Identifiers in discarded branches](#identifiers-in-discarded-branches)).
 
 ## Forms and positions
 
@@ -41,16 +49,32 @@ A modifier is never a part of a type. It doesn't change the type of what it appl
 
 An extension can have any of these forms or another one, in which case the compiler also decides how the tokens after it are read.
 
+### Modifiers of other compilers
+
+An extension of another compiler that the compiler doesn't provide is ignored where a modifier can be written. The program then means the same as without the path and the argument list of the extension, and the compiler emits a warning. The arguments only need to be made of valid tokens with matching brackets. The code that is left is checked as usual, so it's a compile error if it isn't valid.
+
+```aoo
+void fill(u8!* to, u8 value, usize count) {
+    #vendor:unroll(4) for (usize! i = 0; i < count; i++) { to[i] = value; } // OK: A compiler that doesn't provide `#vendor:unroll` runs the plain loop.
+    #vendor:Block first = loadBlock(to); // Error if the compiler doesn't provide `#vendor:Block`: `first = loadBlock(to);` is left, but there's no variable `first`.
+    u32 bits = #vendor:count_bits(value); // Error if the compiler doesn't provide `#vendor:count_bits`: No modifier can be written here.
+}
+```
+
+So an extension must be defined in such a way that ignoring it is harmless: if a program is valid both with it and without it, the program must also be correct without it. A modifier can therefore make a program faster or add checks to it, for example. An extension that a program can't do without needs a form that leaves no valid code behind when it's ignored, such as a value.
+
 ### Identifiers in discarded branches
 
 A branch that is discarded at compile time can contain compiler identifiers that the compiler doesn't provide, so a file can use the extensions of several compilers. This applies to the blocks of a compile-time `if` and of a top-level `if` ([Compile-time `if`](compile-time.md#compile-time-if), [Top-level `if`](program.md#top-level-if)). The compiler doesn't know how such an identifier affects the tokens around it, so a discarded block that contains one only needs to be made of valid tokens with matching brackets, instead of being syntactically valid.
 
 ```aoo
-void copy(u8!* to, u8* from, usize count) {
-    if #build:option("vendor-hints") {
-        #vendor:unroll(4) for (usize! i = 0; i < count; i++) { to[i] = from[i]; } // Error only if the option is set and the compiler doesn't provide `#vendor:unroll`.
+u32 countBits(u32 x) {
+    if #build:option("vendor-intrinsics") {
+        return #vendor:count_bits(x); // Error only if the option is set and the compiler doesn't provide `#vendor:count_bits`.
     } else {
-        for (usize! i = 0; i < count; i++) { to[i] = from[i]; }
+        u32! bits = 0;
+        for (u32! rest = x; rest != 0; rest >>= 1) { bits += rest & 1; }
+        return bits;
     }
 }
 ```

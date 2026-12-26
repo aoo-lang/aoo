@@ -1,5 +1,5 @@
-// No compiler provides `#nothing:here`, and this specification doesn't define any modifier yet.
-void unknownModifier(#nothing:here u8* pointer) {} // Error: The compiler doesn't provide `#nothing:here`.
+// No compiler is named `nothing`, so `#nothing:here` is always an extension of another compiler.
+void unknownModifier(#nothing:here u8* pointer) {} // OK: The modifier is ignored, and the compiler emits a warning.
 
 u32 spaced(u32 x) => #arith:wrapping (x + 1); // Error: The argument list must directly follow `#arith:wrapping`.
 u32 named(u32 x) => #arith:wrapping(expr := x + 1); // Error: The arguments of a compiler identifier can't be named.
@@ -10,7 +10,8 @@ void discarded(u8* pointer) {
     if false { #nothing:here unroll 4 -> (pointer); } // OK: Only the tokens and the brackets are checked.
     if false { #nothing:here (pointer; } // Error: The brackets don't match.
     if false { pointer pointer; } // Error: Without an unknown compiler identifier, the branch must be syntactically valid.
-    if true { #nothing:here u8* copy = pointer; } // Error: The branch is compiled.
+    if true { #nothing:here u8* copy = pointer; } // OK: The branch is compiled, and the modifier is ignored.
+    if true { u8* copy = #nothing:here(pointer); } // Error: The branch is compiled, and no modifier can be written here.
 }
 
 void perInstance<type T>(T value) {
@@ -18,5 +19,37 @@ void perInstance<type T>(T value) {
 }
 
 if #build:option("never-set") {
-    #nothing:here export u8 flag = 1; // OK if the build doesn't set the option.
+    export u8 flag = #nothing:here(1); // OK if the build doesn't set the option.
 }
+
+// Modifiers of other compilers are ignored in every position of a modifier.
+#nothing:here export u8 exported = 1; // OK
+#nothing:here(any -> tokens, [4 4]) #nothing:deeper:there u8 several = 1; // OK: The arguments only need valid tokens with matching brackets.
+#nothing:here type Marked {
+    #nothing:here public u8 field; // OK
+    #nothing:here public u8 method(self) => self.field; // OK
+}
+enum MarkedVariant {
+    #nothing:here A, // OK
+    B
+}
+
+u32 ignored(u32 count) {
+    #nothing:unroll(4) for (u32! i = 0; i < count; i++) {} // OK
+    auto add = [#nothing:here u32 extra = count]u32(#nothing:here u32 x) => x + extra; // OK
+    #nothing:here return add(1); // OK
+}
+
+// What is left must be valid.
+void leftovers() {
+    #nothing:Vector v = 1; // Error: `v = 1;` is left, but there's no variable `v`.
+    #nothing:fence(); // Error: Only `;` is left.
+}
+void leftoverType(#nothing:Vector v) {} // Error: `v` is left, which isn't a type.
+void inType(~#nothing:here u8 x) {} // Error: A modifier comes before `~`.
+
+// A path with only one part or with a reserved name can't be an extension of another compiler.
+#eror_if(1 == 2, "never"); // Error: The compiler doesn't provide `#eror_if`.
+void misspelled(#nothing u8 x) {} // Error: The compiler doesn't provide `#nothing`.
+#arith:here u8 reserved = 1; // Error: The compiler doesn't provide `#arith:here`.
+void reservedParameter(#target:here u8 x) {} // Error: The compiler doesn't provide `#target:here`.
