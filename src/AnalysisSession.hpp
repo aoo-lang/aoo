@@ -152,6 +152,7 @@ namespace AOO::Boot {
                 if (usesTarget) program.push_back(target.module(sources.add("<#target>", target.declarations()), names));
                 if (phase) phase("modules and names");
                 graph = Frontend::resolveModules(program, names, &imports);
+                reportTranslationConflicts();
                 index.emplace(graph, program, imports);
                 for (const auto& file : program)
                     resolved.emplace(file.ast.file, Frontend::resolveNames(file, *index, names));
@@ -285,6 +286,24 @@ namespace AOO::Boot {
                 auto files = paths.headers;
                 files.insert(files.end(), paths.standardHeaders.begin(), paths.standardHeaders.end());
                 load(files, standardNames, imports.standard);
+            }
+        }
+
+        inline void reportTranslationConflicts() {
+            for (const auto& conflict : imports.conflicts) {
+                std::optional<Frontend::SourceRange> other, exact;
+                for (const auto& [file, scope] : graph.files) {
+                    for (const auto& [offset, use] : scope.uses) {
+                        const auto* ref = use.target ? std::get_if<Frontend::DeclarationRef>(&*use.target) : nullptr;
+                        if (!ref || ref->file != conflict.declaration.file) continue;
+                        if (!other) other = use.name.at.source;
+                        if (*ref == conflict.declaration && !exact) exact = use.name.at.source;
+                    }
+                }
+                const auto fallback = Frontend::SourceRange{inputs.front()->id(), 0, 0};
+                graph.diagnostics.push_back({"resolve.c-translation-conflict",
+                    "The C declaration " + Frontend::diagnosticCode(conflict.name) + " has incompatible translations.",
+                    exact.value_or(other.value_or(fallback)), {{conflict.first, "First C translation"}, {conflict.second, "Second C translation"}}});
             }
         }
     };

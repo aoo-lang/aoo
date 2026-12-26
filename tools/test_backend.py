@@ -312,6 +312,43 @@ def c_interop(compiler: Path, cwd: Path) -> int:
     return 2 * len(cases)
 
 
+def completeness_c(compiler: Path, cwd: Path) -> int:
+    fixtures = CASES.parent / "fixtures/c"
+    header = fixtures / "completeness.h"
+    obj = cwd / "completeness.obj"
+    build = check_process.run(["cl", "/nologo", "/std:c11", "/c", str(fixtures / "completeness.c"), f"/Fo{obj}"],
+                              cwd=cwd, capture_output=True, check=False)
+    check(build.returncode == 0, (build.stdout + build.stderr).decode(errors="replace"))
+    for flags in ((), ("-O2",)):
+        image = cwd / "program.exe"
+        compile_ok(compiler, cwd, CASES / "completeness_c.aoo", "--no-std", header, obj, *flags, "-o", image)
+        result = invoke(image, cwd=cwd)
+        check(result.returncode == 42 and not result.stdout and not result.stderr, repr(result))
+    for code, expected in (
+        ('import "C":struct_Logger;', "resolve.c-type"),
+        ('import "C":struct_NestedPrototype;', "resolve.c-declaration"),
+        ('import "C":inspect_varargs; trait T {} void f(T* p) { inspect_varargs(1, p); }', "type.c-variadic-argument"),
+        ('import "C":inspect_varargs; void f(u32[2] a) { inspect_varargs(1, a); }', "type.c-variadic-argument"),
+    ):
+        result = invoke(compiler, header, "--no-std", "--literal-code", code, "--emit", "mir", cwd=cwd)
+        actual = [m[7] for m, _ in diagnostic_messages(result)]
+        check(result.returncode == 1 and actual == [expected], f"{code}: {result.stderr.decode(errors='replace')}")
+    origin = 'import "C":{NestedBlue, NestedRed, runtime_limit}; '
+    for code, marker, expected in (
+        ("void f(i32 n) { match n { NestedBlue {} else {} }; }", "", ""),
+        ("void f(i32 n) { match n { NestedRed..=NestedBlue {} else {} }; }", "", ""),
+        ("i32 f() => 1 / NestedRed;", "1 / NestedRed", "type.integer-operation"),
+        ("u8 f(u8[3] a) => a[NestedBlue as usize];", "a[NestedBlue as usize]", "type.index-bounds"),
+        ("void f(u32 n) { match n { runtime_limit {} else {} }; }", "runtime_limit {}", "type.constant-pattern"),
+    ):
+        source = origin + code
+        result = invoke(compiler, header, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        issues = [(m[3], m[7]) for m, _ in diagnostic_messages(result)]
+        want = [(str(source.index(marker) + 1), expected)] if marker else []
+        check(result.returncode == bool(want) and issues == want, f"{code}: {result.stderr.decode(errors='replace')}")
+    return 2
+
+
 def completeness_overlap_panic(compiler: Path, cwd: Path) -> int:
     source = CASES / "completeness_overlap_panic.aoo"
     code = source.read_text(encoding="utf-8")
@@ -945,6 +982,7 @@ def main() -> int:
         yield isolated(stage_outputs, compiler)
         yield isolated(no_std_if_runs, compiler)
         yield isolated(c_interop, compiler)
+        yield isolated(completeness_c, compiler)
         yield isolated(completeness_overlap_panic, compiler)
         yield isolated(indirect_overlap, compiler)
         yield isolated(c_exports_and_std, compiler)

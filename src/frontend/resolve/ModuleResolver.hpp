@@ -344,11 +344,19 @@ namespace AOO::Frontend {
                     error(at, "resolve.c-path", "A C import must name one declaration in the flat C namespace.");
                     return;
                 }
-                auto binding = cImportBinding(file.module, path.back().symbol, interner);
-                if (headers && std::holds_alternative<CDeclaration>(binding)) {
+                const auto symbol = path.back().symbol;
+                ModuleBinding binding = CDeclaration{file.module, symbol};
+                if (headers) {
                     const auto& items = headers->standardScope.contains(at.file) ? headers->standard : headers->common;
-                    const auto found = items.items.find(path.back().symbol);
-                    if (found == items.items.end()) {
+                    if (const auto keyword = items.keywords.find(symbol); keyword != items.keywords.end())
+                        binding = keyword->second;
+                    else if (const auto found = items.items.find(symbol); found != items.items.end())
+                        binding = found->second;
+                    else if (!items.configured) {
+                        const auto keyword = std::ranges::find(cKeywordTypes, interner.text(symbol), &CKeywordType::name);
+                        if (keyword != std::end(cKeywordTypes)) binding = *keyword;
+                    }
+                    if (std::holds_alternative<CDeclaration>(binding)) {
                         const auto& name = path.back();
                         useName(name, {});
                         file.invalidImports.insert(bound.value_or(name.symbol));
@@ -359,7 +367,6 @@ namespace AOO::Frontend {
                         else error(name.at.source, "resolve.c-declaration", "The C headers provide no importable declaration named " + diagnosticCode(spelling(name.symbol)) + ".");
                         return;
                     }
-                    binding = found->second;
                 }
                 useName(path.back(), binding);
                 rules.push_back({

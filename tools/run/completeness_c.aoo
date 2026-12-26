@@ -1,0 +1,27 @@
+import "C":{Sample, union_Status, initialize_sample, inspect_sample, check_layout, inspect_varargs};
+import "C":{struct_NestedOuter, struct_NestedInner, struct_NestedInner_, struct_NestedItem, struct_NestedLater, union_NestedValue,
+            NestedAlias, NestedBlue, nested_layout, nested_change};
+
+bool sameName(u8[] a, u8[] b) => a == b;
+
+i32 main() {
+    Sample! sample = {};
+    union_Status! status = {};
+    initialize_sample(&sample!, &status!);
+    if (sample.samples[1] != 9 || status.anonymous0.count != 5) return 1;
+    if (status.bits0 != 5 || status.bits1 != 5) return 2;
+    sample.samples[1] = 11;
+    sample.marker = 6;
+    status.bits1 = 7;
+    if (status.anonymous0.count != 7) return 3;
+    if (check_layout(Sample:type:size, Sample:type:align, union_Status:type:size, union_Status:type:align) != 1) return 4;
+    if (inspect_sample(sample, status) != 41 || inspect_varargs(2, sample, status) != 41) return 5;
+    struct_NestedOuter! outer = {};
+    NestedAlias! alias = {};
+    if (nested_layout(struct_NestedOuter:type:size, struct_NestedInner_:type:size, NestedAlias:type:size) != 1) return 6;
+    if (!sameName(type(outer.inner):type:name, "struct_NestedInner") || !sameName(struct_NestedInner:type:name, "i32")) return 7;
+    outer.inner.value.n = 20;
+    alias.item.n = 22;
+    if (nested_change(&outer!, &alias!) != 42 || outer.inner.value.n != 22 || alias.item.n != 42 || outer.color != NestedBlue) return 8;
+    return 42;
+}

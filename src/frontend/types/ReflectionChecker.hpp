@@ -332,7 +332,7 @@ namespace AOO::Frontend {
             const auto separator = shape.name.rfind(':');
             auto name = std::string_view(shape.name).substr(separator == std::string::npos ? 0 : separator + 1);
             if (shape.declaration)
-                if (const auto alias = index.cImports.anonymousRecordNames.find(*shape.declaration); alias != index.cImports.anonymousRecordNames.end())
+                if (const auto alias = index.cImports.recordNames.find(*shape.declaration); alias != index.cImports.recordNames.end())
                     name = alias->second;
             const bool named = !name.empty() && (space == ReflectionSpace::Trait ? form == TypeForm::Trait
                 : form == TypeForm::Primitive || form == TypeForm::Nominal);

@@ -382,9 +382,12 @@ namespace AOO::Boot {
     private:
         clang::ASTContext& context;
         std::map<std::string, const clang::NamedDecl*> items;
+        std::map<const clang::TagDecl*, std::string> tagNames;
         std::map<const clang::RecordDecl*, std::string> records;
-        std::set<std::string> reserved, incomplete;
+        std::set<std::string> reserved, incomplete, unsupportedRecords;
+        std::map<std::string, Frontend::CKeywordType> keywords;
         std::map<std::string, Frontend::CExternal> externals;
+        std::map<std::string, std::vector<std::string>> descriptions;
         std::map<std::string, const clang::NamedDecl*> generated;
         std::map<std::pair<std::string, std::string>, const clang::FieldDecl*> fieldOrigins;
         std::string source = "module c_headers;\n";
@@ -394,6 +397,36 @@ namespace AOO::Boot {
             const auto& sm = context.getSourceManager();
             auto where = sm.getPresumedLoc(sm.getExpansionLoc(decl->getLocation()));
             return {where.getFilename(), where.getLine(), where.getColumn()};
+        }
+
+        inline Frontend::CImports::Identity recordIdentity(const clang::RecordDecl* declaration) const {
+            if (const auto* definition = declaration->getDefinition()) {
+                const auto& sm = context.getSourceManager();
+                const auto at = sm.getFileLoc(definition->getLocation());
+                return {"record", sm.getFilename(at).str(), sm.getSpellingLineNumber(at), sm.getSpellingColumnNumber(at)};
+            }
+            return {std::string(declaration->getKindName()), declaration->getNameAsString(), 0, 0};
+        }
+
+        inline std::string stableType(std::string_view spelling) const {
+            const auto word = [](unsigned char c) { return c >= 0x80 || c == '_' || (c >= '0' && c <= '9')
+                || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+            std::string key;
+            for (std::size_t at = 0; at < spelling.size();) {
+                if (!word(spelling[at])) { key += spelling[at++]; continue; }
+                const auto first = at++;
+                while (at < spelling.size() && word(spelling[at])) ++at;
+                const auto name = spelling.substr(first, at - first);
+                const auto known = generated.find(std::string(name));
+                const auto* tag = known == generated.end() ? nullptr : llvm::dyn_cast<clang::RecordDecl>(known->second);
+                if (!tag) key += name;
+                else {
+                    const auto [kind, identity, line, column] = recordIdentity(tag);
+                    key += "@" + kind + ":" + std::to_string(identity.size()) + ":" + identity
+                        + ":" + std::to_string(line) + ":" + std::to_string(column);
+                }
+            }
+            return key;
         }
 
         inline void emit(const clang::NamedDecl* decl, std::string text) {
@@ -413,15 +446,17 @@ namespace AOO::Boot {
 
         inline std::string record(const clang::RecordDecl* tag) {
             tag = llvm::cast<clang::RecordDecl>(tag->getCanonicalDecl());
-            if (auto it = records.find(tag); it != records.end()) return it->second;
-            auto name = tag->getName().empty() ?
-                unique("anonymous_record" + std::to_string(records.size()), reserved)
-                : (tag->isUnion() ? "union_" : "struct_") + tag->getNameAsString();
+            if (auto it = records.find(tag); it != records.end())
+                return unsupportedRecords.contains(it->second) ? std::string{} : it->second;
+            const auto spelling = tagNames.find(tag);
+            auto name = spelling == tagNames.end()
+                ? unique("anonymous_record" + std::to_string(records.size()), reserved) : spelling->second;
             records.emplace(tag, name);
             auto* definition = tag->getDefinition();
             generated[name] = definition ? definition : tag;
             bool complete = definition && !definition->hasFlexibleArrayMember() && !definition->hasAttr<clang::PackedAttr>();
             std::string body;
+            std::vector<std::string> description{tag->isUnion() ? "union" : "struct"};
             std::set<std::string> names;
             if (definition)
                 for (auto* field : definition->fields())
@@ -457,7 +492,11 @@ namespace AOO::Boot {
                         if (member.empty()) member = unique("anonymous" + std::to_string(anonymous++), names);
                         else if (reservedName(member)) member = unique(member, names);
                     }
-                    if (spelling.empty() || incomplete.contains(spelling) || field->getMaxAlignment()) {
+                    if (spelling.empty()) {
+                        unsupportedRecords.insert(name);
+                        return {};
+                    }
+                    if (incomplete.contains(spelling) || field->getMaxAlignment()) {
                         complete = false;
                         break;
                     }
@@ -469,6 +508,9 @@ namespace AOO::Boot {
                     size = std::max<std::uint64_t>(size, position + bytes);
                     align = std::max<std::uint64_t>(align, alignment);
                     fieldOrigins[{name, member}] = field;
+                    description.push_back(member);
+                    description.push_back(stableType(spelling));
+                    description.push_back(std::to_string(offset));
                     body += tag->isUnion() ? member + "(" + spelling + "), " : "public " + spelling + " " + member + "; ";
                 }
                 complete &= llvm::alignTo(size, align) == layout.getSize().getQuantity() && align == layout.getAlignment().getQuantity();
@@ -477,9 +519,15 @@ namespace AOO::Boot {
                 incomplete.insert(name);
                 externals[name].incomplete = true;
                 emit(generated.at(name), "type " + name + " {}\n");
+                descriptions.emplace(name, std::vector<std::string>{"incomplete"});
             }
-            else if (tag->isUnion()) emit(generated.at(name), "enum " + name + " as void { " + body + "}\n");
-            else emit(generated.at(name), "type " + name + " { " + body + "dup = auto; }\n");
+            else {
+                description.push_back(std::to_string(size));
+                description.push_back(std::to_string(align));
+                descriptions.emplace(name, std::move(description));
+                if (tag->isUnion()) emit(generated.at(name), "enum " + name + " as void { " + body + "}\n");
+                else emit(generated.at(name), "type " + name + " { " + body + "dup = auto; }\n");
+            }
             return name;
         }
 
@@ -551,9 +599,11 @@ namespace AOO::Boot {
                 const auto cc = fn->getType()->castAs<clang::FunctionType>()->getCallConv();
                 if (cc != clang::CC_C && cc != clang::CC_Win64) return false;
                 std::string parameters;
+                std::vector<std::string> description{"function", stableType(result), fn->isVariadic() ? "variadic" : "fixed"};
                 for (auto* param : fn->parameters()) {
                     auto t = type(param->getType());
                     if (t.empty() || incomplete.contains(t)) return false;
+                    description.push_back(stableType(t));
                     if (!parameters.empty()) parameters += ", ";
                     auto parameter = "arg" + std::to_string(param->getFunctionScopeIndex());
                     while (reserved.contains(parameter)) parameter += '_';
@@ -561,12 +611,15 @@ namespace AOO::Boot {
                 }
                 emit(decl, result + " " + name + "(" + parameters + ") {}\n");
                 externals[name] = {fn->getNameAsString(), true, fn->isVariadic()};
+                descriptions.emplace(name, std::move(description));
             }
             else if (auto* var = llvm::dyn_cast<clang::VarDecl>(decl)) {
                 auto t = type(var->getType());
                 if (t.empty() || incomplete.contains(t)) return false;
                 emit(decl, t + (var->getType().isConstQualified() ? " " : "! ") + name + " = void;\n");
                 externals[name] = {var->getNameAsString()};
+                descriptions.emplace(name, std::vector<std::string>{"variable", stableType(t),
+                    var->getType().isConstQualified() ? "immutable" : "mutable"});
             }
             else if (auto* constant = llvm::dyn_cast<clang::EnumConstantDecl>(decl)) {
                 auto t = type(llvm::cast<clang::EnumDecl>(constant->getDeclContext())->getIntegerType());
@@ -574,6 +627,7 @@ namespace AOO::Boot {
                 llvm::SmallString<32> number;
                 constant->getInitVal().toString(number, 10);
                 emit(decl, t + " " + name + " = " + number.str().str() + ";\n");
+                descriptions.emplace(name, std::vector<std::string>{"enum constant", stableType(t), number.str().str()});
             }
             else {
                 auto* td = llvm::dyn_cast<clang::TypedefNameDecl>(decl);
@@ -591,26 +645,47 @@ namespace AOO::Boot {
 
     public:
         inline explicit HeaderTranslator(clang::ASTContext& context) : context(context) {
-            std::map<std::string, const clang::NamedDecl*> renamed;
+            std::vector<const clang::TagDecl*> tags;
+            std::vector<const clang::NamedDecl*> renamed;
+            std::set<const clang::NamedDecl*> seen;
             const auto add = [&](std::string name, const clang::NamedDecl* decl) {
                 if (name.empty()) return;
-                if (reservedName(name)) renamed[name] = decl;
+                if (reservedName(name)) {
+                    if (seen.insert(llvm::cast<clang::NamedDecl>(decl->getCanonicalDecl())).second) renamed.push_back(decl);
+                }
                 else {
                     items[name] = decl;
                     reserved.insert(name);
                 }
             };
-            for (auto* d : context.getTranslationUnitDecl()->decls()) {
-                auto* decl = llvm::dyn_cast<clang::NamedDecl>(d);
-                if (!decl || decl->isImplicit()) continue;
-                if (auto* tag = llvm::dyn_cast<clang::TagDecl>(decl)) {
-                    if (tag->getIdentifier()) add(std::string(tag->getKindName()) + "_" + tag->getNameAsString(), tag);
-                    if (auto* en = llvm::dyn_cast<clang::EnumDecl>(tag))
-                        for (auto* item : en->enumerators()) add(item->getNameAsString(), item);
+            std::set<const clang::TagDecl*> visitedTags;
+            const auto collectTag = [&](this const auto& collect, const clang::TagDecl* tag) -> void {
+                if (!tag || tag->isImplicit() || !visitedTags.insert(tag).second) return;
+                if (tag->getIdentifier() && seen.insert(llvm::cast<clang::NamedDecl>(tag->getCanonicalDecl())).second)
+                    tags.push_back(tag);
+                if (const auto* enumeration = llvm::dyn_cast<clang::EnumDecl>(tag)) {
+                    for (const auto* item : enumeration->enumerators()) add(item->getNameAsString(), item);
+                } else if (const auto* record = llvm::dyn_cast<clang::RecordDecl>(tag)) {
+                    for (const auto* child : record->decls()) collect(llvm::dyn_cast<clang::TagDecl>(child));
                 }
-                else add(decl->getNameAsString(), decl);
+            };
+            for (const auto* d : context.getTranslationUnitDecl()->decls()) {
+                const auto* decl = llvm::dyn_cast<clang::NamedDecl>(d);
+                if (!decl || decl->isImplicit()) continue;
+                if (const auto* tag = llvm::dyn_cast<clang::TagDecl>(decl)) collectTag(tag);
+                else {
+                    if (const auto* alias = llvm::dyn_cast<clang::TypedefNameDecl>(decl))
+                        if (const auto* tagged = alias->getUnderlyingType()->getAs<clang::TagType>()) collectTag(tagged->getDecl());
+                    add(decl->getNameAsString(), decl);
+                }
             }
-            for (const auto& [name, decl] : renamed) items[unique(name, reserved)] = decl;
+            for (const auto* tag : tags) {
+                const auto spelling = unique(std::string(tag->getKindName()) + "_" + tag->getNameAsString(), reserved);
+                tagNames.emplace(llvm::cast<clang::TagDecl>(tag->getCanonicalDecl()), spelling);
+                items.emplace(spelling, tag);
+            }
+            for (const auto* decl : renamed) items.emplace(unique(decl->getNameAsString(), reserved), decl);
+            for (const auto& keyword : Frontend::cKeywordTypes) keywords.emplace(unique(std::string(keyword.name), reserved), keyword);
         }
 
         inline void append(
@@ -623,15 +698,19 @@ namespace AOO::Boot {
             Frontend::Interner& names,
             std::vector<Frontend::ProgramFile>& program
         ) {
+            table.configured = true;
             std::set<std::string> available;
-            for (const auto& name : requested)
-                if (auto it = items.find(name); it != items.end()) {
+            for (const auto& name : requested) {
+                if (const auto keyword = keywords.find(name); keyword != keywords.end())
+                    table.keywords.emplace(names.intern(name), keyword->second);
+                else if (auto it = items.find(name); it != items.end()) {
                     if (translate(name, it->second)) {
                         available.insert(name);
                         generated.try_emplace(name, it->second);
                     }
                     else table.unsupported.emplace(names.intern(name), location(it->second));
                 }
+            }
             if (available.empty()) return;
             const auto& file = sources.add("<C headers>", std::move(source));
             auto lexed = Frontend::lex(file);
@@ -676,21 +755,32 @@ namespace AOO::Boot {
                     }
                 }
                 const auto* cDecl = generated.at(key);
-                auto headerLocation = std::tuple{origin.file, origin.line, origin.column, cDecl->getDeclKindName(), cDecl->getNameAsString()};
-                const auto& canonical = imports.byHeaderLocation.try_emplace(std::move(headerLocation), Frontend::DeclarationRef{file.id(), id}).first->second;
+                const Frontend::DeclarationRef translated{file.id(), id};
+                auto canonical = translated;
+                if (const auto description = descriptions.find(key); description != descriptions.end()) {
+                    const auto* record = llvm::dyn_cast<clang::RecordDecl>(cDecl);
+                    auto identity = record ? recordIdentity(record)
+                        : Frontend::CImports::Identity{"ordinary", cDecl->getNameAsString(), 0, 0};
+                    const auto [saved, fresh] = imports.translations.try_emplace(std::move(identity),
+                        Frontend::CImports::Translation{translated, origin, description->second});
+                    if (saved->second.description == description->second) canonical = saved->second.declaration;
+                    else if (!fresh) imports.conflicts.push_back({saved->second.origin, origin, cDecl->getNameAsString(), translated});
+                }
                 if (const auto* record = llvm::dyn_cast<clang::RecordDecl>(cDecl)) {
                     imports.recordIdentity.emplace(site, canonical);
                     native.records[{file.id(), {canonical.file, canonical.declaration.index}}] = record;
-                    if (!record->getIdentifier()) {
-                        std::string name;
+                    std::string name;
+                    if (record->getIdentifier())
+                        name = std::string(record->getKindName()) + "_" + record->getNameAsString();
+                    else {
                         if (const auto* alias = record->getTypedefNameForAnonDecl()) {
                             const auto translated = std::ranges::find_if(items, [&](const auto& entry) {
                                 return entry.second->getCanonicalDecl() == alias->getCanonicalDecl();
                             });
-                            if (translated != items.end()) name = translated->first;
+                            if (translated != items.end()) name = alias->getNameAsString();
                         }
-                        imports.anonymousRecordNames.try_emplace({canonical.file, canonical.declaration.index}, std::move(name));
                     }
+                    imports.recordNames.try_emplace({canonical.file, canonical.declaration.index}, std::move(name));
                 }
                 if (available.contains(key)) table.items.emplace(binding->symbol, canonical);
                 if (externals.contains(key)) imports.declarations.emplace(std::pair{file.id(), id.index}, externals.at(key));

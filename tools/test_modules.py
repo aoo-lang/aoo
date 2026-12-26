@@ -86,6 +86,56 @@ def check_standard_inputs(executable: Path, root: Path) -> None:
            ("<literal-code>", 1, "resolve.missing-export"))
 
 
+def check_c_identity(executable: Path, root: Path) -> None:
+    installed = install_compiler(executable, root)
+    library = root / "lib/aoo/std"
+    public = write(root, "public.h", "struct Item { int value; };\nstruct Opaque;")
+    namespace = write(library, "names.h", "int struct_Item(void);")
+    std = write(library, "api.aoo", '''module std:api;
+export "C":{struct_Item_ as Shared, struct_Opaque as Opaque};
+import "C":struct_Item_;
+export bool same<type T>() => T == struct_Item_;
+export i32 read(struct_Item_* p) => p->value;''')
+    common = write(root, "common.aoo", '''module common;
+import "C":{struct_Item, struct_Opaque};
+import std:api:{Shared, Opaque, same, read};
+void verify(struct_Opaque* input, struct_Item* item) {
+    #error_if(struct_Item != Shared || struct_Opaque != Opaque, "different C type");
+    #error_if(Shared:type:name != "struct_Item", "wrong reflection name");
+    bool stillSame = same<struct_Item>();
+    i32 n = read(item);
+}''')
+    main = write(root, "main.aoo", 'import "C":struct_Item; import std:api:read; i32 main() { struct_Item item = {value = 42}; return read(&item); }')
+    for args in ((main, common, public), (public, common, main)):
+        result = run(installed, "--emit", "mir", *args, shipped_std=True)
+        check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+        definitions = records("mir", result.stdout)
+        check(bool(definitions), "C re-export and generic identity did not lower")
+
+    namespace.write_text("int struct_Item(void);\nstruct Opaque { int value; };\nstruct Other { int value; };", encoding="utf-8")
+    std.write_text('module std:api;\nexport "C":{struct_Opaque as Opaque, struct_Other as Other};', encoding="utf-8")
+    main.write_text('''import "C":{struct_Opaque, struct_Item};
+import std:api:{Opaque, Other};
+#error_if(struct_Opaque == Opaque || struct_Item == Other, "unexpected C type identity");
+Opaque* change(struct_Opaque* p) => (p as void*) as Opaque*;''', encoding="utf-8")
+    common.write_text('module common;\nimport "C":struct_Item;', encoding="utf-8")
+    for args in ((main, common, public), (public, common, main)):
+        result = run(installed, "--emit", "mir", *args, shipped_std=True)
+        check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+    # Completion in a separate header changes the type reached through a field
+    # of the same source declaration, so that declaration's translations conflict.
+    public.write_text("struct Opaque;\nstruct Item { struct Opaque *value; };", encoding="utf-8")
+    namespace.write_text("int struct_Item(void);\nstruct Opaque { int value; };", encoding="utf-8")
+    std.write_text('module std:api;\nexport "C":struct_Item_ as Shared;', encoding="utf-8")
+    main.write_text("import std:api:Shared; i32 main() => 0;", encoding="utf-8")
+    for args in ((main, common, public), (public, common, main)):
+        result = run(installed, "--emit", "names", *args, shipped_std=True)
+        actual = [code for _, _, _, _, _, code in diagnostics(result)]
+        check(result.returncode == 1 and actual == ["resolve.c-translation-conflict"]
+              and result.stderr.count(str(public).encode()) == 2, result.stderr.decode())
+
+
 def check_split_standard_library(executable: Path, root: Path) -> None:
     development = Path(__file__).resolve().parents[1] / "std"
     installed = install_compiler(executable, root)
@@ -480,6 +530,7 @@ def main() -> None:
     checks.run([
         isolated(check_inputs, executable),
         isolated(check_standard_inputs, executable, subdir="installed"),
+        isolated(check_c_identity, executable, subdir="c-identity"),
         isolated(check_split_standard_library, executable, subdir="split"),
         isolated(check_imports, executable),
         isolated(check_reexports, executable),
