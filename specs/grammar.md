@@ -100,7 +100,7 @@ The productions below are context-free, but some tokens can only be classified, 
 7. The parameter list of a closure type and of a lambda is the first `(` after the return type, so a return type that is a function type is written in grouping parentheses ([Closure type construct](types.md#closure-type-construct), [Lambdas and captures](functions.md#lambdas-and-captures)). Of a conversion operator, as in `op T(~self)`, the last parenthesized list before the body is the parameter list.
 8. When `if` or `for` is directly followed by `(`, the matching `)` ends the condition or the head ([`if`](statements.md#if), [Loops](statements.md#loops)). After `op`, `if` is the name of the condition operator, and the `(` after it begins its parameter list ([Condition operator](expressions.md#condition-operator)).
 9. The `else` branch of a value `if` and the expression body of a lambda extend as far to the right as possible ([`if`](statements.md#if), [Converting closure values to function values](types.md#converting-closure-values-to-function-values)).
-10. A `...` alone in a body is a [hole](program.md#holes). In parameter declarations it follows the complete kind or type. In an initializer, `...` separated from `=` by trivia introduces a spread. A binary operator touching a leading `...` introduces a fold, even if the operator also has a unary form. A leading `...` followed immediately by `(` or a label starts a delimited list expansion or expansion statement. The short form of both is available only outside all other expansion patterns, and its first token cannot be `(`, a label or a prefix operator. See [Expansion](compile-time.md#expansion).
+10. A `...` alone in a body is a [hole](program.md#holes). In parameter declarations it follows the complete kind or type. In an initializer list, `...` followed by `=` introduces a spread, with or without trivia between them. A binary operator touching a leading `...` introduces a fold, even if the operator also has a unary form. A leading `...` followed immediately by `(` or a label starts a delimited list expansion or expansion statement. The short form of both is available only outside all other expansion patterns, and its first token cannot be `(`, a label or a prefix operator. See [Expansion](compile-time.md#expansion).
 11. A prefix `in` has no left operand, and a trait query `Trait in Type` has one ([Iteration](statements.md#iteration), [Operator precedence](expressions.md#operator-precedence)).
 12. `:=` in a parameter declaration or after the parameter name of a named argument is a delimiter, and elsewhere it's the transfer operator ([Operator precedence](expressions.md#operator-precedence)).
 13. A `module` directly followed by `:` begins a path to a declaration of the file's own module ([Paths](program.md#paths)), and any other `module` begins a module declaration or belongs to an import.
@@ -335,12 +335,12 @@ VariableDecl    = Type Declarator ( "," Declarator )* ";" ;
 Declarator      = IDENT ComptimeParams? "=" ( IfLevel | UnwrapExpr )
                 | IDENT ":=" Expr
                 | IDENT "{" ( "..." | List(FieldInit) )? "}" ;
-Destructuring   = "auto" ( · "!" )? ␣ "[" List(IDENT | "void") "]" "=" Expr ";"
+Destructuring   = "auto" ( · "!" )? "[" List(IDENT | "void") "]" "=" Expr ";"
                 | "auto" ( · "!" )? "{" List(NamedBinding) "}" "=" Expr ";" ;
 NamedBinding    = ( IDENT "=" )? IDENT ;                (* a new name, then the field it's initialized from *)
 ```
 
-A `[` directly after `auto` or `auto!` would be an array type construct, so the `[` of positional destructuring follows trivia. See [Variable declarations](statements.md#variable-declarations), [Destructuring](statements.md#destructuring), [Parametric constants](compile-time.md#parametric-constants) and [Transfers](ownership.md#transfers).
+A `[` after `auto` or `auto!` begins positional destructuring if its matching `]` is followed by `=`, whether or not trivia precedes the `[`. See [Variable declarations](statements.md#variable-declarations), [Destructuring](statements.md#destructuring), [Parametric constants](compile-time.md#parametric-constants) and [Transfers](ownership.md#transfers).
 
 ### `if`
 
@@ -505,7 +505,7 @@ HandleInit      = "." "(" Expr ")" "=" IfLevel ;       (* a field named by a han
 PositionalInit  = ( IfLevel | "auto" ) ( ";" IfLevel )?
                 | Spread
                 | ValueExpansion ;
-Spread          = "..." ␣ "=" IfLevel ;
+Spread          = "..." "=" IfLevel ;
 
 LambdaHead      = "[" List(Capture)? "]" ClosureReturn "(" List(Param)? ")" ;
 Capture         = Type IDENT "=" IfLevel

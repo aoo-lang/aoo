@@ -163,10 +163,10 @@ void positional() {
 
 void spreadSyntax(Point p, Triple triple) {
     Point q = {... = p}; // OK
-    Point r = {.../*rest*/=p}; // OK: A comment separates the tokens.
+    Point r = {.../*rest*/=p}; // OK: A comment can be between the tokens.
     Point both = {... = p, ... = q}; // OK: The last named spread supplies the fields.
     Point old = {...p}; // Error: Write `... = p`.
-    Point joined = {...=p}; // Error: A spread requires trivia before `=`.
+    Point joined = {...=p}; // OK: Trivia between `...` and `=` is optional.
     Triple changed = [0, ... = triple]; // OK: The last two fields come from `triple`.
     Triple oldPositional = [...triple]; // Error: No pack participates in this list expansion.
     Triple twice = [... = triple, ... = triple]; // Error: Only one positional spread is allowed.

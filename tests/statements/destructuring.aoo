@@ -81,3 +81,8 @@ void outside(Secret secret) {
     auto {hidden = key} = secret; // Error: `key` is private.
     auto [shown, void] = secret; // Error: `Secret` has a private field, so it can't be destructured by position outside of its body.
 }
+
+void withoutTrivia(f32[3] position) {
+    auto[x, y, z] = position; // OK: Trivia before the `[` is optional.
+    auto![a, b, c] = position; // OK
+}
