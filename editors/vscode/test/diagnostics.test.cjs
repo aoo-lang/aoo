@@ -88,21 +88,22 @@ function createClient(output = {}, level = "off", runtime = {}) {
     });
 }
 
-test("only unreachable AOO warnings are shown as hints", () => {
+test("unreachable and ignored-modifier AOO warnings are shown as hints", () => {
     const client = createClient();
     const warning = {
         source: "aoo", code: "flow.unreachable", severity: DiagnosticSeverity.Warning, tags: [1],
         message: "Unreachable code.", range: { start: 1, end: 20 }, relatedInformation: [{ message: "note" }]
     };
     const linked = { ...warning, code: { value: warning.code, target: "file:///docs" } };
+    const modifier = { ...warning, code: "parse.ignored-compiler-identifier", message: "Ignored modifier.", range: { start: 5, end: 16 } };
     const unchanged = [
         { ...warning, source: "other" },
         { ...warning, severity: DiagnosticSeverity.Error },
         { ...warning, code: "flow.never-returns", tags: [] },
         { ...warning, code: "own.self-assignment", tags: [] }
     ];
-    const expected = [warning, linked].map(item => ({ ...item, severity: DiagnosticSeverity.Hint }));
-    const input = structuredClone([warning, linked, ...unchanged]);
+    const expected = [warning, linked, modifier].map(item => ({ ...item, severity: DiagnosticSeverity.Hint }));
+    const input = structuredClone([warning, linked, modifier, ...unchanged]);
     const forwarded = [];
     client.middleware.handleDiagnostics("file:///a.aoo", input, (uri, items) => forwarded.push([uri, items]));
     assert.deepEqual(forwarded, [["file:///a.aoo", [...expected, ...unchanged]]]);
