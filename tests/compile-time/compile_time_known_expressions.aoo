@@ -116,3 +116,12 @@ void enumComparisons() {
     type Second = u8[if (setting == Level(3)) 1 else 2]; // OK: The payloads have primitive types.
     type Third = u8[if (label == None) 1 else 2]; // Error: Comparing the payload of `Text` can read through a slice.
 }
+
+usize globalSize = 4;
+usize* globalPointer = &globalSize;
+usize doubled = globalSize * 2; // OK: The address of an immutable global variable doesn't affect its uses.
+
+void globalAddress() {
+    usize* pointer = &globalSize;
+    type AfterGlobal = u8[globalSize]; // OK
+}
