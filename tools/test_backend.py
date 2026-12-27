@@ -155,7 +155,8 @@ def outputs(compiler: Path, cwd: Path) -> None:
         "COMPILATION": ["--flag NAME", "--no-flag NAME", "--option NAME=VALUE",
                         "--target TARGET:{x86_64-windows-msvc}", "-O LEVEL", "--optimize-for GOAL:{speed, size}",
                         "--instantiation-depth N", "--no-wrappable-checks", "--wrappable-checks"],
-        "LINKING": ["-L DIR", "-l NAME"],
+        "LINKING": ["-L DIR", "-l NAME", "--crt MODE:{static, dynamic}"],
+        "WINDOWS": ["--windows-subsystem SUBSYSTEM:{console, windows}"],
         "OUTPUT": ["--emit KIND:{token, cst, ast, names, types, mir, ir, asm, obj, exe}[=PATH]", "-c", "-o, --output FILE"],
         "SUBCOMMANDS": ["lsp"],
     }
@@ -305,12 +306,157 @@ def c_interop(compiler: Path, cwd: Path) -> int:
     for flags in ((), ("-O2",)):
         for source, inputs, expected in cases:
             image = cwd / "c-program.exe"
-            compile_ok(compiler, cwd, CASES / f"{source}.aoo", *inputs, *flags, "-o", image)
+            linked = invoke(compiler, CASES / f"{source}.aoo", *inputs, *flags, "-o", image, cwd=cwd)
+            check(linked.returncode == 0 and not linked.stderr, linked.stderr.decode(errors="replace"))
             env = {**os.environ, "AOO_C_INTEROP_TEXT": "runtime"} if source == "c_strlen" else None
             result = invoke(image, cwd=cwd, env=env)
             check(result.returncode == expected and not result.stdout and not result.stderr,
                   f"{source} {flags} {inputs}: exit {result.returncode}, stderr {result.stderr!r}")
     return 2 * len(cases)
+
+
+def crt_and_subsystem(compiler: Path, cwd: Path) -> int:
+    fixtures = CASES.parent / "fixtures" / "c"
+    header = fixtures / "crt_probe.h"
+    image = cwd / "crt.exe"
+
+    def c_tool(*command: str | Path) -> bytes:
+        output = check_process.run(command, cwd=cwd, capture_output=True, check=False)
+        check(output.returncode == 0, (output.stdout + output.stderr).decode(errors="replace"))
+        return output.stdout
+
+    def object_file(name: str, setting: str, *defines: str) -> Path:
+        path = cwd / f"{name}.obj"
+        c_tool("cl", "/nologo", "/c", "/TC", setting, *defines, fixtures / "crt_probe.c", f"/Fo{path}")
+        return path
+
+    def archive(name: str, *members: Path) -> Path:
+        path = cwd / f"{name}.lib"
+        c_tool("lib", "/nologo", f"/OUT:{path}", *members)
+        return path
+
+    library_source = """import "C":{library_alloc, library_free, library_print, malloc, free};
+import std:io:println;
+i32 main() {
+    void*? library = library_alloc(8);
+    if !library { return 1; }
+    free(library);
+    void*? own = malloc(8);
+    if !own { return 2; }
+    library_free(own);
+    println("aoo");
+    library_print();
+    return 0;
+}
+"""
+    allocators = {
+        mode: archive(f"allocate ({mode})", object_file(f"allocation ({mode})", option, "/DCRT_ALLOCATOR"))
+        for mode, option in (("static", "/MT"), ("dynamic", "/MD"))
+    }
+    for expected, flags in (
+        ("static", ()), ("dynamic", ("--crt", "dynamic")),
+        ("static", ("--crt", "dynamic", "--crt", "static")),
+        ("dynamic", ("--crt", "static", "--crt", "dynamic")),
+    ):
+        linked = invoke(compiler, "--literal-code", library_source, header, allocators[expected], *flags, "-o", image, cwd=cwd)
+        check(linked.returncode == 0 and not linked.stderr, linked.stderr.decode(errors="replace"))
+        program = invoke(image, cwd=cwd)
+        check(program.returncode == 0 and program.stdout.replace(b"\r\n", b"\n") == b"aoo\nlibrary\n"
+              and not program.stderr, repr(program))
+        imports = c_tool("dumpbin", "/nologo", "/dependents", image).lower()
+        for dll in (b"vcruntime140.dll", b"api-ms-win-crt-"):
+            check((dll in imports) == (expected == "dynamic"), imports.decode(errors="replace"))
+
+    crt_call = 'import "C":{malloc,free}; i32 main() { void*? p = malloc(8); free(p); return 0; }'
+    for mode in ("static", "dynamic"):
+        args = ("--no-std", "--literal-code", crt_call, header, "--crt", mode)
+        ir = compile_ok(compiler, cwd, *args, "--emit", "ir")
+        declaration, = (line for line in ir.splitlines() if line.startswith(b"declare ") and b"@malloc(" in line)
+        check((b"dllimport" in declaration) == (mode == "dynamic"), repr(declaration))
+        obj = cwd / f"aoo-{mode}.obj"
+        compile_ok(compiler, cwd, *args, "--windows-subsystem", "windows", "-c", "-o", obj)
+        directives = c_tool("dumpbin", "/nologo", "/directives", obj)
+        check(b"defaultlib" not in directives.lower(), directives.decode(errors="replace"))
+
+    for source in ("format_streams", "container_array", "wrapping"):
+        for flags in ((), ("-O2",)):
+            outcomes = []
+            for mode in ("static", "dynamic"):
+                compile_ok(compiler, cwd, CASES / f"{source}.aoo", *flags, "--crt", mode, "-o", image,
+                           unreachable=UNREACHABLE.get(source, ()))
+                result = invoke(image, cwd=cwd)
+                outcomes.append((result.returncode, result.stdout, result.stderr))
+            check(outcomes[0] == outcomes[1], f"{source} {flags}: {outcomes!r}")
+
+    # Only the members read by the linker contribute CRT directives.
+    md = object_file("probe (md)", "/MD", "/DPROBE=probe")
+    mt = object_file("probe (mt)", "/MT", "/DPROBE=probe")
+    other = object_file("probe other", "/MD", "/DPROBE=probe_other")
+    debug = archive("debug", object_file("probe debug", "/MDd", "/DPROBE=probe", "/DCRT_NOOP"))
+    no_directives = object_file("without directives", "/MD", "/DPROBE=probe", "/DCRT_NOOP", "/Zl")
+    dynamic = archive("dynamic (with spaces)", md, other)
+    mixed = archive("mixed (one archive)", mt, other)
+    static = archive("static", mt)
+    standalone = archive("other", other)
+    one_call = 'import "C":probe; i32 main() { probe(17); return 0; }'
+    both_calls = 'import "C":{probe, probe_other}; i32 main() { probe(17); probe_other(23); return 0; }'
+
+    def link(source: str, *inputs: Path | str, names: tuple[str, ...], help: bytes = b"", fail: bool = False) -> bytes:
+        result = invoke(compiler, "--literal-code", source, header, *inputs, "-o", image, cwd=cwd)
+        stderr = result.stderr
+        check((result.returncode != 0) == fail, stderr.decode(errors="replace"))
+        warnings = [line for line in stderr.splitlines() if line.startswith(b"warning[link.crt-mismatch]:")]
+        check(len(warnings) == len(names) and all(any(f"'{name}'".encode() in line for line in warnings) for name in names),
+              stderr.decode(errors="replace"))
+        check(all(part not in stderr for part in (b"Directives:", b"Reading ", b"Loaded ")), stderr.decode(errors="replace"))
+        if help:
+            check(help in stderr, stderr.decode(errors="replace"))
+        if fail:
+            check(stderr.index(b"warning[link.crt-mismatch]") < stderr.index(b"error: COFF link failed"), stderr.decode(errors="replace"))
+        return stderr
+
+    for inputs, name in (
+        ((dynamic,), dynamic.name),
+        (("-L", cwd, "-l", dynamic.stem), dynamic.name),
+        ((md,), md.name),
+    ):
+        link(one_call, *inputs, names=(name,), help=b"Add '--crt dynamic'.")
+        check(invoke(image, cwd=cwd).returncode == 0, name)
+    link(both_calls, dynamic, names=(dynamic.name,), help=b"Add '--crt dynamic'.")
+    for directory in ("left", "right"):
+        (cwd / directory).mkdir()
+    left = archive("left/engine", object_file("left/piece", "/MD", "/DPROBE=probe"))
+    right = archive("right/engine", object_file("right/piece", "/MD", "/DPROBE=probe_other"))
+    link(both_calls, left, right, names=(str(left), str(right)), help=b"Add '--crt dynamic'.")
+    link(one_call, mixed, names=())
+    link(one_call, no_directives, names=())
+    for inputs, names in (((mixed,), (mixed.name,)), ((static, standalone), (static.name, standalone.name))):
+        messages = link(both_calls, *inputs, names=names, help=b"use the same C runtime")
+        check(b"static" in messages and b"dynamic" in messages and b"Add '--crt" not in messages, repr(messages))
+    link(one_call, debug, names=(debug.name,), help=b"with /MT")
+    link(library_source, allocators["dynamic"], names=(allocators["dynamic"].name,), help=b"Add '--crt dynamic'.", fail=True)
+
+    default_panic = None
+    for subsystem, flags in (
+        (3, ()), (2, ("--windows-subsystem", "windows")),
+        (3, ("--windows-subsystem", "windows", "--windows-subsystem", "console")),
+        (2, ("--windows-subsystem", "console", "--windows-subsystem", "windows")),
+    ):
+        compile_ok(compiler, cwd, CASES / "wrapping.aoo", *flags, "-o", image)
+        data = image.read_bytes()
+        pe, = struct.unpack_from("<I", data, 0x3c)
+        check(data[pe:pe + 4] == b"PE\0\0" and struct.unpack_from("<H", data, pe + 24 + 68)[0] == subsystem, flags)
+        result = invoke(image, cwd=cwd)
+        outcome = (result.returncode, result.stdout, result.stderr)
+        if default_panic is None:
+            default_panic = outcome
+            check(result.returncode != 0 and b"panic: integer overflow" in result.stderr, repr(result))
+        else:
+            check(outcome == default_panic, repr(result))
+    for option, value in (("--crt", "manual"), ("--windows-subsystem", "gui")):
+        output = invoke(compiler, option, value, "--literal-code", "i32 main() => 0;", cwd=cwd)
+        check(output.returncode and option.encode() in output.stderr, output.stderr.decode(errors="replace"))
+    return 28
 
 
 def completeness_c(compiler: Path, cwd: Path) -> int:
@@ -1384,6 +1530,7 @@ def main() -> int:
         yield isolated(stage_outputs, compiler)
         yield isolated(no_std_if_runs, compiler)
         yield isolated(c_interop, compiler)
+        yield isolated(crt_and_subsystem, compiler)
         yield isolated(completeness_c, compiler)
         yield isolated(completeness_overlap_panic, compiler)
         yield isolated(indirect_overlap, compiler)

@@ -28,7 +28,7 @@ namespace AOO::Boot {
         // Include the positional input with the other ways to supply source.
         inline std::string groupedOptions(const CLI::App* app) const {
             std::string help;
-            for (std::string_view group : {"GENERAL", "INPUTS", "C HEADERS", "COMPILATION", "LINKING", "OUTPUT"}) {
+            for (std::string_view group : {"GENERAL", "INPUTS", "C HEADERS", "COMPILATION", "LINKING", "WINDOWS", "OUTPUT"}) {
                 help += '\n';
                 help += group;
                 help += ":\n";
@@ -75,6 +75,7 @@ namespace AOO::Boot {
         std::vector<std::string> libraryPaths, libraries, requests;
         std::string outputPath, preference = "speed";
         unsigned optimization = 0;
+        std::optional<WindowsSubsystem> windowsSubsystem;
 
         inline const CLI::Option* configure(CLI::App& app) {
             app.allow_windows_style_options(false);
@@ -151,6 +152,14 @@ namespace AOO::Boot {
 
             repeated("-L", libraryPaths, "Add a library search directory.", "DIR", "LINKING");
             repeated("-l", libraries, "Link a named library.", "NAME", "LINKING");
+            app.add_option_function<std::string>("--crt", [this](const std::string& value) {
+                crt = value == "static" ? CRuntime::Static : CRuntime::Dynamic;
+            }, "Choose the C runtime (default for executables: static).")
+                ->type_name("MODE")->take_last()->check(CLI::IsMember({"static", "dynamic"}))->group("LINKING");
+            app.add_option_function<std::string>("--windows-subsystem", [this](const std::string& value) {
+                windowsSubsystem = value == "console" ? WindowsSubsystem::Console : WindowsSubsystem::Windows;
+            }, "Choose the executable subsystem (default: console).")
+                ->type_name("SUBSYSTEM")->take_last()->check(CLI::IsMember({"console", "windows"}))->group("WINDOWS");
 
             auto* emit = app.add_option_function<std::string>(
                 "--emit",
@@ -178,6 +187,9 @@ namespace AOO::Boot {
                 args.insert(args.end(), {"--option", name + "=" + value});
             append("-L", libraryPaths);
             append("-l", libraries);
+            if (crt) args.insert(args.end(), {"--crt", *crt == CRuntime::Static ? "static" : "dynamic"});
+            if (windowsSubsystem)
+                args.insert(args.end(), {"--windows-subsystem", *windowsSubsystem == WindowsSubsystem::Console ? "console" : "windows"});
             append("--no-std-module", excludedModules);
             append("--literal-code", literals);
             args.insert(args.end(), {"--instantiation-depth", std::to_string(instantiationDepth)});

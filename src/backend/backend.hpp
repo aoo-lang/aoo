@@ -26,6 +26,8 @@
 #include <llvm/Transforms/Utils/Cloning.h>
 
 #include "Emitter.hpp"
+#include "LinkDiagnostics.hpp"
+#include "TargetOptions.hpp"
 #include "mir/mir.hpp"
 
 LLD_HAS_DRIVER(coff)
@@ -39,6 +41,8 @@ namespace AOO::Backend {
         bool size = false;
         std::vector<std::filesystem::path> objects;
         std::vector<std::string> libraryPaths, libraries;
+        CRuntime crt = CRuntime::Static;
+        WindowsSubsystem subsystem = WindowsSubsystem::Console;
     };
 
     namespace detail {
@@ -95,7 +99,7 @@ namespace AOO::Backend {
             if (auto error = temporary->keep(name)) throw std::runtime_error(llvm::toString(std::move(error)));
         }
 
-        inline void link(llvm::StringRef object, const std::filesystem::path& destination, const Options& options) {
+        inline void link(llvm::StringRef object, const std::filesystem::path& destination, const Options& options, std::ostream& errors) {
             llvm::SmallString<128> directory;
             if (auto error = llvm::sys::fs::createUniqueDirectory("aoo", directory)) throw std::system_error(error);
             auto folder = std::filesystem::path(std::u8string(directory.begin(), directory.end()));
@@ -109,16 +113,18 @@ namespace AOO::Backend {
             auto obj = folder / "program.obj", exe = folder / "program.exe";
             publish(object, obj);
             auto input = utf8(obj), output = "/out:" + utf8(exe);
+            const bool dynamic = options.crt == CRuntime::Dynamic;
             std::vector<std::string> arguments{
                 "lld-link",
+                "/verbose",
                 "/machine:x64",
                 "/opt:noicf",
                 "/OPT:REF",
-                "/subsystem:console",
+                options.subsystem == WindowsSubsystem::Console ? "/subsystem:console" : "/subsystem:windows",
                 "/entry:mainCRTStartup",
-                "/defaultlib:libcmt",
-                "/defaultlib:libvcruntime",
-                "/defaultlib:libucrt",
+                dynamic ? "/defaultlib:msvcrt" : "/defaultlib:libcmt",
+                dynamic ? "/defaultlib:vcruntime" : "/defaultlib:libvcruntime",
+                dynamic ? "/defaultlib:ucrt" : "/defaultlib:libucrt",
                 "/defaultlib:kernel32",
                 output,
                 input
@@ -131,7 +137,8 @@ namespace AOO::Backend {
             std::string diagnostics;
             llvm::raw_string_ostream log(diagnostics);
             auto result = lld::lldMain(args, log, log, {{lld::WinLink, &lld::coff::link}});
-            if (result.retCode) throw std::runtime_error("COFF link failed (requires MSVC and Windows SDK libraries):\n" + diagnostics);
+            auto messages = reportLinkDiagnostics(diagnostics, options.crt, errors);
+            if (result.retCode) throw std::runtime_error("COFF link failed (requires MSVC and Windows SDK libraries):\n" + messages);
             auto image = llvm::MemoryBuffer::getFile(utf8(exe), false);
             if (!image) throw std::system_error(image.getError());
             publish((*image)->getBuffer(), destination);
@@ -208,7 +215,7 @@ namespace AOO::Backend {
                 const auto bytes = generate(module, llvm::CodeGenFileType::ObjectFile);
                 const llvm::StringRef object(bytes.data(), bytes.size());
                 if (outputs.object) write(object, *outputs.object);
-                if (outputs.executable) detail::link(object, *outputs.executable, options);
+                if (outputs.executable) detail::link(object, *outputs.executable, options, errors);
             }
             return true;
         } catch (const std::exception& error) {

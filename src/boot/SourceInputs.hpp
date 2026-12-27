@@ -19,6 +19,7 @@
 #include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/Support/FileSystem.h>
 
+#include "TargetOptions.hpp"
 #include "types/InstantiationLimits.hpp"
 
 namespace AOO::Boot {
@@ -40,6 +41,7 @@ namespace AOO::Boot {
         std::set<std::string, std::less<>> buildFlags;
         std::map<std::string, std::string, std::less<>> buildOptions;
         std::string target = "x86_64-windows-msvc";
+        std::optional<CRuntime> crt;
         std::size_t instantiationDepth = Frontend::InstantiationLimits::defaultDepth;
         bool noStd = false;
         bool unchecked = false;

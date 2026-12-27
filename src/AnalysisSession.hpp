@@ -115,6 +115,7 @@ namespace AOO::Boot {
 
         inline void analyze(Stage last, bool localAST = false, bool editorHints = false, llvm::function_ref<void(const char*)> phase = {},
             llvm::function_ref<void(Stage)> ready = {}) {
+            const auto crt = effectiveCRuntime(options.crt, last == Stage::Executable ? LinkOutput::Executable : LinkOutput::None);
             if (phase) phase("parse and lower AST");
             const Frontend::CompilationTarget target{options.target, options.buildFlags, options.buildOptions};
             bool usesTarget = false;
@@ -147,7 +148,7 @@ namespace AOO::Boot {
             if (last > Stage::AST && !program.empty()) {
                 if (!paths.headers.empty() || !paths.standardHeaders.empty()) {
                     if (phase) phase("C headers");
-                    importHeaders();
+                    importHeaders(crt);
                 }
                 if (usesTarget) program.push_back(target.module(sources.add("<#target>", target.declarations()), names));
                 if (phase) phase("modules and names");
@@ -193,7 +194,7 @@ namespace AOO::Boot {
             auto check = [&](const Frontend::Diagnostic& item) { failed |= item.severity == Frontend::DiagnosticSeverity::Error; };
             forEachDiagnostic(check, [] {});
             if (!failed && last >= Stage::IR && cNative.units.empty() && !mir.cClosures.empty()) {
-                auto parsed = loadHeaders({}, {}, {});
+                auto parsed = loadHeaders({}, {}, {}, crt);
                 if (!parsed->unit) failed = true;
                 else {
                     cNative.units.emplace(0, parsed->unit.get());
@@ -250,15 +251,15 @@ namespace AOO::Boot {
         }
 
         inline std::shared_ptr<HeaderParse> loadHeaders(const std::vector<std::filesystem::path>& files,
-            const std::vector<std::string>& includePaths, const std::vector<std::string>& definitions) {
-            auto parsed = parseHeaders(files, includePaths, definitions, "x86_64-pc-windows-msvc", executable, edits, headerCache);
+            const std::vector<std::string>& includePaths, const std::vector<std::string>& definitions, CRuntime crt) {
+            auto parsed = parseHeaders(files, includePaths, definitions, "x86_64-pc-windows-msvc", crt, executable, edits, headerCache);
             headerDiagnostics.items.insert(headerDiagnostics.items.end(), parsed->diagnostics.items.begin(), parsed->diagnostics.items.end());
             headerDiagnostics.text += parsed->diagnostics.text;
             if (parsed->dependencies) headerDependencies.push_back(parsed->dependencies);
             return parsed;
         }
 
-        inline void importHeaders() {
+        inline void importHeaders(CRuntime crt) {
             const auto preliminary = Frontend::resolveModules(program, names, nullptr);
             std::set<std::size_t> standardModules;
             for (auto file : standardFiles) standardModules.insert(preliminary.files.at(file).module.index);
@@ -272,7 +273,7 @@ namespace AOO::Boot {
             }
             auto load = [&](const auto& files, const auto& requested, Frontend::CNamespace& table) {
                 if (files.empty()) return;
-                auto parsed = loadHeaders(files, options.includePaths, options.definitions);
+                auto parsed = loadHeaders(files, options.includePaths, options.definitions, crt);
                 if (!parsed->unit) {
                     failed = true;
                     return;

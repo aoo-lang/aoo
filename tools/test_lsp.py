@@ -14,7 +14,7 @@ from lsp_checks.client import Message, server
 from navigation_checks.support import Token, definition, hover_text, point, span, token_map
 from lsp_checks.diagnostics import unreachable, generic_bodies, structured_diagnostics, type_alias_recovery, dependent_type_recovery
 from lsp_checks.fixes import named_argument_fixes, label_separator_fixes
-from lsp_checks.headers import c_headers, cached_header_dependencies, shared_header_cache, header_case
+from lsp_checks.headers import c_headers, cached_header_dependencies, shared_header_cache, header_case, crt_header_configuration
 from lsp_checks.limits import type_depth, instantiation_limits, nesting_recovery
 from lsp_checks.sessions import subcommand, single_file, standard_library, multiple_files
 from lsp_checks.symbols import document_structure, symbol_highlights, highlight_roles
@@ -328,6 +328,7 @@ def main() -> None:
         task(standard_library, compiler),
         isolated(multiple_files, compiler),
         isolated(c_headers, compiler),
+        isolated(crt_header_configuration, compiler),
         isolated(structured_diagnostics, compiler),
         isolated(unreachable, compiler),
         isolated(generic_bodies, compiler),

@@ -33,6 +33,41 @@ def c_headers(compiler: Path, root: Path) -> None:
         check(set(info["files"]) == {app.as_uri(), header.as_uri()}, f"missing transitive header: {info}")
 
 
+def crt_header_configuration(compiler: Path, root: Path) -> None:
+    app = root / "crt.aoo"
+    header = root / "crt.h"
+    header.write_text("#ifdef _DLL\nunsigned short crt_value(void);\n#else\nunsigned char crt_value(void);\n#endif",
+                      encoding="utf8")
+    source = 'import "C":crt_value;\ni32 main() => crt_value() as i32;'
+    base = [app.name, header.name, "--no-std"]
+    with server(compiler, root, [{"name": "crt", "arguments": base}]) as client:
+        client.open(app, source)
+        check(not client.diagnostics(app), "The default C header translation reported errors")
+
+        def run_arguments() -> list[str]:
+            return client.request("aoo/programs", uri=app.as_uri(), forRun=True)["arguments"]
+
+        def c_decl() -> str:
+            answer = client.request("textDocument/hover", textDocument={"uri": app.as_uri()},
+                                    position={"line": 1, "character": len("i32 main() => ")})
+            contents = answer["contents"]
+            return "\n".join(contents) if isinstance(contents, list) else contents["value"]
+
+        default = run_arguments()
+        check("--crt" not in default and "--windows-subsystem" not in default, repr(default))
+        check("unsigned char crt_value" in c_decl(), c_decl())
+
+        for mode, expected in (("dynamic", "unsigned short"), ("static", "unsigned char")):
+            args = [*base, "--crt", mode, "--windows-subsystem", "windows"]
+            client.send("workspace/didChangeConfiguration", {"settings": {"aoo": {
+                "programs": [{"name": "crt", "arguments": args}],
+            }}})
+            run = run_arguments()
+            check(run[run.index("--crt") + 1] == mode and run[run.index("--windows-subsystem") + 1] == "windows", repr(run))
+            declaration = c_decl()
+            check(expected + " crt_value" in declaration, declaration)
+
+
 def cached_header_dependencies(compiler: Path, root: Path) -> None:
     app, entry = root / "cache-deps.aoo", root / "cache-deps.h"
     low, high = root / "cache-low", root / "cache-high"

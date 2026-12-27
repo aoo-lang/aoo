@@ -151,6 +151,7 @@ namespace AOO::Boot {
         const std::vector<std::string>& includes,
         const std::vector<std::string>& definitions,
         const std::string& target,
+        CRuntime crt,
         const std::filesystem::path& executable,
         llvm::vfs::FileSystem& fs,
         const std::string& main
@@ -167,6 +168,7 @@ namespace AOO::Boot {
             "-fms-compatibility-version=19.40",
             "-D_MT"
         };
+        if (crt == CRuntime::Dynamic) args.emplace_back("-D_DLL");
         for (const auto& path : includes) args.push_back("-I" + path);
         for (const auto& macro : definitions) args.push_back("-D" + macro);
         // In a source checkout the Clang resource headers have not been installed.
@@ -351,7 +353,7 @@ namespace AOO::Boot {
 
         friend inline std::shared_ptr<HeaderParse> parseHeaders(
             const std::vector<std::filesystem::path>&, const std::vector<std::string>&, const std::vector<std::string>&,
-            const std::string&, const std::filesystem::path&, const SourceOverrides&, HeaderCache*);
+            const std::string&, CRuntime, const std::filesystem::path&, const SourceOverrides&, HeaderCache*);
     };
 
     inline std::shared_ptr<HeaderParse> parseHeaders(
@@ -359,6 +361,7 @@ namespace AOO::Boot {
         const std::vector<std::string>& includes,
         const std::vector<std::string>& definitions,
         const std::string& target,
+        CRuntime crt,
         const std::filesystem::path& executable,
         const SourceOverrides& edits = {},
         HeaderCache* cache = nullptr
@@ -370,7 +373,7 @@ namespace AOO::Boot {
         for (const auto& [file, text] : edits)
             if (file.extension() == ".h") overlay.emplace_back(file, text);
         auto fs = headerFileSystem(main, overlay);
-        auto args = headerArguments(headers, includes, definitions, target, executable, *fs, main);
+        auto args = headerArguments(headers, includes, definitions, target, crt, executable, *fs, main);
         if (!cache) return parseHeaders(args, fs, false);
         return cache->load({std::move(args), SourceInputs::utf8(cwd), llvm::sys::Process::GetEnv("TZ"),
             std::move(overlay)}, fs, std::chrono::steady_clock::now() - start);
