@@ -208,3 +208,49 @@ usize joinedIndex = Joined:type:args[1]:index; // 1
 void rangeFields(u8..u8 range) {
     u8 start = range.((u8..u8):type:fields[0]); // OK: The same as `range.start`.
 }
+
+type Settings {
+    public u16 port = 8080;
+    public u8[] title = "untitled";
+    public Point origin;
+    u8 retries = 3;
+}
+
+bool portOptional = Settings:port:has_default; // true
+bool originOptional = Settings:origin:has_default; // false
+u16 usualPort = Settings:port:default_value; // OK: `8080`
+u8 usualRetries = Settings:retries:default_value; // OK: `3`. The default value of a private field isn't the value of a field in any object.
+u8[] usualTitle = Settings:title:default_value; // OK: An address constant can initialize a global variable.
+Point usualOrigin = Settings:origin:default_value; // Error: `origin` has no default value, so it has no `default_value` item.
+bool titleKnown = Settings:title:default_value == "untitled"; // Error: The default value holds an address, so it isn't compile-time known.
+
+type Mirror {
+    public u16 port = Settings:port:default_value; // OK
+    public u8 level = Mirror:level:default_value; // Error: The default value of `level` needs itself.
+}
+
+type Slot<type T> {
+    public T value;
+}
+
+bool voidOptional = Slot<void>:value:has_default; // true: The field can be left out of a value construction.
+bool byteOptional = Slot<u8>:value:has_default; // false
+bool boundOptional = (u8..u8):type:fields[0]:has_default; // false
+
+void printDefaults<type T>() if T:type:is_compound {
+    for auto f in T:type:fields {
+        if f:has_default { print(f:default_value); } // OK: Only instantiated for the fields that have a default value.
+        else { print(f:name); }
+    }
+}
+
+void requireDefaults<type T>() if T:type:is_compound {
+    for auto f in T:type:fields {
+        print(f:default_value); // Error: `origin` has no default value.
+    }
+}
+
+void exerciseDefaults() {
+    printDefaults<Settings>();
+    requireDefaults<Settings>();
+}

@@ -20,7 +20,7 @@ A pack ([Parameter packs](compile-time.md#parameter-packs)) has no namespaces, b
 
 A path step on a pack always applies to the pack itself. If `Pieces` holds arrays, `Pieces:len` counts the arrays and `Pieces:type:len` is an error, including in a pattern. Use `...'p(Pieces'p:type:len)` for the lengths of the individual arrays. Likewise `T:type:fields:len` counts fields and `...'f(T:type:fields'f:name)` supplies their names ([Binding pack elements](compile-time.md#binding-pack-elements)).
 
-An item produces a value, a type, a trait, a pack or a function. Items that produce a type or a trait are written in PascalCase, like `ElementType`, and can be used anywhere a type expression or a trait can. Items that produce a value, a pack or a function are written in snake_case, like `size`, `fields` and `tag_of`. An item that produces a value or a function is compile-time known ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), except for a name whose expected type is a slice, as described below, and for the item `value` of an argument that holds an address constant ([Address constants](compile-time.md#address-constants)). Calling a function item runs at runtime like any other call, unless the rules for that item say otherwise.
+An item produces a value, a type, a trait, a pack or a function. Items that produce a type or a trait are written in PascalCase, like `ElementType`, and can be used anywhere a type expression or a trait can. Items that produce a value, a pack or a function are written in snake_case, like `size`, `fields` and `tag_of`. An item that produces a value or a function is compile-time known ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), except for a name whose expected type is a slice, as described below, and for the item `value` of an argument and the item `default_value` of a field that hold an address constant ([Address constants](compile-time.md#address-constants)). Calling a function item runs at runtime like any other call, unless the rules for that item say otherwise.
 
 Some items exist only for some subjects. Many of them are guarded by a `bool` item whose name starts with `is_`, so code can check the guard before using the item, usually in a compile-time resolved `if` ([Compile-time `if`](compile-time.md#compile-time-if)) or a declaration condition ([Conditional declarations](compile-time.md#conditional-declarations)). Using an item that doesn't exist for its subject is a compile error.
 
@@ -113,6 +113,8 @@ The items of each kind of handle are listed below as the fields of a built-in ty
     usize index;         // The position of x among all fields in declaration order, with each element of a field pack counted, starting from 0.
     usize offset;        // The distance in bytes from the start of a value of T to x ([Layout](types.md#layout)).
     bool is_public;      // Whether x is public ([Visibility](types.md#visibility)).
+    bool has_default;    // Whether x has a default value ([Fields](types.md#fields)).
+    Type default_value;  // The default value of x. Exists only if has_default is true.
 }
 
 #variant {               // A variant V of an enum E, written E:V or taken from E:enum:variants.
@@ -147,6 +149,23 @@ The value of a private field can still be reached from anywhere through its offs
 
 ```aoo
 auto secret = (&obj as void* as u8* + T:hidden:offset) as void* as T:hidden:Type*;
+```
+
+The item `default_value` gives the default value of a field without constructing a value of its type. Each use gives it as a new prvalue of the declared type of the field, as a value construction that leaves the field out does ([Fields](types.md#fields)), so generic code can fill in a field that its input doesn't mention. It exists for private fields too, because a default value belongs to the declaration and isn't the value of a field in any object. A field that is `void` through a comptime parameter can be left out of a value construction, so its `has_default` is `true` and its `default_value` is a `void` expression ([`void` through comptime parameters](types.md#void-through-comptime-parameters)). `has_default` is `false` for the elements of a field pack and the fields of a range type, and `true` for the fields of a type translated from a C struct, whose default values are zero ([Structs](c-interop.md#structs)).
+
+A default value can use the default value of another field, as in `u16 port = Settings:port:default_value;`. A default value that needs itself this way, directly or through other fields, is a compile error.
+
+```aoo
+type Settings {
+    public u16 port = 8080;
+    public Point origin;
+    u8 retries = 3;
+}
+
+bool optional = Settings:port:has_default; // true
+u16 usual = Settings:port:default_value; // OK: `8080`
+u8 attempts = Settings:retries:default_value; // OK: `3`, although `retries` is private.
+Point start = Settings:origin:default_value; // Error: `origin` has no default value, so this item doesn't exist.
 ```
 
 ### Variant handles
