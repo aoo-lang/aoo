@@ -258,6 +258,31 @@ namespace AOO::Frontend {
             return parts[slot->second];
         }
 
+        inline bool hasValueLayoutHole(ID id, std::set<ID>& visiting) {
+            id = result.table.valueType(id);
+            if (hasCompoundHole(id)) return true;
+            const auto& shape = result.table[id];
+            if (shape.declaration && std::ranges::any_of(visiting, [&](ID seen) {
+                return result.table[seen].declaration == shape.declaration && !hasTypeArgument(seen, id);
+            })) return false;
+            if (!visiting.insert(id).second) return false;
+            bool found = false;
+            if (shape.form == TypeForm::Array) found = hasValueLayoutHole(shape.parts.front(), visiting);
+            else if (const auto* members = membersOf(id)) {
+                for (auto field : members->fields) {
+                    const auto element = concreteField(id, field);
+                    if (hasValueLayoutHole(element, visiting)) { found = true; break; }
+                }
+            }
+            visiting.erase(id);
+            return found;
+        }
+
+        inline bool hasValueLayoutHole(ID id) {
+            std::set<ID> visiting;
+            return hasValueLayoutHole(id, visiting);
+        }
+
         inline ID concreteField(ID owner, DeclarationRef field, std::optional<SourceRange> site = {}) {
             if (!field.fieldElement) return specializeType(owner, checker().declarationType(field), site, field);
             const auto& pack = result.table[fieldPackType(owner, fieldBinding(field).name->symbol)];

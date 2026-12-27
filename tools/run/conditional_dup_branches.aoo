@@ -1,0 +1,10 @@
+type A<type T> {
+    public T value;
+    dup = auto if (if (T == u8) true else A<T>:type:dup_auto);
+}
+
+i32 main() {
+    A<u8> source {value = 21};
+    A<u8> copy = source;
+    return (source.value + copy.value) as i32;
+}

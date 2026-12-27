@@ -28,6 +28,7 @@ EXITS = {
     "abandoned_arguments": 42, "completeness_dup": 42,
     "dependent_types": 20,
     "type_aliases": 42, "saturating_float": 42, "bool_bytes": 42, "pointer_slice_ranges": 42,
+    "conditional_dup_branches": 42,
     "minimal": 7, "calls": 42, "floating": 42, "layout": 42, "pointer": 42,
     "array": 15, "range": 13, "slice": 12, "tagged": 42, "untagged": 86, "literal": 100,
     "generic": 42, "evaluation": 21, "nullable": 42, "equality": 42, "empty_slice": 0, "mutable_view": 42,
@@ -1503,6 +1504,123 @@ i32 main() => offset(sum(1i32) + sum(1u8) + sum(1u16));"""
     return 2
 
 
+def spec_rule_diagnostics(compiler: Path, cwd: Path) -> int:
+    cycles = (
+        ("trait Tr {} trait Tr in A if A:type:dup_auto {} type A { public u8 v; dup = auto if Tr in A; }", "Tr in A"),
+        ("trait Tr {} type A { public u8 v; dup = auto if Tr in A; trait Tr if A:type:dup_auto {} }", "Tr in A"),
+        ("trait Tr {} trait Tr in B if A:type:dup_auto {} type B {} type A { public u8 v; dup = auto if Tr in B; }", "Tr in B"),
+    )
+    cases = [
+        ("enum E { A, B public u8 A(self) => 1; } E f() => E:A;", ["type.duplicate-member"]),
+        ("trait S<type T> { op T(~self); op u8(~self); } bool q = S<u8> in u8;", ["type.duplicate-member"]),
+        ("trait S<type T> { T height<type U>(self, U value) => self.absent(); }", ["type.unknown-member"]),
+        ("enum E {...} E f<type T>(T value) => Unknown(1u8); E g() => f(1u8);", ["parse.hole"]),
+        ("void f() { u8[4] s = [0; 4]; u8* p = &s [1]; }", ["parse.postfix-adjacency"]),
+        ("void f(u8[4]! s) { s [1]++; }", ["parse.postfix-adjacency"]),
+        ("type A<type T> { public T v; dup = auto if (if (T == u8) true else A<T>:type:dup_auto); } "
+         "bool q = A<u16>:type:dup_auto;", ["own.dup-cycle"]),
+        ("trait S<type T> { T first(self); u32 rank<type N>(self, N value) => 1; } "
+         "trait S<u8> in S<u8>*; type C<type T> { public T item; } "
+         "trait S<T> in C<type T> { T first(self) => self.item; u32 rank<type N>(self, N value) => 2; } "
+         "trait Z {} trait Z in u8 if S<u8> in C<u8> {} bool q = Z in u8;", ["type.trait-pointer-default"]),
+    ]
+    cases.extend((
+        ("u8 f<u8 N>(u8 value) { u8 upper = N; return match value { 0..upper => 1; 3 => 2; else => 3; }; } "
+         "u8 g() => f<10>(1);", []),
+        ("usize size = (void!):type:size; u8[auto] name = void:type:name;", []),
+    ))
+    for declarations, query in cycles:
+        for first, second in ((query, "A:type:dup_auto"), ("A:type:dup_auto", query)):
+            cases.append((f"{declarations} bool first = {first}; bool second = {second};", ["own.dup-cycle"]))
+    for source, expected in cases:
+        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        actual = [match[7] for match, _ in diagnostic_messages(result) if match[6] == "error"]
+        check(result.returncode == bool(expected) and actual == expected, result.stderr.decode())
+    alpha, omega = cwd / "alpha.aoo", cwd / "omega.aoo"
+    alpha.write_text("module m; export type X { public u8 item; }", encoding="utf-8")
+    omega.write_text("module m; export type X { public u16 item(self) => 2; } u8 g(X a) => a.item;", encoding="utf-8")
+    for first, second in ((alpha, omega), (omega, alpha)):
+        result = invoke(compiler, "--no-std", first, second, "--emit", "mir", cwd=cwd)
+        text = result.stderr.decode()
+        issues = [match for match, _ in diagnostic_messages(result) if match[6] == "error"]
+        check(result.returncode == 1 and len(issues) == 1 and issues[0][1].endswith("omega.aoo")
+              and (issues[0][2], issues[0][3], issues[0][7]) == ("1", "38", "type.duplicate-member")
+              and re.search(r"(?m)^note: Previous declaration at .*alpha\.aoo:1:37\.", text), text)
+    return len(cases) + 2
+
+
+def second_round_spec_diagnostics(compiler: Path, cwd: Path) -> int:
+    duplicate = "type F<type T> { public u8 n; public u8 a(self) => 1; public u8 a(self) => self.n; }"
+    generic_default = "trait S { void a<type N>(self, N value) { value.zork(); } } type X { trait S {} } "
+    match = "u8 f<u8 N>(u8 x) => match x { 0..10 => 1; 0..N => 2; 3 => 4; else => 3; };"
+    cases = [
+        ("type G { bool op if(self) => true; bool op if(self) => false; }", [(1, 36, "type.duplicate-member")]),
+        ("trait Q {} usize V<Q* P> = 1;", [(1, 20, "type.comptime-parameter")]),
+        ("type Drop { ~self {} } trait Z { void m<Drop P>(self); }", [(1, 41, "type.comptime-parameter")]),
+        ("enum E {...} u8 h() => E:make(badarg);", [(1, 9, "parse.hole"), (1, 31, "type.unknown-name")]),
+        ("type T {...} u8 h() => T:make(badarg);", [(1, 9, "parse.hole"), (1, 31, "type.unknown-name")]),
+        ("type T {...} void f(T t){ t[noIndex]; }", [(1, 9, "parse.hole"), (1, 29, "type.unknown-name")]),
+        ("u8 g(u8 x) => x; void f(u8! a) { for a = g (3); a < 3; a++ {} }", [(1, 43, "parse.postfix-adjacency")]),
+    ]
+    type_uses = ("", " void t(F<u8> x){ x.a(); }", " void t(F<u8> x, F<u16> y){ x.a(); y.a(); }")
+    cases.extend((duplicate + use, [(1, 65, "type.duplicate-member")]) for use in type_uses)
+    call_uses = ("", "void use(X x) { x.a(1u8); x.a(1u8); }", "void use(X x) { x.a(1u8); x.a(1u16); }")
+    cases.extend((generic_default + use, [(1, 49, "type.unknown-member")] * i) for i, use in enumerate(call_uses))
+    match_uses = ("", " u8 u() => f<8>(3);", " u8 u() => f<8>(3); u8 v() => f<20>(3);")
+    cases.extend((match + use, [(1, 54, "type.unreachable-pattern")]) for use in match_uses)
+    for source, expected in cases:
+        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        actual = [(int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result) if issue[6] == "error"]
+        check(result.returncode == bool(expected) and actual == expected, result.stderr.decode())
+    return len(cases)
+
+
+def third_round_spec_diagnostics(compiler: Path, cwd: Path) -> int:
+    generic = ("void pair<type T>(T first, T second) {} "
+               "void f<type T>(T value) { pair(value); pair(first := value, first := value); }")
+    conditional = ("type W<type T> { public void put(self, T item) if T == u8 {} } "
+                   "void f<type T>(W<T> w, T item) { w.put(item, item); }")
+    pack = "void one(u8 x) {} void f<type... Ts>(Ts... xs) { one(...xs); }"
+    loop = "u8 g(u8 a) => a; void f(u8 a) { for u8! i = g (a); i < g (3); i++ {} }"
+    loop_positions = [loop.index(token) + 2 for token in ("g (a)", "g (3)")]
+    cases = [
+        (conditional, []),
+        (pack + " void use() { f(1u8); }", []),
+        (loop, [(1, col, "parse.postfix-adjacency") for col in loop_positions]),
+        ("type R { ~self {} }\nvoid f<R P>() {}\nvoid g() { f<(R {})>(); }",
+         [(2, 8, "type.comptime-parameter")]),
+        ("trait R {...} type X { trait R {} } void f(X x){ x.zork(unknown); }",
+         [(1, 10, "parse.hole"), (1, 57, "type.unknown-name")]),
+    ]
+    names = (
+        (pack.replace("one(...xs)", "one(...xs, zork := 1u8)"), "zork", "type.argument-name"),
+        (pack.replace("one(...xs)", "one(...xs, x := 1u8, x := 2u8)"), "x :=", "type.duplicate-argument"),
+        ("void one<type P, type... Rest>() {} void f<type... Ts>() { one<...Ts, zork := u8>(); }",
+         "zork", "type.argument-name"),
+        ("void one<type P, type... Rest>() {} void f<type... Ts>() { one<...Ts, P := u8, P := u8>(); }",
+         "P :=", "type.duplicate-argument"),
+    )
+    cases.extend((source, [(1, source.rindex(name) + 1, code)]) for source, name, code in names)
+    calls = ("", " void use() { f(1u8); }", " void use() { f(1u8); f(1u16); }")
+    generic_issues = [(1, generic.index("(value)") + 1, "type.argument-count"),
+                      (1, generic.rindex("first :=") + 1, "type.duplicate-argument")]
+    cases.extend((generic + use, generic_issues) for use in calls)
+    for declaration, item in (("type T {...}", "T"), ("type T [...]", "T"),
+                              ("enum E {...}", "E"), ("type P<type A> {...}", "P<u8>")):
+        source = (f"{declaration} void f({item} item) {{ if item {{}} bool same = item == 1; "
+                  f"{item} first = item; {item} second = item; }}")
+        cases.append((source, [(1, source.index("...") + 1, "parse.hole")]))
+    independent = "type T {...} void f(T item) { bool x = item == unknown; auto y = item + another; }"
+    cases.append((independent, [(1, 9, "parse.hole"),
+                                (1, independent.index("unknown") + 1, "type.unknown-name"),
+                                (1, independent.index("another") + 1, "type.unknown-name")]))
+    for source, expected in cases:
+        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        actual = [(int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result) if issue[6] == "error"]
+        check(result.returncode == bool(expected) and actual == expected, result.stderr.decode())
+    return len(cases)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -1520,7 +1638,7 @@ def main() -> int:
                  "operator_candidates", "operator_paths", "container_array", "container_string",
                  "container_clone", "container_ownership", "container_trait", "untagged_generic", "enum_variant_context",
                  "variant_prvalues", "parametric_destructuring", "trait_mutability", "comptime_mutability", "type_aliases",
-                 "saturating_float", "bool_bytes", "pointer_slice_ranges")
+                 "saturating_float", "bool_bytes", "pointer_slice_ranges", "conditional_dup_branches")
 
     def native(name: str, expected: int | tuple[str, str], *flags: str) -> tuple[str, Callable[[], None]]:
         return isolated(run_case, compiler, name, expected, *flags, label=" ".join((name, *flags)))
@@ -1556,6 +1674,9 @@ def main() -> int:
         yield isolated(foreign_modifier_runs, compiler)
         yield isolated(shorthand_conversions, compiler)
         yield isolated(branch_conversions, compiler)
+        yield isolated(spec_rule_diagnostics, compiler)
+        yield isolated(second_round_spec_diagnostics, compiler)
+        yield isolated(third_round_spec_diagnostics, compiler)
         yield from (native(name, expected) for name, expected in EXITS.items())
         yield native("completeness_dup", EXITS["completeness_dup"], "-O2")
         yield native("nested_implemented_types", EXITS["nested_implemented_types"], "--no-std")

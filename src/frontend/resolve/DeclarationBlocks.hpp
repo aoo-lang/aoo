@@ -19,14 +19,20 @@ namespace AOO::Frontend {
         const Interner& interner;
         const std::map<FileID, const ProgramFile*>& files;
 
+        static inline std::vector<DeclarationRef> inSourceOrder(const std::vector<DeclarationRef>& blocks,
+            const std::map<FileID, const ProgramFile*>& files) {
+            auto ordered = blocks;
+            std::ranges::sort(ordered, {}, [&](DeclarationRef ref) {
+                const auto& file = *files.at(ref.file);
+                const auto offset = file.ast.decls[ref.declaration.index].source.begin;
+                return std::tuple{file.path.starts_with('<'), file.path, offset, ref.file};
+            });
+            return ordered;
+        }
+
         inline void check() {
             for (const auto& [site, blocks] : graph.blocks) {
-                auto ordered = blocks;
-                std::ranges::sort(ordered, {}, [&](DeclarationRef ref) {
-                    const auto& file = *files.at(ref.file);
-                    const auto offset = file.ast.decls[ref.declaration.index].source.begin;
-                    return std::tuple{file.path.starts_with('<'), file.path, offset, ref.file};
-                });
+                const auto ordered = inSourceOrder(blocks, files);
                 const auto& first = declaration(ordered.front());
                 if (const auto* type = std::get_if<TypeDecl>(&first)) checkType(ordered, *type);
                 else checkEnum(ordered, std::get<EnumDecl>(first));

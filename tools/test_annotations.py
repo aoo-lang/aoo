@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -62,13 +63,18 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "c-interop/c_types.aoo": {"resolve.c-type": {17, 20}, "parse.": {21}, "own.immutable": {66}},
     "c-interop/exporting_functions_to_c.aoo": {"parse.": {18, 19, 22}},
     "c-interop/importing_c_declarations.aoo": {"parse.": {10, 11, 12, 15, 23}, "resolve.": {13, 14, 20}},
-    "compile-time/comptime_parameters.aoo": {"parse.": {42}, "resolve.comptime-default-scope": {176, 177}},
+    "compile-time/comptime_parameters.aoo": {
+        "type.comptime-parameter": {218}, "parse.": {42}, "resolve.comptime-default-scope": {176, 177},
+        "type.unknown-member": {264}, "resolve.type-member": {265, 266},
+        "type.argument-count": {273, 274, 277, 283, 284, 295}, "type.argument-name": {275},
+        "type.duplicate-argument": {276}, "own.immutable": {288}, "own.use-void": {290},
+    },
     "compiler-identifiers/forms_and_positions.aoo": {
         "parse.postfix-adjacency": {4}, "parse.expected-token": {11, 46}, "parse.declarator-initializer": {12},
         "parse.compiler-declaration": {49, 52, 53, 54, 55}, "type.compiler-item": {14}, "type.unknown-name": {45, 48},
     },
     "compiler-identifiers/names_and_modules.aoo": {"parse.": {7}, "type.compiler-item": {8}},
-    "compile-time/conditional_declarations.aoo": {"parse.": {57}, "type.declaration-condition": {13, 14, 21, 29, 31, 35, 36, 37, 47}},
+    "compile-time/conditional_declarations.aoo": {"type.unknown-name": {69}, "parse.": {57}, "type.declaration-condition": {13, 14, 21, 29, 31, 35, 36, 37, 47}},
     "compile-time/compile_time_if.aoo": {"type.unknown-member": {37, 58}, "type.array-reflection": {66}},
     "compile-time/parametric_constants.aoo": {"type.constant-arguments": {25}},
     "compiler-identifiers/build_option.aoo": {
@@ -110,6 +116,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "expressions/enum_variant_construction.aoo": {"own.": {24, 28}},
     "expressions/indexing_and_slicing.aoo": {"parse.": {47, 129}, "own.immutable": {34, 50}, "type.index": {37}},
     "expressions/operator_overloading.aoo": {
+        "type.duplicate-member": {506, 507, 514, 520, 525},
         "parse.": {148, 152, 156, 160, 161, 191, 199, 207, 211, 212, 213}, "parse.operator-visibility": {218, 219, 233},
         "type.deduction-missing": {251}, "type.conversion-path": {259},
         "type.mismatch": {278}, "type.comparison": {299, 300}, "type.declaration-condition": {316},
@@ -158,7 +165,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
         "own.": {48, 56, 60}, "own.merge-state": {115}, "own.destructor-field": {119, 155, 156, 180, 181, 183},
         "own.destructor-self": {214, 220},
     },
-    "ownership/dup.aoo": {"parse.": {53}, "own.": {20, 35, 41, 51, 52, 78, 81, 84, 109, 119, 125, 129, 140, 153, 161, 165, 170, 181}},
+    "ownership/dup.aoo": {"type.unknown-name": {185, 190}, "parse.": {53}, "own.": {20, 35, 41, 51, 52, 78, 81, 84, 109, 119, 125, 129, 140, 153, 161, 165, 170, 181}},
     "ownership/moving_and_voiding.aoo": {
         "parse.": {20}, "own.": {22, 30, 44, 45, 48, 49, 50, 72, 78, 88, 116, 123},
         "own.merge-state": {138, 139}, "own.use-void": {143},
@@ -211,6 +218,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "statements/destructuring.aoo": {"parse.": {35, 59, 60}, "resolve.": {33}, "own.": {20, 27, 32, 44, 48, 53}},
     "statements/if.aoo": {"parse.": {11, 34, 55, 62, 129, 130, 131, 132}, "own.": {122}},
     "statements/loops.aoo": {
+        "type.discarded-place": {422, 423},
         "parse.": {18, 30, 42, 46, 60, 64, 82, 194, 295, 326, 350, 351, 354, 365, 366, 371, 409},
         "own.": {69, 72, 80, 84, 150, 154, 160, 166, 183, 189, 203, 246, 255, 303, 401},
     },
@@ -224,11 +232,11 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "traits/trait_aliases.aoo": {"parse.": {24}},
     "traits/trait_queries.aoo": {"type.trait-mutable-target": {9}, "type.constraint": {49}},
     "traits/trait_declarations.aoo": {
-        "parse.": {39}, "type.unknown-member": {70}, "type.trait-missing": {78}, "type.constraint": {119}, "type.trait-cast": {124},
+        "type.argument-count": {149}, "own.immutable": {152},
+        "parse.": {39}, "type.unknown-member": {70, 148}, "type.trait-missing": {78}, "type.constraint": {119}, "type.trait-cast": {124},
     },
     "traits/trait_implementations-1.aoo": {"parse.": {185}, "type.trait-default": {205}, "type.argument-name": {220}},
     "types/arrays.aoo": {"parse.": {7}, "own.": {23}},
-    "types/enums.aoo": {"own.untagged-payload": {253}},
     "traits/method_resolution.aoo": {
         "own.": {332}, "resolve.type-member": {223}, "type.trait-missing": {325, 327}, "type.trait-dereference": {326},
         "type.trait-path": {344, 345, 346, 347}, "type.argument-type": {348}, "type.argument-count": {354}, "type.static-receiver": {357},
@@ -236,8 +244,9 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
         "type.binary-operator": {384},
     },
     "types/callable_types.aoo": {"parse.": {85, 130, 243}, "own.": {20, 38, 49, 91, 138, 142, 144, 145, 152, 165}},
-    "types/compound_types.aoo": {"parse.": {125}, "resolve.": {17, 71}, "own.": {28, 29}},
-    "types/enums.aoo": {"type.enum-reflection": {277}, "parse.": {12, 121, 214, 287}, "resolve.": {149, 152, 165, 283}, "own.": {253, 279}},
+    "types/compound_types.aoo": {"type.duplicate-member": {168, 173, 178, 186}, "parse.": {125}, "resolve.": {17, 71}, "own.": {28, 29}},
+    "types/enums.aoo": {"type.duplicate-member": {295, 302, 309}, "type.enum-failure": {314}, "own.untagged-payload": {253},
+                        "type.enum-reflection": {277}, "parse.": {12, 121, 214, 287}, "resolve.": {149, 152, 165, 283}, "own.": {279}},
     "types/field_packs.aoo": {"own.immutable": {81}, "own.use-void": {91}, "own.contract-field": {126}},
     "types/iterator_types.aoo": {"parse.": {22}, "own.": {41, 42}},
     "types/noreturn_type.aoo": {"parse.": {21, 55}},
@@ -408,5 +417,23 @@ def main() -> None:
         raise SystemExit(1)
 
 
+def check_family_keys() -> None:
+    path = Path(__file__)
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    families = next(
+        node.value for node in tree.body
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "FAMILIES"
+    )
+    for mapping in (node for node in ast.walk(families) if isinstance(node, ast.Dict)):
+        seen = set()
+        for key in mapping.keys:
+            if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+                raise SystemExit(f"{path}:{mapping.lineno}: diagnostic family keys must be string literals")
+            if key.value in seen:
+                raise SystemExit(f"{path}:{key.lineno}: duplicate diagnostic family key {key.value!r}")
+            seen.add(key.value)
+
+
 if __name__ == "__main__":
+    check_family_keys()
     main()

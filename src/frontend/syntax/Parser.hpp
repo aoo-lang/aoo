@@ -956,10 +956,18 @@ namespace AOO::Frontend::detail {
             nesting.finish(CSTKind::IfStmt);
         }
 
-        inline void forInitializer(bool beforeBlock) {
+        inline void withForCallSpacing(bool enabled, auto parse) {
+            const auto previous = std::exchange(forInitializerSpacing, enabled);
+            struct Restore { bool& flag; bool previous; ~Restore() { flag = previous; } } restore{forInitializerSpacing, previous};
+            parse();
+        }
+
+        inline void forInitializer(bool beforeBlock, bool recoverCallSpacing = false) {
             if (at(";")) return;
-            if (beginsDeclaration()) variableDecl(false, false, beforeBlock);
-            else loopCondition(beforeBlock);
+            withForCallSpacing(recoverCallSpacing, [&] {
+                if (beginsDeclaration()) variableDecl(false, false, beforeBlock);
+                else loopCondition(beforeBlock);
+            });
         }
 
         inline bool beginsForBinding() {
@@ -1015,7 +1023,15 @@ namespace AOO::Frontend::detail {
             // A categorized pack binding is unambiguous. An initializer trial
             // could recover to a semicolon inside the body of this loop.
             const bool packBinding = oneOf(text(at("~") ? 1 : 0), {"type", "trait", "enum"}) && beginsForBinding();
-            const bool cStyle = !packBinding && lookAhead([&] { forInitializer(beforeBlock); return at(";"); });
+            const bool cStyle = !packBinding && (
+                lookAhead([&] { forInitializer(beforeBlock); return at(";"); })
+                || lookAhead([&] {
+                    forInitializer(beforeBlock, true);
+                    if (!eat(";")) return false;
+                    withForCallSpacing(true, [&] { loopCondition(beforeBlock); });
+                    return at(";");
+                })
+            );
             const bool construction = !packBinding && !parenthesized && !cStyle
                 && lookAhead([&] { forInitializer(true); return at("{"); })
                 && lookAhead([&] {
@@ -1028,7 +1044,7 @@ namespace AOO::Frontend::detail {
             bool continued = false;
             if (cStyle || construction) {
                 if (construction) error("parse.for-head-construction", "Parenthesize a loop head that contains a braced value construction.", keyword);
-                forInitializer(beforeBlock && !construction);
+                forInitializer(beforeBlock && !construction, cStyle);
                 if (!parenthesized && lookAhead([&] { return eat(";") && beginsDeclaration(); })) {
                     error("parse.expected-token", "Expected a loop condition and a block.");
                     bump();
@@ -1049,7 +1065,7 @@ namespace AOO::Frontend::detail {
                     expect("=");
                     loopCondition(beforeBlock);
                     finish(invalid, CSTKind::Error);
-                } else loopCondition(beforeBlock);
+                } else withForCallSpacing(cStyle, [&] { loopCondition(beforeBlock); });
                 expect(";");
                 if (!(parenthesized ? at(")") : at("{"))) expression(beforeBlock);
                 finish(head, CSTKind::CStyleForHead);

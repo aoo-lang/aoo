@@ -398,9 +398,14 @@ namespace AOO::Frontend {
                     return result;
                 }
             }
+            std::set<std::pair<std::size_t, std::size_t>> divergingElements;
             const auto acceptElement = [&](std::size_t slot, std::size_t i, ID actual) {
                 if (actual == error) return false;
-                if (actual.index <= inferred.index || table[actual].name == "^") return true;
+                if (actual.index <= inferred.index) return true;
+                if (table[actual].name == "^") {
+                    divergingElements.emplace(*typePacks[slot], i);
+                    return true;
+                }
                 actual = table.valueType(actual);
                 const auto binding = *typePacks[slot];
                 auto& element = (*elements[binding])[i];
@@ -479,6 +484,10 @@ namespace AOO::Frontend {
                             if ((*types)[i] == deferred) (*types)[i] = defaults[i];
                     }
                 }
+                if (!deduction.fixed[binding] && param.defaults.empty()) {
+                    for (std::size_t i = 0; i < types->size(); ++i)
+                        if ((*types)[i] == deferred && divergingElements.contains({binding, i})) (*types)[i] = table.primitive("^");
+                }
                 if (const auto missing = std::ranges::find(*types, deferred); missing != types->end()) {
                     if (mode != DeductionMode::Final) result.signature = deferred;
                     else {
@@ -546,6 +555,8 @@ namespace AOO::Frontend {
             auto shaped = generic;
             Deduction deduction{params, shaped};
             deduction.spellings.resize(deduction.types.size());
+            if (checkingDefinitions && std::ranges::any_of(call.arguments.items, &Argument::expansion)
+                && !checkNamedArguments(call.arguments.items, &fn.parameters)) return error;
             const auto diagnostics = result.diagnostics.size();
             const auto localArguments = prepared ? std::nullopt : normalizeCall(file, call.arguments);
             const auto* normalized = prepared ? prepared : localArguments ? &*localArguments : nullptr;

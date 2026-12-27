@@ -169,15 +169,13 @@ namespace AOO::Frontend {
                 }
                 for (auto ref : members.duplications)
                     if (ref != members.duplications.front()) fail(ast(ref.file).decls[ref.declaration.index].source, "own.duplicate-dup", "This type already declares a `dup` mode.");
-                std::optional<DeclarationRef> condition;
+                for (auto ref : members.methods) owners.emplace(Site{ref.file, ref.declaration.index}, owner);
                 const auto complement = findOperator(members.operators, "!", 1, 0);
                 for (auto ref : members.operators) {
                     owners.emplace(Site{ref.file, ref.declaration.index}, owner);
                     const auto& op = operatorDecl(ref);
                     if (!op.operation.spelling || interner.text(*op.operation.spelling) != "if") continue;
                     const auto at = op.operation.at.source;
-                    if (condition) fail(at, "type.condition-duplicate", "The type already declares `op if`.");
-                    else condition = ref;
                     if (complement) fail(at, "type.condition-operator", "A type cannot declare both `op if` and `op!`.");
                     if (op.parameters.items.size() != 1 || !op.parameters.items.front().receiver)
                         fail(at, "type.condition-receiver", "`op if` takes exactly one `self` receiver.");
@@ -191,6 +189,7 @@ namespace AOO::Frontend {
             }
             collectTraits();
             for (const auto& [owner, members] : index.members) {
+                checkMemberNames(members);
                 const auto& firstBlock = ast(owner.first).decls[owner.second];
                 const auto* r = std::get_if<TypeDecl>(&firstBlock.syntax);
                 const auto& params = r ? r->parameters : std::get<EnumDecl>(firstBlock.syntax).parameters;
@@ -244,6 +243,23 @@ namespace AOO::Frontend {
                     const auto& decl = std::get<TraitImplementationDecl>(ast(impl.file).decls[impl.declaration.index].syntax);
                     if (decl.target) indexOutOfLineImplementation(impl, *decl.target);
                 }
+            for (const auto& [site, members] : index.members) {
+                if (members.operators.empty()) continue;
+                const DeclarationRef ref{site.first, DeclID{site.second}};
+                if (const auto found = typeParameters.find(site); found != typeParameters.end()) {
+                    const auto& syntax = syntaxOf(ref);
+                    const auto* record = std::get_if<TypeDecl>(&syntax);
+                    const auto& name = record ? record->name : std::get<EnumDecl>(syntax).name;
+                    if (!name) continue;
+                    auto shape = result.table[nominal(ref, *name)];
+                    shape.parts = found->second.parameters;
+                    checkMemberOperators(members.operators, result.table.intern(std::move(shape)));
+                } else checkMemberOperators(members.operators, declarationType(ref));
+            }
+            for (const auto& [site, members] : traits) {
+                const auto trait = declarationType({site.first, DeclID{site.second}});
+                checkMemberOperators(members.operators, deferred, trait);
+            }
             const auto implementationPatterns = genericImplementationPatterns();
             checkDuplicateImplementations(implementationPatterns);
             // The identities of all implementations must be visible before a use
@@ -300,7 +316,16 @@ namespace AOO::Frontend {
             checkPendingInstances();
             for (std::size_t i = 0; i < result.table.entries.size(); ++i) {
                 const ID id{i};
-                if (concreteType(id)) validateImplementations(id);
+                if (concreteType(id)) {
+                    if (const auto* members = membersOf(id); members && !members->operators.empty() && !result.table[id].parts.empty())
+                        checkMemberOperators(members->operators, id);
+                    const auto& shape = result.table[id];
+                    if (shape.form == TypeForm::Trait && !shape.parts.empty()) {
+                        const auto& operators = traits.at(*shape.declaration).operators;
+                        if (!operators.empty()) checkMemberOperators(operators, traitSelf(id), id);
+                    }
+                    validateImplementations(id);
+                }
                 duplication(id);
                 checkPendingInstances();
                 const auto* m = membersOf(id);
@@ -340,7 +365,7 @@ namespace AOO::Frontend {
                 else {
                     const auto init = vars->declarators[ref->declarator].initializer;
                     const auto at = ast(ref->file).exprs[init.index].source;
-                    if (record(ref->file, init).type.index <= inferred.index) continue;
+                    if (record(ref->file, init).type.index <= inferred.index || hasValueLayoutHole(declarationType(*ref))) continue;
                     if (
                         !pendingConstant(ref->file, init)
                         && !std::ranges::any_of(
@@ -361,12 +386,6 @@ namespace AOO::Frontend {
                     result.table.intern(std::move(closure));
                 }
                 else if (result.table[id].form == TypeForm::Closure && cCompatible(id)) result.cClosures.insert(id);
-            }
-            // An address taken only in discarded arms does not expose the binding.
-            // All instances have now recorded which arms they selected.
-            for (std::size_t i = 0; i < defaultReads.size(); ++i) {
-                const auto [at, binding] = defaultReads[i];
-                if (addressExposed(binding)) rejectDefault(at);
             }
             for (const auto& d : guardDiagnostics) {
                 if (
@@ -905,7 +924,7 @@ namespace AOO::Frontend {
                 const auto value = evaluation.bindingValue(*entry);
                 return value != deferred && evaluation.result.table[value].bits.has_value();
             }
-            if (!ref || (entry->target.binding && exposures.contains({ref->file, entry->target.binding->begin}))) return false;
+            if (!ref) return false;
             const Key key{ref->file, ref->declaration.index, ref->declarator};
             const auto known = result.globalConstants.find(key);
             if (known == result.globalConstants.end()) return false;
@@ -1241,7 +1260,7 @@ namespace AOO::Frontend {
                                         for (const auto& item : vars->declarators)
                                             if (result.table[record(file, item.initializer).type].name == "^") enters = false;
                                 }
-                                else enters = result.table[expression(file, init)].name != "^";
+                                else enters = result.table[finalExpression(file, init, fixedType(deferred), false, ExpressionUse::Discarded)].name != "^";
                             },
                             *c->initializer
                         );
@@ -1253,7 +1272,7 @@ namespace AOO::Frontend {
                         canFinish = enters && (!bits || !*bits);
                         enters &= !bits || *bits;
                         reachable = entry && enters;
-                        if (c->step) finalExpression(file, *c->step);
+                        if (c->step) finalExpression(file, *c->step, fixedType(deferred), false, ExpressionUse::Discarded);
                     }
                     else if (const auto* head = std::get_if<ConditionHead>(&*loop->head)) {
                         conditionHead(file, *head);

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from instantiation_cases import COUNT, COUNTER, DEPTH, limited_cases, stress_cases
+from instantiation_cases import COUNT, COUNTER, DEPTH, addressed_global_guards, limited_cases, stress_cases
 from test_frontend import check
 from test_parser import (
     ALIAS_DEFAULT_DEPTH,
@@ -60,6 +60,12 @@ def instantiation_limits(compiler: Path, root: Path) -> None:
             check(answer and answer["range"]["start"] == {"line": 0, "character": 5}, repr(answer))
             client.edit(path, 2, prefix)
             check(not client.diagnostics(path, 2), f"diagnostic survived correction: {source[:100]}")
+    guards = 4
+    program: Message = {"name": "addressed-globals", "arguments": [path.name, "--no-std", "--instantiation-depth", "3"]}
+    with server(compiler, root, [program]) as client:
+        client.open(path, addressed_global_guards(guards))
+        items = client.diagnostics(path)
+        check([(d["code"], d["severity"]) for d in items] == [("flow.unreachable", 2)] * guards, repr(items))
     with server(compiler, root) as client:
         client.open(path, COUNTER + "u64 x = count<300>;")
         items = client.diagnostics(path)

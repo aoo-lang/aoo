@@ -725,6 +725,7 @@ namespace AOO::Frontend {
         bool instanceSelectedBranch = false;
         bool provisionalIndex = false;
         bool explainedError = false;
+        std::optional<IndexExpr> recoveredIndex{};
     };
 
     struct TypedBinding {

@@ -10,6 +10,7 @@
 #include <variant>
 #include <vector>
 
+#include "DeclarationBlocks.hpp"
 #include "names.hpp"
 
 namespace AOO::Frontend {
@@ -20,9 +21,11 @@ namespace AOO::Frontend {
         std::map<FileID, const ProgramFile*> files;
         struct TypeMembers {
             SymbolTable<NameTarget> names;
+            std::vector<std::pair<SourceRange, SourceRange>> duplicateNames;
             SymbolTable<Symbol> fieldVisibility;
             std::vector<SourceRange> typeBodies;
             std::vector<DeclarationRef> fields;
+            std::vector<DeclarationRef> methods;
             std::vector<DeclarationRef> variants;
             SymbolTable<std::size_t> fieldPacks;
             std::vector<DeclarationRef> operators;
@@ -53,7 +56,7 @@ namespace AOO::Frontend {
             for (const auto& [site, blocks] : graph.blocks) {
                 auto& table = members[site];
                 table.blocks = blocks;
-                for (const auto ref : blocks) {
+                for (const auto ref : DeclarationBlocks::inSourceOrder(blocks, files)) {
                     const auto& ast = files.at(ref.file)->ast;
                     const auto& syntax = ast.decls[ref.declaration.index].syntax;
                     const auto& file = *files.at(ref.file);
@@ -71,14 +74,12 @@ namespace AOO::Frontend {
                         table.complete &= !enumeration->parameters;
                         table.enumeration = true;
                         table.typeBodies.push_back(enumeration->body.at.source);
-                        addMembers(table, ast, enumeration->body.members);
                         for (std::size_t i = 0; i < enumeration->body.variants.size(); ++i) {
                             const auto* item = std::get_if<Variant>(&enumeration->body.variants[i]);
-                            if (item) {
-                                table.variants.push_back({ast.file, ref.declaration, i});
-                                add(table.names, item->name, table.variants.back(), "variant");
-                            }
+                            const DeclarationRef variant{ast.file, ref.declaration, i};
+                            if (item && add(table, item->name, variant, "variant")) table.variants.push_back(variant);
                         }
+                        addMembers(table, ast, enumeration->body.members);
                     }
                 }
                 table.complete &= table.completeBody;
@@ -97,13 +98,16 @@ namespace AOO::Frontend {
         }
 
     private:
-        static inline void add(
-            SymbolTable<NameTarget>& table,
+        static inline bool add(
+            TypeMembers& table,
             const std::optional<SpelledName>& name,
             DeclarationRef ref,
             std::string_view kind
         ) {
-            if (name) table.emplace(name->symbol, NameTarget{NameStatus::Declaration, kind, ref, name->at.source});
+            if (!name) return true;
+            const auto [first, fresh] = table.names.emplace(name->symbol, NameTarget{NameStatus::Declaration, kind, ref, name->at.source});
+            if (!fresh) table.duplicateNames.emplace_back(name->at.source, *first->second.binding);
+            return fresh;
         }
 
     public:
@@ -120,8 +124,8 @@ namespace AOO::Frontend {
                 else if (const auto* fields = std::get_if<FieldDecl>(&syntax)) {
                     for (std::size_t i = 0; i < fields->fields.size(); ++i) {
                         const auto& name = fields->fields[i].name;
+                        if (!add(table, name, {ast.file, id, i}, fields->pack ? "field-pack" : "field")) continue;
                         table.fields.push_back({ast.file, id, i});
-                        add(table.names, name, {ast.file, id, i}, fields->pack ? "field-pack" : "field");
                         if (fields->pack && name && params) {
                             const auto* element = std::get_if<NamedType>(&ast.types[fields->type.index].syntax);
                             if (element && element->name && !element->arguments && !element->cRoot)
@@ -135,13 +139,13 @@ namespace AOO::Frontend {
                     }
                 }
                 else if (const auto* field = std::get_if<FieldRequirementDecl>(&syntax)) {
+                    if (!add(table, field->name, {ast.file, id}, "requirement")) continue;
                     table.fields.push_back({ast.file, id});
-                    add(table.names, field->name, {ast.file, id}, "requirement");
                     if (field->name && visibility) table.fieldVisibility.emplace(field->name->symbol, *visibility);
                 }
                 else if (const auto* method = std::get_if<FunctionDecl>(&syntax)) {
-                    add(table.names, method->name, {ast.file, id}, "method");
-                    if (method->name && visibility) table.fieldVisibility.emplace(method->name->symbol, *visibility);
+                    table.methods.push_back({ast.file, id});
+                    if (add(table, method->name, {ast.file, id}, "method") && method->name && visibility) table.fieldVisibility.emplace(method->name->symbol, *visibility);
                 }
                 else if (std::holds_alternative<DestructorDecl>(syntax)) table.destructors.push_back({ast.file, id});
                 else if (std::holds_alternative<DupDecl>(syntax)) table.duplications.push_back({ast.file, id});

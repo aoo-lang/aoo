@@ -171,7 +171,8 @@ namespace AOO::Frontend {
                         const auto& item = init->items.front();
                         if (!item.value || item.repeat || item.useDefault || item.spread || item.expansion || !item.errors.empty())
                             return error;
-                        return inferIndex(file, id, {*operand, *item.value, false}, targetType, context);
+                        record(file, id).recoveredIndex = IndexExpr{*operand, *item.value, false};
+                        return inferIndex(file, id, *record(file, id).recoveredIndex, targetType, context);
                     }
                 }
                 const auto value = expression(file, construct->initializer, {target, writtenPattern(file, construct->constructor, target)});
@@ -231,9 +232,18 @@ namespace AOO::Frontend {
                         local.expressionPatterns[patternSite(file, id.index)] = deferred;
                     return actual;
                 }
-                auto a = branchType(file, branch->thenBranch, targetType, false, context);
+                const auto dependentDup = checkingDefinitions && evaluatingDupCondition
+                    && !concreteType(evaluatingDupCondition->owner)
+                    && dependsOnParameter(ast(file).exprs[branch->head.condition.index].source);
+                const auto checkBranch = [&](const auto& arm) {
+                    const auto previous = std::exchange(deferDependentDupQuery, deferDependentDupQuery || dependentDup);
+                    const auto value = branchType(file, arm, targetType, false, context);
+                    deferDependentDupQuery = previous;
+                    return value;
+                };
+                const auto a = checkBranch(branch->thenBranch);
                 const auto saved = std::exchange(runtimeElseIf, Site{file, bodyRange(file, branch->otherwise).begin});
-                auto b = branchType(file, branch->otherwise, targetType, false, context);
+                const auto b = checkBranch(branch->otherwise);
                 runtimeElseIf = saved;
                 const auto common = commonResult(node.source, a, b, expected);
                 finishBranches(file, common);
@@ -289,6 +299,35 @@ namespace AOO::Frontend {
             return discarded ? result.table.primitive("void") : branch.value;
         }
 
+        std::map<FileID, std::map<std::size_t, SourceRange>> patternInitializers;
+
+        inline bool dependentPattern(SourceRange pattern) {
+            if (dependsOnParameter(pattern)) return true;
+            auto [entry, fresh] = patternInitializers.try_emplace(pattern.file);
+            const auto& tree = ast(pattern.file);
+            if (fresh) for (const auto& node : tree.decls) {
+                if (const auto* vars = std::get_if<VariableDecl>(&node.syntax))
+                    for (const auto& variable : vars->declarators) if (variable.name)
+                        entry->second.emplace(variable.name->at.source.begin, tree.exprs[variable.initializer.index].source);
+            }
+            const auto& bindings = entry->second;
+            const auto& uses = typedUses.at(pattern.file);
+            std::set<std::size_t> visited;
+            const auto depends = [&](this const auto& inspect, SourceRange expr) -> bool {
+                if (dependsOnParameter(expr)) return true;
+                auto it = std::ranges::lower_bound(uses, expr.begin, {}, [](const NameUse* use) { return use->range.begin; });
+                for (; it != uses.end() && (*it)->range.begin < expr.end; ++it) {
+                    const auto& target = (*it)->target;
+                    if (target.status != NameStatus::Local || target.binding->file != expr.file) continue;
+                    const auto binding = target.binding->begin;
+                    if (const auto initializer = bindings.find(binding); initializer != bindings.end()
+                        && visited.insert(binding).second && inspect(initializer->second)) return true;
+                }
+                return false;
+            };
+            return depends(pattern);
+        }
+
         inline ID matchType(
             FileID file,
             ExprID id,
@@ -302,10 +341,11 @@ namespace AOO::Frontend {
             const auto source = scrutinee.type;
             if (source == error || source == deferred || result.table[source].name == "^") return source;
             const auto* members = membersOf(source);
-            if (members && (!members->completeBody || !concreteType(source))) return deferred;
+            if (members && !concreteType(source)) return deferred;
             const bool enumeration = members && members->enumeration;
             if ((!integerType(source) && !enumeration) || (enumeration && enumTag(*members) == result.table.primitive("void")))
                 return fail(body.at.source, "type.match-source", "Match an integer or a tagged enum.");
+            const bool unknownVariants = enumeration && !members->completeBody;
             std::set<std::size_t> remaining;
             if (enumeration) for (const auto& [name, target] : members->names) {
                 if (target.kind != "variant") continue;
@@ -315,8 +355,8 @@ namespace AOO::Frontend {
             std::set<std::size_t> fixedVariants;
             const auto& name = result.table[source].name;
             const IntegerValue integer{enumeration ? 64 : TypeTable::width(name), !enumeration && name.starts_with('i')};
-            IntegerCoverage coverage;
-            bool exhaustive = false, valid = true, normal = false;
+            IntegerCoverage coverage, fixedCoverage;
+            bool exhaustive = unknownVariants, fixedExhaustive = false, valid = true, normal = false;
             ID answer = result.table.primitive("^");
             controls.push_back({discarded ? ControlKind::Statement : ControlKind::Value, label, {id}, expected});
             auto& patterns = record(file, id).patterns;
@@ -324,13 +364,24 @@ namespace AOO::Frontend {
             for (std::size_t i = 0; i < body.arms.size(); ++i) {
                 const auto& arm = body.arms[i];
                 if (arm.otherwise) {
-                    if (exhaustive && (!enumeration || fixedVariants.size() == variantCount))
-                        fail(arm.at.source, "type.unreachable-pattern", "Earlier patterns already cover every value.");
-                    exhaustive = true;
+                    if (fixedExhaustive || (!unknownVariants && enumeration && fixedVariants.size() == variantCount)) {
+                        const auto count = result.diagnostics.size();
+                        const auto start = arm.at.source.begin;
+                        const SourceRange keyword{file, start, start + 4};
+                        fail(keyword, "type.unreachable-pattern", "Earlier patterns already cover every value.");
+                        markDefinitionOperation(count, keyword);
+                    }
+                    fixedExhaustive = exhaustive = true;
                 }
                 ID bound = deferred;
-                for (auto pattern : arm.patterns) {
+                if (!unknownVariants) for (auto pattern : arm.patterns) {
                     const auto& p = ast(file).patterns[pattern.index];
+                    const bool dependent = dependentPattern(p.source);
+                    const auto redundant = [&](const char* reason) {
+                        const auto count = result.diagnostics.size();
+                        fail(p.source, "type.unreachable-pattern", reason);
+                        markDefinitionOperation(count, p.source);
+                    };
                     const auto* item = std::get_if<OperandPattern>(&p.syntax);
                     if (!item) { valid = false; continue; }
                     auto expr = item->expression;
@@ -342,7 +393,7 @@ namespace AOO::Frontend {
                         const auto operand = ungroup(file, callee);
                         const auto* entry = use(file, operand);
                         std::optional<DeclarationRef> selection;
-                        bool reflected = false, dependent = false;
+                        bool reflected = false, dependentVariant = dependent;
                         const auto direct = [&](Symbol name) -> std::optional<DeclarationRef> {
                             const auto found = members->names.find(name);
                             if (found == members->names.end() || found->second.kind != "variant") return {};
@@ -360,7 +411,7 @@ namespace AOO::Frontend {
                                 if (handle->kind == HandleKind::Variant && handle->owner == source) {
                                     selection = handleMember(*handle);
                                     reflected = true;
-                                    dependent = handle->binding.has_value() || (entry && entry->expansion) || dependsOnParameter(p.source);
+                                    dependentVariant |= handle->binding.has_value() || (entry && entry->expansion);
                                 }
                             }
                         } else if (entry && entry->name && std::holds_alternative<NameExpr>(ast(file).exprs[operand.index].syntax)) {
@@ -380,8 +431,8 @@ namespace AOO::Frontend {
                         const auto& v = variantItem(ref);
                         const auto symbol = v.name->symbol.index;
                         remaining.erase(symbol);
-                        if (!dependent && !fixedVariants.insert(symbol).second)
-                            fail(p.source, "type.unreachable-pattern", "An earlier pattern already handles this variant.");
+                        if (!dependentVariant && !fixedVariants.insert(symbol).second)
+                            redundant("An earlier pattern already handles this variant.");
                         if (call) {
                             const auto payload = v.payload ? memberTypes(scrutinee, type(ref.file, *v.payload)) : fixedType(result.table.primitive("void"));
                             const auto* arg = call->arguments.items.size() == 1 ? &call->arguments.items.front() : nullptr;
@@ -405,7 +456,7 @@ namespace AOO::Frontend {
                             auto actual = expression(file, value, fixedType(source));
                             if (actual == error) return {};
                             auto bits = record(file, value).constantBits;
-                            if (!bits && actual != deferred) fail(p.source, "type.constant-pattern", "An integer pattern must be compile-time known.");
+                            if (!bits && actual != deferred && !(checkingDefinitions && dependent)) fail(p.source, "type.constant-pattern", "An integer pattern must be compile-time known.");
                             if (bits && integer.signedType) *bits ^= integer.sign();
                             return bits;
                         };
@@ -413,8 +464,13 @@ namespace AOO::Frontend {
                         auto high = range ? (range->last ? number(*range->last) : std::optional{integer.mask()}) : low;
                         if (!low || !high) { valid = false; continue; }
                         const bool exclusive = range && range->last && !range->inclusive;
-                        if ((exclusive && *high == 0) || !coverage.insert(*low, *high - exclusive))
-                            fail(p.source, "type.unreachable-pattern", "This pattern matches no remaining values.");
+                        const bool canMatch = !exclusive || *high != 0;
+                        if (canMatch) coverage.insert(*low, *high - exclusive);
+                        if (!dependent) {
+                            if (!canMatch || !fixedCoverage.insert(*low, *high - exclusive))
+                                redundant("This pattern matches no remaining values.");
+                            fixedExhaustive |= fixedCoverage.covers(0, integer.mask());
+                        }
                         exhaustive |= coverage.covers(0, integer.mask());
                     }
                     patterns.push_back(info);

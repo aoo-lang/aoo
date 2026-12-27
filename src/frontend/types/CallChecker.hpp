@@ -196,6 +196,12 @@ namespace AOO::Frontend {
             if (trait.index <= inferred.index) return trait;
             auto& checked = record(file, callee);
             if (traitMember(checked, name, deferred, trait, false) == error) return error;
+            if (!checked.traitDeclaration && hasTraitHole(trait)) {
+                if (auto argsChecked = normalizeCall(file, args))
+                    for (const auto& arg : argsChecked->arguments.items)
+                        if (arg.value) expression(file, *arg.value, unboundOperand());
+                return unknownHoleOperation();
+            }
             const auto& fn = std::get<FunctionDecl>(syntaxOf(*checked.traitDeclaration));
             if (fn.parameters.items.empty() || !fn.parameters.items.front().receiver)
                 return fail(at, "type.trait-path", "This method has no receiver. Call a static method as `(Trait in Type):method()`.");
@@ -216,7 +222,10 @@ namespace AOO::Frontend {
             const auto receiver = normalized->arguments.items.front().at.source;
             const auto meets = satisfies(runtimeType(owner), runtimeType(trait), receiver);
             if (!meets) return error;
-            if (!*meets) return missingTraitReceiver(receiver, owner, trait);
+            if (!*meets) {
+                if (hasCompoundHole(owner)) return unknownHoleOperation();
+                return missingTraitReceiver(receiver, owner, trait);
+            }
             return finish(file, callee, traitMember(checked, name, owner, trait, false), deferred, false);
         }
 
@@ -428,6 +437,7 @@ namespace AOO::Frontend {
                 shape.parts = pattern.parameters;
                 owner = result.table.intern(std::move(shape));
             }
+            if (invalidParameters(fn.comptimeParameters) || invalidParameters(ownerList)) return error;
             if (fn.comptimeParameters) {
                 const auto own = generics.find({ref.file, ref.declaration.index});
                 if (own == generics.end()) return deferred;
@@ -662,7 +672,15 @@ namespace AOO::Frontend {
                 if (index.files.at(ref->file)->hasError(source)) explainFailure();
             }
             if (const auto constructed = variant(file, call.callee, expected, &call.arguments, mode != DeductionMode::Independent)) {
-                if (constructed->index > inferred.index && !call.arguments.items.empty())
+                const auto& selected = record(file, calleeID);
+                if (!selected.target) {
+                    const bool hole = selected.pathOwner && hasCompoundHole(*selected.pathOwner);
+                    if (mode == DeductionMode::Final && (hole || constructed->index > inferred.index)) {
+                        // The selected member and its parameter types are unknown.
+                        for (const auto& arg : call.arguments.items)
+                            if (arg.value) expression(file, *arg.value, unboundOperand());
+                    }
+                } else if (constructed->index > inferred.index && !call.arguments.items.empty())
                     if (const auto payload = call.arguments.items.front().value) {
                         const auto input = record(file, *payload).type;
                         if (mode == DeductionMode::Final) requireExpression(file, *payload, input);
@@ -682,7 +700,7 @@ namespace AOO::Frontend {
             if (const auto* ref = identity(entry)) {
                 const auto& decl = ast(ref->file).decls[ref->declaration.index].syntax;
                 if (const auto* fn = std::get_if<FunctionDecl>(&decl)) {
-                    if (!fn->parameters.errors.empty()) return error;
+                    if (!fn->parameters.errors.empty() || invalidParameters(fn->comptimeParameters)) return error;
                     const auto generic = generics.find({ref->file, ref->declaration.index});
                     if (generic != generics.end() && !owners.contains({ref->file, ref->declaration.index})) return genericCall(file, id, call, expected, *ref, *fn, comptimeParameters(*fn), generic->second, mode);
                     if (auto it = owners.find({ref->file, ref->declaration.index}); it != owners.end() && (fn->comptimeParameters || runtimePacks(fn->parameters) || typeParameters.contains(it->second))) {
@@ -762,6 +780,14 @@ namespace AOO::Frontend {
                 if (result.table[returns].name == "void") return returns;
             }
             if (callee == deferred || callee == error) {
+                const auto& typedCallee = record(file, calleeID);
+                const bool hole = typedCallee.explainedError && callee == deferred
+                    || (typedCallee.pathOwner && hasCompoundHole(*typedCallee.pathOwner));
+                if (hole && mode == DeductionMode::Final && !normalized) {
+                    for (const auto& arg : call.arguments.items)
+                        if (arg.value) expression(file, *arg.value, unboundOperand());
+                    return callee;
+                }
                 if (!normalized) for (const auto& arg : call.arguments.items)
                     if (arg.value && std::holds_alternative<CallExpr>(ast(file).exprs[arg.value->index].syntax)) expression(file, *arg.value);
                 return callee;
@@ -780,10 +806,15 @@ namespace AOO::Frontend {
             if (shape.name == "^") return callee;
             if (shape.form != TypeForm::Function && shape.form != TypeForm::Closure)
                 return fail(ast(file).exprs[call.callee.index].source, "type.not-callable", "A value of type " + diagnosticCode(result.table.spelling(callee)) + " cannot be called.");
+            const auto& selected = record(file, calleeID);
+            if (checkingDefinitions && std::ranges::any_of(call.arguments.items, &Argument::expansion)) {
+                const auto declaration = selected.traitDeclaration ? selected.traitDeclaration : selected.target;
+                const auto* known = declaration ? std::get_if<FunctionDecl>(&syntaxOf(*declaration)) : function;
+                if (!checkNamedArguments(call.arguments.items, known ? &known->parameters : nullptr)) return error;
+            }
             const auto diagnostics = result.diagnostics.size();
             if (!normalized) normalized = normalizeCall(file, call.arguments);
             if (!normalized) return result.diagnostics.size() == diagnostics ? deferred : error;
-            const auto& selected = record(file, calleeID);
             if (selected.builtin == "fromBits" || selected.builtin == "toBits")
                 return floatBitCall(file, id, *normalized, selected, std::get_if<MemberExpr>(&syntax), mode);
             if (!normalized->pieces.empty())

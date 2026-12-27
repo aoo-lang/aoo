@@ -9,12 +9,13 @@ from instantiation_cases import (
     DEPTH,
     INFINITE,
     PAIR,
+    addressed_global_guards,
     evaluations,
     limited_cases,
     stress_cases,
 )
 from stage_schema import records
-from test_frontend import check, diagnostics, run
+from test_frontend import check, diagnostic_messages, diagnostics, run
 from test_modules import write
 
 from .dump import Dump
@@ -97,6 +98,11 @@ def check_instantiation_limits(executable: Path) -> None:
         verify(source, DEPTH, 3)
     for source in evaluations(257).values():
         verify(source, DEPTH)
+    for depth, limit in ((4, 3), (257, 256)):
+        result = run(executable, "--instantiation-depth", str(limit), "--emit", "types",
+                     "--literal-code", addressed_global_guards(depth))
+        codes = [match[7] for match, _ in diagnostic_messages(result)]
+        check(result.returncode == 0 and codes == ["flow.unreachable"] * depth, result.stderr.decode())
     verify(COUNTER + "u64 x = count<200>;", None)
     verify(COUNTER + "u64 x = count<300>;", DEPTH)
     verify(COUNTER + "u64 x = count<300>;", None, 2, 400)

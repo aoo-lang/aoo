@@ -255,15 +255,17 @@ namespace AOO::Frontend {
                     const auto& syntax = input->ast.decls[i].syntax;
                     const Site site{file, i};
                     if (const auto* trait = std::get_if<TraitDecl>(&syntax)) {
-                        checkTraitNames(file, trait->body);
                         auto& members = traits[site];
                         members.enumeration = true; // Like an enum, a trait has public members by default.
                         members.typeBodies.push_back(trait->body.at.source);
                         NameIndex::addMembers(members, input->ast, trait->body.members);
+                        checkMemberNames(members);
                         if (trait->parameters) collectParameters(site, *trait->parameters, traitParameters);
                     }
                     else if (const auto* impl = std::get_if<TraitImplementationDecl>(&syntax)) {
-                        checkTraitNames(file, impl->body);
+                        NameIndex::TypeMembers members;
+                        NameIndex::addMembers(members, input->ast, impl->body.members);
+                        checkMemberNames(members);
                         const auto check = [&](const auto& fn) {
                             if (fn.condition) fail(fn.condition->at.source, "type.trait-method-condition", "Write this condition on the trait or its implementation, not on the implementing function.");
                             const auto reject = [&](const auto& parameter) {
@@ -295,7 +297,7 @@ namespace AOO::Frontend {
             if (!params) return fail(args.at.source, "type.argument-count", "This trait has no compile-time parameters.");
             collectParameters(site, *params, traitParameters);
             const auto pattern = traitParameters.find(site);
-            if (pattern == traitParameters.end()) return deferred;
+            if (pattern == traitParameters.end()) return invalidParameters(params) ? error : deferred;
             std::vector<ID> values(params->items.size(), deferred);
             std::vector<bool> supplied(values.size());
             ComptimeDefaultSites defaults;
@@ -410,6 +412,7 @@ namespace AOO::Frontend {
                         const auto meets = satisfies(arg, constraint, at);
                         if (!meets) return false;
                         if (*meets) continue;
+                        if (hasCompoundHole(arg)) { explainFailure(); return false; }
                     }
                     else continue;
                     argumentFailure(at, {&param, arg, wanted, element}, pending);
@@ -729,6 +732,24 @@ namespace AOO::Frontend {
             bool failed = false;
         };
 
+        struct PendingPointerDefault {
+            ID owner;
+            ImplementedTrait implementation;
+            SourceRange use;
+        };
+        std::vector<PendingPointerDefault> pendingPointerDefaults;
+        bool checkingPointerDefaults = false;
+
+        inline void finishPointerDefaults() {
+            if (checkingPointerDefaults) return;
+            checkingPointerDefaults = true;
+            while (!pendingPointerDefaults.empty()) {
+                const auto pending = std::exchange(pendingPointerDefaults, {});
+                for (const auto& [owner, implementation, at] : pending) checker().validatePointerDefaults(owner, implementation, at);
+            }
+            checkingPointerDefaults = false;
+        }
+
         inline ImplementationQuery implementation(ID owner, ID trait, SourceRange at) {
             owner = result.table.valueType(owner);
             const auto key = std::pair{owner, trait};
@@ -744,45 +765,60 @@ namespace AOO::Frontend {
                 explainFailure();
                 return ImplementationQuery{nullptr, true};
             };
-            if (cyclicTraitQueries.contains(key) || !activeTraitQueries.insert(key).second) return cycle();
+            if (const auto found = activeTraitQueries.find(key); found != activeTraitQueries.end()) {
+                if (evaluatingDupCondition && found->second < evaluatingDupCondition->traitDepth) {
+                    reportDupCycle();
+                    return {nullptr, true};
+                }
+                return cycle();
+            }
+            if (cyclicTraitQueries.contains(key)) return cycle();
+            activeTraitQueries.emplace(key, activeTraitQueries.size());
             struct QueryScope {
-                std::set<std::pair<ID, ID>>& active;
+                TraitMatching& checker;
                 std::pair<ID, ID> key;
-                ~QueryScope() { active.erase(key); }
-            } scope{activeTraitQueries, key};
-            const auto before = traitCycleFailures;
-            const auto beforeQueries = traitQueryFailures;
-            const ImplementedTrait* selected = nullptr;
-            if (const auto* entries = implementationsFor(owner)) for (const auto& item : *entries) {
-                if (item.identity != trait) continue;
-                const bool enabled = item.forwarded || implementationEnabled(item.implementation, owner);
+                ~QueryScope() { checker.activeTraitQueries.erase(key); }
+            } scope{*this, key};
+            const auto query = [&]() -> ImplementationQuery {
+                const auto before = traitCycleFailures;
+                const auto beforeQueries = traitQueryFailures;
+                const auto beforeDup = dupCycleFailures;
+                const ImplementedTrait* selected = nullptr;
+                if (const auto* entries = implementationsFor(owner)) for (const auto& item : *entries) {
+                    if (item.identity != trait) continue;
+                    const bool enabled = item.forwarded || implementationEnabled(item.implementation, owner);
+                    if (before != traitCycleFailures) return cycle();
+                    if (beforeQueries != traitQueryFailures || beforeDup != dupCycleFailures) return {nullptr, true};
+                    if (!enabled) continue;
+                    if (item.invalidForwardingForm) {
+                        const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(item.implementation));
+                        rejectForwardingForm(item.implementation, impl.forwarding);
+                        ++traitQueryFailures;
+                        explainFailure();
+                        return {nullptr, true};
+                    }
+                    if (selected) {
+                        ++traitQueryFailures;
+                        if (firstPointerForwardingOverlap(owner, *selected, item) && traitQueryErrors.emplace(key, at).second)
+                            fail(at, "type.duplicate-implementation", "Both implementations cover this concrete type.", {},
+                                {{selected->at, "First implementation"}, {item.at, "Second implementation"}});
+                        explainFailure();
+                        return {nullptr, true};
+                    }
+                    selected = &item;
+                }
                 if (before != traitCycleFailures) return cycle();
-                if (beforeQueries != traitQueryFailures) return {nullptr, true};
-                if (!enabled) continue;
-                if (item.invalidForwardingForm) {
-                    const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(item.implementation));
-                    rejectForwardingForm(item.implementation, impl.forwarding);
-                    ++traitQueryFailures;
-                    explainFailure();
-                    return {nullptr, true};
-                }
-                if (selected) {
-                    ++traitQueryFailures;
-                    if (firstPointerForwardingOverlap(owner, *selected, item) && traitQueryErrors.emplace(key, at).second)
-                        fail(at, "type.duplicate-implementation", "Both implementations cover this concrete type.", {},
-                            {{selected->at, "First implementation"}, {item.at, "Second implementation"}});
-                    explainFailure();
-                    return {nullptr, true};
-                }
-                selected = &item;
-            }
-            if (before != traitCycleFailures) return cycle();
-            if (beforeQueries != traitQueryFailures) return {nullptr, true};
-            if (outermost && selected && !selected->forwarded && !selected->pointerForwarded && !collectingImplementations) {
+                if (beforeQueries != traitQueryFailures || beforeDup != dupCycleFailures) return {nullptr, true};
+                if (selected && !selected->forwarded && !selected->pointerForwarded && !collectingImplementations
+                    && forwardingTraitDeclarations.contains(*result.table[selected->identity].declaration))
+                    pendingPointerDefaults.push_back({owner, *selected, at});
+                return {selected};
+            }();
+            if (outermost) {
                 activeTraitQueries.erase(key);
-                checker().validatePointerDefaults(owner, *selected, at);
+                finishPointerDefaults();
             }
-            return {selected};
+            return query;
         }
 
         inline ID traitSignature(DeclarationRef ref, ID owner, std::optional<ID> trait, const std::vector<ID>& arguments = {}, TypedExpression* call = nullptr) {
@@ -858,6 +894,8 @@ namespace AOO::Frontend {
             else checker().callableBody(method.file, operatorDecl(method), parts);
         }
 
+        std::map<Site, ID> defaultTraits;
+
         inline void validateDefaults() {
             for (const auto& [site, members] : traits) {
                 const DeclarationRef ref{site.first, DeclID{site.second}};
@@ -866,16 +904,17 @@ namespace AOO::Frontend {
                     const auto pattern = traitParameters.find(site);
                     const auto& decl = std::get<TraitDecl>(syntaxOf(ref));
                     if (pattern == traitParameters.end() || !decl.name) continue;
-                    // Member types can depend on unknown type arguments. Value
-                    // parameters retain their declared type for default arguments.
-                    auto arguments = pattern->second.parameters;
-                    for (auto& arg : arguments) if (result.table[arg].form == TypeForm::Parameter) arg = deferred;
-                    trait = result.table.intern({TypeForm::Trait, std::string(interner.text(decl.name->symbol)), std::move(arguments), {}, site});
+                    // Keep the trait arguments symbolic so its member signatures
+                    // remain visible in a default body checked at the definition.
+                    trait = result.table.intern({TypeForm::Trait, std::string(interner.text(decl.name->symbol)), pattern->second.parameters, {}, site});
                 }
                 const auto check = [&](DeclarationRef method) {
-                    const auto at = ast(method.file).decls[method.declaration.index].source;
-                    if (dependsOnParameter(at)) return;
-                    FunctionInstance frame{at, method.declaration, {}, {}, {}};
+                    const auto& node = ast(method.file).decls[method.declaration.index];
+                    const auto* fn = std::get_if<FunctionDecl>(&node.syntax);
+                    if (fn && !fn->body) return;
+                    defaultTraits.emplace(Site{method.file, method.declaration.index}, trait);
+                    if (dependsOnParameter(node.source)) return;
+                    FunctionInstance frame{node.source, method.declaration, {}, {}, {}};
                     frame.owner = traitSelf(trait);
                     frame.trait = trait;
                     frame.defaultMethod = true;

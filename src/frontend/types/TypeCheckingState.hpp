@@ -97,7 +97,7 @@ namespace AOO::Frontend {
             ComptimeParameterList parameters;
         };
         std::map<TypeForm, std::vector<ConstructedImplementation>> constructedImplementations;
-        std::set<std::pair<ID, ID>> activeTraitQueries;
+        std::map<std::pair<ID, ID>, std::size_t> activeTraitQueries;
         std::set<std::pair<ID, ID>> cyclicTraitQueries;
         std::set<std::pair<std::pair<ID, ID>, SourceRange>> traitQueryErrors;
         std::size_t traitCycleFailures = 0;
@@ -290,7 +290,7 @@ namespace AOO::Frontend {
         struct DupConditionScope {
             ID owner;
             SourceRange source;
-            std::size_t depth;
+            std::size_t depth, traitDepth, conditionDepth;
         };
         std::optional<DupConditionScope> evaluatingDupCondition;
         std::size_t dupCycleFailures = 0;
@@ -582,7 +582,8 @@ namespace AOO::Frontend {
                         result.diagnostics,
                         [&](const Diagnostic& d) {
                             return d.range.file == at.file && d.range.begin == at.begin && d.range.end == at.end
-                                && d.code == diagnostic.code && d.message == diagnostic.message;
+                                && d.code == diagnostic.code && d.message == diagnostic.message
+                                && (!current || !current->trait || !d.instantiation || *d.instantiation == currentID);
                         }
                     )
                 ) return error;
@@ -807,6 +808,7 @@ namespace AOO::Frontend {
             bool invalid = false;
         };
         std::map<ConditionKey, EvaluatedCondition> evaluatedConditions;
+        std::map<ConditionKey, std::size_t> activeConditions;
         std::set<std::tuple<FileID, std::size_t, FileID, std::size_t>> conditionErrors;
 
         inline void rememberAlias(const NameUse& name, ID value) {
@@ -902,6 +904,14 @@ namespace AOO::Frontend {
 
         inline bool hasTypeArgument(ID owner, ID argument) const {
             return result.table.hasTypeArgument(owner, argument);
+        }
+
+        inline bool voidOperand(FileID file, ExprID id) const {
+            const auto& syntax = ast(file).exprs[ungroup(file, id).index].syntax;
+            if (const auto* postfix = std::get_if<PostfixExpr>(&syntax))
+                return interner.text(postfix->operation) == "!" && voidOperand(file, postfix->operand);
+            const auto* literal = std::get_if<LiteralExpr>(&syntax);
+            return literal && interner.text(literal->spelling) == "void";
         }
 
         inline void warnExplicitMutableVoid(FileID file, TypeOrExpr operand, SourceRange at) {

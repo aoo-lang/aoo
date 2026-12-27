@@ -391,7 +391,7 @@ namespace AOO::Frontend {
         inline ID arrayLengthValue(FileID file, ExprID bound) {
             const auto type = constantExpression(file, bound, fixedType(deferred));
             if (type == error) return error;
-            if (type == deferred || type == inferred) return deferred;
+            if (type == deferred || type == inferred) return record(file, bound).explainedError ? error : deferred;
             const auto at = ast(file).exprs[bound.index].source;
             if (!integerType(type) || !result.table[type].name.starts_with('u'))
                 return fail(at, "type.array-length", "An array length must be an unsigned integer.");
@@ -573,9 +573,15 @@ namespace AOO::Frontend {
                     if (shape.parts.empty()) return declarationType(ref);
                     return instantiateMethod(file, id, at, ref, fn, owner);
                 }
-                if (!members->completeBody) return deferred;
+                if (!members->completeBody) { explainFailure(); return deferred; }
             }
-            if (shape.form != TypeForm::TraitSelf && !concreteType(owner)) return deferred;
+            if (shape.form != TypeForm::TraitSelf && !concreteType(owner)) {
+                if (!checkingDefinitions || !membersOf(owner)) return deferred;
+                const auto first = result.diagnostics.size();
+                fail(at, "resolve.type-member", "The type has no member named " + diagnosticCode(interner.text(name.symbol)) + ".");
+                markDefinitionOperation(first, at);
+                return error;
+            }
             return fail(at, "resolve.type-member", "The type has no member named " + diagnosticCode(interner.text(name.symbol)) + ".");
         }
 
@@ -602,10 +608,15 @@ namespace AOO::Frontend {
                 && path->segment.name
                 && entry->target.kind == "type-dependent"
             ) {
-                const auto* members = membersOf(pathOwner(file, id, *path));
+                const auto owner = pathOwner(file, id, *path);
+                const auto* members = membersOf(owner);
                 if (!members || !members->enumeration) return {};
                 const auto found = members->names.find(*entry->name);
                 if (found != members->names.end() && found->second.kind == "variant") ref = identityOf(found->second);
+                else if (!members->completeBody) {
+                    if (expected != owner && hasCompoundHole(owner)) return unknownHoleOperation();
+                    return owner;
+                }
             }
             else if (std::holds_alternative<NameExpr>(ast(file).exprs[id.index].syntax) && result.table[expected].declaration) {
                 const auto& pattern = result.table[context.pattern];
@@ -613,7 +624,10 @@ namespace AOO::Frontend {
                 const auto it = index.members.find(*pattern.declaration);
                 if (it == index.members.end()) return {};
                 const auto member = it->second.names.find(*entry->name);
-                if (member == it->second.names.end() || member->second.kind != "variant") return {};
+                if (member == it->second.names.end() || member->second.kind != "variant") {
+                    if (it->second.enumeration && !it->second.completeBody && entry->target.status == NameStatus::None) return expected;
+                    return {};
+                }
                 if (entry->target.status == NameStatus::Error) return error;
                 if (entry->target.status != NameStatus::None)
                     return fail(entry->range, "type.ambiguous-variant", "Use the full variant path to distinguish it from the visible binding.");

@@ -348,7 +348,8 @@ namespace AOO::Frontend::MIR {
                 projection.dispatchComponent = t.dispatchComponent;
                 return project(base, std::move(projection));
             }
-            if (const auto* i = std::get_if<IndexExpr>(&s)) {
+            const auto* writtenIndex = std::get_if<IndexExpr>(&s);
+            if (const auto* i = writtenIndex ? writtenIndex : t.recoveredIndex ? &*t.recoveredIndex : nullptr) {
                 if (t.builtin == "field-element") return expression(i->operand);
                 if (t.packElement) if (auto p = bound(i->operand, t.packElement)) return *p;
                 auto base = expression(i->operand);

@@ -88,7 +88,7 @@ def check_defaults(executable: Path) -> None:
         ("", "u8[]", '"abc"', None),
         ("type R { public usize v; ~self {} } ", "R", "R {v = 1}", constant),
         ("type B { bool op if(self) => true; } B b = {}; ", "usize", "if (b) 1 else 2", constant),
-        ("usize g = 2; usize* p = &g; ", "usize", "g + 1", constant),
+        ("usize g = 2; usize* p = &g; ", "usize", "g + 1", None),
         ("", "u8", "256", "type.literal-range"),
         (twice, "[]usize(usize)", "twice", None),
         ("", "[]usize(usize)", "[] usize (usize x) => x + 1", None),
@@ -123,11 +123,11 @@ def check_defaults(executable: Path) -> None:
     verify(twice + "void f() { auto cb = [] usize (usize n := twice(2) + 1) => n; }", constant, "twice(2)")
     verify("usize g = 1; type P { public usize* v; } void f(P p := P {v = &g}) {}")
     verify('void f(u8* text := c"abc" + 1) {}', "type.address-constant", 'c"abc"')
-    verify("usize g = 1; void f(usize n := g) {} usize* p = &g;", constant, "g)")
+    verify("usize g = 1; void f(usize n := g) {} usize* p = &g;")
     exposure = ("usize g = 1; void f(usize n := g) {} "
                 "void take<type T>() { if T == u16 { auto p = &g; } } ")
     verify(exposure + "void use() { take<u8>(); f(); }")
-    verify(exposure + "void use() { take<u8>(); take<u16>(); f(); }", constant, "g)")
+    verify(exposure + "void use() { take<u8>(); take<u16>(); f(); }")
     verify("usize g = 1; void f<type T>(usize n := if (T == u8) g else *(&g)) {} void use() { f<u8>(); }")
     verify("usize g = 1; usize* p = &g; void f([]usize() cb := [] usize () => g) {}")
     verify("usize g = 1; usize v<usize* P> = 2; void f(usize n := v<&g>) {}")

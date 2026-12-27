@@ -288,6 +288,15 @@ namespace AOO::Frontend {
                     }
                 }
             }
+            if (checkingDefinitions) {
+                std::vector<ComptimeArgument> written;
+                bool expanded = false;
+                for (const auto& item : list.items) if (const auto* argument = std::get_if<ComptimeArgument>(&item)) {
+                    written.push_back(*argument);
+                    expanded |= argument->expansion;
+                }
+                if (expanded && !checkNamedArguments(written, &params)) return error;
+            }
             std::vector<ComptimeArgument> arguments;
             std::vector<const ComptimeArgument*> original;
             std::vector<ExpansionFrame> frames;
@@ -682,8 +691,15 @@ namespace AOO::Frontend {
                     && (!input.actual || *input.actual == deferred);
             })) return deferred;
             for (std::size_t i = 0; i < types.size(); ++i) {
-                if (types[i] == deferred) types[i] = resolveArgument(i);
-                else if (!fixed[i] && result.table[types[i]].form == TypeForm::ValueArgument && !concreteType(types[i])) {
+                if (types[i] == deferred) {
+                    types[i] = resolveArgument(i);
+                    if (types[i] == deferred && !fixed[i] && params.items[i].defaults.empty()) {
+                        const auto bottom = result.table.primitive("^");
+                        if (std::ranges::any_of(inputs, [&](const DeductionInput& input) {
+                                return input.actual == bottom && result.table.valueType(input.pattern) == generic.parameters[i];
+                            })) types[i] = bottom;
+                    }
+                } else if (!fixed[i] && result.table[types[i]].form == TypeForm::ValueArgument && !concreteType(types[i])) {
                     // An array may have deduced N before its declared type U.
                     types[i] = substitute(generic, types[i], types);
                     const auto& length = result.table[types[i]];

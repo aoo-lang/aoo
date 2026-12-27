@@ -418,6 +418,7 @@ namespace AOO::Frontend {
                     record(file, expr).conditionInstance = match.instance;
                     return result.table.primitive("bool");
                 }
+                if (hasCompoundHole(actual)) return error;
                 if (!members->completeBody || !concreteType(actual)) return deferred;
             }
             if (shape.form == TypeForm::Parameter) return deferred;
@@ -481,6 +482,7 @@ namespace AOO::Frontend {
                 return fail(at, "type.trait-cast", "Project a trait intersection to one of its single traits with matching mutability and nullability.");
             }
             if (toTrait != deferred) {
+                if (hasTraitHole(toTrait)) return unknownHoleOperation();
                 if (
                     !a
                     || from.form != to.form
@@ -490,7 +492,10 @@ namespace AOO::Frontend {
                     return fail(at, "type.trait-cast", "A trait pointer needs a pointer to an implementing type with the same mutability and nullability.");
                 const auto table = dispatchTable(result.table.valueType(*a), toTrait, at);
                 if (!table) return error;
-                if (!*table) return fail(at, "type.trait-cast", "A trait pointer needs a pointer to an implementing type with the same mutability and nullability.");
+                if (!*table) {
+                    if (hasCompoundHole(*a)) return unknownHoleOperation();
+                    return fail(at, "type.trait-cast", "A trait pointer needs a pointer to an implementing type with the same mutability and nullability.");
+                }
                 return target;
             }
             if (a && b && from.form == to.form && (*a == unit || *b == unit)) return target;
@@ -519,6 +524,7 @@ namespace AOO::Frontend {
                 record(file, id).instance = match.instance;
                 return target;
             }
+            if (hasCompoundHole(source) || hasCompoundHole(target)) return unknownHoleOperation();
             if (needsTypeInformation(source) || !concreteType(target)) return deferred;
             return fail(at, "type.cast", "Cannot convert " + diagnosticCode(result.table.spelling(source)) + " to " + diagnosticCode(result.table.spelling(target)) + " with `as`.");
         }
@@ -606,6 +612,12 @@ namespace AOO::Frontend {
             std::optional<Diagnostic> rejected;
             if (auto value = binaryOverload(file, id, op, {lhs, lhsType, leftFrame, leftLiteral}, {rhs, rhsType, nullptr, rightLiteral}, rejected))
                 return *value;
+            if ((lhsType && hasCompoundHole(*lhsType)) || (rhsType && hasCompoundHole(*rhsType))) {
+                const auto left = lhsType ? *lhsType : inLeft([&] { return expression(file, lhs, unboundOperand()); });
+                const auto right = rhsType ? *rhsType : expression(file, rhs, unboundOperand());
+                if (left == error || right == error) return error;
+                return unknownHoleOperation();
+            }
             if (rejected) return fail(std::move(*rejected));
             auto left = lhsType ? *lhsType : leftLiteral ? deferred : inLeft([&] { return expression(file, lhs, unboundOperand()); });
             auto right = rhsType ? *rhsType : rightLiteral ? deferred : expression(file, rhs, unboundOperand());

@@ -81,6 +81,7 @@ namespace AOO::Frontend {
                     if (successes != 1) fail(second.value_or(std::get<FailureSection>(entry).at.source), "type.enum-success", "A failure section requires exactly one success variant.");
                     continue;
                 }
+                if (std::ranges::find(members->variants, DeclarationRef{file, declaration.declaration, i}) == members->variants.end()) continue;
                 if (!failing && ++successes == 2) second = item->at.source;
                 if (untagged) {
                     if (!item->payload || item->tag || failing) fail(item->at.source, "type.untagged-variant", "An untagged variant requires a payload and cannot have a discriminant or be a failure.");
@@ -503,6 +504,9 @@ namespace AOO::Frontend {
             }
             else if (const auto* enumeration = std::get_if<EnumDecl>(&syntax)) {
                 bind(enumeration->name, fixedType(declarationType(ref)));
+                if (body && !enumeration->body.variants.empty())
+                    if (const auto* section = std::get_if<FailureSection>(&enumeration->body.variants.back()))
+                        fail(section->at.source, "type.enum-failure", "A failure section requires at least one failure variant.");
                 if (body && enumeration->parameters) checkIndependentRuntimeCondition(ref, enumeration->condition, enumeration->name);
                 if (!enumeration->parameters && (!body || permittedType(declarationType(ref), enumeration->condition ? enumeration->condition->at.source : ast(file).decls[id.index].source))) {
                     if (body) checkEnum(ref, *enumeration, declarationType(ref));

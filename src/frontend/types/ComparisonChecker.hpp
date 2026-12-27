@@ -437,6 +437,11 @@ namespace AOO::Frontend {
             if (!left || !right) return typeComparison();
             if (namesType(file, *left) || namesType(file, *right)) return typeComparison();
             const auto op = interner.text(test.operation);
+            const auto qualifiedVoid = [&](ExprID operand) {
+                return std::holds_alternative<PostfixExpr>(ast(file).exprs[ungroup(file, operand).index].syntax)
+                    && voidOperand(file, operand);
+            };
+            if ((op == "==" || op == "!=") && (qualifiedVoid(*left) || qualifiedVoid(*right))) return typeComparison();
             auto constants = literals(file);
             if (constants.matches(*left) && constants.matches(*right)) return constants.compare(id, *left, *right, op);
             const auto at = ast(file).exprs[id.index].source;
@@ -616,6 +621,13 @@ namespace AOO::Frontend {
                 }
             }
 
+            if ((a && hasCompoundHole(*a)) || (b && hasCompoundHole(*b))) {
+                if (auto value = comparisonOperator(file, id, primary, *left, a, *right, b, false)) return *value;
+                const auto x = a ? *a : expression(file, *left, unboundOperand());
+                const auto y = b ? *b : expression(file, *right, unboundOperand());
+                if (x == error || y == error) return error;
+                return unknownHoleOperation();
+            }
             if (auto value = comparisonOperator(file, id, primary, *left, a, *right, b, false)) {
                 if (*value == error || primary == op || op == "!=") return *value;
                 const auto x = record(file, *left).type, y = record(file, *right).type;
@@ -763,7 +775,7 @@ namespace AOO::Frontend {
                     return result.table[signature].parts.front();
                 }
                 if (shape.form == TypeForm::Parameter) return deferred;
-                if (const auto* members = membersOf(source); members && !members->completeBody) return deferred;
+                if (hasCompoundHole(source)) { explainFailure(); return error; }
                 return fail(at, "type.iterable", grant ? "This value does not provide a mutable iteration operator." : "This value does not provide an iteration operator.");
             }
             if ((shape.form == TypeForm::Array || shape.form == TypeForm::Slice)

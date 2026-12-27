@@ -201,8 +201,7 @@ namespace AOO::Frontend {
                     if (index.cImports.external(*ref)) return Input::Always;
                     const auto declared = declarationType(*ref);
                     const auto* members = definition ? membersOf(result.table.valueType(declared)) : nullptr;
-                    return present(result.table[declared].form == TypeForm::Mutable || (members && !members->destructors.empty())
-                        || (name->target.binding && addressExposed({ref->file, name->target.binding->begin})));
+                    return present(result.table[declared].form == TypeForm::Mutable || (members && !members->destructors.empty()));
                 }
             }
             if (definition) if (const auto runtime = definition->local(*name)) return *runtime;
@@ -224,7 +223,7 @@ namespace AOO::Frontend {
             const auto& params = *item.comptimeParameters;
             const Site site{ref.file, item.name->at.source.begin};
             const auto generic = parameterPattern({ref.file, ref.declaration.index}, params);
-            if (!generic) return deferred;
+            if (!generic) return invalidParameters(item.comptimeParameters) ? error : deferred;
             std::vector<ID> arguments(params.items.size(), deferred);
             std::vector<bool> supplied(arguments.size());
             ComptimeDefaultSites defaults;
@@ -318,15 +317,7 @@ namespace AOO::Frontend {
             if (!binding) return deferred;
             const auto at = *binding;
             const Site site{at.file, at.begin};
-            if (ref && evaluatingDefault && evaluatingDefault->contains(use.range)) {
-                if (const auto found = exposures.find(site); found != exposures.end()) {
-                    // Taking an address for a compile-time argument does not read the stored value.
-                    for (auto place : found->second)
-                        if (place.file == use.range.file && place.begin <= use.range.begin && use.range.end <= place.end) return deferred;
-                    defaultReads.emplace_back(evaluatingDefault->expression, site);
-                }
-            }
-            else if (addressExposed(site, ref ? std::nullopt : std::optional{use.range})) return deferred;
+            if (!ref && addressExposed(site, use.range)) return deferred;
             if (const auto param = valueBinding(&use); result.table[param].form == TypeForm::ValueArgument) return param;
             if (!ref) {
                 checker().bindDefinitionLocal(site);
@@ -366,6 +357,27 @@ namespace AOO::Frontend {
                 return expected;
             }
             const auto* members = membersOf(expected);
+            if (hasCompoundHole(expected)) {
+                bool invalid = false;
+                for (const auto& item : init.items) {
+                    if (item.value && !item.expansion) {
+                        auto want = unboundOperand();
+                        if (item.field && !item.spread) {
+                            const auto found = members->names.find(item.field->symbol);
+                            if (found != members->names.end() && found->second.kind == "field") {
+                                const auto field = *identityOf(found->second);
+                                want = fixedType(concreteField(expected, field, item.at.source));
+                            }
+                        }
+                        invalid |= expression(file, *item.value, want) == error;
+                    }
+                    if (item.repeat)
+                        invalid |= expression(file, *item.repeat, fixedType(result.table.primitive("usize"))) == error;
+                }
+                if (invalid) return error;
+                explainFailure();
+                return expected;
+            }
             if (members && !members->complete && shape.parts.empty()) return expected;
             if (members && members->enumeration) {
                 if (init.named && init.items.empty() && enumTag(*members) == result.table.primitive("void")) return expected;

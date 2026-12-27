@@ -325,18 +325,19 @@ namespace AOO::Frontend {
         }
 
         inline bool couldBeVariant(Symbol name, WrittenType written) const {
+            const auto knownVariant = variants.contains(name.index);
             const auto [file, id] = written;
             const auto& fileNames = allNames.at(file);
             const auto& syntax = index.files.at(file)->ast.types[id.index].syntax;
             if (const auto* group = std::get_if<GroupType>(&syntax)) return couldBeVariant(name, {file, group->type});
             if (const auto* q = std::get_if<QualifierType>(&syntax)) {
                 const auto* base = std::get_if<TypeID>(&q->type);
-                return interner.text(q->qualifier) == "!" && (!base || couldBeVariant(name, {file, *base}));
+                return interner.text(q->qualifier) == "!" && (base ? couldBeVariant(name, {file, *base}) : knownVariant);
             }
             if (std::holds_alternative<BuiltinType>(syntax)) return false;
             if (std::holds_alternative<NamedType>(syntax) || std::holds_alternative<PathType>(syntax)) {
                 const auto& refs = fileNames.types[id.index];
-                if (refs.empty()) return true;
+                if (refs.empty()) return knownVariant;
                 const auto& target = fileNames.uses[refs.back()].target;
                 if (target.status == NameStatus::Builtin || target.kind == "comptime-parameter") return false;
                 if (target.identity) {
@@ -349,19 +350,18 @@ namespace AOO::Frontend {
                         }
                     }
                 }
-                return true;
+                return knownVariant;
             }
-            return std::holds_alternative<TypeOf>(syntax) || std::holds_alternative<ErrorType>(syntax);
+            return knownVariant && (std::holds_alternative<TypeOf>(syntax) || std::holds_alternative<ErrorType>(syntax));
         }
 
         inline void unknown(const NameUse* name, Expected expected = NoExpectedType{}) {
             if (!selectedDeclaration || !name || !name->name || name->target.status != NameStatus::None) return;
             // Only the expected enum can supply an unqualified constructor.
             // With a dependent context, lack of any candidate is still conclusive.
-            if (!std::holds_alternative<NoExpectedType>(expected) && variants.contains(name->name->index)) {
-                const auto* written = std::get_if<WrittenType>(&expected);
-                if (!written || couldBeVariant(*name->name, *written)) return;
-            }
+            if (const auto* written = std::get_if<WrittenType>(&expected)) {
+                if (couldBeVariant(*name->name, *written)) return;
+            } else if (!std::holds_alternative<NoExpectedType>(expected) && variants.contains(name->name->index)) return;
             diagnostics.push_back({"type.unknown-name",
                 "No binding for " + diagnosticCode(interner.text(*name->name)) + " in this context.", name->range});
         }
@@ -1245,8 +1245,11 @@ namespace AOO::Frontend {
                 members(e->body.members, generic || e->parameters.has_value(), e->condition);
             } else if (const auto* t = std::get_if<TraitDecl>(&s)) {
                 comptimeParameters(t->parameters);
-                for (auto member : t->body.members) declaration(member, generic || t->parameters.has_value());
+                for (auto member : t->body.members) declaration(member, true);
+            } else if (const auto* dup = std::get_if<DupDecl>(&s)) {
+                checkConditionNames(dup->condition);
             } else if (const auto* impl = std::get_if<TraitImplementationDecl>(&s)) {
+                checkConditionNames(impl->condition);
                 const auto definition = implementationDefinitions.find({tree.file, id.index});
                 if (definition != implementationDefinitions.end()) {
                     const auto previous = std::exchange(selectedDeclaration, true);

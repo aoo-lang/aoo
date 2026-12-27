@@ -21,6 +21,11 @@ namespace AOO::Frontend {
             const ConditionKey key{ref.file, ref.declaration.index, owner, trait, args};
             const auto [entry, fresh] = evaluatedConditions.try_emplace(key);
             if (!fresh) {
+                const auto active = activeConditions.find(key);
+                if (evaluatingDupCondition && active != activeConditions.end() && active->second < evaluatingDupCondition->conditionDepth) {
+                    reportDupCycle();
+                    return {.invalid = true};
+                }
                 if (entry->second.failedTraitQuery) {
                     ++traitQueryFailures;
                     explainFailure();
@@ -28,6 +33,12 @@ namespace AOO::Frontend {
                 return entry->second;
             }
             checkEvaluation(ast(ref.file).exprs[expr.index].source);
+            activeConditions.emplace(key, activeConditions.size());
+            struct ConditionScope {
+                std::map<ConditionKey, std::size_t>& active;
+                const ConditionKey& key;
+                ~ConditionScope() { active.erase(key); }
+            } scope{activeConditions, key};
             const auto& node = ast(ref.file).decls[ref.declaration.index];
             FunctionInstance evaluation{node.source, ref.declaration, args, {}, {}};
             evaluation.owner = owner;
@@ -192,7 +203,7 @@ namespace AOO::Frontend {
             if (!declared) return fail(args.at.source, "type.argument-count", "This type takes no compile-time arguments.");
             const auto& params = *declared;
             collectParameters(key, params, typeParameters);
-            if (!typeParameters.contains(key)) return deferred;
+            if (!typeParameters.contains(key)) return invalidParameters(declared) ? error : deferred;
             auto shape = result.table[nominal(ref, *n)];
             const auto& generic = typeParameters.at(key);
             shape.parts.resize(params.items.size(), deferred);
@@ -315,7 +326,7 @@ namespace AOO::Frontend {
         inline EvaluatedCondition dupCondition(DeclarationRef ref, ExprID expr, ID owner) {
             const auto at = ast(ref.file).exprs[expr.index].source;
             const auto previous = std::exchange(evaluatingDupCondition,
-                DupConditionScope{owner, at, activeDuplications.size()});
+                DupConditionScope{owner, at, activeDuplications.size(), activeTraitQueries.size(), activeConditions.size()});
             const auto evaluated = evaluateCondition(ref, expr, owner, {}, {});
             evaluatingDupCondition = previous;
             return evaluated;
@@ -341,13 +352,18 @@ namespace AOO::Frontend {
             if (!enclosing(id) && !std::ranges::any_of(evaluatingDup, [&](ID parent) {
                     return enclosing(parent) && growingLayout(parent, id);
                 })) return false;
+            reportDupCycle();
+            return true;
+        }
+
+        inline void reportDupCycle() {
             ++dupCycleFailures;
+            const auto& condition = *evaluatingDupCondition;
             const auto definition = membersOf(condition.owner)->duplications.front();
             const auto source = ast(definition.file).decls[definition.declaration.index].source;
             if (circularDup.emplace(source.file, source.begin).second)
                 fail(condition.source, "own.dup-cycle", "This condition depends on the `dup` mode it defines.");
             else explainFailure();
-            return true;
         }
 
         inline DupMode symbolicDuplication(ID id, const NameIndex::TypeMembers& members) {
@@ -425,6 +441,9 @@ namespace AOO::Frontend {
             }
             const auto* members = membersOf(id);
             if (!members) return mode;
+            // Until the body is known, either a copy or a move could be legal.
+            // Leave the source live so later uses do not assume it was moved.
+            if (hasCompoundHole(id)) return mode = DupMode::Implicit;
             if (!concreteType(id)) {
                 if (checkingDefinitions) {
                     mode = DupMode::Dependent;

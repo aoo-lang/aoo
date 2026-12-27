@@ -220,6 +220,30 @@ namespace AOO::Frontend {
                 );
         }
 
+        inline bool hasCompoundHole(ID id) const {
+            const auto* members = membersOf(result.table.valueType(id));
+            return members && std::ranges::any_of(members->blocks, [&](auto ref) {
+                const auto& decl = syntaxOf(ref);
+                if (const auto* record = std::get_if<TypeDecl>(&decl)) return record->body.hole.has_value();
+                return std::get<EnumDecl>(decl).body.hole.has_value();
+            });
+        }
+
+        inline bool hasTraitHole(ID id) const {
+            const auto& shape = result.table[result.table.valueType(id)];
+            if (shape.form == TypeForm::TraitCombination)
+                return std::ranges::any_of(shape.parts, [&](ID part) { return hasTraitHole(part); });
+            if (shape.form != TypeForm::Trait || !shape.declaration) return false;
+            const auto [file, index] = *shape.declaration;
+            const auto* decl = std::get_if<TraitDecl>(&ast(file).decls[index].syntax);
+            return decl && decl->body.hole.has_value();
+        }
+
+        inline ID unknownHoleOperation() const {
+            explainFailure();
+            return deferred;
+        }
+
         inline ID traitAlias(ID target) {
             const auto form = result.table[target].form;
             if (form == TypeForm::Trait || form == TypeForm::TraitCombination || target.index <= inferred.index) return target;
@@ -239,19 +263,9 @@ namespace AOO::Frontend {
             return true;
         }
 
-        inline void checkTraitNames(FileID file, const DeclarationBody& body) {
-            SymbolTable<SourceRange> seen;
-            for (auto id : body.members) {
-                if (const auto* wrapper = std::get_if<MemberDecl>(&ast(file).decls[id.index].syntax)) id = wrapper->declaration;
-                const auto& decl = ast(file).decls[id.index].syntax;
-                const auto* fn = std::get_if<FunctionDecl>(&decl);
-                const auto* field = std::get_if<FieldRequirementDecl>(&decl);
-                if (!fn && !field) continue;
-                const auto& name = fn ? fn->name : field->name;
-                if (!name) continue;
-                const auto [it, added] = seen.emplace(name->symbol, name->at.source);
-                if (!added) result.diagnostics.push_back({"type.duplicate-member", "This member has already been declared.", name->at.source, {{it->second, "Previous binding"}}});
-            }
+        inline void checkMemberNames(const NameIndex::TypeMembers& members) {
+            for (const auto& [duplicate, first] : members.duplicateNames)
+                fail(duplicate, "type.duplicate-member", "This member has already been declared.", {}, {{first, "Previous declaration"}});
         }
 
         inline ID combination(std::string_view op, ID left, ID right) {
@@ -562,7 +576,6 @@ namespace AOO::Frontend {
 
         std::map<Site, Diagnostic> defaultDiagnostics;
         std::set<Site> defaultErrors;
-        std::vector<std::pair<SourceRange, Site>> defaultReads;
         struct DefaultEvaluation {
             SourceRange expression;
             std::optional<SourceRange> address{};
@@ -672,13 +685,19 @@ namespace AOO::Frontend {
             return place(file, id, namedOnly) ? ValueCategory::Place : ValueCategory::Prvalue;
         }
 
+        inline const IndexExpr* indexExpression(FileID file, ExprID id) {
+            if (const auto* index = std::get_if<IndexExpr>(&ast(file).exprs[id.index].syntax)) return index;
+            const auto& recovered = record(file, id).recoveredIndex;
+            return recovered ? &*recovered : nullptr;
+        }
+
         inline bool place(FileID file, ExprID id, bool marker) {
             id = ungroup(file, id);
             const auto& syntax = ast(file).exprs[id.index].syntax;
             if (const auto* member = std::get_if<MemberExpr>(&syntax))
                 return !record(file, id).receiver.empty() ? false : member->dereference ? !marker : category(file, member->operand, marker) == ValueCategory::Place;
             if (const auto* prefix = std::get_if<PrefixExpr>(&syntax)) return !marker && interner.text(prefix->operation) == "*";
-            if (const auto* subscript = std::get_if<IndexExpr>(&syntax)) {
+            if (const auto* subscript = indexExpression(file, id)) {
                 if (subscript->slice) return false;
                 const auto container = result.table[record(file, subscript->operand).type].form;
                 if (container != TypeForm::Array && container != TypeForm::Slice && container != TypeForm::Pointer) return true;

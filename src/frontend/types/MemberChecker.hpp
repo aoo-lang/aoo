@@ -29,7 +29,7 @@ namespace AOO::Frontend {
                     id = *receiver;
                     continue;
                 }
-                const auto* index = std::get_if<IndexExpr>(&node.syntax);
+                const auto* index = indexExpression(file, id);
                 if (!index) return true;
                 auto& checked = record(file, id);
                 const auto owner = record(file, index->operand).type;
@@ -74,7 +74,7 @@ namespace AOO::Frontend {
                 const auto& pointer = result.table[record(file, member->operand).type];
                 return pointer.form == TypeForm::Pointer && result.table[pointer.parts.front()].form == TypeForm::Mutable;
             }
-            if (const auto* index = std::get_if<IndexExpr>(&node.syntax)) {
+            if (const auto* index = indexExpression(file, id)) {
                 if (record(file, id).builtin == "field-element") return mutableStorage(file, index->operand);
                 if (const auto selected = record(file, id).packElement) {
                     const auto pack = packBinding(operandName(file, index->operand), true);
@@ -271,6 +271,7 @@ namespace AOO::Frontend {
             const auto value = knownValue(file, id, want);
             if (value == deferred && checker().pendingConstant(file, id)) return deferred;
             if (value != deferred) return value;
+            if (hasValueLayoutHole(actual) || hasValueLayoutHole(expected)) return deferred;
             if (std::ranges::any_of(names.at(file).diagnostics, inside)) return error;
             return rejectDefault(at, evaluation.address);
         }

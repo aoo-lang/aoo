@@ -145,6 +145,7 @@ namespace AOO::Frontend {
 
         inline void validateTraitOperators(ID owner, const ImplementedTrait& impl, const NameIndex::TypeMembers& members,
             std::vector<DeclID>* definitionMethods = nullptr) {
+            checkMemberOperators(impl.operators, owner, impl.identity);
             const auto matching = [&](DeclarationRef ref, const std::vector<DeclarationRef>& list) -> std::optional<DeclarationRef> {
                 const auto& op = operatorDecl(ref);
                 for (auto other : list) {
@@ -199,7 +200,10 @@ namespace AOO::Frontend {
             const auto& members = traits.at(*result.table[trait].declaration);
             const auto at = name.at.source;
             const auto it = members.names.find(name.symbol);
-            if (it == members.names.end()) return fail(at, "type.unknown-member", "This trait does not declare the requested member.");
+            if (it == members.names.end()) {
+                if (hasTraitHole(trait)) return unknownHoleOperation();
+                return fail(at, "type.unknown-member", "This trait does not declare the requested member.");
+            }
             const auto ref = *identityOf(it->second);
             const auto concrete = runtimeType(owner);
             const auto query = owner == deferred || owner == trait || validatingDefault() ? ImplementationQuery{} : implementation(concrete, runtimeType(trait), at);
@@ -233,6 +237,7 @@ namespace AOO::Frontend {
                 return requirementType(ref, owner, trait);
             }
             const auto& fn = std::get<FunctionDecl>(syntaxOf(ref));
+            if (invalidParameters(fn.comptimeParameters)) return error;
             if (bound) {
                 if (fn.parameters.items.empty() || !fn.parameters.items.front().receiver)
                     return fail(at, "type.static-receiver", "This function needs a declaration path.");
@@ -295,6 +300,9 @@ namespace AOO::Frontend {
                     return found != entry.second.names.end() && found->second.kind == "method";
                 })) return deferred;
             }
+            if (entries && std::ranges::any_of(*entries, [&](const ImplementedTrait& item) {
+                return traitVisible(name.at.source, item.identity) && hasTraitHole(item.identity);
+            })) return unknownHoleOperation();
             if (hidden) {
                 const auto trait = declarationOf(hidden->identity);
                 const auto& scope = index.graph.files.at(name.at.source.file);
@@ -339,6 +347,26 @@ namespace AOO::Frontend {
             return sig.index <= inferred.index ? sig : result.table[sig].parts.front();
         }
 
+        std::set<SourceRange> duplicateOperators;
+
+        inline void checkMemberOperators(const std::vector<DeclarationRef>& operators, ID owner, ID trait = deferred) {
+            std::map<std::tuple<std::string_view, std::size_t, std::size_t, ID>, SourceRange> seen;
+            for (auto ref : operators) {
+                const auto& op = operatorDecl(ref);
+                const auto& items = op.parameters.items;
+                const auto receiver = std::ranges::find_if(items, [](const auto& item) { return item.receiver; });
+                if (receiver == items.end()) continue;
+                const auto target = !op.operation.conversion ? deferred : trait != deferred ? conversionTarget(ref, owner, trait)
+                    : specializeType(owner, type(ref.file, *op.operation.conversion));
+                if (op.operation.conversion && target.index <= inferred.index) continue;
+                const auto at = op.operation.at.source;
+                const auto [first, fresh] = seen.try_emplace(std::tuple{op.operation.spelling ? interner.text(*op.operation.spelling) : std::string_view{}, items.size(),
+                    static_cast<std::size_t>(receiver - items.begin()), target}, at);
+                if (!fresh && duplicateOperators.insert(at).second)
+                    fail(at, "type.duplicate-member", "This operator form has already been declared.", {}, {{first->second, "Previous declaration"}});
+            }
+        }
+
         inline std::optional<DeclarationRef> findOperator(
             const std::vector<DeclarationRef>& operators,
             std::string_view name,
@@ -355,7 +383,7 @@ namespace AOO::Frontend {
                 if (
                     op.operation.conversion
                     && conversion != deferred
-                    && (trait == deferred ? type(ref.file, *op.operation.conversion) : conversionTarget(ref, owner, trait)) == conversion
+                    && (trait == deferred ? specializeType(owner, type(ref.file, *op.operation.conversion)) : conversionTarget(ref, owner, trait)) == conversion
                 ) return ref;
             }
             return {};
@@ -363,7 +391,7 @@ namespace AOO::Frontend {
 
         inline std::optional<DeclarationRef> ownOperator(ID owner, std::string_view name, std::size_t count = 1, std::size_t receiver = 0, ID conversion = deferred) {
             const auto* members = membersOf(owner);
-            return members ? findOperator(members->operators, name, count, receiver, conversion) : std::nullopt;
+            return members ? findOperator(members->operators, name, count, receiver, conversion, owner) : std::nullopt;
         }
 
         inline void validateIteration(DeclarationRef ref, ID owner, ID signature, bool mut) {
@@ -716,7 +744,10 @@ namespace AOO::Frontend {
             auto match = lookupOperator(at, owner, op, 1, 0);
             if (match.failed) return error;
             if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this operator form.");
-            if (!match.ref) return {};
+            if (!match.ref) {
+                if (hasCompoundHole(owner)) return unknownHoleOperation();
+                return {};
+            }
             ArgumentFailure rejected;
             const auto sig = selectOperator(file, id, match, owner, 0, {}, deferred, &rejected);
             if (rejected.parameter) return argumentFailure(at, rejected);

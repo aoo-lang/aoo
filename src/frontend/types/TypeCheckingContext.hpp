@@ -168,6 +168,16 @@ namespace AOO::Frontend {
         }
 
         template<typename Arg, typename Params>
+        inline bool checkNamedArguments(const std::vector<Arg>& arguments, const Params* parameters) {
+            std::vector<bool> supplied(parameters ? parameters->items.size() : 0);
+            bool named = false;
+            for (const auto& argument : arguments) {
+                if (argument.name && !argumentSlot(argument, 0, named, parameters, supplied)) return false;
+            }
+            return true;
+        }
+
+        template<typename Arg, typename Params>
         inline std::optional<std::size_t> namedSuffix(
             const Arg& args, const Params& parameters, std::vector<std::size_t>& slots,
             std::vector<bool>& fixed, std::size_t offset = 0

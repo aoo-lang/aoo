@@ -304,7 +304,9 @@ namespace AOO::Frontend {
                 const auto declaration = checker().bareTypeDeclaration(file, base);
                 if (genericDeclaration(declaration)) return invalid("own.dup-type", "Use a concrete instantiation for this `dup` query.");
             }
-            const auto written = reflectionSubject(file, base);
+            const auto* expr = std::get_if<ExprID>(&base);
+            const auto written = space == ReflectionSpace::Type && expr && voidOperand(file, *expr)
+                ? checker().typeArgument(file, *expr) : reflectionSubject(file, base);
             const auto owner = result.table.valueType(written);
             subject = owner;
             if (owner == error) return {kind, error};
@@ -314,6 +316,7 @@ namespace AOO::Frontend {
             if (trait && space != ReflectionSpace::Trait)
                 return invalid("type.trait-reflection", "A trait only has the `trait` reflection namespace.");
             if (duplicationPolicy && (evaluatingDupCondition || concreteType(owner))) {
+                if (hasCompoundHole(owner)) return {kind, unknownHoleOperation()};
                 const auto cycles = dupCycleFailures;
                 const auto mode = reflectedDuplication(owner);
                 if (cycles != dupCycleFailures) return {kind, error};
@@ -396,6 +399,7 @@ namespace AOO::Frontend {
             }
             if (word == "needs_destroy") return reflectionBool(reflectionNeedsDestroy(owner));
             if (word == "size" || word == "align") {
+                if (hasCompoundHole(owner)) return {kind, unknownHoleOperation()};
                 if (!complete) return {kind, valueTypeAt(owner, at)};
                 const auto layout = checkedLayout(owner, at);
                 if (layout.oversized) return {kind, error};

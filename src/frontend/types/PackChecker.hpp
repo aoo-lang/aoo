@@ -214,6 +214,15 @@ namespace AOO::Frontend {
             into.emplace(owner, std::move(*generic));
         }
 
+        std::set<SourceRange> invalidValueParameters;
+        std::set<SourceRange> invalidParameterLists;
+
+        inline bool invalidParameters(const std::optional<ComptimeParameterList>& list) const {
+            if (!list || !invalidParameterLists.contains(list->at.source)) return false;
+            explainFailure();
+            return true;
+        }
+
         inline std::optional<GenericFunction> parameterPattern(Site owner, const ComptimeParameterList& list, std::map<Site, ID>* bindings = nullptr) {
             GenericFunction generic;
             // Each constraint sees all parameters declared before it.
@@ -237,18 +246,23 @@ namespace AOO::Frontend {
                         continue;
                     }
                     if (kind.form == TypeForm::Slice || kind.form == TypeForm::Function || kind.form == TypeForm::Iterator) {
-                        fail(param.at.source, "type.comptime-parameter", "This type cannot be used for a compile-time value parameter.");
+                        invalidParameterLists.insert(list.at.source);
+                        if (invalidValueParameters.insert(param.at.source).second)
+                            fail(param.at.source, "type.comptime-parameter", "This type cannot be used for a compile-time value parameter.");
                         return {};
                     }
-                    if (concreteType(t) && !valueParameterType(t)) {
+                    if (concreteType(t) && !checker().hasCompoundHole(t) && !valueParameterType(t)) {
+                        invalidParameterLists.insert(list.at.source);
                         if (
                             kind.form == TypeForm::Nominal
                             || kind.form == TypeForm::Array
+                            || kind.form == TypeForm::Pointer
                             || kind.form == TypeForm::Closure
                             || kind.form == TypeForm::Nullable
                             || kind.form == TypeForm::Primitive
                         )
-                            fail(param.at.source, "type.comptime-parameter", "This type cannot be used for a compile-time value parameter.");
+                            if (invalidValueParameters.insert(param.at.source).second)
+                                fail(param.at.source, "type.comptime-parameter", "This type cannot be used for a compile-time value parameter.");
                         return {};
                     }
                     shape.form = TypeForm::ValueParameter;
@@ -487,6 +501,7 @@ namespace AOO::Frontend {
             if (!expr) return fail(at, "type.comptime-value", "Supply a compile-time value here.");
             const auto actual = constantExpression(file, *expr, {want, pattern.parts.front()}, true);
             if (actual == error) return error;
+            if (checker().hasCompoundHole(want)) { explainFailure(); return error; }
             if (const auto value = knownValue(file, *expr, want); value != deferred) {
                 if (ownsLiteralStorage(value)) {
                     if (literalComptimeDefaults.contains(at)) return error;
@@ -559,6 +574,16 @@ namespace AOO::Frontend {
                 collectGeneric(file, visibility->declaration);
                 return;
             }
+            if (const auto* vars = std::get_if<VariableDecl>(&syntax))
+                for (const auto& item : vars->declarators)
+                    if (item.comptimeParameters) parameterPattern({file, id.index}, *item.comptimeParameters);
+            if (const auto* trait = std::get_if<TraitDecl>(&syntax))
+                for (auto child : trait->body.members) {
+                    if (const auto* wrapper = std::get_if<MemberDecl>(&ast(file).decls[child.index].syntax)) child = wrapper->declaration;
+                    collectGeneric(file, child);
+                    if (const auto* op = std::get_if<OperatorDecl>(&ast(file).decls[child.index].syntax); op && op->comptimeParameters)
+                        parameterPattern({file, child.index}, *op->comptimeParameters);
+                }
             const auto* fn = std::get_if<FunctionDecl>(&syntax);
             if (!fn || !fn->name) return;
             if (fn->comptimeParameters) collectParameters({file, id.index}, *fn->comptimeParameters, generics);
@@ -581,7 +606,7 @@ namespace AOO::Frontend {
             if (instance.defaultMethod) {
                 const std::vector<ID> arguments(instance.arguments.begin() + 2, instance.arguments.end());
                 checker().defaultBody({file, instance.declaration}, arguments);
-                checker().specializeDefault(instance);
+                if (!validatingDefault()) checker().specializeDefault(instance);
             }
             else if (instance.owner) {
                 if (std::holds_alternative<FunctionDecl>(declaration) || std::holds_alternative<OperatorDecl>(declaration)) {
@@ -644,7 +669,54 @@ namespace AOO::Frontend {
                     || (!diagnostic.code.starts_with("type.") && !diagnostic.code.starts_with("resolve.") && !diagnostic.code.starts_with("own."))
                     || !containsExposure(body, diagnostic.range)) continue;
                 const auto operation = diagnostic.definitionOperation.value_or(body);
-                if (dependsOnParameter(operation) || overlaps(dependencies.guarded, operation)) continue;
+                if (overlaps(dependencies.guarded, operation)) continue;
+                const bool argumentShape = diagnostic.code == "type.argument-count" || diagnostic.code == "type.argument-name"
+                    || diagnostic.code == "type.duplicate-argument";
+                if (argumentShape) {
+                    const bool pendingCall = std::ranges::any_of(tree.exprs, [&](const auto& node) {
+                        const auto* call = std::get_if<CallExpr>(&node.syntax);
+                        if (!call || !containsExposure(operation, node.source) || !containsExposure(node.source, diagnostic.range)) return false;
+                        const auto callee = ungroup(file, call->callee);
+                        const auto selected = frame.expressions.find(callee.index);
+                        const auto* declaration = selected != frame.expressions.end() && selected->second.target
+                            ? &*selected->second.target : identity(use(file, callee));
+                        if (declaration) {
+                            const auto* fn = std::get_if<FunctionDecl>(&syntaxOf(*declaration));
+                            if (fn && fn->condition
+                                && dependsOnParameter(ast(declaration->file).exprs[fn->condition->expression.index].source)) return true;
+                        }
+                        if (diagnostic.code == "type.argument-name") return false;
+                        const auto* list = checker().typeArguments(file, callee);
+                        const bool runtimePack = std::ranges::any_of(call->arguments.items, &Argument::expansion);
+                        const auto expanded = [](const auto& item) {
+                            const auto* arg = std::get_if<ComptimeArgument>(&item);
+                            return arg && arg->expansion;
+                        };
+                        const bool comptimePack = list && std::ranges::any_of(list->items, expanded);
+                        if (!runtimePack && !comptimePack) return false;
+                        if (diagnostic.code == "type.argument-count") return true;
+                        const auto repeated = [&](const auto& items, auto argument) {
+                            std::set<std::size_t> seen;
+                            for (const auto& item : items) {
+                                const auto* arg = argument(item);
+                                if (!arg || !arg->name) continue;
+                                if (!seen.insert(arg->name->symbol.index).second
+                                    && containsExposure(arg->at.source, diagnostic.range)) return true;
+                            }
+                            return false;
+                        };
+                        if (repeated(call->arguments.items, [](const Argument& item) { return &item; })) return false;
+                        return !list || !repeated(list->items, [](const auto& item) { return std::get_if<ComptimeArgument>(&item); });
+                    });
+                    if (pendingCall) continue;
+                    auto proved = diagnostic;
+                    proved.context.clear();
+                    proved.definitionOperation.reset();
+                    std::erase_if(proved.related, [](const DiagnosticRelated& note) { return note.message == "Instantiated here"; });
+                    independent.push_back(std::move(proved));
+                    continue;
+                }
+                if (dependsOnParameter(operation)) continue;
                 // A known projection can have a fixed type even when the
                 // enclosing record is symbolic. Its direct storage operand
                 // supplies the place, and does not participate in conversion
@@ -657,7 +729,8 @@ namespace AOO::Frontend {
                     if (const auto* member = std::get_if<MemberExpr>(&syntax); member && !member->handle) {
                         const auto checked = frame.expressions.find(id.index);
                         if (checked != frame.expressions.end() && checked->second.target
-                            && std::holds_alternative<FieldDecl>(syntaxOf(*checked->second.target))) descend(member->operand);
+                            && (std::holds_alternative<FieldDecl>(syntaxOf(*checked->second.target))
+                                || std::holds_alternative<FieldRequirementDecl>(syntaxOf(*checked->second.target)))) descend(member->operand);
                     }
                     if (const auto* item = std::get_if<IndexExpr>(&syntax); item && !item->slice) {
                         const auto checked = frame.expressions.find(item->operand.index);
@@ -671,7 +744,7 @@ namespace AOO::Frontend {
                     const auto& expression = tree.exprs[id];
                     if (!containsExposure(operation, expression.source)) continue;
                     const bool fixed = checked.definitionType && checked.definitionType->index > inferred.index && !relevantType(*checked.definitionType);
-                    if (const auto* call = std::get_if<CallExpr>(&expression.syntax); fixed && call) {
+                    if (const auto* call = std::get_if<CallExpr>(&expression.syntax); (fixed || frame.defaultMethod) && call) {
                         const auto callee = ungroup(file, call->callee);
                         const auto* method = std::get_if<MemberExpr>(&tree.exprs[callee.index].syntax);
                         const auto selected = frame.expressions.find(callee.index);
@@ -684,7 +757,8 @@ namespace AOO::Frontend {
                     }
                     const auto* member = std::get_if<MemberExpr>(&expression.syntax);
                     if (!member || member->handle) continue;
-                    const bool field = fixed && checked.target && std::holds_alternative<FieldDecl>(syntaxOf(*checked.target));
+                    const bool field = fixed && checked.target && (std::holds_alternative<FieldDecl>(syntaxOf(*checked.target))
+                        || std::holds_alternative<FieldRequirementDecl>(syntaxOf(*checked.target)));
                     const bool missing = diagnostic.code == "type.unknown-member" && member->member.name
                         && member->member.name->at.source == diagnostic.range;
                     if (field || missing) place(member->operand);
@@ -817,8 +891,11 @@ namespace AOO::Frontend {
                     if ((!definitions || definitions->ownershipOnly) && !publish) continue;
                     const auto& params = fn ? fn->comptimeParameters : op->comptimeParameters;
                     const auto enclosing = owners.find({file, i});
+                    const auto defaultTrait = checker().defaultTraits.find({file, i});
+                    const bool isDefault = defaultTrait != checker().defaultTraits.end();
                     std::optional<ID> owner;
-                    if (enclosing != owners.end()) {
+                    if (isDefault) owner = checker().traitSelf(defaultTrait->second);
+                    else if (enclosing != owners.end()) {
                         const auto site = enclosing->second;
                         const auto args = typeParameters.find(site);
                         if (args != typeParameters.end()) {
@@ -835,11 +912,12 @@ namespace AOO::Frontend {
                     }
                     else if (!params) continue;
 
-                    std::vector<ID> arguments = owner ? result.table[*owner].parts : std::vector<ID>{};
+                    auto arguments = isDefault ? std::vector<ID>{*owner, defaultTrait->second}
+                        : owner ? result.table[*owner].parts : std::vector<ID>{};
                     if (params) {
                         const auto ownArguments = generics.find({file, i});
                         if (ownArguments != generics.end()) arguments.append_range(ownArguments->second.parameters);
-                        else if (op) {
+                        else if (op || isDefault) {
                             const auto pattern = checker().methodPattern({file, DeclID{i}});
                             if (!pattern) continue;
                             arguments.append_range(pattern->parameters);
@@ -849,12 +927,18 @@ namespace AOO::Frontend {
                     const auto slot = result.instances.size();
                     auto& frame = result.instances.emplace_back(FunctionInstance{node.source, DeclID{i}, std::move(arguments), {}, {}});
                     frame.owner = owner;
+                    if (isDefault) {
+                        frame.trait = defaultTrait->second;
+                        frame.defaultMethod = true;
+                    }
 
                     try {
                         current = &frame;
                         currentID = slot;
-                        frame.signature = checker().signature(file, fn ? fn->result : *op->result, fn ? fn->parameters : op->parameters,
-                            TypeForm::Closure, owner.value_or(deferred));
+                        frame.signature = isDefault ? checker().traitSignature({file, DeclID{i}}, *owner, frame.trait,
+                            std::vector<ID>(frame.arguments.begin() + 2, frame.arguments.end()))
+                            : checker().signature(file, fn ? fn->result : *op->result, fn ? fn->parameters : op->parameters,
+                                TypeForm::Closure, owner.value_or(deferred));
                         if (frame.signature.index > inferred.index) {
                             const auto first = result.diagnostics.size();
                             checkInstance(slot);

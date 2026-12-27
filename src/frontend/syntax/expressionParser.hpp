@@ -715,10 +715,14 @@ namespace AOO::Frontend::detail {
             return {.missing = operand.missing};
         }
 
+    protected:
+        bool forInitializerSpacing = false;
+
+    private:
         inline bool spacedCall(Shape left, Context context, const TypePathProbe* probe) const {
-            if (probe || inLookAhead() || lineBreakBefore() || left.literal || left.typeOnly)
+            if (probe || (inLookAhead() && !forInitializerSpacing) || lineBreakBefore() || left.literal || left.typeOnly)
                 return false;
-            if (context.beforeBlock) {
+            if (context.beforeBlock && !forInitializerSpacing) {
                 const auto after = afterGroup(0);
                 return after && text(after) == "{";
             }

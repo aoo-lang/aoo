@@ -409,7 +409,11 @@ namespace AOO::Frontend {
                         requireExpression(file, subscript.index, record(file, subscript.index).type);
                     return slice ? signature.parts.front() : result.table.valueType(ret.parts.front());
                 }
-                if (shape.form == TypeForm::Nominal && membersOf(container) && !membersOf(container)->completeBody) return deferred;
+                if (hasCompoundHole(container)) {
+                    if (expression(file, subscript.index, unboundOperand(), false, ExpressionUse::Index) == error) return error;
+                    explainFailure();
+                    return deferred;
+                }
                 return fail(node.source, "type.index", "This value cannot be indexed or sliced.");
             }
             const bool pointer = shape.form == TypeForm::Pointer;
