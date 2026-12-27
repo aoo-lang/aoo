@@ -27,7 +27,7 @@ EXITS = {
     "completeness_consuming": 42, "completeness_nullable": 42,
     "abandoned_arguments": 42, "completeness_dup": 42,
     "dependent_types": 20,
-    "type_aliases": 42,
+    "type_aliases": 42, "saturating_float": 42, "bool_bytes": 42, "pointer_slice_ranges": 42,
     "minimal": 7, "calls": 42, "floating": 42, "layout": 42, "pointer": 42,
     "array": 15, "range": 13, "slice": 12, "tagged": 42, "untagged": 86, "literal": 100,
     "generic": 42, "evaluation": 21, "nullable": 42, "equality": 42, "empty_slice": 0, "mutable_view": 42,
@@ -1519,7 +1519,8 @@ def main() -> int:
                  "trait_value_arguments", "trait_generic_operators", "trait_function_constants", "trait_self_constraints",
                  "operator_candidates", "operator_paths", "container_array", "container_string",
                  "container_clone", "container_ownership", "container_trait", "untagged_generic", "enum_variant_context",
-                 "variant_prvalues", "parametric_destructuring", "trait_mutability", "comptime_mutability", "type_aliases")
+                 "variant_prvalues", "parametric_destructuring", "trait_mutability", "comptime_mutability", "type_aliases",
+                 "saturating_float", "bool_bytes", "pointer_slice_ranges")
 
     def native(name: str, expected: int | tuple[str, str], *flags: str) -> tuple[str, Callable[[], None]]:
         return isolated(run_case, compiler, name, expected, *flags, label=" ".join((name, *flags)))

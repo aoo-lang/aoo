@@ -91,6 +91,11 @@ namespace AOO::Backend {
 
         inline T* bytes(std::uint64_t n) { return llvm::ArrayType::get(ir.getInt8Ty(), n); }
 
+        inline T* aggregateMemberType(ID id) {
+            auto* value = type(id);
+            return value->isIntegerTy(1) ? ir.getInt8Ty() : value;
+        }
+
         inline T* type(ID id) {
             id = types.valueType(id);
             if (auto it = representations.find(id); it != representations.end()) return it->second;
@@ -112,7 +117,7 @@ namespace AOO::Backend {
             else if (t.form == Frontend::TypeForm::Iterator) result = ir.getPtrTy();
             else if (t.form == Frontend::TypeForm::Range || t.form == Frontend::TypeForm::InclusiveRange) result = llvm::StructType::get(type(t.parts.front()), type(t.parts.front()));
             else if (t.form == Frontend::TypeForm::Array && t.length)
-                result = *t.length ? llvm::ArrayType::get(type(t.parts.front()), *t.length) : bytes(0);
+                result = *t.length ? llvm::ArrayType::get(aggregateMemberType(t.parts.front()), *t.length) : bytes(0);
             else if (t.form == Frontend::TypeForm::Nominal || t.form == Frontend::TypeForm::Closure) {
                 const auto& spec = layout.get(id);
                 std::vector<T*> members;
@@ -125,7 +130,7 @@ namespace AOO::Backend {
                 if (t.form == Frontend::TypeForm::Closure) {
                     place(ir.getPtrTy(), 0, 8);
                     for (std::size_t i = 0; i < t.captures.size(); ++i)
-                        place(type(t.captures[i]), spec.offsets[i + 1], layout.get(t.captures[i]).size);
+                        place(aggregateMemberType(t.captures[i]), spec.offsets[i + 1], layout.get(t.captures[i]).size);
                 }
                 else if (const auto& rec = mir.records.at(id); rec.tag) {
                     place(type(*rec.tag), 0, layout.get(*rec.tag).size);
@@ -133,7 +138,7 @@ namespace AOO::Backend {
                 }
                 else
                     for (std::size_t i = 0; i < rec.fields.size(); ++i)
-                        place(type(rec.fields[i].type), spec.offsets[i], layout.get(rec.fields[i].type).size);
+                        place(aggregateMemberType(rec.fields[i].type), spec.offsets[i], layout.get(rec.fields[i].type).size);
                 if (offset < spec.size) members.push_back(bytes(spec.size - offset));
                 result = llvm::StructType::create(mod.getContext(), members, "aoo." + std::to_string(id.index) + "." + t.name, true);
             }
@@ -206,7 +211,7 @@ namespace AOO::Backend {
                 if (arg.indirect) args.push_back(wrapper->getArg(next++));
                 else {
                     auto* slot = bridge.CreateAlloca(arg.memory);
-                    if (arg.direct) bridge.CreateAlignedStore(wrapper->getArg(next++), slot, llvm::Align(1));
+                    if (arg.direct) write(bridge, wrapper->getArg(next++), slot);
                     args.push_back(slot);
                 }
             }
@@ -214,11 +219,11 @@ namespace AOO::Backend {
             if (shape(fn.result).name == "^") bridge.CreateUnreachable();
             else if (abi.result.direct) {
                 auto* storage = bridge.CreateAlloca(type(fn.result));
-                bridge.CreateAlignedStore(value, storage, llvm::Align(1));
-                bridge.CreateRet(bridge.CreateAlignedLoad(abi.result.direct, storage, llvm::Align(1)));
+                write(bridge, value, storage);
+                bridge.CreateRet(read(bridge, abi.result.direct, storage));
             }
             else {
-                if (abi.result.indirect) bridge.CreateAlignedStore(value, wrapper->getArg(0), llvm::Align(1));
+                if (abi.result.indirect) write(bridge, value, wrapper->getArg(0));
                 bridge.CreateRetVoid();
             }
             callbacks.emplace(index, wrapper);
@@ -251,9 +256,20 @@ namespace AOO::Backend {
             else if (abi.result.direct) write(call, destination);
         }
 
-        inline V* read(T* t, V* addr) { return ir.CreateAlignedLoad(t, addr, llvm::Align(1)); }
+        static inline V* read(llvm::IRBuilder<>& builder, T* type, V* address) {
+            if (type->isIntegerTy(1))
+                return builder.CreateIsNotNull(builder.CreateAlignedLoad(builder.getInt8Ty(), address, llvm::Align(1)));
+            return builder.CreateAlignedLoad(type, address, llvm::Align(1));
+        }
 
-        inline void write(V* v, V* addr) { ir.CreateAlignedStore(v, addr, llvm::Align(1)); }
+        static inline void write(llvm::IRBuilder<>& builder, V* value, V* address) {
+            if (value->getType()->isIntegerTy(1)) value = builder.CreateZExt(value, builder.getInt8Ty());
+            builder.CreateAlignedStore(value, address, llvm::Align(1));
+        }
+
+        inline V* read(T* t, V* addr) { return read(ir, t, addr); }
+
+        inline void write(V* v, V* addr) { write(ir, v, addr); }
 
         inline V* offset(V* addr, std::uint64_t n) { return n ? ir.CreateConstGEP1_64(ir.getInt8Ty(), addr, n) : addr; }
 
@@ -375,7 +391,10 @@ namespace AOO::Backend {
             if (a->isIntegerTy() && b->isIntegerTy()) return ir.CreateIntCast(v, b, signedType(from));
             if (a->isFloatingPointTy() && b->isFloatingPointTy()) return ir.CreateFPCast(v, b);
             if (a->isIntegerTy() && b->isFloatingPointTy()) return signedType(from) ? ir.CreateSIToFP(v, b) : ir.CreateUIToFP(v, b);
-            if (a->isFloatingPointTy() && b->isIntegerTy()) return signedType(to) ? ir.CreateFPToSI(v, b) : ir.CreateFPToUI(v, b);
+            if (a->isFloatingPointTy() && b->isIntegerTy()) {
+                const auto intrinsic = signedType(to) ? llvm::Intrinsic::fptosi_sat : llvm::Intrinsic::fptoui_sat;
+                return ir.CreateIntrinsic(intrinsic, {b, a}, {v});
+            }
             if (a->isPointerTy() && b->isIntegerTy()) return ir.CreatePtrToInt(v, b);
             if (a->isIntegerTy() && b->isPointerTy()) return ir.CreateIntToPtr(v, b);
             fail("unsupported conversion from " + types.spelling(from) + " to " + types.spelling(to));

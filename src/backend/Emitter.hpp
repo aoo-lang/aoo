@@ -403,9 +403,16 @@ namespace AOO::Backend {
                 const auto& base = args.at(0).place;
                 const auto& r = args.at(1).place;
                 auto [first, last] = bounds(r, base);
-                if (shape(r.type).form == Frontend::TypeForm::InclusiveRange && !rangeEnds[r.local].second) last = ir.CreateAdd(last, ir.getInt64(1));
+                const auto& range = shape(r.type);
+                const bool inclusive = range.form == Frontend::TypeForm::InclusiveRange && !rangeEnds[r.local].second;
+                auto* count = ir.CreateSub(last, first);
+                if (inclusive) count = ir.CreateAdd(count, ir.getInt64(1));
+                if (shape(base.type).form == Frontend::TypeForm::Pointer) {
+                    auto* reversed = signedType(range.parts.front()) ? ir.CreateICmpSGT(first, last) : ir.CreateICmpUGT(first, last);
+                    count = ir.CreateSelect(reversed, ir.getInt64(0), count);
+                }
                 v = ir.CreateInsertValue(llvm::PoisonValue::get(T), element(data(base), t.parts.front(), first), 0);
-                v = ir.CreateInsertValue(v, ir.CreateSub(last, first), 1);
+                v = ir.CreateInsertValue(v, count, 1);
             }
             else if (op == "array-expansion") {
                 auto& part = args[0].place.path.back();

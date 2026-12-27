@@ -1,0 +1,41 @@
+F returned<type F>(F value) => value;
+
+bool agrees<type F, type I, F Input, I Expected>() {
+    return (Input as I) == Expected && (returned(Input) as I) == Expected;
+}
+
+bool signedEdges<type F, type I, F Below, F Above, I Low, I High>() {
+    return agrees<F, I, -42.75 as F, -42 as I>() && agrees<F, I, Below, Low>() && agrees<F, I, Above, High>()
+        && agrees<F, I, -1e30 as F, Low>() && agrees<F, I, 1e30 as F, High>()
+        && agrees<F, I, -F:inf, Low>() && agrees<F, I, F:inf, High>() && agrees<F, I, F:nan, 0 as I>();
+}
+
+bool unsignedEdges<type F, type I, F Above, I High>() {
+    return agrees<F, I, 42.75 as F, 42 as I>() && agrees<F, I, -1.0 as F, 0 as I>() && agrees<F, I, Above, High>()
+        && agrees<F, I, -1e30 as F, 0 as I>() && agrees<F, I, 1e30 as F, High>()
+        && agrees<F, I, -F:inf, 0 as I>() && agrees<F, I, F:inf, High>() && agrees<F, I, F:nan, 0 as I>();
+}
+
+i32 main() {
+    if !signedEdges<f32, i8, -129f32, 128f32, -128, 127>() { return 1; }
+    if !signedEdges<f32, i16, -32769f32, 32768f32, -32768, 32767>() { return 2; }
+    if !signedEdges<f32, i32, -2147483904f32, 2147483648f32, -2147483648, 2147483647>() { return 3; }
+    if !signedEdges<f32, i64, -9223373136366403584f32, 9223372036854775808f32, -9223372036854775808, 9223372036854775807>() { return 4; }
+    if !unsignedEdges<f32, u8, 256f32, 255>() { return 5; }
+    if !unsignedEdges<f32, u16, 65536f32, 65535>() { return 6; }
+    if !unsignedEdges<f32, u32, 4294967296f32, 4294967295>() { return 7; }
+    if !unsignedEdges<f32, u64, 18446744073709551616f32, 18446744073709551615>() { return 8; }
+    if !signedEdges<f32, isize, -9223373136366403584f32, 9223372036854775808f32, -9223372036854775808, 9223372036854775807>() { return 9; }
+    if !unsignedEdges<f32, usize, 18446744073709551616f32, 18446744073709551615>() { return 10; }
+    if !signedEdges<f64, i8, -129f64, 128f64, -128, 127>() { return 11; }
+    if !signedEdges<f64, i16, -32769f64, 32768f64, -32768, 32767>() { return 12; }
+    if !signedEdges<f64, i32, -2147483649f64, 2147483648f64, -2147483648, 2147483647>() { return 13; }
+    if !signedEdges<f64, i64, -9223372036854777856f64, 9223372036854775808f64, -9223372036854775808, 9223372036854775807>() { return 14; }
+    if !unsignedEdges<f64, u8, 256f64, 255>() { return 15; }
+    if !unsignedEdges<f64, u16, 65536f64, 65535>() { return 16; }
+    if !unsignedEdges<f64, u32, 4294967296f64, 4294967295>() { return 17; }
+    if !unsignedEdges<f64, u64, 18446744073709551616f64, 18446744073709551615>() { return 18; }
+    if !signedEdges<f64, isize, -9223372036854777856f64, 9223372036854775808f64, -9223372036854775808, 9223372036854775807>() { return 19; }
+    if !unsignedEdges<f64, usize, 18446744073709551616f64, 18446744073709551615>() { return 20; }
+    return 42;
+}
