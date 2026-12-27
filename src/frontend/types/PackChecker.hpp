@@ -716,12 +716,13 @@ namespace AOO::Frontend {
                     independent.push_back(std::move(proved));
                     continue;
                 }
-                if (dependsOnParameter(operation)) continue;
                 // A known projection can have a fixed type even when the
                 // enclosing record is symbolic. Its direct storage operand
                 // supplies the place, and does not participate in conversion
                 // or operator lookup for the projected value.
                 std::set<std::size_t> projectedPlaces;
+                std::set<std::size_t> selectedTraitCallees;
+                bool fixedTraitResult = false;
                 const auto place = [&](this const auto& descend, ExprID id) -> void {
                     projectedPlaces.insert(id.index);
                     const auto& syntax = tree.exprs[id.index].syntax;
@@ -744,11 +745,24 @@ namespace AOO::Frontend {
                     const auto& expression = tree.exprs[id];
                     if (!containsExposure(operation, expression.source)) continue;
                     const bool fixed = checked.definitionType && checked.definitionType->index > inferred.index && !relevantType(*checked.definitionType);
-                    if (const auto* call = std::get_if<CallExpr>(&expression.syntax); (fixed || frame.defaultMethod) && call) {
+                    if (const auto* call = std::get_if<CallExpr>(&expression.syntax)) {
                         const auto callee = ungroup(file, call->callee);
                         const auto* method = std::get_if<MemberExpr>(&tree.exprs[callee.index].syntax);
                         const auto selected = frame.expressions.find(callee.index);
-                        if (method && !method->handle && selected != frame.expressions.end() && selected->second.target
+                        const auto* declaration = selected != frame.expressions.end() && selected->second.traitDeclaration
+                            ? std::get_if<FunctionDecl>(&syntaxOf(*selected->second.traitDeclaration)) : nullptr;
+                        if (declaration && !declaration->condition) {
+                            fixedTraitResult |= diagnostic.code == "type.mismatch" && expression.source == diagnostic.range
+                                && fixed && checked.expected.index > inferred.index && !relevantType(checked.expected);
+                            selectedTraitCallees.insert(call->callee.index);
+                            projectedPlaces.insert(callee.index);
+                            projectedPlaces.insert(call->callee.index);
+                            if (method && !method->handle) place(method->operand);
+                            else if (!declaration->parameters.items.empty() && declaration->parameters.items.front().receiver
+                                && !call->arguments.items.empty() && call->arguments.items.front().value)
+                                place(*call->arguments.items.front().value);
+                        }
+                        if ((fixed || frame.defaultMethod) && method && !method->handle && selected != frame.expressions.end() && selected->second.target
                             && std::holds_alternative<FunctionDecl>(syntaxOf(*selected->second.target))) {
                             projectedPlaces.insert(callee.index);
                             projectedPlaces.insert(call->callee.index);
@@ -763,6 +777,19 @@ namespace AOO::Frontend {
                         && member->member.name->at.source == diagnostic.range;
                     if (field || missing) place(member->operand);
                 }
+                if (fixedTraitResult) {
+                    auto proved = diagnostic;
+                    proved.context.clear();
+                    proved.definitionOperation.reset();
+                    std::erase_if(proved.related, [](const DiagnosticRelated& note) { return note.message == "Instantiated here"; });
+                    independent.push_back(std::move(proved));
+                    continue;
+                }
+                if (dependsOnParameter(operation) && std::ranges::any_of(parameterUses.at(file), [&](const NameUse* use) {
+                    return containsExposure(operation, use->range) && std::ranges::none_of(selectedTraitCallees, [&](std::size_t id) {
+                        return containsExposure(tree.exprs[id].source, use->range);
+                    });
+                })) continue;
                 if (std::ranges::any_of(names.at(file).uses, [&](const NameUse& use) {
                     const auto& binding = use.target.binding;
                     if (!containsExposure(operation, use.range) || !binding || !dependencies.bindings.contains({binding->file, binding->begin})) return false;

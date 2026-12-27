@@ -1640,6 +1640,42 @@ def fourth_round_spec_diagnostics(compiler: Path, cwd: Path) -> int:
     return len(cases)
 
 
+def remaining_spec_diagnostics(compiler: Path, cwd: Path) -> int:
+    declaration = (
+        "trait Shape { u8 area(self, bool rounded); void fill(self, u8! color); }\n"
+        "void a<Shape T>(T value) { Shape:area(value, 1u8); }\n"
+        "void b<Shape T>(T value) { bool wrong = Shape:area(value, true); }\n"
+        "void c<Shape T>(T value) { bool wrong = (Shape in value).area(true); }\n"
+        "void d<Shape T>(T value) { u8! color = 1; Shape:fill(value, color); }\n"
+    )
+    expected = [(2, 46, "type.mismatch"), (3, 41, "type.mismatch"),
+                (4, 41, "type.mismatch"), (5, 61, "own.view-marker")]
+    implementations = (
+        f"type {name} {{ trait Shape {{ u8 area(self, bool rounded) => 1; void fill(self, u8! color) {{}} }} }} "
+        f"void use{name}({name} value) {{ a(value); b(value); c(value); d(value); }}"
+        for name in ("X", "Y")
+    )
+    first, second = implementations
+    cases = [(declaration + suffix, expected) for suffix in ("", first, first + "\n" + second)]
+    cases.extend((
+        ("trait R {...} type X { trait R { u8 q(self) => zork; } }",
+         [(1, 10, "parse.hole"), (1, 48, "type.unknown-name")]),
+        ("trait R {...} type X<type T> {} trait R in X<type T> { u8 q(self) => zork; }",
+         [(1, 10, "parse.hole"), (1, 70, "type.unknown-name")]),
+        ("trait R {} type X { trait R { u8 q(self) => zork; } }", [(1, 34, "type.trait-member")]),
+        ("trait Z<type A> { u8 z(self,A val); } void test<type A,type T>(T v) "
+         "{ bool b = Z<A>:z(v, 1); bool c = (Z<A> in v).z(1); }",
+         [(1, 80, "type.mismatch"), (1, 103, "type.mismatch")]),
+        ("enum E { One, Two } trait Z<type A> { u8 z(self,A val); } void test<type A,type T>(T v) "
+         "{ u8 b = Z<A>:z(v, One); u8 c = (Z<A> in v).z(One); }", []),
+    ))
+    for source, expected in cases:
+        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        actual = [(int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result) if issue[6] == "error"]
+        check(result.returncode == bool(expected) and actual == expected, result.stderr.decode())
+    return len(cases)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -1697,6 +1733,7 @@ def main() -> int:
         yield isolated(second_round_spec_diagnostics, compiler)
         yield isolated(third_round_spec_diagnostics, compiler)
         yield isolated(fourth_round_spec_diagnostics, compiler)
+        yield isolated(remaining_spec_diagnostics, compiler)
         yield from (native(name, expected) for name, expected in EXITS.items())
         yield native("completeness_dup", EXITS["completeness_dup"], "-O2")
         yield native("nested_implemented_types", EXITS["nested_implemented_types"], "--no-std")

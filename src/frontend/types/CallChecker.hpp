@@ -235,6 +235,8 @@ namespace AOO::Frontend {
                     if (!runtimePacks(fn.parameters)) {
                         std::vector<std::size_t> slots;
                         if (!distribute(normalized->arguments, &fn.parameters, fn.parameters.items.size(), slots)) return error;
+                        if (const auto symbolic = normalized->checked(0); symbolic && symbolic->index > inferred.index)
+                            return finish(file, callee, traitMember(checked, name, *symbolic, trait, false), deferred, false);
                     }
                 }
                 return owner;
@@ -892,6 +894,12 @@ namespace AOO::Frontend {
                     const auto pattern = tagSubject ? writtenPattern(file, *tagSubject, shape.parts[slot])
                         : knownSignature ? patterns[slot] : inferred;
                     if (inExpansion(normalized->frames[i], [&] {
+                        if (checkingDefinitions && mode == DeductionMode::Final && !speculative && selected.traitDeclaration
+                            && !concreteType(result.table.valueType(shape.parts[slot]))) {
+                            const auto kind = argumentKind(file, *value);
+                            if (kind == ArgumentKind::Contextual || kind == ArgumentKind::Quoted) return deferred;
+                            return expression(file, *value, unboundOperand(), false, parameterUse(function, slots[i], shape));
+                        }
                         if (const auto actual = normalized->checked(i)) {
                             const auto& valueInfo = record(file, *value);
                             const auto want = result.table.valueType(shape.parts[slot]);

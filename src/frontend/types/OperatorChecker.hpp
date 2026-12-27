@@ -111,8 +111,19 @@ namespace AOO::Frontend {
             for (const auto& [name, method] : impl.methods) {
                 const auto declared = members.names.find(name);
                 const auto& fn = std::get<FunctionDecl>(syntaxOf(method));
-                if (declared == members.names.end() ? !hasTraitHole(impl.identity) : declared->second.kind != "method")
+                if (declared == members.names.end() && hasTraitHole(impl.identity)) {
+                    if (definitionMethods) {
+                        if (methodEnabled(method, owner, impl.identity) != false) definitionMethods->push_back(method.declaration);
+                    } else if (fn.body && !fn.comptimeParameters && !runtimePacks(fn.parameters) && methodEnabled(method, owner, impl.identity) != false) {
+                        const auto signature = traitSignature(method, owner, impl.identity);
+                        if (signature.index > inferred.index) {
+                            const auto instance = checker().functionInstance(impl.at, method, {owner, impl.identity}, signature, owner);
+                            if (instance) result.instances[*instance].trait = impl.identity;
+                        }
+                    }
+                } else if (declared == members.names.end() || declared->second.kind != "method") {
                     fail(fn.name->at.source, "type.trait-member", "The trait does not declare this method.");
+                }
             }
             for (const auto& [name, member] : members.names) {
                 if (member.kind != "method") continue;

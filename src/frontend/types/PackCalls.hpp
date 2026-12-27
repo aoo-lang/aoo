@@ -629,6 +629,17 @@ namespace AOO::Frontend {
             const auto signature = deduceSignature(file, id, expected, deduction, mode, ownerPattern, selection.traitOwner, selection.trait);
             if (checkingDefinitions && signature != error) record(file, callee).symbolicArguments = types;
             if (signature != error) recordComptimeDefaults(defaults, types);
+            const bool symbolicTrait = checkingDefinitions && mode == DeductionMode::Final && !speculative
+                && selection.traitOwner && selection.trait && !fn.condition
+                && (!concreteType(*selection.traitOwner) || !concreteType(*selection.trait));
+            if (symbolicTrait && signature != error) {
+                const auto known = signature == deferred ? generic.signature : signature;
+                const auto output = result.table[known].parts.front();
+                if (signature != deferred || concreteType(output)) {
+                    recordGroupedCallee(file, call.callee, callee);
+                    return output;
+                }
+            }
             if (signature.index <= inferred.index) {
                 recordGroupedCallee(file, call.callee, callee);
                 return signature;
