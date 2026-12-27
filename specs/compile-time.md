@@ -37,14 +37,26 @@ Comptime parameters can also have default values and can be passed by name or by
 
 The body of a parametric declaration is checked separately for each instantiation, when its comptime arguments are known. A requirement such as the trait of `Hash K` only restricts which arguments are accepted. It doesn't restrict what the body can do with them, so the body can use everything that the argument supports, whether the trait declares it or not. The only exception is a default implementation in a trait, which knows only what the trait declares ([Trait declarations](traits.md#trait-declarations)).
 
-An error that depends on the comptime arguments is reported for each instantiation that has it. An error that doesn't depend on them, such as a syntax error, a name that isn't declared or a mismatch between two types that don't mention a comptime parameter, is reported even if the declaration is never instantiated. In a branch of an `if` whose condition depends on the comptime arguments, only syntax errors are reported until an instantiation takes the branch ([Compile-time `if`](#compile-time-if)). The error that `#error` or `#error_if` reports in the body of a parametric declaration always counts as one that depends on the arguments ([`#error`](compiler-identifiers.md#error), [`#error_if`](compiler-identifiers.md#error_if)).
+An error that depends on the comptime arguments is reported for each instantiation that has it. The following errors don't depend on them and are reported even if the declaration is never instantiated:
+
+1. A syntax error or a name that isn't declared.
+2. Using a member that a compound type, an enum or a trait doesn't have for any comptime arguments, as in `map.missing()` for a `Map<K, V> map`. If only some arguments give it the member, through a condition or through an implementation such as `trait Show in Map<u8, u8> { ... }`, the error depends on the arguments. So does every use of a member on a value whose type is a comptime parameter.
+3. A call of a known function that passes the wrong number of arguments, names a parameter that the function doesn't have, or passes an argument twice. This applies to runtime and comptime arguments. If a pack is expanded into the arguments, the number of its elements depends on the comptime arguments.
+4. A mismatch between two types that don't mention a comptime parameter.
+5. Modifying an immutable place, or using or voiding a place that has been voided.
+
+Another error that every instantiation would have, such as an operator that `Map<K, V>` doesn't declare for any arguments or a `match` that leaves out a variant, can be reported in the same way. Otherwise, it's reported for each instantiation, so it's never missed in code that's used.
+
+In a branch of an `if` whose condition depends on the comptime arguments, only syntax errors are reported until an instantiation takes the branch ([Compile-time `if`](#compile-time-if)). The error that `#error` or `#error_if` reports in the body of a parametric declaration always counts as one that depends on the arguments ([`#error`](compiler-identifiers.md#error), [`#error_if`](compiler-identifiers.md#error_if)).
 
 ```aoo
 type Map<Hash K, type V> {
     bool same(K a, K b) => a == b; // OK: Checked for each `K`, although `Hash` doesn't declare `op==`.
 
-    void broken(self) {
+    void broken(self, K key) {
         missing(); // Error: `missing` isn't declared, whatever `K` and `V` are.
+        self.same(key); // Error: `same` takes two arguments.
+        key.missing(); // OK: Checked for each `K`.
     }
 }
 ```

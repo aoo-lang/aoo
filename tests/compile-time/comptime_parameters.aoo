@@ -233,3 +233,64 @@ void neverDecides() {
 void neverInPack() {
     consumeAll(stop(), 1u8); // OK: The first element is `^`.
 }
+
+type Holder<type T> {
+    public T value;
+    public u8 count;
+
+    public void replace(self!, ~T value) { self.value = value; }
+    public Holder<T> make(~T value) => Holder<T> {value = value, count = 1};
+    public void onlyBytes(self) if T == u8 {}
+}
+
+enum Choice<type T> {
+    Some(T),
+    Nothing,
+}
+
+trait Described {
+    u8 describe(self);
+}
+
+trait Described in Holder<u8> {
+    u8 describe(self) => self.count;
+}
+
+void pair<type T>(T one, T two) {}
+void gather<type... Ts>(Ts... values) {}
+void single(u8 value) {}
+
+void unknownMembers<type T>(Holder<T> holder, T value) {
+    holder.missing(); // Error: `Holder` doesn't have this member for any `T`.
+    Holder<T>:missing(); // Error: Neither does it have this one.
+    Choice<T> choice = Choice<T>:Missing; // Error: `Choice` has no variant `Missing`.
+    holder.onlyBytes(); // OK: Checked for each `T`. The method exists if `T` is `u8`.
+    holder.describe(); // OK: Checked for each `T`. `Holder<u8>` implements `Described`.
+    value.missing(); // OK: Checked for each `T`.
+}
+
+void wrongArguments<type T, type... Ts>(T value, Ts... values) {
+    pair(value); // Error: An argument is missing.
+    pair(value, value, value); // Error: There are too many arguments.
+    pair(one := value, three := value); // Error: `pair` has no parameter `three`.
+    pair(one := value, one := value); // Error: `one` is passed twice.
+    pair<T, T>(value, value); // Error: `pair` has one comptime parameter.
+    single(...values); // OK: Checked for each `Ts`.
+    gather(value, ...values); // OK
+}
+
+void wrongReceivers<type T>(Holder<T>! holder, ~T value) {
+    holder.replace(); // Error: An argument is missing.
+    Holder<T> made = Holder<T>:make(~value, 1); // Error: There are too many arguments.
+}
+
+void ownership<type T>(Holder<T> view, ~Holder<T> owned) {
+    view.count = 1; // Error: `view` is immutable.
+    ~owned;
+    ~owned; // Error: `owned` has been voided.
+}
+
+trait Provider<type T> {
+    T provide(self);
+    T again(self) => self.provide(1); // Error: `provide` takes no arguments.
+}
