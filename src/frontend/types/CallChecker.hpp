@@ -208,6 +208,8 @@ namespace AOO::Frontend {
             if (path.segment.arguments && !fn.comptimeParameters)
                 return fail(path.segment.arguments->at.source, "type.argument-count", "This function has no compile-time parameters.");
             const auto before = result.diagnostics.size();
+            if (checkingDefinitions && (runtimePacks(fn.parameters) || std::ranges::any_of(args.items, &Argument::expansion))
+                && !checkNamedArguments(args.items, &fn.parameters)) return error;
             normalized = normalizeCall(file, args);
             if (!normalized) return before == result.diagnostics.size() ? deferred : error;
             const auto& items = normalized->arguments.items;
@@ -218,7 +220,25 @@ namespace AOO::Frontend {
             if (firstNamed == items.begin())
                 return fail(args.at.source, "type.argument-count", "The call is missing an argument for the receiver.");
             const auto owner = traitPathReceiver(file, *normalized, 0, parameterUse(&fn, 0, fn.parameters.items.front().transfer), trait);
-            if (owner.index <= inferred.index) return owner;
+            if (owner.index <= inferred.index) {
+                if (checkingDefinitions && owner == deferred) {
+                    if (path.segment.arguments && fn.comptimeParameters) {
+                        if (const auto pattern = methodPattern(*checked.traitDeclaration)) {
+                            std::vector<ID> arguments(pattern->parameters.size(), deferred);
+                            std::vector<bool> supplied(arguments.size());
+                            ComptimeDefaultSites defaults;
+                            const auto issue = explicitArguments(file, *path.segment.arguments, *fn.comptimeParameters,
+                                *pattern, arguments, supplied, defaults, {}, trait);
+                            if (issue == error) return error;
+                        }
+                    }
+                    if (!runtimePacks(fn.parameters)) {
+                        std::vector<std::size_t> slots;
+                        if (!distribute(normalized->arguments, &fn.parameters, fn.parameters.items.size(), slots)) return error;
+                    }
+                }
+                return owner;
+            }
             const auto receiver = normalized->arguments.items.front().at.source;
             const auto meets = satisfies(runtimeType(owner), runtimeType(trait), receiver);
             if (!meets) return error;

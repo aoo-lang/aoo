@@ -432,7 +432,13 @@ namespace AOO::Frontend {
             }
             else owner = typeArgument(file, query.subject);
             if (owner == error || constraint == error) return error;
-            if (!concreteType(constraint) || !concreteType(owner)) return deferred;
+            if (!concreteType(constraint) || !concreteType(owner)) {
+                if (checkingDefinitions && owner.index > inferred.index
+                    && result.table[constraint].form == TypeForm::Trait)
+                    return result.table.intern({TypeForm::TraitImplementation, "trait implementation",
+                        {result.table.valueType(owner), constraint}, {}, result.table[constraint].declaration});
+                return deferred;
+            }
             const auto isTrait = [&](ID value) {
                 const auto form = result.table[value].form;
                 return form == TypeForm::Trait || form == TypeForm::TraitCombination;

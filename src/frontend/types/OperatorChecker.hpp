@@ -111,7 +111,7 @@ namespace AOO::Frontend {
             for (const auto& [name, method] : impl.methods) {
                 const auto declared = members.names.find(name);
                 const auto& fn = std::get<FunctionDecl>(syntaxOf(method));
-                if (declared == members.names.end() || declared->second.kind != "method")
+                if (declared == members.names.end() ? !hasTraitHole(impl.identity) : declared->second.kind != "method")
                     fail(fn.name->at.source, "type.trait-member", "The trait does not declare this method.");
             }
             for (const auto& [name, member] : members.names) {
@@ -171,7 +171,9 @@ namespace AOO::Frontend {
             for (auto ref : impl.operators) {
                 const auto declared = matching(ref, members.operators);
                 const auto at = operatorDecl(ref).operation.at.source;
-                if (!declared) fail(at, "type.trait-member", "The trait does not declare this operator.");
+                if (!declared) {
+                    if (!hasTraitHole(impl.identity)) fail(at, "type.trait-member", "The trait does not declare this operator.");
+                }
                 else if (!active(*declared)) continue;
                 else if (!matchingSignature(*declared, ref, owner, impl.identity, definitionMethods != nullptr))
                     fail(at, "type.trait-signature", "The operator signature does not match the trait.");
@@ -202,14 +204,19 @@ namespace AOO::Frontend {
             const auto it = members.names.find(name.symbol);
             if (it == members.names.end()) {
                 if (hasTraitHole(trait)) return unknownHoleOperation();
-                return fail(at, "type.unknown-member", "This trait does not declare the requested member.");
+                const auto before = result.diagnostics.size();
+                fail(at, "type.unknown-member", "This trait does not declare the requested member.");
+                markDefinitionOperation(before, at);
+                return error;
             }
             const auto ref = *identityOf(it->second);
             const auto concrete = runtimeType(owner);
-            const auto query = owner == deferred || owner == trait || validatingDefault() ? ImplementationQuery{} : implementation(concrete, runtimeType(trait), at);
+            const bool symbolic = checkingDefinitions && (!concreteType(concrete) || !concreteType(trait));
+            const auto query = owner == deferred || owner == trait || validatingDefault() || symbolic
+                ? ImplementationQuery{} : implementation(concrete, runtimeType(trait), at);
             if (query.failed) return error;
             const auto* impl = query.value;
-            if (owner != deferred && owner != trait && !impl && !validatingDefault())
+            if (owner != deferred && owner != trait && !impl && !validatingDefault() && !symbolic)
                 return fail(at, "type.trait-missing", "This type does not implement the requested trait.");
             if ((!current || current->trait != trait) && !members.fieldVisible(name.symbol, at, interner))
                 return fail(at, "type.private-field", "This trait member is private.");

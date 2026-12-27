@@ -577,12 +577,11 @@ namespace AOO::Frontend {
             }
             if (shape.form != TypeForm::TraitSelf && !concreteType(owner)) {
                 if (!checkingDefinitions || !membersOf(owner)) return deferred;
-                const auto first = result.diagnostics.size();
-                fail(at, "resolve.type-member", "The type has no member named " + diagnosticCode(interner.text(name.symbol)) + ".");
-                markDefinitionOperation(first, at);
-                return error;
             }
-            return fail(at, "resolve.type-member", "The type has no member named " + diagnosticCode(interner.text(name.symbol)) + ".");
+            const auto first = result.diagnostics.size();
+            fail(at, "resolve.type-member", "The type has no member named " + diagnosticCode(interner.text(name.symbol)) + ".");
+            markDefinitionOperation(first, at);
+            return error;
         }
 
         inline std::optional<ID> variant(FileID file, ExprID id, Expected context, const Arguments* args = nullptr, bool requireArguments = true) {

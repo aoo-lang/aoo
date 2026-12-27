@@ -1621,6 +1621,25 @@ def third_round_spec_diagnostics(compiler: Path, cwd: Path) -> int:
     return len(cases)
 
 
+def fourth_round_spec_diagnostics(compiler: Path, cwd: Path) -> int:
+    declaration = ("trait S { u8 area(self); } "
+                   "u8 f<type T>(T x) => S:area(x, 1); "
+                   "u8 g<type T>(T x) => (S in x).zork();")
+    uses = ("", " void use(X x) { f(x); g(x); }", " void use(X x,Y y) { f(x); g(x); f(y); g(y); }")
+    impl = " type X { trait S { u8 area(self) => 1; } } type Y { trait S { u8 area(self) => 1; } }"
+    cases = [(declaration + impl + use, [(1, declaration.index(", 1") + 3, "type.argument-count"),
+                                         (1, declaration.index("zork") + 1, "type.unknown-member")]) for use in uses]
+    for body in ("type X { trait R { u8 q(self) => 1; } }", "type X {} trait R in X { u8 q(self) => 1; }"):
+        cases.append(("trait R {...} " + body, [(1, 10, "parse.hole")]))
+    pack = "trait S { void a<type... Ts>(self, Ts... args); } void f<type T>(T x) { S:a(x, zork := 1u8); }"
+    cases.append((pack, [(1, pack.index("zork") + 1, "type.argument-name")]))
+    for source, expected in cases:
+        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        actual = [(int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result) if issue[6] == "error"]
+        check(result.returncode == 1 and actual == expected, result.stderr.decode())
+    return len(cases)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -1677,6 +1696,7 @@ def main() -> int:
         yield isolated(spec_rule_diagnostics, compiler)
         yield isolated(second_round_spec_diagnostics, compiler)
         yield isolated(third_round_spec_diagnostics, compiler)
+        yield isolated(fourth_round_spec_diagnostics, compiler)
         yield from (native(name, expected) for name, expected in EXITS.items())
         yield native("completeness_dup", EXITS["completeness_dup"], "-O2")
         yield native("nested_implemented_types", EXITS["nested_implemented_types"], "--no-std")
