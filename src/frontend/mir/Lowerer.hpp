@@ -588,6 +588,19 @@ namespace AOO::Frontend::MIR {
                 auto p = expression(e->expression);
                 emit({InstructionKind::Observe, p, at});
             }
+            else if (const auto* e = std::get_if<ExpansionStmt>(&s)) {
+                const auto* checked = statementInfo(id);
+                if (!checked || !checked->packIterations) fn.complete = false;
+                else for (std::size_t i = 0; i < *checked->packIterations && open(); ++i) {
+                    auto path = expansionPath;
+                    path.emplace_back(at.begin, i);
+                    InExpansion frame(expansionPath, std::move(path));
+                    scopes.emplace_back();
+                    auto value = expression(e->pattern);
+                    emit({InstructionKind::Observe, value, at});
+                    pop(at);
+                }
+            }
             else if (const auto* d = std::get_if<DeclarationStmt>(&s)) variables(d->declaration, scope);
             else if (const auto* unpack = std::get_if<DestructuringStmt>(&s)) destructure(*unpack, scope);
             else if (const auto* f = std::get_if<ForStmt>(&s)) loop(id, *f);
@@ -635,6 +648,35 @@ namespace AOO::Frontend::MIR {
             fn.initializer = id;
             resultSlot = local(fn.result, "$return", at, true, true, scopes.size());
             onPath([&] { finishReturn(returnValue(id), at); });
+            return std::move(fn);
+        }
+
+        inline Function forwardPointer(ProgramTypes::PointerForwarding forwarding, SourceRange at) {
+            fn.signature = instance->signature;
+            const auto& signature = types.table[fn.signature];
+            fn.result = signature.parts.front();
+            const auto& method = std::get<FunctionDecl>(ast.decls[fn.source.declaration.index].syntax);
+            fn.name = names.text(method.name->symbol);
+            resultSlot = local(fn.result, "$return", at, true, true, scopes.size());
+            std::vector<Operand> args;
+            for (std::size_t i = 0; i < signature.transfers.size(); ++i) {
+                auto p = local(signature.parts[i + 1], "$arg" + std::to_string(i), at, signature.transfers[i], false, 0);
+                fn.locals[p.local].parameter = true;
+                assign(p, "parameter", at);
+                args.push_back({i == 0 ? dereference(p, at) : p, signature.transfers[i] ? Access::Move : Access::Read});
+            }
+            const bool never = types.table[fn.result].name == "^";
+            std::vector<BlockID> edges;
+            if (!never) edges.push_back(block());
+            end({ExitKind::Call, at, edges, std::move(args), "dispatch", resultSlot, forwarding.dispatchSignature});
+            fn.blocks[current].exit->dispatchSlot = forwarding.slot;
+            if (!never) {
+                current = edges.front();
+                cleanup(0, at);
+                Exit exit{ExitKind::Return, at};
+                if (types.table[fn.result].name != "void") exit.inputs.push_back({resultSlot, Access::Move});
+                end(std::move(exit));
+            }
             return std::move(fn);
         }
 
@@ -699,8 +741,12 @@ namespace AOO::Frontend::MIR {
 
         inline std::optional<Function> run(std::optional<ExprID> lambda = {}, ExpansionPath path = {}) {
             const auto& node = ast.decls[fn.source.declaration.index];
-            if (!lambda && fn.instance && types.forwarding.contains(*fn.instance))
-                return forward(types.forwarding.at(*fn.instance), node.source);
+            if (!lambda && fn.instance) {
+                if (const auto it = types.pointerForwarding.find(*fn.instance); it != types.pointerForwarding.end())
+                    return forwardPointer(it->second, node.source);
+                if (const auto it = types.forwarding.find(*fn.instance); it != types.forwarding.end())
+                    return forward(it->second, node.source);
+            }
             const auto* function = std::get_if<FunctionDecl>(&node.syntax);
             const auto* destructor = std::get_if<DestructorDecl>(&node.syntax);
             const auto* op = std::get_if<OperatorDecl>(&node.syntax);

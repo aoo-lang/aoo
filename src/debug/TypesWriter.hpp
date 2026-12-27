@@ -323,6 +323,8 @@ namespace AOO::Debug {
                     << instance.declaration.index
                     << ",\"signature\":"
                     << instance.signature.index;
+                if (program.pointerForwarding.contains(i)) output << ",\"forwarding\":\"trait-pointer\"";
+                else if (program.forwarding.contains(i)) output << ",\"forwarding\":\"enum\"";
                 writeArguments(instance.arguments, program.table);
                 writeRuntimePacks(instance, ast);
                 writeInstanceBody(instance, ast, names);

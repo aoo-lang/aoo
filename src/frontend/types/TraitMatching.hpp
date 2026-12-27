@@ -192,10 +192,25 @@ namespace AOO::Frontend {
                 if (cached == evaluatedConditions.end()) return false;
                 return cached->second.value.value_or(false);
             }
+            const auto before = result.diagnostics.size();
             const auto evaluated = evaluateCondition(ref, impl.condition->expression, result.table.valueType(owner), {}, {});
             const auto answer = evaluated.value;
-            markBranch(impl.body.at.source, answer.value_or(false));
-            if (evaluated.invalid) return false;
+            if (!impl.forwarding) markBranch(impl.body.at.source, answer.value_or(false));
+            if (evaluated.invalid) {
+                if (impl.forwarding) {
+                    // The two pointer forms can expose the same error in a
+                    // single declaration condition.
+                    const auto existing = result.diagnostics | std::views::take(before);
+                    const auto duplicates = std::remove_if(result.diagnostics.begin() + before, result.diagnostics.end(), [&](const Diagnostic& issue) {
+                        return std::ranges::any_of(existing, [&](const Diagnostic& earlier) {
+                            return earlier.range == issue.range && earlier.code == issue.code && earlier.message == issue.message
+                                && earlier.context == issue.context;
+                        });
+                    });
+                    result.diagnostics.erase(duplicates, result.diagnostics.end());
+                }
+                return false;
+            }
             if (!answer) {
                 const auto at = impl.condition->at.source;
                 if (conditionErrors.emplace(at.file, at.begin, at.file, at.begin).second)
@@ -228,7 +243,7 @@ namespace AOO::Frontend {
             const auto before = result.diagnostics.size();
             const auto evaluated = evaluateCondition(ref, expression, owner, {}, {});
             const auto enabled = evaluated.value;
-            if (!owner) markBranch(impl.body.at.source, enabled.value_or(false));
+            if (!owner && !impl.forwarding) markBranch(impl.body.at.source, enabled.value_or(false));
             if (!enabled && !evaluated.invalid && result.diagnostics.size() == before)
                 fail(at, "type.declaration-condition", "A trait implementation condition must be known at compile time.");
             return enabled.value_or(false);
@@ -360,7 +375,9 @@ namespace AOO::Frontend {
                 const auto argument = runtimeType(args[offset + i]);
                 const auto& group = result.table[argument];
                 const auto elements = group.form == TypeForm::Pack ? group.parts : std::vector<ID>{argument};
-                for (const auto arg : elements) {
+                for (std::size_t element = 0; element < elements.size(); ++element) {
+                    const auto arg = elements[element];
+                    ID wanted = deferred;
                     const auto& param = params.items[i];
                     // Only the implementation can answer constraints about self.
                     // Member lookup inside the body still sees the declaring trait.
@@ -387,12 +404,13 @@ namespace AOO::Frontend {
                         }
                         constraint = runtimeType(specializeMember(substitute(pattern, constraint, values), owner, enclosingTrait));
                         if (!concreteType(constraint)) continue;
+                        wanted = constraint;
                         const auto meets = satisfies(arg, constraint, at);
                         if (!meets) return false;
                         if (*meets) continue;
                     }
                     else continue;
-                    argumentFailure(at, {&param, arg}, pending);
+                    argumentFailure(at, {&param, arg, wanted, element}, pending);
                     return false;
                 }
             }
@@ -448,6 +466,7 @@ namespace AOO::Frontend {
             }
             if (owner == deferred)
                 fail(nodes[target.index].source, "type.trait-target", "Cannot resolve the implemented type.");
+            if (owner.index <= inferred.index) return;
             indexImplementation(ref, owner);
         }
 
@@ -587,7 +606,19 @@ namespace AOO::Frontend {
             }
         }
 
-        inline void indexImplementation(DeclarationRef ref, ID owner, bool specialized = false, const GenericFunction* pattern = nullptr, const std::vector<ID>& arguments = {}) {
+        inline ID forwardingPointee(ID owner) const {
+            return result.table[owner].form == TypeForm::Pointer ? result.table.pointedTrait(owner) : deferred;
+        }
+
+        inline void rejectForwardingForm(DeclarationRef ref, bool forwarding) {
+            const auto at = ast(ref.file).decls[ref.declaration.index].source;
+            if (!invalidForwardingForms.insert(at).second) return;
+            fail(at, "type.trait-pointer-forwarding",
+                forwarding ? "A forwarding implementation requires a pointer to the same trait."
+                    : "An implementation for a pointer to its own trait uses `;` as its body.");
+        }
+
+        inline void indexImplementation(DeclarationRef ref, ID owner, bool specialized = false, const GenericFunction* pattern = nullptr, const std::vector<ID>& arguments = {}, std::optional<ID> matchedTarget = {}) {
             if (!concreteType(owner) || rejectedImplementationDefinitions.contains({ref.file, ref.declaration.index})) return;
             auto identity = implementationTrait(ref);
             if (identity == error) return;
@@ -603,7 +634,24 @@ namespace AOO::Frontend {
             const auto& type = result.table[owner];
             if (!specialized && !validImplementationModule(ref, owner, identity)) return;
             if (!specialized) checker().checkImplementationInterface(segment, owner, identity);
+            const bool sameTraitPointer = forwardingPointee(owner) == identity;
+            if (impl.forwarding != sameTraitPointer) {
+                if (specialized) implementations[owner].emplace_back(describeImplementation(ref, identity)).invalidForwardingForm = true;
+                else if (implementationEnabled(ref, owner)) rejectForwardingForm(ref, impl.forwarding);
+                return;
+            }
             auto& entry = implementations[owner].emplace_back(describeImplementation(ref, identity));
+            if (impl.forwarding) {
+                entry.pointerForwarded = true;
+                entry.forwardsReadOnlyPointer = result.table[matchedTarget.value_or(owner)].parts.front() == identity;
+                forwardingTraitDeclarations.insert(*result.table[identity].declaration);
+                if (!specialized) pointerForwarding[identity].emplace_back(owner, ref);
+                if (!specialized && entry.forwardsReadOnlyPointer) {
+                    const auto writable = result.table.wrap(TypeForm::Pointer, bindingType(identity, true));
+                    implementations[writable].push_back(entry);
+                    pointerForwarding[identity].emplace_back(writable, ref);
+                }
+            }
             if (!specialized) {
                 if (!impl.inlineImplementation && type.form == TypeForm::Nominal && type.declaration)
                     implementationBodies[*type.declaration].push_back(impl.body.at.source);
@@ -618,17 +666,22 @@ namespace AOO::Frontend {
             if (concreteType(owner) && indexedSpecializations.insert(owner).second) {
                 if (auto found = constructedImplementations.find(result.table[owner].form); found != constructedImplementations.end()) {
                     for (const auto& impl : found->second) {
-                        if (result.table.pointedTrait(owner) != deferred) continue;
                         const auto& pattern = impl.pattern;
+                        if (result.table.pointedTrait(owner) != deferred && result.table.pointedTrait(pattern.signature) == deferred) continue;
+                        const auto& declaration = std::get<TraitImplementationDecl>(syntaxOf(impl.implementation));
+                        auto matchedOwner = owner;
+                        const auto pointee = forwardingPointee(owner);
+                        if (declaration.forwarding && pointee != deferred && result.table[pattern.signature].parts.front() == forwardingPointee(pattern.signature))
+                            matchedOwner = result.table.wrap(TypeForm::Pointer, pointee);
                         std::vector<ID> arguments(pattern.parameters.size(), deferred);
                         const std::vector<bool> fixed(arguments.size());
-                        if (pattern.match(result.table, pattern.signature, owner, arguments, fixed) != GenericFunction::Match::Success
+                        if (pattern.match(result.table, pattern.signature, matchedOwner, arguments, fixed) != GenericFunction::Match::Success
                             || std::ranges::any_of(arguments, [&](ID value) { return !concreteType(value); })
-                            || substitute(pattern, pattern.signature, arguments) != owner) continue;
+                            || substitute(pattern, pattern.signature, arguments) != matchedOwner) continue;
                         ArgumentFailure ignored;
                         if (!requirements(impl.parameters, arguments, impl.parameters.at.source, {}, {}, &ignored)) continue;
                         for (std::size_t i = 0; i < arguments.size(); ++i) implementationArguments[owner].emplace(pattern.parameters[i], arguments[i]);
-                        indexImplementation(impl.implementation, owner, true, &pattern, arguments);
+                        indexImplementation(impl.implementation, owner, true, &pattern, arguments, matchedOwner);
                     }
                 }
                 if (members && !result.table[owner].parts.empty()) {
@@ -659,6 +712,14 @@ namespace AOO::Frontend {
             }
             const auto it = implementations.find(owner);
             return it == implementations.end() ? nullptr : &it->second;
+        }
+
+        inline bool firstPointerForwardingOverlap(ID owner, const ImplementedTrait& first, const ImplementedTrait& second) {
+            if (!first.pointerForwarded || !second.pointerForwarded) return true;
+            if (first.forwardsReadOnlyPointer && second.forwardsReadOnlyPointer)
+                owner = result.table.wrap(TypeForm::Pointer, first.identity);
+            const auto [left, right] = std::minmax(first.at, second.at);
+            return pointerForwardingOverlaps.emplace(owner, first.identity, left, right).second;
         }
 
         struct ImplementationQuery {
@@ -696,9 +757,16 @@ namespace AOO::Frontend {
                 if (before != traitCycleFailures) return cycle();
                 if (beforeQueries != traitQueryFailures) return {nullptr, true};
                 if (!enabled) continue;
+                if (item.invalidForwardingForm) {
+                    const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(item.implementation));
+                    rejectForwardingForm(item.implementation, impl.forwarding);
+                    ++traitQueryFailures;
+                    explainFailure();
+                    return {nullptr, true};
+                }
                 if (selected) {
                     ++traitQueryFailures;
-                    if (traitQueryErrors.emplace(key, at).second)
+                    if (firstPointerForwardingOverlap(owner, *selected, item) && traitQueryErrors.emplace(key, at).second)
                         fail(at, "type.duplicate-implementation", "Both implementations cover this concrete type.", {},
                             {{selected->at, "First implementation"}, {item.at, "Second implementation"}});
                     explainFailure();
@@ -708,6 +776,10 @@ namespace AOO::Frontend {
             }
             if (before != traitCycleFailures) return cycle();
             if (beforeQueries != traitQueryFailures) return {nullptr, true};
+            if (outermost && selected && !selected->forwarded && !selected->pointerForwarded && !collectingImplementations) {
+                activeTraitQueries.erase(key);
+                checker().validatePointerDefaults(owner, *selected, at);
+            }
             return {selected};
         }
 
@@ -880,7 +952,7 @@ namespace AOO::Frontend {
                 if (!fn->name) return {};
                 const auto found = impl.methods.find(fn->name->symbol);
                 if (found != impl.methods.end()) ref = found->second;
-                else if (!fn->body && !impl.forwarded) return {};
+                else if (!fn->body && !impl.forwarded && !impl.pointerForwarded) return {};
             }
             else if (!impl.forwarded) {
                 const auto found = implementingOperator(requirement, owner, impl);
@@ -898,6 +970,15 @@ namespace AOO::Frontend {
             auto& instance = result.instances[*id];
             instance.trait = impl.identity;
             instance.defaultMethod = ref == requirement;
+            if (fn && impl.pointerForwarded && checker().dispatchRestriction(requirement).empty()) {
+                instance.defaultMethod = false;
+                const auto dispatched = dispatchSignature(sig, impl.identity, fn->parameters.items.front().mutableReceiver);
+                const auto slot = runtimePacks(fn->parameters)
+                    ? checker().packedDispatchSlot(impl.identity, requirement, dispatched, parameterSlots, at)
+                    : static_cast<std::size_t>(std::ranges::find(checker().dispatchLayout(impl.identity).slots, requirement)
+                        - checker().dispatchLayout(impl.identity).slots.begin());
+                result.pointerForwarding.insert_or_assign(*id, ProgramTypes::PointerForwarding{slot, dispatched});
+            }
             if (impl.forwarded && !result.forwarding.contains(*id)) {
                 auto& targets = result.forwarding[*id];
                 for (auto block : membersOf(owner)->blocks) {
@@ -939,7 +1020,15 @@ namespace AOO::Frontend {
             const auto& condition = fn ? fn->condition : std::get<OperatorDecl>(syntax).condition;
             if (!condition) return true;
             const auto& params = methodParameters(method);
-            if (params && args.size() < params->items.size()) return {};
+            if (params && args.size() < params->items.size()) {
+                const auto at = ast(method.file).exprs[condition->expression.index].source;
+                for (const auto& parameter : params->items) {
+                    if (!parameter.name) continue;
+                    if (std::ranges::any_of(names.at(method.file).uses, [&](const NameUse& use) {
+                        return use.target.binding == parameter.name->at.source && use.range.begin >= at.begin && use.range.end <= at.end;
+                    })) return {};
+                }
+            }
             return evaluateCondition(method, condition->expression, owner, params, args, trait).value;
         }
 

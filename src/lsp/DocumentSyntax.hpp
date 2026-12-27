@@ -106,7 +106,7 @@ namespace AOO::LSP {
             }
             if (spelling == "...") {
                 if (parent == K::Parameter || parent == K::ComptimeParameter) return K::ComptimeParameter;
-                return parent == K::Hole || parent == K::PackExpansion || parent == K::Spread ? parent : K::Error;
+                return parent == K::Hole || parent == K::PackExpansion || parent == K::ExpansionStmt || parent == K::Spread ? parent : K::Error;
             }
             if (spelling == "auto") {
                 if (parent == K::ArrayType || parent == K::ArrayOrSliceType) return K::ArrayType;
@@ -147,6 +147,7 @@ namespace AOO::LSP {
                     if (const auto found = expansionLabels.find(at.begin); found != expansionLabels.end())
                         addOccurrence(at, Frontend::CSTKind::PackSelection, std::to_string(found->second.begin));
                     else if (parent != Frontend::CSTKind::PackSelection && parent != Frontend::CSTKind::PackExpansion
+                        && parent != Frontend::CSTKind::ExpansionStmt
                         && parent != Frontend::CSTKind::FoldExpansion && parent != Frontend::CSTKind::TraitFoldExpansion) addOccurrence(at);
                     return;
                 case Frontend::TokenKind::Operator: case Frontend::TokenKind::Keyword:

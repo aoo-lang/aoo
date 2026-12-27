@@ -80,3 +80,7 @@ trait Display in u8[] {
 trait Display in u8![] {
     void format<ByteSink S>(self, S! out) => (ByteSink in out).append(self as u8[]);
 }
+
+trait Display in u8[usize N] {
+    void format<ByteSink S>(self, S! out) => (ByteSink in out).append(self[..]);
+}

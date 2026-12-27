@@ -38,6 +38,7 @@ namespace AOO::Frontend {
             std::vector<std::size_t> parameterSlots;
             std::vector<std::optional<ID>> actual;
             std::vector<std::pair<std::size_t, ExprID>> defaults;
+            std::map<std::pair<std::size_t, std::size_t>, SourceRange> deductions;
         };
 
         inline ID formatPiece(const FormatPieceArgument& piece, const GenericFunction& generic, const std::vector<ID>& values,

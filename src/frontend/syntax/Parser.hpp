@@ -536,7 +536,7 @@ namespace AOO::Frontend::detail {
                 implementationType();
             }
             declCondition();
-            memberBody(DeclContext::Impl, "{", "}");
+            if (nested || !eat(";")) memberBody(DeclContext::Impl, "{", "}");
             finish(start, nested ? CSTKind::InlineTraitImpl : CSTKind::TraitImpl);
         }
 
@@ -694,11 +694,11 @@ namespace AOO::Frontend::detail {
             else if (eat(":=")) {
                 expression(beforeBlock);
             }
-            else if (!beforeBlock && at("{")) {
+            else if (at("[") || (!beforeBlock && at("{"))) {
                 initializer();
             }
             else {
-                error("parse.declarator-initializer", "A variable declaration needs `=`, `:=` or a braced initializer.");
+                error("parse.declarator-initializer", "A variable declaration needs `=`, `:=` or an initializer list.");
                 missing("initializer");
             }
         }
@@ -735,7 +735,11 @@ namespace AOO::Frontend::detail {
         inline bool beginsDestructuring() const {
             if (!at("auto")) return false;
             const std::size_t next = text(1) == "!" && adjacent(1) ? 2 : 1;
-            return text(next) == "{" || (text(next) == "[" && !adjacent(next));
+            if (text(next) == "{") return true;
+            if (text(next) != "[") return false;
+            if (!adjacent(next)) return true;
+            const auto after = afterGroup(next);
+            return after && text(after) == "=";
         }
 
         inline void aliasedBinding() {
@@ -867,6 +871,9 @@ namespace AOO::Frontend::detail {
             }
             else if (at("trait")) {
                 traitDecl(true);
+            }
+            else if (expansionStatement(start)) {
+                return;
             }
             else if (beginsDestructuring()) {
                 destructuring();

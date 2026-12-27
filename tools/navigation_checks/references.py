@@ -19,7 +19,7 @@ def repository(compiler: Path) -> None:
     output = std / "io" / "print.aoo"
     cases = [
         (std / "mem.aoo", "return obj", "obj", "aooConstant", "T!* obj", "T!* obj", std / "mem.aoo"),
-        (examples / "helloworld.aoo", 'println("Hello', "println", "function", "void std:io:println<u8[auto]... Pieces, type... Ts>(Ts... args)", "void println", output),
+        (examples / "helloworld.aoo", 'println("Hello', "println", "function", "void std:io:println<u8[auto]... Pieces, Printable... Ts>(Ts... args)", "void println", output),
         (examples / "json.aoo", "wrap(obj[i]", "wrap", "function", "wrap<type T>(T obj)", "wrap<type T>", examples / "json.aoo"),
         (examples / "parameters_and_pointers.aoo", "self.b", "b", "property", "(field) i32 A:b", "a, b", examples / "parameters_and_pointers.aoo"),
         (examples / "shared_ptr.aoo", "cb??->strongCount", "strongCount", "property", "(field) u64 ControlBlock<T>:strongCount", "u64 strongCount;", examples / "shared_ptr.aoo"),
@@ -239,7 +239,8 @@ def compiler_identifiers(compiler: Path, root: Path) -> None:
         'type CPU = #target:Arch;\n'
         'type Library = #target:CLibrary;\n'
         'OS os = #target:os; CPU arch = #target:arch; Library libc = #target:c_library;\n'
-        'bool flag = #build:option("trace");\n'
+        'bool flag = #build:flag("trace");\n'
+        'u8[0] option = #build:option("trace");\n'
         'u8 wrap(u8 n) => #arith:wrapping(n + 1);\n'
         'void unused<type T>() { #error("message"); #error_if(false); }\n'
     )
@@ -250,7 +251,8 @@ def compiler_identifiers(compiler: Path, root: Path) -> None:
         ('#target:Os;', 'Os', '', 'The enum of target operating systems.'),
         ('#target:Arch;', 'Arch', '', 'The enum of target processor architectures.'),
         ('#target:CLibrary;', 'CLibrary', '', 'The enum of target C libraries.'),
-        ('#build:option(', 'option', 'bool', 'Tells whether the build sets the named option.'),
+        ('#build:flag(', 'flag', 'bool', '`#build:flag(name)` is a compile-time known `bool` that tells whether the build sets the flag `name`.'),
+        ('#build:option(', 'option', 'u8[N]', '`#build:option(name)` is the text that the build gives to the option `name`.'),
         ('#arith:wrapping(', 'wrapping', 'the type of its argument',
          'Evaluates the argument with wrapping arithmetic for every wrappable operation.'),
         ('#error(', '#error', '^', 'Reports a compile error with a message supplied by the program.'),
@@ -268,7 +270,7 @@ def compiler_identifiers(compiler: Path, root: Path) -> None:
         exact(client, path, source, "#target:Os;", "#target", "(compiler module) #target",
               "Describes the platform that the program is compiled for.")
         exact(client, path, source, "#arith:wrapping(", "#arith", "(compiler module) #arith")
-        exact(client, path, source, "#build:option(", "#build", "(compiler module) #build")
+        exact(client, path, source, "#build:flag(", "#build", "(compiler module) #build")
         source += '#error_if(1 == 1);\n#error(f"caught {3} errors");\n'
         client.edit(path, 2, source)
         diagnostics = client.diagnostics(path, 2)

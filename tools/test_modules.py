@@ -477,11 +477,11 @@ def check_top_level_branches(executable: Path, root: Path) -> None:
     dep = write(root, "platform.aoo", "module platform; export i32 number() => 42;")
     source = """if #target:os == Windows {
     if false { #vendor:unroll invalid syntax(); }
-    if #build:option("extra") { import platform:number; }
+    if #build:flag("extra") { import platform:number; }
     else { i32 number() => 1; }
 } else { import missing:dependency; }
 i32 main() => number();"""
-    for options in ([], ["-D", "extra"], ["--build-option", "extra"], ["--build-option", "extra", "--build-option", "extra"]):
+    for options in ([], ["-D", "extra"], ["--flag", "extra"], ["--flag", "extra", "--flag", "extra"]):
         expect(executable, [dep, "--literal-code", source, *options])
     expect(executable, ["--literal-code", "if (if (true) true else false) {}\nif u8 == u8 {}"],
            ("<literal-code>", 1, "parse.top-level-condition"), ("<literal-code>", 2, "parse.top-level-condition"))

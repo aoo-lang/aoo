@@ -186,6 +186,7 @@
       "properties": {
         "id": {"type": "integer"},
         "declaration": {"type": "integer"},
+        "forwarding": {"enum": ["trait-pointer", "enum"]},
         "signature": {"type": "integer"},
         "arguments": {"type": "array", "items": {"type": "integer"}},
         "declarations": {"type": "array", "items": {"$ref": "#/$defs/binding"}},

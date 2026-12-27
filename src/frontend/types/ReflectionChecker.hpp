@@ -63,6 +63,7 @@ namespace AOO::Frontend {
             std::optional<ID> value{};
             std::optional<ID> layoutType{};
             std::optional<std::string> text{};
+            bool unevaluated = false;
         };
 
         std::map<Site, Handle> loopHandles;
@@ -298,7 +299,8 @@ namespace AOO::Frontend {
                 if (handle->binding && qualifier) return {kind, fail(qualifier->range, "type.handle-item", "A reflection handle has no namespace.")};
                 return invalid("type.handle-item", "A reflection handle has no namespace.");
             }
-            if (space == ReflectionSpace::Type && (word == "dup_auto" || word == "dup_void")) {
+            const bool duplicationPolicy = space == ReflectionSpace::Type && (word == "dup_auto" || word == "dup_void");
+            if (duplicationPolicy) {
                 const auto declaration = checker().bareTypeDeclaration(file, base);
                 if (genericDeclaration(declaration)) return invalid("own.dup-type", "Use a concrete instantiation for this `dup` query.");
             }
@@ -311,6 +313,14 @@ namespace AOO::Frontend {
             const bool trait = reflectedTrait(owner);
             if (trait && space != ReflectionSpace::Trait)
                 return invalid("type.trait-reflection", "A trait only has the `trait` reflection namespace.");
+            if (duplicationPolicy && (evaluatingDupCondition || concreteType(owner))) {
+                const auto cycles = dupCycleFailures;
+                const auto mode = reflectedDuplication(owner);
+                if (cycles != dupCycleFailures) return {kind, error};
+                if (mode == DupMode::Dependent || (word == "dup_void" && mode == DupMode::NonImplicit))
+                    return {.kind = kind, .type = result.table.primitive("bool"), .unevaluated = shortCircuited};
+                return reflectionBool(mode == (word == "dup_auto" ? DupMode::Implicit : DupMode::Disabled));
+            }
             if (!concreteType(owner)) return {kind, deferred};
             const auto* members = membersOf(owner);
             const bool enumeration = members && members->enumeration;
@@ -384,8 +394,6 @@ namespace AOO::Frontend {
                 if (word == "is_noreturn") return reflectionBool(result.table[returned].name == "^");
                 return {kind, returned};
             }
-            if (word == "dup_auto" || word == "dup_void")
-                return reflectionBool(duplication(owner) == (word == "dup_auto" ? DupMode::Implicit : DupMode::Disabled));
             if (word == "needs_destroy") return reflectionBool(reflectionNeedsDestroy(owner));
             if (word == "size" || word == "align") {
                 if (!complete) return {kind, valueTypeAt(owner, at)};

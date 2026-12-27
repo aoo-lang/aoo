@@ -1,5 +1,6 @@
 module std:container;
 
+import std:fmt:Printable;
 import std:{Clone, container:Array, fmt:Display, io:ByteSink};
 
 bool is_bytes<type U> =
@@ -24,14 +25,14 @@ public:
     void append(self!, u8[] text) { self.bytes.append(text); }
 
     /// Creates a string from the bytes of its arguments and any formatted text pieces.
-    String fromFormat<u8[auto]... Pieces, type... Ts>(Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
+    String fromFormat<u8[auto]... Pieces, Printable... Ts>(Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
         String! text = {bytes = Array<u8>:new()};
         text.appendFormat<...Pieces>(...args);
         return text;
     }
 
     /// Appends the bytes of its arguments and any formatted text pieces.
-    void appendFormat<u8[auto]... Pieces, type... Ts>(self!, Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
+    void appendFormat<u8[auto]... Pieces, Printable... Ts>(self!, Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
         ByteSink:appendFormat<...Pieces>(self!, ...args);
     }
 

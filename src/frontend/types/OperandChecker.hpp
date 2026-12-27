@@ -70,7 +70,10 @@ namespace AOO::Frontend {
             const auto expected = result.table.valueType(context.type);
             const auto& program = *index.files.at(file);
             // Nested compile-time branches decide whether their syntax errors are active.
+            const auto* call = std::get_if<CallExpr>(&node.syntax);
             const bool syntaxError = program.hasError(at, false)
+                || (call && (!call->arguments.errors.empty() || std::ranges::any_of(call->arguments.items,
+                    [](const Argument& argument) { return !argument.errors.empty() && !argument.value && !argument.useDefault; })))
                 || (std::holds_alternative<TypeOperandExpr>(node.syntax) && program.errorStartsAt(at.end));
             const auto* name = this->use(file, id);
             bool reported = syntaxError || expected == error || (name && name->target.status == NameStatus::Error)
@@ -214,7 +217,8 @@ namespace AOO::Frontend {
                 if (instance) {
                     auto& frame = result.instances[*instance];
                     frame.incompleteChecks = true;
-                    frame.annotate(diagnostic, frame.diagnosticContext(ast(file), result.table, interner));
+                    diagnostic.instantiation = *instance;
+                    diagnostic.context = frame.diagnosticContext(ast(file), result.table, interner);
                 }
                 else result.files.at(file).incompleteChecks.insert(at);
                 for (const auto& [boundary, element] : expansion)
@@ -234,6 +238,10 @@ namespace AOO::Frontend {
                 // A branch condition can fail even when its arms need the operand context.
                 if (std::ranges::any_of(result.diagnostics | std::views::drop(firstDiagnostic),
                     [](const Diagnostic& diagnostic) { return diagnostic.severity == DiagnosticSeverity::Error; })) return error;
+                if (result.table[actual].name == "^") {
+                    // Check context-dependent leaves even though evaluation exits before reaching them.
+                    return expression(file, expr, fixedType(deferred), false, use);
+                }
                 return {};
             }
             return actual;
@@ -549,12 +557,16 @@ namespace AOO::Frontend {
                 const auto left = placeType ? *placeType : inLeft([&] { return condition(file, lhs, expression(file, lhs)); });
                 const auto a = inLeft([&] { return knownCondition(file, lhs); });
                 const bool decisive = a && *a != (op == "&&");
+                const bool dependentDup = !a && checkingDefinitions && evaluatingDupCondition
+                    && !concreteType(evaluatingDupCondition->owner);
                 const auto right = [&] {
                     struct Restore {
                         bool& field;
                         bool previous;
                         ~Restore() { field = previous; }
-                    } restore{shortCircuited, std::exchange(shortCircuited, shortCircuited || decisive)};
+                    };
+                    Restore circuit{shortCircuited, std::exchange(shortCircuited, shortCircuited || decisive)};
+                    Restore policy{deferDependentDupQuery, std::exchange(deferDependentDupQuery, deferDependentDupQuery || dependentDup)};
                     return condition(file, rhs, expression(file, rhs));
                 }();
                 if (left == error || right == error) return error;
@@ -566,6 +578,10 @@ namespace AOO::Frontend {
                 };
                 if (a && b) record(file, id).constantBits = op == "&&" ? *a && *b : *a || *b;
                 else if (decisive && unevaluated(rhs)) record(file, id).constantBits = a;
+                else if (checkingDefinitions && evaluatingDupCondition) {
+                    if (decisive) record(file, id).constantBits = a;
+                    else if (b && *b != (op == "&&")) record(file, id).constantBits = b;
+                }
                 else if ((a || inLeft([&] { return unevaluated(lhs); })) && (b || unevaluated(rhs)))
                     record(file, id).unevaluatedConstant = true;
                 return result.table.primitive("bool");

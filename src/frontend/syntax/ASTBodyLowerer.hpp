@@ -768,6 +768,8 @@ namespace AOO::Frontend::detail {
                     return store(expressionBody(parts));
                 case K::ExprStmt:
                     return store(ExpressionStmt{needExpr(parts)});
+                case K::ExpansionStmt:
+                    return store(ExpansionStmt{parts.label(), needExpr(parts)});
                 case K::ReturnStmt:
                     return store(ReturnStmt{optionalExpr(parts)});
                 case K::YieldStmt:

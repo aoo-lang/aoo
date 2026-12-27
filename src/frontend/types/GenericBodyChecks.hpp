@@ -93,6 +93,7 @@ namespace AOO::Frontend {
         using RuntimeInput = std::function<RuntimePresence(FileID, ExprID, const DefinitionRuntimeInputs&)>;
         using RuntimeOperation = std::function<RuntimePresence(FileID, ExprID, bool)>;
         using ParameterDependency = std::function<bool(SourceRange)>;
+        using TypePack = std::function<bool(SourceRange)>;
         const NameIndex& index;
         const AST& tree;
         const std::map<FileID, FileNames>& allNames;
@@ -106,6 +107,7 @@ namespace AOO::Frontend {
         const RuntimeInput& runtimeInput;
         const RuntimeOperation& runtimeOperation;
         const ParameterDependency& parameterDependency;
+        const TypePack& typePack;
         const ArgumentTypes& argumentTypes;
         const EquivalentTypes& equivalentTypes;
         const DuplicatesImplicitly& duplicatesImplicitly;
@@ -136,6 +138,7 @@ namespace AOO::Frontend {
             bool dependent;
             std::optional<TypeID> type;
             std::optional<bool> constant{};
+            bool packVoided = false;
         };
         using Locals = std::map<std::size_t, Binding>;
         Locals locals;
@@ -271,8 +274,9 @@ namespace AOO::Frontend {
             if (!parameters) return;
             for (const auto& param : parameters->items) if (param.name) {
                 const auto site = param.name->at.source.begin;
-                const auto kind = param.category ? interner.text(*param.category) : "value";
+                auto kind = param.category ? interner.text(*param.category) : "value";
                 if (kind == "type") unconstrainedTypes.insert(site);
+                if (!param.category && param.pack && typePack(param.name->at.source)) kind = "type";
                 if (param.pack) packs.emplace(site, Pack{kind});
             }
         }
@@ -497,6 +501,7 @@ namespace AOO::Frontend {
             for (auto& [site, value] : left) {
                 const auto it = right.find(site);
                 value.live &= it != right.end() && it->second.live;
+                value.packVoided &= it != right.end() && it->second.packVoided;
                 if (!value.live || value.constant != it->second.constant) value.constant.reset();
             }
         }
@@ -755,6 +760,9 @@ namespace AOO::Frontend {
                 }
                 unknown(use(id), expected);
                 checkPackUse(use(id));
+                if (!unevaluated && reachable && checkDefinition(node.source))
+                    if (const auto* b = local(id); b && b->packVoided)
+                        diagnostics.push_back({"own.use-void", "This pack element has been voided at this place.", node.source});
                 walk(name->arguments);
                 // Reading an aggregate can transfer ownership. Do not assume
                 // it is still live until the concrete ownership pass has run.
@@ -1096,6 +1104,25 @@ namespace AOO::Frontend {
                 walk(expr->expression);
                 return noReturnCall(expr->expression) ? Flow::Stops : Flow::Pending;
             }
+            if (const auto* stmt = std::get_if<ExpansionStmt>(&s)) {
+                const auto at = tree.stmts[id.index].source;
+                const auto pattern = ungroup(stmt->pattern);
+                const auto* name = use(pattern);
+                if (checkDefinition(at) && pack(name) && name->expansion && name->expansion->begin == at.begin)
+                    diagnostics.push_back({"type.discarded-place", "A place by itself has no effect here.",
+                        tree.exprs[stmt->pattern.index].source, {}, DiagnosticSeverity::Error, {},
+                        "Write `...(~args);` to destroy the pack elements."});
+                walk(stmt->pattern);
+                if (reachable && checkDefinition(at)) {
+                    const auto* op = std::get_if<PrefixExpr>(&tree.exprs[pattern.index].syntax);
+                    if (op && interner.text(op->operation) == "~") {
+                        const auto* selected = use(ungroup(op->operand));
+                        if (pack(selected) && selected->expansion && selected->expansion->begin == at.begin)
+                            if (auto* binding = local(op->operand)) binding->packVoided = true;
+                    }
+                }
+                return Flow::Pending;
+            }
             if (const auto* exit = std::get_if<BreakStmt>(&s)) {
                 if (reachable) noteBreak(exit->label.has_value());
                 if (exit->value) walk(*exit->value, PendingExpectedType{});
@@ -1233,7 +1260,7 @@ namespace AOO::Frontend {
                                  const Exposures& exposures, const ImplementationDefinitions& implementationDefinitions,
                                  const std::set<std::size_t>& variants, const EvaluateCondition& evaluateCondition,
                                  const RuntimeInput& runtimeInput, const RuntimeOperation& runtimeOperation, const ParameterDependency& parameterDependency,
-                                 const ArgumentTypes& argumentTypes, const EquivalentTypes& equivalentTypes,
+                                 const TypePack& typePack, const ArgumentTypes& argumentTypes, const EquivalentTypes& equivalentTypes,
                                  const DuplicatesImplicitly& duplicatesImplicitly, const IndependentOperand& independentOperand,
                                  const CompilerCondition& compilerCondition,
                                  const InspectReflection& inspectReflection, const BindLocal& bindLocal,
@@ -1241,7 +1268,7 @@ namespace AOO::Frontend {
                                  std::vector<Diagnostic>& writes, FileBranches& checkedBranches, DefinitionDependencies& dependencies)
             : index(index), tree(tree), allNames(names), names(names.at(tree.file)), interner(interner), exposures(exposures),
               implementationDefinitions(implementationDefinitions), variants(variants),
-              evaluateCondition(evaluateCondition), runtimeInput(runtimeInput), runtimeOperation(runtimeOperation), parameterDependency(parameterDependency),
+              evaluateCondition(evaluateCondition), runtimeInput(runtimeInput), runtimeOperation(runtimeOperation), parameterDependency(parameterDependency), typePack(typePack),
               argumentTypes(argumentTypes), equivalentTypes(equivalentTypes),
               duplicatesImplicitly(duplicatesImplicitly), independentOperand(independentOperand), compilerCondition(compilerCondition), inspectReflection(inspectReflection),
               bindLocal(bindLocal), countPackIterations(countPackIterations),
@@ -1266,7 +1293,8 @@ namespace AOO::Frontend {
                                  const DuplicatesImplicitly& duplicatesImplicitly, const IndependentOperand& independentOperand,
                                  const CompilerCondition& compilerCondition,
                                  const InspectReflection& inspectReflection, const BindLocal& bindLocal,
-                                 const CountPackIterations& countPackIterations, ProgramTypes& result, DefinitionDependencies& dependencies) {
+                                 const CountPackIterations& countPackIterations, const TypePack& typePack,
+                                 ProgramTypes& result, DefinitionDependencies& dependencies) {
             std::set<std::size_t> variants;
             for (const auto& [key, members] : index.members)
                 if (members.enumeration) for (const auto& [name, target] : members.names)
@@ -1274,7 +1302,7 @@ namespace AOO::Frontend {
             std::vector<Diagnostic> definitions;
             for (const auto& [file, input] : index.files) {
                 GenericBodyChecks checker(index, input->ast, names, interner, exposures, implementationDefinitions, variants, evaluateCondition,
-                    runtimeInput, runtimeOperation, parameterDependency, argumentTypes,
+                    runtimeInput, runtimeOperation, parameterDependency, typePack, argumentTypes,
                     equivalentTypes, duplicatesImplicitly, independentOperand, compilerCondition, inspectReflection, bindLocal, countPackIterations,
                     definitions, result.definitionWrites, result.checkedBranches[file], dependencies);
                 for (auto decl : input->ast.declarations) checker.declaration(decl, false);

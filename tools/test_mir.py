@@ -1350,7 +1350,7 @@ def corpus_file(exe: Path, root: Path, file: Path) -> tuple[int, int, int]:
                 and (body := node["fields"].get("body")) and body["index"] in bodies}
     actual = {f["decl"] for f in rows if "instance" not in f and "lambda" not in f and "initializer" not in f}
     check(actual == expected, f"{file}: missing or extra checked bodies {expected ^ actual}")
-    instances = {i["id"] for i in sem["instances"] if i["statements"]}
+    instances = {i["id"] for i in sem["instances"] if i["statements"] or i.get("forwarding")}
     emitted = {f["instance"] for f in rows if "instance" in f and "lambda" not in f}
     check(instances == emitted, f"{file}: missing or extra instantiations {instances ^ emitted}")
     return len(expected), len(instances), sum(f["complete"] for f in rows)

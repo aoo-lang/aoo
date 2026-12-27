@@ -150,10 +150,11 @@ def outputs(compiler: Path, cwd: Path) -> None:
     check(lines[3:5] == ["Usage: aoo [OPTIONS] [FILES...]", "       aoo lsp [OPTIONS]"], help_text)
     sections = {
         "GENERAL": ["-h, --help", "-v, --version"],
-        "INPUTS": ["FILES...", "--literal-code CODE", "--no-std", "--no-std-module MODULE"],
+        "INPUTS": ["FILES...", "--literal-code CODE", "--no-std", "--std", "--no-std-module MODULE", "--std-module MODULE"],
         "C HEADERS": ["-I DIR", "-D NAME[=VALUE]"],
-        "COMPILATION": ["--build-option NAME", "--target TARGET:{x86_64-windows-msvc}", "-O LEVEL", "--optimize-for GOAL:{speed, size}",
-                        "--instantiation-depth N", "--no-wrappable-checks"],
+        "COMPILATION": ["--flag NAME", "--no-flag NAME", "--option NAME=VALUE",
+                        "--target TARGET:{x86_64-windows-msvc}", "-O LEVEL", "--optimize-for GOAL:{speed, size}",
+                        "--instantiation-depth N", "--no-wrappable-checks", "--wrappable-checks"],
         "LINKING": ["-L DIR", "-l NAME"],
         "OUTPUT": ["--emit KIND:{token, cst, ast, names, types, mir, ir, asm, obj, exe}[=PATH]", "-c", "-o, --output FILE"],
         "SUBCOMMANDS": ["lsp"],
@@ -165,7 +166,7 @@ def outputs(compiler: Path, cwd: Path) -> None:
         check([row.strip().split("  ", 1)[0] for row in section.splitlines() if re.match(r"^  \S", row)]
               == options, f"{label}: {section}")
     column = lines[lines.index("GENERAL:") + 1].index("Display this help")
-    for option in (sections["COMPILATION"][1], sections["COMPILATION"][3], sections["OUTPUT"][0]):
+    for option in (sections["COMPILATION"][3], sections["COMPILATION"][5], sections["OUTPUT"][0]):
         row = lines.index("  " + option)
         check(re.match(rf"^ {{{column}}}\S", lines[row + 1]) is not None, f"Misaligned help for {option}")
     optimization = next(line for line in lines if line.startswith("  -O LEVEL"))
@@ -841,7 +842,7 @@ def pack_and_format_errors(compiler: Path, cwd: Path) -> None:
         check(result.returncode == 1 and diagnostic.encode() in result.stderr, f"{source}: {result.stderr!r}")
 
     printing = "import std:io:print; void exercise() { "
-    for source, expected in ((printing + "print(1f32); }", (b"type.constraint", b"Display")),
+    for source, expected in ((printing + "print(1f32); }", (b"type.constraint", b"Printable")),
                              (printing + 'print<"prefix">(1u8); }', (b"type.declaration-condition",))):
         result = invoke(compiler, "--emit", "mir", "--literal-code", source, cwd=cwd)
         check(result.returncode == 1 and all(part in result.stderr for part in expected), f"{source}: {result.stderr!r}")
@@ -1049,9 +1050,9 @@ def language_identity_runs(compiler: Path, cwd: Path) -> int:
     mir = cwd / "language.mir"
     target = CASES / "target_branches.aoo"
     header = CASES.parent / "fixtures/top_level_if.h"
-    for flags, expected in (((), 7), (("-D", "extended"), 7), (("--build-option", "extended"), 42),
-                            (("--build-option", "extended", "--build-option", "extended"), 42),
-                            (("--build-option", "extended,other"), 7), (("--build-option", "扩展"), 42)):
+    for flags, expected in (((), 7), (("-D", "extended"), 7), (("--flag", "extended"), 42),
+                            (("--flag", "extended", "--flag", "extended"), 42),
+                            (("--flag", "extended,other"), 7), (("--flag", "扩展"), 42)):
         compile_ok(compiler, cwd, target, header, *flags, "-o", image)
         result = invoke(image, cwd=cwd)
         check(result.returncode == expected and not result.stdout and not result.stderr, repr(result))
@@ -1064,6 +1065,262 @@ def language_identity_runs(compiler: Path, cwd: Path) -> int:
         result = invoke(image, cwd=cwd)
         check(result.returncode == 42 and not result.stdout and not result.stderr, repr(result))
     return 8
+
+
+def statement_and_option_runs(compiler: Path, cwd: Path) -> int:
+    image = cwd / "case.exe"
+    cases = (
+        ("expansion_statements", (), b""),
+        ("trait_pointer_forwarding", (), b""),
+        ("build_options", (), b"false::"),
+        ("build_options", ("--flag", "flavor"), b"true::"),
+        ("build_options", ("--flag", "flavor", "--no-flag", "flavor"), b"false::"),
+        ("build_options", ("--no-flag", "flavor", "--flag", "flavor"), b"true::"),
+        ("build_options", ("--option", "flavor="), b"false::"),
+        ("build_options", ("--option", "flavor=red"), b"false:red:red"),
+        ("build_options", ("--option", "flavor=old", "--option", "flavor=new"), b"false:new:new"),
+        ("build_options", ("--flag", "flavor", "--option", "flavor=a=b"), b"true:a=b:a=b"),
+        ("build_options", ("--option", "flavor=\u96ea"), "false:\u96ea:\u96ea".encode()),
+    )
+    for source, flags, stdout in cases:
+        compile_ok(compiler, cwd, CASES / f"{source}.aoo", *flags, "-o", image)
+        result = invoke(image, cwd=cwd)
+        check(result.returncode == 0 and result.stdout == stdout and not result.stderr, (source, flags, result))
+    for flag, value, expected in (
+        ("--option", "ssl", "--flag ssl"),
+        ("--flag", "a=b", "--option a=b"),
+        ("--no-flag", "a=b", "--option a=b"),
+        ("--flag", "", "name"),
+        ("--no-flag", "", "name"),
+        ("--option", "=value", "name"),
+    ):
+        result = invoke(compiler, flag, value, "--literal-code", "void main() {}", cwd=cwd)
+        check(result.returncode and expected in result.stderr.decode(), result.stderr.decode())
+    source = 'import std:io:print; void f() { print("loaded"); }'
+    switches = (
+        (("--std", "--no-std"), False),
+        (("--no-std", "--std"), True),
+        (("--std-module", "std:io", "--no-std-module", "std:io"), False),
+        (("--no-std-module", "std:io", "--std-module", "std:io"), True),
+        (("--no-std", "--std-module", "std:io"), False),
+    )
+    for flags, available in switches:
+        result = invoke(compiler, *flags, "--literal-code", source, "--emit", "types", cwd=cwd)
+        check((result.returncode == 0) == available, (flags, result.stderr.decode()))
+    run_case(compiler, cwd, "wrapping", 1, "--wrappable-checks", "--no-wrappable-checks")
+    run_case(compiler, cwd, "wrapping", PANICS["wrapping"], "--no-wrappable-checks", "--wrappable-checks")
+    return len(cases) + 8 + len(switches)
+
+
+def syntax_comparison_diagnostics(compiler: Path, cwd: Path) -> int:
+    prefix = ("u32 f(u32 x) => x; type C { public void g(self) {} } "
+              "void check(u32 a, u32! b, u8[2] s, C c, u8*? p) { ")
+    for marker, pattern in (
+        (" (", "u32 case = f (a);"), (" (", "c.g ();"), (" [", "u8 case = s [0];"),
+        (" [", "u8 case = s [..][0];"), (" [", "u8 case = s [..=1][0];"),
+        (" ++", "b ++;"), (" --", "b --;"), (" ??", "auto case = p ??;"),
+        (" /* gap */", "c.g /* gap */ ();"), (" (", "f<u8> (a);"),
+    ):
+        code = prefix + pattern + " }"
+        output = invoke(compiler, "--no-std", "--literal-code", code, "--emit", "types", cwd=cwd)
+        error, = diagnostic_messages(output)
+        column = len(prefix) + pattern.index(marker) + 1
+        check(output.returncode == 1 and error[0][7] == "parse.postfix-adjacency"
+              and int(error[0][3]) == column, output.stderr.decode())
+    for code in (
+        "void g(u8 x) {} void f(bool b, u8 a) { if (b) (g(a)); }",
+        "type Triple [public u8 a,b,c;] Triple value = Triple [1,2,3];",
+        "enum En:u8 { A = 1 (u8*) get(self) => as u8*; }",
+        "void f() { auto fn = [] u32 (u32 a) => a; }",
+        "void f(u8 a, u8 b, bool c) { if a == b (c); }",
+        "void f(u8 a) { 1 (a); }",
+        'void f(u8 a) { "x" (a); }',
+        "void f(u8 a, u8 b, u8 c) { a <b> (c); }",
+        "void f() {} void g() { f \n (); }",
+        "u32 f(u32 x, bool c) { return x + if (c) 1 else 2; }",
+        "u32 f(u32 x) { return (x + ) (x); }",
+    ):
+        output = invoke(compiler, "--no-std", "--literal-code", code, "--emit", "types", cwd=cwd)
+        check(b"parse.postfix-adjacency" not in output.stderr, output.stderr.decode())
+    original = 'import std:io:println; void f(u8 a) { println<"dwa", "4t"> (a); }'
+    output = invoke(compiler, "--literal-code", original, "--emit", "types", cwd=cwd)
+    issue, = diagnostic_messages(output)
+    check(issue[0][7] == "parse.postfix-adjacency" and int(issue[0][3]) == original.index(" (a)") + 1,
+          output.stderr.decode())
+    code = "u8 f<type T>(T s) => s [0]; void g(u8[1] a, u8[2] b) { f(a); f(b); }"
+    output = invoke(compiler, "--no-std", "--literal-code", code, "--emit", "types", cwd=cwd)
+    check([match[7] for match, _ in diagnostic_messages(output)] == ["parse.postfix-adjacency"], output.stderr.decode())
+    code = "type A { public u8 x; } u8 f(A[1] s) => s [0].nope;"
+    output = invoke(compiler, "--no-std", "--literal-code", code, "--emit", "types", cwd=cwd)
+    check([match[7] for match, _ in diagnostic_messages(output)] == ["parse.postfix-adjacency", "type.unknown-member"],
+          output.stderr.decode())
+    output = invoke(compiler, "--no-std", "--literal-code", "void f() {} void g() { ...f(); }",
+                    "--emit", "mir", cwd=cwd)
+    check([match[7] for match, _ in diagnostic_messages(output)] == ["resolve.pack-expansion"], output.stderr.decode())
+    prefix = "u8 g() => 7; ^ die() { for {} } void f(i32 a, u8 b, f64 c, bool flag) { "
+    for expression in (
+        "a < 3", "a < 1 + 2", "a < (-3)", "3 < (4)", "a < (3)", "(3) < a", "a == (3)",
+        "a < ((3))", "a < (1 + 2)", "c < (3.5)", "a > (3)", "a <= (3)", "a != (3)",
+        "(if (die()) g() else 5) == 3", "(if (die()) g() else 5) < 3", "(if (die()) 5 else 6) == 3",
+        "(if (if (flag) { return; } else { return; }) g() else 5) == 3",
+        "3 == (if (die()) g() else 5)", "(if (die()) g() else 5) == b",
+    ):
+        output = invoke(compiler, "--no-std", "--literal-code", prefix + f"bool case = {expression}; }}",
+                        "--emit", "types", cwd=cwd)
+        check(output.returncode == 0 and all(match[6] == "warning" for match, _ in diagnostic_messages(output)),
+              output.stderr.decode())
+    compile_ok(compiler, cwd, "--no-std", "--literal-code", prefix + "i32 num = a + (3); }", "--emit", "types")
+    compile_ok(compiler, cwd, "--no-std", "--literal-code",
+               "bool test<type T>(T x) => x < ((3)); bool f(u8 x) => test(x);", "--emit", "types")
+    for expression, expected in (("b < (300)", "type.literal-range"), ("b < 300", "type.literal-range"),
+                                 ("(if (die()) g() else 1 / 0) == 3", "type.literal-zero")):
+        output = invoke(compiler, "--no-std", "--literal-code", prefix + f"bool case = {expression}; }}",
+                        "--emit", "types", cwd=cwd)
+        issue, = diagnostic_messages(output)
+        check(issue[0][7] == expected, output.stderr.decode())
+    return 50
+
+
+def declaration_and_dup_conditions(compiler: Path, cwd: Path) -> int:
+    equivalent = (
+        ("u8[2] global = [1, 2];", "u8[2] global [1, 2];"),
+        ("u8[2] xs = [1; 2], ys = [3, 4];", "u8[2] xs[1; 2], ys [3, 4];"),
+        ("u8[auto] items = [...x];", "u8[auto] items [...x];"),
+        ("u8[3] items = [... = x];", "u8[3] items [...=(x)];"),
+        ("auto [j, k] = xs;", "auto[j, k] = xs;"),
+        ("auto! [m, n] = xs;", "auto![m, n] = xs;"),
+        ("u8[1] it = [1]", "u8[1] it [1]"),
+    )
+    code = """u8[2] global = [1, 2];
+u8 spread(u8[3] x) { u8[3] items = [... = x]; return items[2]; }
+u8 expanded(u8... x) { u8[auto] items = [...x]; return items[0]; }
+i32 main() {
+    u8[2] xs = [1; 2], ys = [3, 4];
+    auto [j, k] = xs;
+    { auto! [m, n] = xs; m++; }
+    for (u8[1] it = [1]; j > 20;) {}
+    return (j + k + ys[0] + global[0] + spread([1, 2, 3]) + expanded(4u8)) as i32;
+}
+"""
+    shorthand = code
+    for original, replacement in equivalent:
+        shorthand = shorthand.replace(original, replacement)
+    def normal(value):
+        if isinstance(value, list):
+            return [normal(item) for item in value]
+        if isinstance(value, dict):
+            return {key: normal(item) for key, item in value.items() if key not in {"begin", "end"}}
+        return value
+    texts = [compile_ok(compiler, cwd, "--no-std", "--literal-code", text, "--emit", "mir") for text in (code, shorthand)]
+    check([normal(row) for row in records("mir", texts[0])] == [normal(row) for row in records("mir", texts[1])],
+          "Declaration shorthand changed MIR")
+    image = cwd / "shorthand.exe"
+    for text in (code, shorthand):
+        compile_ok(compiler, cwd, "--no-std", "--literal-code", text, "-o", image)
+        check(invoke(image, cwd=cwd).returncode == 13, "Declaration shorthand changed the native result")
+
+    declarations = """trait Number { u8 kind(self); }
+trait Number in u8 { u8 kind(self) => 1; }
+enum Tag { A, B }
+usize Limit = 3;
+type A1<type T> { public T v; dup = MODE if Number in T; }
+type A2<type T> { public T v; dup = MODE if T:type:size == 1; }
+type A3<type T> { public u8 v; dup = MODE if T:type:is_enum; }
+type A4<type T, usize N> { public T[N] v; dup = MODE if N > 2; }
+type A5<type T> { public T v; dup = MODE if Limit > 2; }
+type A6<type T> { public T v; dup = MODE if T:type:dup_auto && T:type:size == 1; }
+"""
+    image = cwd / "conditions.exe"
+    count = 4
+    for mode in ("auto", "void"):
+        source = declarations.replace("MODE", mode)
+        for name, yes, no in (("A1", "u8", "u16"), ("A2", "u8", "u16"), ("A3", "Tag", "u8"),
+                              ("A4", "u8, 3", "u8, 2"), ("A5", "u8", ""), ("A6", "u8", "u16")):
+            source += f'\n#error_if(!{name}<{yes}>:type:dup_{mode}, "true condition");'
+            if no:
+                source += f'\n#error_if({name}<{no}>:type:dup_{mode}, "false condition");'
+        if mode == "auto":
+            source += "\nu8 copy(A1<u8> a) { A1<u8> result = a; return a.v + result.v; }"
+            source += "\ni32 main() => copy(A1<u8> {v = 3}) as i32;"
+            compile_ok(compiler, cwd, "--no-std", "--literal-code", source, "-o", image)
+            check(invoke(image, cwd=cwd).returncode == 6, "Implicit duplication did not keep the source available")
+        else:
+            compile_ok(compiler, cwd, "--no-std", "--literal-code", source, "--emit", "types")
+        count += 11
+    for source, expected in (
+        ("type A<type T> { public T v; dup = auto if A<T>:type:dup_auto; } void f(A<u8> a) { A<u8> b = a; }", ["own.dup-cycle"]),
+        ("trait Number { u8 kind(self); } type A<type T> { public T v; dup = auto if Number in A<T>; } "
+         "trait Number in A<type T> if A<T>:type:dup_auto { u8 kind(self) => 1; } "
+         "void f(A<u8> a) { A<u8> b = a; }", ["own.dup-cycle"]),
+        ("type W<type T> { public T v; } type A { public u8 v; dup = void if !W<A>:type:dup_void; } "
+         "void copy(W<A> w) { W<A> x = dup w; }", ["own.dup-cycle"]),
+        ("type A { public u8 v; dup = auto if A[1]:type:dup_auto; } bool x = A[1]:type:dup_auto;", ["own.dup-cycle"]),
+        ("type A { public u8 v; dup = auto if true || A:type:dup_auto; } "
+         "type B<type T> { public T v; dup = auto if T == u8 || B<T>:type:dup_auto; } "
+         "type C { public u8 v; dup = auto if false && C:type:dup_auto; } "
+         "bool a = A:type:dup_auto; bool b = B<u8>:type:dup_auto; bool c = C:type:dup_auto;", []),
+        ("type A<type T> { public T v; dup = auto if Unknown; } void f(A<u8> a) { A<u8> b = a; }", ["type.unknown-name"]),
+        ("type A<type T> { public T v; dup = auto if T:type:dup_auto; } "
+         "void eat<type T>(~T t) {} void f<type T>(A<T> a) { eat(a); }", []),
+        ("type Text { ~self {} } type A<type T> { public T v; dup = auto if T:type:dup_auto && Text:type:dup_auto; } "
+         "void eat<type T>(~T t) {} void f<type T>(A<T> a) { eat(a); }", ["own.missing-void-marker"]),
+    ):
+        output = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        check([match[7] for match, _ in diagnostic_messages(output) if match[6] == "error"] == expected,
+              output.stderr.decode())
+        count += 1
+    return count
+
+
+def constraint_and_forwarding_diagnostics(compiler: Path, cwd: Path) -> int:
+    prefix = "import std:io:println; void test(u32~>^ input) { "
+    for call in ('println(f"x{input}y");', "println(input);"):
+        code = prefix + call + " }"
+        result = invoke(compiler, "--literal-code", code, "--emit", "types", cwd=cwd)
+        issue, = diagnostic_messages(result)
+        check(issue[0][7] == "type.constraint" and int(issue[0][3]) == code.index("input", len(prefix)) + 1
+              and "`Printable`" in issue[1] and b"Parameter declared here" in result.stderr, result.stderr.decode())
+    nested = ("import std:fmt:Printable; void show<Printable T>(T[] values) {} "
+              "void test((u32~>^)[] values) { show(values); }")
+    result = invoke(compiler, "--literal-code", nested, "--emit", "types", cwd=cwd)
+    issue, = diagnostic_messages(result)
+    check(issue[0][7] == "type.constraint" and int(issue[0][3]) == nested.rindex("values") + 1, result.stderr.decode())
+    path = "\n".join((
+        "import std:io:println;",
+        "void first<type T>(T x) { println(x); }",
+        "void second<type T>(T x) { first(x); }",
+        "void third<type T>(T x) { second(x); }",
+        "void fourth<type T>(T x) { third(x); }",
+        "void caller(u32~>^ bad) { fourth(bad); }",
+    ))
+    result = invoke(compiler, "--literal-code", path, "--emit", "mir", cwd=cwd)
+    notes = re.findall(r"^note: Instantiated here at <literal-code>:(\d+):", result.stderr.decode(), re.MULTILINE)
+    check(notes == ["3", "4", "5", "6"], result.stderr.decode())
+    for clause, expected in (("type(self):type:size > 1", []), ("N:type:size > 1", ["type.trait-required"])):
+        source = ("trait S { u32 a(self); u32 b<type N>(self, N n) if " + clause + "; } "
+                  "trait S in u8 { u32 a(self) => 1; }")
+        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "types", cwd=cwd)
+        check([issue[7] for issue, _ in diagnostic_messages(result)] == expected, result.stderr.decode())
+    trait, override = cwd / "trait.aoo", cwd / "override.aoo"
+    trait.write_text("module shapes; export trait Shape { u32 n<type T>(self, T x) => 1; } trait Shape in Shape*;",
+                     encoding="utf8")
+    override.write_text("module app; import shapes:Shape; type Square { trait Shape { u32 n<type T>(self, T x) => 2; } }",
+                        encoding="utf8")
+    messages = []
+    for inputs in ((trait, override), (override, trait)):
+        result = invoke(compiler, "--no-std", *inputs, "--emit", "types", cwd=cwd)
+        issue, = diagnostic_messages(result)
+        check(Path(issue[0][1]) == override and issue[0][7] == "type.trait-pointer-default"
+              and b"note: Forwarding implementation" in result.stderr, result.stderr.decode())
+        messages.append(result.stderr)
+    check(messages[0] == messages[1], repr(messages))
+    for source, expected in (
+        ("trait S {} trait S in S*; trait S in S*;", "type.duplicate-implementation"),
+        ("trait S { void g<type T>(self!, T value) {} } trait S in S*;", "type.trait-pointer-forwarding"),
+    ):
+        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "types", cwd=cwd)
+        check([issue[7] for issue, _ in diagnostic_messages(result)] == [expected], result.stderr.decode())
+    return 10
 
 
 def foreign_modifier_runs(compiler: Path, cwd: Path) -> int:
@@ -1144,6 +1401,10 @@ def main() -> int:
         yield isolated(reexport_runs, compiler)
         yield isolated(reflection_runs, compiler)
         yield isolated(language_identity_runs, compiler)
+        yield isolated(statement_and_option_runs, compiler)
+        yield isolated(syntax_comparison_diagnostics, compiler)
+        yield isolated(declaration_and_dup_conditions, compiler)
+        yield isolated(constraint_and_forwarding_diagnostics, compiler)
         yield isolated(foreign_modifier_runs, compiler)
         yield isolated(shorthand_conversions, compiler)
         yield isolated(branch_conversions, compiler)

@@ -207,10 +207,12 @@ namespace AOO::Frontend {
         std::optional<TypeID> target;
         std::optional<DeclarationCondition> condition;
         DeclarationBody body;
+        bool forwarding = false;
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {
             visit("inlineImplementation", inlineImplementation);
+            visit("forwarding", forwarding);
             visit("trait", trait);
             visit("target", target);
             visit("condition", condition);

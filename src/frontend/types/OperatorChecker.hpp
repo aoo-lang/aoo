@@ -47,20 +47,26 @@ namespace AOO::Frontend {
             const auto* entries = implementationsFor(owner);
             if (!entries) return;
             const auto* concrete = membersOf(owner);
-            std::map<ID, SourceRange> seen;
+            std::map<ID, const ImplementedTrait*> seen;
             for (const auto& impl : *entries) {
+                if (impl.invalidForwardingForm) continue;
                 if (!impl.forwarded && !implementationEnabled(impl.implementation, owner, true)) continue;
                 if (rejectedTypes.contains(owner) || !permittedComponents(impl.identity, impl.at)) continue;
                 // Aliases and generic owners may have substituted previously
                 // unknown arguments since the implementation was indexed.
                 const auto& params = std::get<TraitDecl>(syntaxOf(impl.trait)).parameters;
                 if (params && !requirements(*params, result.table[impl.identity].parts, impl.at)) continue;
-                if (const auto [first, fresh] = seen.emplace(impl.identity, impl.at); !fresh) {
+                if (const auto [first, fresh] = seen.emplace(impl.identity, &impl); !fresh) {
                     const auto at = impl.forwarded ? std::ranges::find(*entries, impl.identity, &ImplementedTrait::identity)->at : impl.at;
                     const auto key = std::pair{owner, impl.identity};
-                    if (std::ranges::none_of(traitQueryErrors, [&](const auto& entry) { return entry.first == key; }))
-                        fail(at, "type.duplicate-implementation", "This type already implements " + diagnosticCode(result.table.spelling(impl.identity)) + ".", {},
-                            {{first->second, "Previous implementation"}});
+                    if (firstPointerForwardingOverlap(owner, *first->second, impl)
+                        && std::ranges::none_of(traitQueryErrors, [&](const auto& entry) { return entry.first == key; }))
+                        fail(at, "type.duplicate-implementation", "This type already implements "
+                            + diagnosticCode(result.table.spelling(impl.identity)) + ".", {}, {{first->second->at, "Previous implementation"}});
+                    continue;
+                }
+                if (impl.pointerForwarded) {
+                    checkForwardingMembers(impl.implementation, owner, impl.identity);
                     continue;
                 }
                 const auto& members = traits.at(*result.table[impl.identity].declaration);
@@ -179,7 +185,7 @@ namespace AOO::Frontend {
                 auto& bodies = methods[{ref.file, ref.declaration.index}];
                 const auto trait = pattern.trait;
                 if (result.table[trait].form != TypeForm::Trait || rejectedImplementationDefinitions.contains({ref.file, ref.declaration.index})
-                    || !checkImplementationCondition(ref)) continue;
+                    || std::get<TraitImplementationDecl>(syntaxOf(ref)).forwarding || !checkImplementationCondition(ref)) continue;
                 const auto impl = describeImplementation(ref, trait);
                 const auto& members = traits.at(*result.table[trait].declaration);
                 validateTraitFields(pattern.target.signature, impl, members, true);
@@ -719,7 +725,167 @@ namespace AOO::Frontend {
             return result.table[sig].parts.front();
         }
 
-        inline std::string_view dispatchRestriction(DeclarationRef ref) const {
+        std::set<std::pair<SourceRange, SourceRange>> reportedForwardingMembers;
+        std::set<std::pair<SourceRange, std::optional<ID>>> reportedPointerDefaults;
+        std::set<std::pair<ID, ID>> checkedPointerDefaultInstances;
+
+        inline SourceRange implementationSource(DeclarationRef ref) const {
+            return ast(ref.file).decls[ref.declaration.index].source;
+        }
+
+        inline bool independentForwardingCondition(DeclarationRef ref, std::optional<ID> owner = {}) {
+            const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(ref));
+            if (!impl.condition) return true;
+            const auto at = ast(ref.file).exprs[impl.condition->expression.index].source;
+            if (dependsOnParameter(at)) return false;
+            return owner ? implementationEnabled(ref, *owner) : checkImplementationCondition(ref);
+        }
+
+        inline bool usesPointerDefault(DeclarationRef member, ID owner, ID trait) {
+            const auto& fn = std::get<FunctionDecl>(syntaxOf(member));
+            return fn.comptimeParameters && fn.body && dispatchRestriction(member, true).empty()
+                && (result.table[owner].parts.front() != trait || !fn.parameters.items.front().mutableReceiver)
+                && methodEnabled(member, owner, trait) == true;
+        }
+
+        inline void checkForwardingMembers(DeclarationRef declaration, ID owner, ID trait) {
+            const auto& members = traits.at(*result.table[trait].declaration);
+            const auto at = implementationSource(declaration);
+            const bool writable = result.table[owner].parts.front() != trait;
+            const auto reject = [&](DeclarationRef member, std::string name, std::string_view reason, std::string help = {}) {
+                const auto previous = implementationSource(member);
+                if (!reportedForwardingMembers.emplace(at, previous).second) return;
+                fail(at, "type.trait-pointer-forwarding", "Cannot forward " + diagnosticCode(name) + ". " + std::string(reason),
+                    std::move(help), {{previous, "Trait member declared here"}});
+            };
+            for (auto field : members.fields) {
+                const auto& requirement = std::get<FieldRequirementDecl>(syntaxOf(field));
+                if (requirement.name) reject(field, std::string(interner.text(requirement.name->symbol)), "A trait pointer has no fields.");
+            }
+            for (auto op : members.operators)
+                if (methodEnabled(op, owner, trait) == true)
+                    reject(op, operatorDecl(op).operation.spelling
+                        ? FunctionInstance::operatorSpelling(interner.text(*operatorDecl(op).operation.spelling)) : "op as",
+                        "A trait pointer cannot dispatch this operator.");
+            for (const auto& [name, target] : members.names) {
+                if (target.kind != "method") continue;
+                const auto member = *identityOf(target);
+                if (methodEnabled(member, owner, trait) != true) continue;
+                const auto& fn = std::get<FunctionDecl>(syntaxOf(member));
+                const auto restriction = dispatchRestriction(member, true);
+                const auto word = std::string(interner.text(name));
+                if (!restriction.empty()) reject(member, word, restriction);
+                else if (!writable && fn.parameters.items.front().mutableReceiver)
+                    reject(member, word, "This method needs a mutable pointee.",
+                        "Write " + diagnosticCode(result.table.spelling(trait) + "!*") + " as the implementation target.");
+                else if (fn.comptimeParameters && !fn.body)
+                    reject(member, word, "A method with compile-time parameters needs a default implementation.");
+            }
+        }
+
+        inline void reportPointerDefault(DeclarationRef replacement, DeclarationRef forwarding,
+            std::optional<ID> instance = {}, std::optional<SourceRange> site = {}) {
+            const auto& fn = std::get<FunctionDecl>(syntaxOf(replacement));
+            const auto at = fn.name->at.source;
+            if (reportedPointerDefaults.contains({at, {}}) || !reportedPointerDefaults.emplace(at, instance).second) return;
+            std::vector<DiagnosticRelated> related{{implementationSource(forwarding), "Forwarding implementation"}};
+            if (site) related.push_back({*site, "Instantiated here"});
+            fail(at, "type.trait-pointer-default", "The forwarding implementation relies on the default of "
+                + diagnosticCode(interner.text(fn.name->symbol)) + ".", {}, std::move(related));
+        }
+
+        inline void validatePointerDefaults(ID owner, const ImplementedTrait& implementation, SourceRange at) {
+            if (implementation.methods.empty() || !concreteType(owner)) return;
+            const auto trait = implementation.identity;
+            const auto declaration = *result.table[trait].declaration;
+            if (!forwardingTraitDeclarations.contains(declaration) || !checkedPointerDefaultInstances.emplace(owner, trait).second)
+                return;
+            const auto& members = traits.at(declaration);
+            for (bool writable : {false, true}) {
+                const auto pointer = result.table.wrap(TypeForm::Pointer, bindingType(trait, writable));
+                const auto* candidates = implementationsFor(pointer);
+                if (!candidates) continue;
+                for (const auto& candidate : *candidates) {
+                    if (!candidate.pointerForwarded || candidate.identity != trait || !implementationEnabled(candidate.implementation, pointer)) continue;
+                    for (const auto& [name, replacement] : implementation.methods) {
+                        const auto member = members.names.find(name);
+                        if (member != members.names.end() && member->second.kind == "method"
+                            && usesPointerDefault(*identityOf(member->second), pointer, trait))
+                            reportPointerDefault(replacement, candidate.implementation, owner, at);
+                    }
+                }
+            }
+        }
+
+        inline void validatePointerForwarding(const std::vector<GenericImplementation>& patterns) {
+            std::vector<GenericImplementation> forwardingPatterns;
+            for (const auto& entry : patterns) {
+                const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(entry.declaration));
+                if (result.table[entry.trait].form != TypeForm::Trait
+                    || rejectedImplementationDefinitions.contains({entry.declaration.file, entry.declaration.declaration.index})) continue;
+                const auto pointee = forwardingPointee(entry.target.signature);
+                const bool same = pointee == entry.trait;
+                const bool canMatch = pointee != deferred && result.table[pointee].declaration == result.table[entry.trait].declaration;
+                if (impl.forwarding && canMatch) forwardingTraitDeclarations.insert(*result.table[entry.trait].declaration);
+                if ((!impl.forwarding && !same) || (impl.forwarding && canMatch && !same)
+                    || !independentForwardingCondition(entry.declaration)) continue;
+                if (!impl.forwarding || !canMatch) {
+                    rejectForwardingForm(entry.declaration, impl.forwarding);
+                    rejectedImplementationDefinitions.emplace(entry.declaration.file, entry.declaration.declaration.index);
+                } else {
+                    checkForwardingMembers(entry.declaration, entry.target.signature, entry.trait);
+                    forwardingPatterns.push_back(entry);
+                }
+            }
+
+            for (const auto& [trait, declarations] : pointerForwarding) {
+                for (const auto& [owner, declaration] : declarations) {
+                    if (!implementationEnabled(declaration, owner)) continue;
+                    checkForwardingMembers(declaration, owner, trait);
+                    forwardingPatterns.push_back({declaration, GenericFunction{owner, {}}, trait});
+                }
+            }
+            std::ranges::sort(forwardingPatterns, {}, [&](const auto& entry) {
+                const auto at = implementationSource(entry.declaration);
+                return std::pair{index.files.at(at.file)->path, at.begin};
+            });
+            if (forwardingPatterns.empty()) return;
+            const auto check = [&](const ImplementedTrait& implementation, std::optional<ID> owner = {}) {
+                if (implementation.methods.empty()) return;
+                const auto trait = implementation.identity;
+                const auto& members = traits.at(*result.table[trait].declaration);
+                for (const auto& forwarding : forwardingPatterns) {
+                    const auto& pattern = forwarding.target;
+                    std::vector<ID> arguments(pattern.parameters.size(), deferred);
+                    const std::vector<bool> fixed(arguments.size());
+                    if (pattern.match(result.table, forwarding.trait, trait, arguments, fixed) != GenericFunction::Match::Success
+                        || substitute(pattern, forwarding.trait, arguments) != trait) continue;
+                    const auto pointer = substitute(pattern, pattern.signature, arguments);
+                    for (const auto& [name, replacement] : implementation.methods) {
+                        const auto member = members.names.find(name);
+                        if (member != members.names.end() && member->second.kind == "method"
+                            && usesPointerDefault(*identityOf(member->second), pointer, trait)
+                            && independentForwardingCondition(implementation.implementation, owner))
+                            reportPointerDefault(replacement, forwarding.declaration);
+                    }
+                }
+            };
+            for (const auto& entry : patterns) {
+                const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(entry.declaration));
+                if (!impl.forwarding && result.table[entry.trait].form == TypeForm::Trait
+                    && !rejectedImplementationDefinitions.contains({entry.declaration.file, entry.declaration.declaration.index}))
+                    check(describeImplementation(entry.declaration, entry.trait));
+            }
+            // Evaluation may discover more implementations. Definition checks here
+            // only need the implementations that already have concrete targets.
+            std::vector<std::pair<ID, ImplementedTrait>> concrete;
+            for (const auto& [owner, entries] : implementations) for (const auto& entry : entries)
+                if (!entry.forwarded && !entry.pointerForwarded && !entry.invalidForwardingForm && !entry.methods.empty())
+                    concrete.emplace_back(owner, entry);
+            for (const auto& [owner, entry] : concrete) check(entry, owner);
+        }
+
+        inline std::string_view dispatchRestriction(DeclarationRef ref, bool allowComptime = false) const {
             const auto& syntax = syntaxOf(ref);
             if (std::holds_alternative<FieldRequirementDecl>(syntax))
                 return mentionsSelf(ref) ? "The field type depends on `type(self)`." : "";
@@ -731,7 +897,7 @@ namespace AOO::Frontend {
             if (fn.contracts && fn.parameters.items.front().name && std::ranges::any_of(fn.contracts->items, [&](const auto& contract) {
                 return !contract.path.empty() && contract.path.front().symbol == fn.parameters.items.front().name->symbol;
             })) return "A trait pointer cannot void part of its pointee.";
-            if (fn.comptimeParameters) return "The method has compile-time parameters of its own.";
+            if (fn.comptimeParameters && !allowComptime) return "The method has compile-time parameters of its own.";
             if (mentionsSelf(ref)) return "The method signature depends on `type(self)`.";
             if (fn.condition) {
                 const auto& tree = ast(ref.file);

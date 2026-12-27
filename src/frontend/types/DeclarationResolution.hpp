@@ -40,11 +40,17 @@ namespace AOO::Frontend {
                 for (std::size_t i = 0; i < params->items.size(); ++i) bind(params->items[i].name, fixedType(args[offset + i]));
             }
             const auto before = traitQueryFailures;
+            const auto dupCycles = dupCycleFailures;
+            const auto firstDiagnostic = result.diagnostics.size();
             const auto actual = constantExpression(ref.file, expr, fixedType(deferred));
-            checker().condition(ref.file, expr, actual);
+            const bool duplication = std::holds_alternative<DupDecl>(node.syntax);
+            const auto checked = duplication ? actual : checker().condition(ref.file, expr, actual);
             entry->second.failedTraitQuery = before != traitQueryFailures;
-            entry->second.invalid = actual == error || entry->second.failedTraitQuery;
-            if (!entry->second.invalid) entry->second.value = knownCondition(ref.file, expr);
+            entry->second.invalid = checked == error || entry->second.failedTraitQuery || dupCycles != dupCycleFailures
+                || (duplication && std::ranges::any_of(result.diagnostics | std::views::drop(firstDiagnostic),
+                    [](const Diagnostic& issue) { return issue.severity == DiagnosticSeverity::Error; }));
+            if (!entry->second.invalid)
+                entry->second.value = knownCondition(ref.file, expr);
             constantCallers.pop_back();
             local = std::move(callerScope);
             current = caller;
@@ -302,74 +308,42 @@ namespace AOO::Frontend {
             return target;
         }
 
-        inline std::optional<bool> dupBooleanValue(FileID file, ExprID expr, ID owner) {
-            expr = ungroup(file, expr);
-            const auto& syntax = ast(file).exprs[expr.index].syntax;
-            if (const auto* literal = std::get_if<LiteralExpr>(&syntax)) {
-                const auto word = interner.text(literal->spelling);
-                if (word == "true" || word == "false") return word == "true";
-            }
-            if (const auto* name = std::get_if<NameExpr>(&syntax); name && name->name) {
-                const auto word = interner.text(name->name->symbol);
-                if (word == "true" || word == "false") return word == "true";
-                const auto* entry = use(file, expr);
-                if (!entry || !entry->target.binding) return {};
-                const auto where = *entry->target.binding;
-                const auto found = global.bindings.find({where.file, where.begin});
-                if (found == global.bindings.end() || result.table[found->second].form != TypeForm::ValueParameter) return {};
-                const auto& value = result.table[specializeType(owner, found->second)];
-                if (value.form == TypeForm::ValueArgument && value.bits && result.table[value.parts.front()].name == "bool")
-                    return *value.bits != 0;
-            }
-            return {};
+        inline EvaluatedCondition dupCondition(DeclarationRef ref, ExprID expr, ID owner) {
+            const auto at = ast(ref.file).exprs[expr.index].source;
+            const auto previous = std::exchange(evaluatingDupCondition,
+                DupConditionScope{owner, at, activeDuplications.size()});
+            const auto evaluated = evaluateCondition(ref, expr, owner, {}, {});
+            evaluatingDupCondition = previous;
+            return evaluated;
         }
 
-        inline std::optional<bool> dupCondition(FileID file, ExprID expr, ID owner) {
-            const auto& node = ast(file).exprs[expr.index];
-            if (const auto value = dupBooleanValue(file, expr, owner)) return value;
-            if (auto q = dupQuery(file, expr)) {
-                const auto type = specializeType(owner, checker().typeArgument(file, q->first));
-                if (evaluatingDup.contains(type) || (result.table[type].declaration == result.table[owner].declaration && !result.table[type].parts.empty() && !hasTypeArgument(owner, type))) {
-                    if (circularDup.emplace(file, expr.index).second) fail(node.source, "own.dup-cycle", "This condition depends on the `dup` mode it defines.");
-                    return false;
-                }
-                if (type.index <= inferred.index) return {};
-                const auto mode = duplication(type);
-                if (mode == DupMode::Dependent || (!q->second && mode == DupMode::NonImplicit)) return {};
-                return mode == (q->second ? DupMode::Implicit : DupMode::Disabled);
+        inline DupMode reflectedDuplication(ID target) {
+            if (shortCircuited) return DupMode::Dependent;
+            if (deferDependentDupQuery && !concreteType(target)) {
+                const auto form = result.table[result.table.valueType(target)].form;
+                if (form != TypeForm::Pointer && form != TypeForm::Slice && form != TypeForm::Iterator)
+                    return DupMode::Dependent;
             }
-            if (const auto* g = std::get_if<GroupExpr>(&node.syntax)) return dupCondition(file, g->expression, owner);
-            if (const auto* p = std::get_if<PrefixExpr>(&node.syntax); p && interner.text(p->operation) == "!") {
-                auto v = dupCondition(file, p->operand, owner);
-                if (v) return !*v;
-            }
-            if (const auto* b = std::get_if<BinaryExpr>(&node.syntax)) {
-                const auto op = interner.text(b->operation);
-                if (op == "&&" || op == "||") {
-                    auto left = dupCondition(file, b->left, owner);
-                    if (left && (*left == (op == "||"))) return left;
-                    if (left) return dupCondition(file, b->right, owner);
-                }
-            }
-            if (const auto* test = std::get_if<ComparisonExpr>(&node.syntax)) {
-                const auto* left = std::get_if<ExprID>(&test->left);
-                const auto* right = std::get_if<ExprID>(&test->right);
-                const auto op = interner.text(test->operation);
-                if ((op == "==" || op == "!=") && (!left || !right || checker().namesType(file, *left) || checker().namesType(file, *right))) {
-                    const auto a = specializeType(owner, checker().typeArgument(file, test->left));
-                    const auto b = specializeType(owner, checker().typeArgument(file, test->right));
-                    if (concreteType(a) && concreteType(b)) return (a == b) == (op == "==");
-                } else if (left && right) {
-                    if (op == "==" || op == "!=") {
-                        const auto a = dupBooleanValue(file, *left, owner), b = dupBooleanValue(file, *right, owner);
-                        if (a && b) return (*a == *b) == (op == "==");
-                    }
-                    auto constants = literals(file);
-                    if (constants.matches(*left) && constants.matches(*right)) constants.compare(expr, *left, *right, op);
-                }
-            }
-            if (auto value = record(file, expr).constantBits) return *value != 0;
-            return {};
+            return duplication(target);
+        }
+
+        inline bool duplicationCycle(ID id) {
+            if (!evaluatingDupCondition) return false;
+            const auto& condition = *evaluatingDupCondition;
+            const auto enclosing = [&](ID parent) {
+                const auto active = activeDuplications.find(parent);
+                return active != activeDuplications.end() && active->second < condition.depth;
+            };
+            if (!enclosing(id) && !std::ranges::any_of(evaluatingDup, [&](ID parent) {
+                    return enclosing(parent) && growingLayout(parent, id);
+                })) return false;
+            ++dupCycleFailures;
+            const auto definition = membersOf(condition.owner)->duplications.front();
+            const auto source = ast(definition.file).decls[definition.declaration.index].source;
+            if (circularDup.emplace(source.file, source.begin).second)
+                fail(condition.source, "own.dup-cycle", "This condition depends on the `dup` mode it defines.");
+            else explainFailure();
+            return true;
         }
 
         inline DupMode symbolicDuplication(ID id, const NameIndex::TypeMembers& members) {
@@ -378,7 +352,7 @@ namespace AOO::Frontend {
             if (std::ranges::any_of(evaluatingDup, [&](ID parent) { return growingLayout(parent, id); })) return DupMode::Dependent;
             evaluatingDup.insert(id);
             const auto assess = [&] {
-                const auto applies = decl && decl->condition ? dupCondition(ref->file, decl->condition->expression, id) : std::optional{true};
+                const auto applies = decl && decl->condition ? dupCondition(*ref, decl->condition->expression, id).value : std::optional{true};
                 const auto declared = decl && decl->mode ? interner.text(*decl->mode) : std::string_view{};
                 std::optional<DupMode> fixed;
                 if (!members.destructors.empty() || (declared == "void" && applies.value_or(false))) fixed = DupMode::Disabled;
@@ -415,9 +389,16 @@ namespace AOO::Frontend {
 
         inline DupMode duplication(ID id) {
             id = result.table.valueType(id);
+            if (duplicationCycle(id)) return DupMode::Dependent;
             if (auto it = result.duplication.find(id); it != result.duplication.end()) return it->second;
-            // Recursive by-value records are diagnosed by layout checking.
+            // Recursive by-value records outside a policy query are diagnosed by layout checking.
             auto& mode = result.duplication[id] = DupMode::Explicit;
+            activeDuplications.emplace(id, activeDuplications.size());
+            struct ActiveDuplication {
+                std::map<ID, std::size_t>& active;
+                ID id;
+                ~ActiveDuplication() { active.erase(id); }
+            } active{activeDuplications, id};
             const auto shape = result.table[id];
             switch (shape.form) {
                 case TypeForm::Parameter: case TypeForm::TraitSelf: case TypeForm::DependentType: case TypeForm::PackElement:
@@ -487,9 +468,15 @@ namespace AOO::Frontend {
                 const auto ref = members->duplications.front();
                 const auto& node = ast(ref.file).decls[ref.declaration.index];
                 const auto& d = std::get<DupDecl>(node.syntax);
-                const auto applies = d.condition ? dupCondition(ref.file, d.condition->expression, id) : std::optional{true};
-                if (!applies) fail(node.source, "own.dup-condition", "The `dup` condition must evaluate to a compile-time boolean for this type.");
-                if (d.mode && applies.value_or(false)) {
+                const auto applies = d.condition ? dupCondition(ref, d.condition->expression, id) : EvaluatedCondition{true};
+                if (!applies.value && !applies.invalid)
+                    fail(node.source, "own.dup-condition", "The `dup` condition must evaluate to a compile-time boolean for this type.");
+                if (!applies.value) {
+                    // Avoid ownership follow-ups after an invalid policy.
+                    evaluatingDup.erase(id);
+                    return mode = DupMode::Implicit;
+                }
+                if (d.mode && applies.value.value_or(false)) {
                     if (interner.text(*d.mode) == "void") disabled = true;
                     else if (disabled || !automatic) fail(instantiationSites.contains(id) ? instantiationSites.at(id) : node.source, "own.invalid-auto-dup", "Implicit `dup` requires implicit `dup` for every component and no destructor.");
                     else mode = DupMode::Implicit;

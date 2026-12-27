@@ -768,6 +768,8 @@ namespace AOO::Frontend {
         std::size_t recursiveDepth = 1;
         std::map<std::pair<std::size_t, std::size_t>, bool> checkedBranches{};
         std::optional<SourceRange> callSite{};
+        std::vector<SourceRange> instantiationPath{};
+        std::size_t omittedInstantiations = 0;
         std::map<ExpansionPath, TypedExpansion> expansions{};
         std::vector<std::size_t> parameterSlots{};
         std::vector<ValueSpelling> callSpelling{};
@@ -821,13 +823,27 @@ namespace AOO::Frontend {
 
         inline void annotate(Diagnostic& diagnostic, const std::string& context) const {
             if (diagnostic.context.empty()) diagnostic.context = context;
-            if (callSite && *callSite != diagnostic.range) diagnostic.related.push_back({*callSite, "Instantiated here"});
+            if (instantiationPath.empty()) {
+                if (callSite && *callSite != diagnostic.range) {
+                    diagnostic.related.push_back({*callSite, "Instantiated here"});
+                    diagnostic.outerInstantiation = callSite;
+                }
+                return;
+            }
+            for (std::size_t i = 0; i < instantiationPath.size(); ++i) {
+                const auto at = instantiationPath[i];
+                if (i == 4 && omittedInstantiations) {
+                    diagnostic.related.push_back({at, std::to_string(omittedInstantiations) + " intermediate instantiation(s) omitted"});
+                }
+                if (at != diagnostic.range) diagnostic.related.push_back({at, "Instantiated here"});
+            }
+            diagnostic.outerInstantiation = instantiationPath.back();
         }
 
         inline void annotate(std::vector<Diagnostic>& diagnostics, std::size_t first, const AST& tree, const TypeTable& table, const Interner& interner) const {
             if (first == diagnostics.size()) return;
             const auto context = diagnosticContext(tree, table, interner);
-            if (context.empty()) return;
+            if (context.empty() && instantiationPath.empty()) return;
             for (auto i = first; i < diagnostics.size(); ++i)
                 if (contains(diagnostics[i].range)) annotate(diagnostics[i], context);
         }
@@ -933,6 +949,11 @@ namespace AOO::Frontend {
         bool stopped = false;
         std::map<std::pair<SemanticTypeID, SemanticTypeID>, DispatchTable> dispatchTables;
         std::map<std::size_t, std::vector<std::optional<TraitTarget>>> forwarding;
+        struct PointerForwarding {
+            std::size_t slot;
+            SemanticTypeID dispatchSignature;
+        };
+        std::map<std::size_t, PointerForwarding> pointerForwarding;
         std::map<FileID, FileBranches> checkedBranches;
         inline bool discarded(SourceRange at) const {
             const auto file = checkedBranches.find(at.file);

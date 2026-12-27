@@ -266,6 +266,8 @@ namespace AOO::Frontend {
         struct ArgumentFailure {
             const ComptimeParameter* parameter = nullptr;
             ID argument = deferred;
+            ID requirement = deferred;
+            std::size_t element = 0;
         };
 
         inline ID argumentFailure(SourceRange at, ArgumentFailure failure, ArgumentFailure* pending = nullptr) {
@@ -278,8 +280,17 @@ namespace AOO::Frontend {
             if (failure.argument == deferred)
                 return fail(at, "type.deduction-missing", "Supply a compile-time argument for " + diagnosticCode(name) + ".");
             explainFailure();
-            if (conditionErrors.emplace(at.file, at.begin, param.at.source.file, param.at.source.begin).second)
-                fail(at, "type.constraint", diagnosticCode(result.table.spelling(failure.argument)) + " does not meet the requirement of " + diagnosticCode(name) + ".");
+            if (conditionErrors.emplace(at.file, at.begin, param.at.source.file, param.at.source.begin).second) {
+                std::string requirement;
+                if (param.constraint) {
+                    const auto range = ast(param.at.source.file).types[param.constraint->index].source;
+                    const auto source = index.files.at(range.file)->sourceBytes;
+                    if (range.end <= source.size()) requirement = source.substr(range.begin, range.end - range.begin);
+                } else if (param.category) requirement = interner.text(*param.category);
+                if (requirement.empty() && failure.requirement != deferred) requirement = result.table.spelling(failure.requirement);
+                fail(at, "type.constraint", diagnosticCode(result.table.spelling(failure.argument)) + " does not meet the requirement "
+                    + diagnosticCode(requirement) + " of " + diagnosticCode(name) + ".", {}, {{param.at.source, "Parameter declared here"}});
+            }
             return error;
         }
 

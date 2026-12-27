@@ -116,7 +116,7 @@ namespace AOO::Boot {
         inline void analyze(Stage last, bool localAST = false, bool editorHints = false, llvm::function_ref<void(const char*)> phase = {},
             llvm::function_ref<void(Stage)> ready = {}) {
             if (phase) phase("parse and lower AST");
-            const Frontend::CompilationTarget target{options.target, options.buildOptions};
+            const Frontend::CompilationTarget target{options.target, options.buildFlags, options.buildOptions};
             bool usesTarget = false;
             for (const auto* source : inputs) {
                 auto& file = syntax.emplace_back(Syntax{*source, Frontend::lex(*source), {}, {}});
@@ -132,7 +132,7 @@ namespace AOO::Boot {
                 if (last == Stage::AST) continue;
                 auto& unit = program.emplace_back(Frontend::ProgramFile{
                     .ast = Frontend::lowerAST(*source, file.lexed, file.parsed, names), .path = source->path(),
-                    .buildOptions = options.buildOptions, .sourceBytes = source->bytes()
+                    .buildFlags = &options.buildFlags, .buildOptions = &options.buildOptions, .sourceBytes = source->bytes()
                 });
                 for (const auto& diagnostic : file.lexed.diagnostics)
                     if (diagnostic.severity == Frontend::DiagnosticSeverity::Error) unit.syntaxErrors.push_back(diagnostic.range);

@@ -1,0 +1,14 @@
+import std:io:print;
+
+void selected<type T>() {
+    for auto f in T:type:fields { print(#build:option(f:name)); }
+}
+
+type Options { public u8 flavor; }
+u8[auto] value = #build:option("flavor");
+
+i32 main() {
+    print(#build:flag("flavor"), ":", value, ":");
+    selected<Options>();
+    return 0;
+}

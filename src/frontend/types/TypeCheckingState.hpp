@@ -53,6 +53,9 @@ namespace AOO::Frontend {
             std::vector<DeclarationRef> operators{};
             std::vector<DeclarationRef> defaults{};
             bool forwarded = false;
+            bool pointerForwarded = false;
+            bool forwardsReadOnlyPointer = false;
+            bool invalidForwardingForm = false;
         };
         struct PendingRequirement {
             const ComptimeParameterList* parameters;
@@ -60,6 +63,10 @@ namespace AOO::Frontend {
             SourceRange at;
             ID trait;
         };
+        std::map<ID, std::vector<std::pair<ID, DeclarationRef>>> pointerForwarding;
+        std::set<SourceRange> invalidForwardingForms;
+        std::set<std::tuple<ID, ID, SourceRange, SourceRange>> pointerForwardingOverlaps;
+        std::set<Site> forwardingTraitDeclarations;
         bool collectingImplementations = true;
         std::vector<PendingRequirement> pendingRequirements;
         std::vector<std::pair<ID, SourceRange>> pendingTypes;
@@ -69,6 +76,12 @@ namespace AOO::Frontend {
         std::map<Site, GenericFunction> traitParameters;
         std::set<Site> activeTraitAliases;
         std::map<std::size_t, SourceRange> instanceUses;
+        struct InstantiationEdge {
+            std::optional<std::size_t> caller;
+            std::size_t callee;
+            SourceRange site;
+        };
+        std::vector<InstantiationEdge> instantiationEdges;
         std::map<Site, ID> implementationOwners;
         std::set<Site> rejectedImplementationDefinitions;
         std::map<Site, std::vector<DeclarationRef>> genericImplementations;
@@ -273,6 +286,14 @@ namespace AOO::Frontend {
         std::map<ID, TypeParent> typeParents;
         std::set<Site> depthErrors;
         std::set<ID> evaluatingDup;
+        std::map<ID, std::size_t> activeDuplications;
+        struct DupConditionScope {
+            ID owner;
+            SourceRange source;
+            std::size_t depth;
+        };
+        std::optional<DupConditionScope> evaluatingDupCondition;
+        std::size_t dupCycleFailures = 0;
         std::set<Site> circularDup;
         std::map<std::pair<Site, std::vector<ID>>, std::size_t> instanceIDs;
 
@@ -443,7 +464,11 @@ namespace AOO::Frontend {
 
         inline bool namesTypePack(const NameUse& name) const {
             if (name.target.kind != "pack" || !name.target.binding) return false;
-            const Site site{name.target.binding->file, name.target.binding->begin};
+            return typePackBinding(*name.target.binding);
+        }
+
+        inline bool typePackBinding(SourceRange binding) const {
+            const Site site{binding.file, binding.begin};
             if (runtimePackBindings.contains(site)) return false;
             const auto pattern = global.bindings.find(site);
             return pattern != global.bindings.end() && result.table[pattern->second].form == TypeForm::Parameter;
@@ -451,6 +476,7 @@ namespace AOO::Frontend {
 
         bool needConstant = false;
         bool shortCircuited = false;
+        bool deferDependentDupQuery = false;
 
         inline bool typeValueParameter(ID parameter) const {
             if (!result.table[parameter].declaration) return false;
@@ -473,16 +499,18 @@ namespace AOO::Frontend {
         inline void annotateInstanceDiagnostics(std::size_t instanceID, std::size_t firstDiagnostic) {
             const auto& instance = result.instances[instanceID];
             const auto context = instance.diagnosticContext(ast(instance.source.file), result.table, interner);
-            if (context.empty()) return;
             const auto site = instance.callSite;
             std::optional<SourceRange> operatorSite;
             for (auto i = firstDiagnostic; i < result.diagnostics.size(); ++i) {
                 auto& diagnostic = result.diagnostics[i];
                 if (!instance.contains(diagnostic.range)) continue;
-                instance.annotate(diagnostic, context);
+                if (!diagnostic.instantiation) {
+                    diagnostic.instantiation = instanceID;
+                    if (diagnostic.context.empty()) diagnostic.context = context;
+                }
                 if (!operatorSite && diagnostic.code == "type.binary-operator") operatorSite = diagnostic.range;
             }
-            if (!instance.owner && site && operatorSite)
+            if (!context.empty() && !instance.owner && site && operatorSite)
                 fail({
                     .code = "type.instantiation",
                     .message = "An operator required by this instantiation is unavailable.",

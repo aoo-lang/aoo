@@ -226,6 +226,7 @@ namespace AOO::Frontend {
         bool named;
         std::optional<Hole> hole;
         std::vector<InitializerItem> items;
+        std::optional<SpelledName> directDeclarator{};
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {

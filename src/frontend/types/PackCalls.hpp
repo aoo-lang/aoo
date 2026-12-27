@@ -507,7 +507,12 @@ namespace AOO::Frontend {
                     shape.transfers.push_back(param.transfer);
                     result.parameterSlots.push_back(slot);
                     if (useDefaults(slot)) result.defaults.emplace_back(index, param.defaults[i]);
-                    else if (!incoming.empty()) result.slots[incoming[i]] = index;
+                    else if (!incoming.empty()) {
+                        const auto arg = incoming[i];
+                        result.slots[arg] = index;
+                        if (typePacks[slot] && arguments[arg].value)
+                            result.deductions.try_emplace(std::pair{*typePacks[slot], i}, ast(file).exprs[arguments[arg].value->index].source);
+                    }
                 }
             }
             result.signature = table.intern(std::move(shape));
@@ -610,13 +615,38 @@ namespace AOO::Frontend {
             std::optional<ID> owner;
             if (ownerPattern) owner = substitute(generic, *ownerPattern, types);
             const auto source = ast(file).exprs[id.index].source;
+            const auto validate = [&] {
+                ArgumentFailure rejected;
+                if (requirements(params, types, source, owner ? owner : selection.traitOwner, selection.trait, &rejected)) return true;
+                if (rejected.parameter) {
+                    const auto parameter = types.size() - params.items.size()
+                        + static_cast<std::size_t>(rejected.parameter - params.items.data());
+                    auto at = source;
+                    if (const auto found = distribution.deductions.find({parameter, rejected.element}); found != distribution.deductions.end())
+                        at = found->second;
+                    else if (!deduction.fixed[parameter]) {
+                        std::vector<bool> locked(types.size(), true);
+                        locked[parameter] = false;
+                        for (const auto& input : deduction.inputs) {
+                            if (!input.actual) continue;
+                            std::vector<ID> evidence(types.size(), deferred);
+                            if (generic.match(result.table, input.pattern, *input.actual, evidence, locked) != GenericFunction::Match::Success
+                                || runtimeType(evidence[parameter]) != rejected.argument) continue;
+                            at = ast(file).exprs[input.id.index].source;
+                            break;
+                        }
+                    }
+                    argumentFailure(at, rejected);
+                }
+                return false;
+            };
             if (current && current->defaultMethod) {
-                if (!requirements(params, types, source, owner ? owner : selection.traitOwner, selection.trait)) return error;
+                if (!validate()) return error;
                 if (validatingDefault()) return result.table[signature].parts.front();
                 for (auto& argument : types) argument = runtimeType(argument);
                 if (owner) owner = runtimeType(*owner);
             }
-            if (!requirements(params, types, source, owner ? owner : selection.traitOwner, selection.trait)) return error;
+            if (!validate()) return error;
             if (selection.builtin == "dispatch-pack" && selection.trait) {
                 const auto trait = runtimeType(*selection.trait);
                 const auto slot = packedDispatchSlot(trait, ref, runtimeType(signature), distribution.parameterSlots, source);

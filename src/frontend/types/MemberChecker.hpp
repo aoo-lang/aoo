@@ -540,9 +540,9 @@ namespace AOO::Frontend {
             }
             const auto key = std::make_pair(Site{ref.file, ref.declaration.index}, std::move(instanceArguments));
             auto found = instanceIDs.find(key);
+            std::optional<std::size_t> parent;
+            if (current && currentID < result.instances.size() && current == &result.instances[currentID] && current->contains(site)) parent = currentID;
             if (found == instanceIDs.end()) {
-                std::optional<std::size_t> parent;
-                if (current && currentID < result.instances.size() && current == &result.instances[currentID] && current->contains(site)) parent = currentID;
                 std::size_t recursiveDepth = 1;
                 for (auto ancestor = parent; ancestor; ancestor = result.instances[*ancestor].parent) {
                     const auto& caller = result.instances[*ancestor];
@@ -562,6 +562,8 @@ namespace AOO::Frontend {
                 result.instances.back().owner = owner;
                 instanceUses.emplace(found->second, site);
             }
+            if (!checkingDefinitions && !speculative && !validatingDefault())
+                instantiationEdges.push_back({parent, found->second, site});
             return found->second;
         }
 

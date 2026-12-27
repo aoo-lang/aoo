@@ -10,3 +10,6 @@ export trait Display {
     /// Formats the value through a trait pointer.
     void format_dyn(self, Formatter! out) => (Display in self).format(out!);
 }
+
+/// A value or trait pointer that can be printed.
+export trait Printable = Display | Display* | Display!*;

@@ -180,6 +180,7 @@ namespace AOO::Frontend::detail {
             const auto name = parts.name();
             auto parameters = optionalComptimeParameters(parts);
             auto op = parts.keyword({"=", ":="});
+            bool directList = false;
             if (!op) {
                 // A direct braced declarator has no other initializer operator token.
                 for (const auto child : parts.children) {
@@ -187,9 +188,16 @@ namespace AOO::Frontend::detail {
                         op = symbol("{");
                         break;
                     }
+                    if (category(child) == K::PositionalInitializerList) {
+                        directList = true;
+                        op = symbol("=");
+                        break;
+                    }
                 }
             }
             const auto initializer = needExpr(parts);
+            if (directList)
+                if (auto* list = std::get_if<InitializerExpr>(&ast.exprs[initializer.index].syntax)) list->directDeclarator = name;
             return {origin(id), name, std::move(parameters), op, initializer, recovery(parts, ASTCategory::Decl)};
         }
 
@@ -343,7 +351,8 @@ namespace AOO::Frontend::detail {
                         std::move(trait),
                         target,
                         declarationCondition(parts),
-                        declarationBody(parts)
+                        declarationBody(parts),
+                        parts.has(";")
                     });
                 }
                 case K::Member:

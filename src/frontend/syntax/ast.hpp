@@ -42,6 +42,7 @@ namespace AOO::Frontend {
         BlockStmt,
         ExpressionBodyStmt,
         ExpressionStmt,
+        ExpansionStmt,
         DeclarationStmt,
         ReturnStmt,
         YieldStmt,

@@ -50,6 +50,7 @@ CST_ORIGINS = {
         "BlockStmt": {"Block"},
         "ExpressionBodyStmt": {"ExpressionBody"},
         "ExpressionStmt": {"ExprStmt"},
+        "ExpansionStmt": {"ExpansionStmt"},
         "DeclarationStmt": {"VariableDecl", "TypeDecl", "TypeAlias", "TraitDecl", "TraitAlias"},
         "ReturnStmt": {"ReturnStmt"},
         "YieldStmt": {"YieldStmt"},

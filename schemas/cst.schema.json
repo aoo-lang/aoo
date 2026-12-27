@@ -79,6 +79,7 @@
                   "Export",
                   "TopLevelVisibility",
                   "ExprStmt",
+                  "ExpansionStmt",
                   "ExpressionBody",
                   "FailureSection",
                   "FieldDecl",

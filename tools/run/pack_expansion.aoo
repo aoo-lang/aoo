@@ -13,10 +13,10 @@ i32 row(i32... values) {
     trace = trace * 10;
     return values:len as i32;
 }
-void discard<type... Ts>(Ts... values) {}
+void acceptRecords(Triple... values) {}
 void siblings(i32... xs, Sep sep, i32... ys) => collect(...xs, ...ys);
-void rows(i32... xs, Sep sep, i32... ys) => discard(...'a(row(...(add(xs'a, ys)))));
-void samePack(i32... xs) => discard(...'a(row(...(add(xs'a, xs)))));
+void rows(i32... xs, Sep sep, i32... ys) { ...'a(row(...(add(xs'a, ys)))); }
+void samePack(i32... xs) { ...'a(row(...(add(xs'a, xs)))); }
 void evaluate(i32... xs) => collect(...add(xs, next()));
 void fixed(i32... xs, Sep sep, i32[2]... ys) => collect(...add(xs, ((ys))[0][0]));
 void selected(i32... xs, Sep sep, i32[2]... ys) => collect(...'a(add(xs, ys'a[0])));
@@ -32,7 +32,7 @@ void addresses(usize... positions) {
     readPointers(...(&values[positions]));
 }
 Triple withTail(Triple source, i32... values) => Triple [...values, ... = source];
-void fromRecords(Triple... sources) => discard(...Triple [0, ... = sources]);
+void fromRecords(Triple... sources) => acceptRecords(...Triple [0, ... = sources]);
 
 i32 main() {
     siblings(1, 2, Sep {}, 3, 4, 5);

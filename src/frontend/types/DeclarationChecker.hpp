@@ -476,11 +476,13 @@ namespace AOO::Frontend {
                                 fail(at, "type.field-pack", "A field pack requires a positional type.");
                             else if (decl.fields.size() != 1 || item.initializer)
                                 fail(at, "type.field-pack", "Declare one field pack without a default value.");
-                            else if (slot == members->fieldPacks.end() || !record->parameters
-                                || slot->second >= record->parameters->items.size()
-                                || !record->parameters->items[slot->second].category
-                                || interner.text(*record->parameters->items[slot->second].category) == "trait")
-                                fail(at, "type.field-pack", "Use a type or enum parameter pack of this type without any modifiers.");
+                            else {
+                                const auto* selected = operandName(field.file, decl.type);
+                                if (slot == members->fieldPacks.end() || !selected || !namesTypePack(*selected)
+                                    || (record->parameters && record->parameters->items[slot->second].category
+                                        && interner.text(*record->parameters->items[slot->second].category) == "trait"))
+                                    fail(at, "type.field-pack", "Use a type or enum parameter pack of this type without any modifiers.");
+                            }
                         }
                     }
                 }
@@ -514,8 +516,6 @@ namespace AOO::Frontend {
                 checker().statement(file, d->body, returnType);
                 returnType = saved;
             }
-            else if (const auto* d = std::get_if<DupDecl>(&syntax); d && body && d->condition)
-                checker().expression(file, d->condition->expression, fixedType(result.table.primitive("bool")));
             else if (const auto* impl = std::get_if<TraitImplementationDecl>(&syntax)) {
                 const auto it = implementationOwners.find({file, id.index});
                 if (body && impl->condition && it != implementationOwners.end()) checkImplementationCondition(ref, result.table.valueType(it->second));

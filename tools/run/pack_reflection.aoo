@@ -1,7 +1,6 @@
 type Two { public u8 alpha; public u8 beta; }
 type One { public u8 gamma; }
 i32! trace = 0;
-void discard<type... Ts>(Ts... values) {}
 i32 recordNames<type... Ts>(Ts... names) {
     trace = trace * 10 + (names:len as i32);
     for auto name in names {
@@ -12,7 +11,7 @@ i32 recordNames<type... Ts>(Ts... names) {
     }
     return names:len as i32;
 }
-void describe<type... Ts>() => discard(...'t(recordNames(...'f(Ts't:type:fields'f:name))));
+void describe<type... Ts>() { ...'t(recordNames(...'f(Ts't:type:fields'f:name))); }
 i32 main() {
     describe<Two, One>();
     if trace != 21213 { return 1; }

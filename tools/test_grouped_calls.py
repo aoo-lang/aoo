@@ -107,7 +107,7 @@ def grouped_call_mir(executable: Path) -> None:
         (counter + "void bad(Counter! c, bool ready) { (if (ready) c.add else c.reset)(1); }",
          ("type.bound-method-value", "type.bound-method-value")),
         (counter + "void bad(Counter! c) { auto f = (c.add); }", ("type.bound-method-value",)),
-        ("void f(i32 x) {} void bad() { (f) (1); }", ("parse.expected-token",)),
+        ("void f(i32 x) {} void bad() { (f) (1); }", ("parse.postfix-adjacency",)),
     )
     for source, expected in cases:
         result = run(executable, "--emit", "ir", "--literal-code", source)

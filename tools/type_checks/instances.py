@@ -106,7 +106,11 @@ def check_instantiation_limits(executable: Path) -> None:
         if source == INFINITE:
             check("stack space" in message and option not in message, message)
         if source == PAIR:
-            check("Pair<...>" in message and len(message) < 400, message)
+            context, = (line for line in message.splitlines() if line.startswith("  In "))
+            notes = [line for line in message.splitlines() if line.startswith("note: ")]
+            check("Pair<...>" in context and len(context) < 400, message)
+            check(any("intermediate instantiation(s) omitted" in note for note in notes)
+                  and 1 <= sum("Instantiated here" in note for note in notes) <= 8, message)
         if code == COUNT:
             check("65,536" in message, message)
 

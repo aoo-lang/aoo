@@ -53,6 +53,7 @@ namespace AOO::Frontend {
         Export,
         TopLevelVisibility,
         ExprStmt,
+        ExpansionStmt,
         ExpressionBody,
         FailureSection,
         FieldDecl,
@@ -190,6 +191,7 @@ namespace AOO::Frontend {
             case CSTKind::Export: return "Export";
             case CSTKind::TopLevelVisibility: return "TopLevelVisibility";
             case CSTKind::ExprStmt: return "ExprStmt";
+            case CSTKind::ExpansionStmt: return "ExpansionStmt";
             case CSTKind::ExpressionBody: return "ExpressionBody";
             case CSTKind::FailureSection: return "FailureSection";
             case CSTKind::FieldDecl: return "FieldDecl";

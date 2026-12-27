@@ -566,7 +566,7 @@ namespace AOO::Frontend {
         }
 
         inline void checkInstance(std::size_t instanceID) {
-            if (result.forwarding.contains(instanceID)) return;
+            if (result.forwarding.contains(instanceID) || result.pointerForwarding.contains(instanceID)) return;
             auto& instance = result.instances[instanceID];
             const auto& declaration = ast(instance.source.file).decls[instance.declaration.index].syntax;
             if (std::holds_alternative<VariableDecl>(declaration) || std::holds_alternative<FieldDecl>(declaration)) return;

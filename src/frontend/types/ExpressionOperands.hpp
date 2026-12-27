@@ -47,6 +47,7 @@ namespace AOO::Frontend {
                                 checked.layoutType = reflection->layoutType;
                                 checked.builtin = item;
                             }
+                            if (reflection->unevaluated) record(file, id).unevaluatedConstant = true;
                             if (reflection->value) {
                                 setConstant(file, id, *reflection->value);
                                 record(file, id).builtin = "comptime-value";
@@ -102,7 +103,12 @@ namespace AOO::Frontend {
                     return deferred;
                 }
                 if (target == error) return error;
-                record(file, id).constantBits = duplication(target) == (query->second ? DupMode::Implicit : DupMode::Disabled);
+                const auto cycles = dupCycleFailures;
+                const auto mode = reflectedDuplication(target);
+                if (cycles != dupCycleFailures) return error;
+                if (shortCircuited) record(file, id).unevaluatedConstant = true;
+                else if (mode != DupMode::Dependent && (query->second || mode != DupMode::NonImplicit))
+                    record(file, id).constantBits = mode == (query->second ? DupMode::Implicit : DupMode::Disabled);
                 return result.table.primitive("bool");
             }
             if (const auto* path = std::get_if<PathExpr>(&syntax); path && path->segment.name) {

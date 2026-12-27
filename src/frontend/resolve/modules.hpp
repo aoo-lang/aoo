@@ -199,7 +199,8 @@ namespace AOO::Frontend {
         AST ast;
         std::vector<SourceRange> syntaxErrors;
         std::string_view path{};
-        std::span<const std::string> buildOptions{};
+        const std::set<std::string, std::less<>>* buildFlags = nullptr;
+        const std::map<std::string, std::string, std::less<>>* buildOptions = nullptr;
         bool compilerProvided = false;
         std::vector<GuardedError> guardedSyntaxErrors{};
         std::string_view sourceBytes{};

@@ -6,7 +6,7 @@ if #target:c_library == Ucrt {
     import "C":no_such_aoo_function;
 }
 
-if #build:option("extended") || #build:option("扩展") {
+if #build:flag("extended") || #build:flag("扩展") {
     if false { #vendor:unroll unsupported syntax(); }
     i32 value = 42;
 } else {

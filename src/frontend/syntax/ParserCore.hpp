@@ -14,6 +14,7 @@
 namespace AOO::Frontend::detail {
     struct ParserCore {
         using Mark = std::size_t;
+        std::size_t lookAheadDepth = 0;
         static constexpr std::size_t maxNestingDepth = 1024;
 
         struct NestingDepth {
@@ -81,6 +82,11 @@ namespace AOO::Frontend::detail {
 
         [[nodiscard]] inline SourceRange tokenRange(std::size_t lookahead) const { return tokenAt(lookahead).range; }
         [[nodiscard]] inline std::size_t previousEnd() const { return previous.end; }
+
+        [[nodiscard]] inline bool lineBreakBefore() const {
+            return source.bytes().substr(previous.end, currentRange().begin - previous.end).find_first_of("\r\n")
+                != std::string_view::npos;
+        }
 
         [[nodiscard]] inline std::string_view previousText() const {
             return source.bytes().substr(previous.begin, previous.end - previous.begin);
@@ -189,9 +195,21 @@ namespace AOO::Frontend::detail {
             forestEnd = point.forestEnd;
         }
 
+        [[nodiscard]] inline bool inLookAhead() const { return lookAheadDepth != 0; }
+
+        inline void postfixSpacing() {
+            const SourceRange gap{source.id(), previousEnd(), currentRange().begin};
+            diagnostics.push_back(postfixAdjacency(source.bytes(), gap, text()));
+        }
+
         template<typename Probe>
         inline bool lookAhead(Probe probe) {
             const auto saved = checkpoint();
+            ++lookAheadDepth;
+            struct RestoreDepth {
+                std::size_t& depth;
+                ~RestoreDepth() { --depth; }
+            } depth{lookAheadDepth};
             bool matched = false;
             try {
                 matched = probe();

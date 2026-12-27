@@ -35,6 +35,18 @@ namespace AOO::Frontend {
         }
     };
 
+    struct ExpansionStmt {
+        static inline constexpr std::string_view kind = "ExpansionStmt";
+        std::optional<SpelledName> label;
+        ExprID pattern;
+
+        template<typename Visitor>
+        inline void visitFields(Visitor&& visit) const {
+            visit("label", label);
+            visit("pattern", pattern);
+        }
+    };
+
     struct DeclarationStmt {
         static inline constexpr std::string_view kind = "DeclarationStmt";
         DeclID declaration;

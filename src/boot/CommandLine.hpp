@@ -93,13 +93,43 @@ namespace AOO::Boot {
             };
             app.add_option("files", inputFiles, "AOO files or directories, C headers, COFF objects and libraries.")->type_name("FILE")->group("INPUTS");
             repeated("--literal-code", literals, "Join source text from each occurrence with a newline.", "CODE", "INPUTS");
-            app.add_flag("--no-std", noStd, "Omit the shipped standard library.")->group("INPUTS");
-            repeated("--no-std-module", excludedModules, "Omit one exact shipped module. Repeat to omit several.", "MODULE", "INPUTS");
+            const auto toggle = [&](const char* flag, bool& setting, bool enabled, const char* description, const char* group) {
+                app.add_flag_callback(flag, [&setting, enabled] { setting = enabled; }, description)->trigger_on_parse()->group(group);
+            };
+            const auto each = [&](const char* flag, auto handler, const char* description, const char* argument, const char* group) {
+                app.add_option_function<std::string>(flag, std::move(handler), description)
+                    ->type_name(argument)->trigger_on_parse()->group(group);
+            };
+            toggle("--no-std", noStd, true, "Omit the shipped standard library.", "INPUTS");
+            toggle("--std", noStd, false, "Include the shipped standard library.", "INPUTS");
+            each("--no-std-module", [this](const std::string& module) { excludedModules.push_back(module); },
+                "Omit one exact shipped module. Repeat to omit several.", "MODULE", "INPUTS");
+            each("--std-module", [this](const std::string& module) { std::erase(excludedModules, module); },
+                "Cancel an exclusion of an exact shipped module.", "MODULE", "INPUTS");
 
             repeated("-I", includePaths, "Add a C header search directory.", "DIR", "C HEADERS");
             repeated("-D", definitions, "Define a C preprocessor macro.", "NAME[=VALUE]", "C HEADERS");
 
-            repeated("--build-option", buildOptions, "Enable a boolean AOO build option. Repeat to enable several.", "NAME", "COMPILATION");
+            const auto validateFlag = [](const std::string& value, const char* flag) {
+                if (value.empty()) throw CLI::ValidationError(flag, "Expected a nonempty flag name.");
+                if (value.contains('=')) throw CLI::ValidationError(flag, "Write `--option " + value + "` to set an option.");
+            };
+            each("--flag", [this, validateFlag](const std::string& value) {
+                validateFlag(value, "--flag");
+                buildFlags.insert(value);
+            }, "Enable a named build flag.", "NAME", "COMPILATION");
+            each("--no-flag", [this, validateFlag](const std::string& value) {
+                validateFlag(value, "--no-flag");
+                buildFlags.erase(value);
+            }, "Cancel a named build flag.", "NAME", "COMPILATION");
+            each("--option", [this](const std::string& value) {
+                const auto equal = value.find('=');
+                if (value.empty() || equal == 0)
+                    throw CLI::ValidationError("--option", "Expected a nonempty option name.");
+                if (equal == value.npos)
+                    throw CLI::ValidationError("--option", "Expected NAME=VALUE. Write `--flag " + value + "` to set a flag.");
+                buildOptions.insert_or_assign(value.substr(0, equal), value.substr(equal + 1));
+            }, "Set the text of a named build option.", "NAME=VALUE", "COMPILATION");
             app.add_option("--target", target, "Target platform (default: " + target + ").")
                 ->type_name("TARGET")->take_last()->check(CLI::IsMember({"x86_64-windows-msvc"}))->group("COMPILATION");
             app.add_option("-O", optimization, "Optimization level from 0 through 3 (default: " + std::to_string(optimization) + ").")
@@ -116,7 +146,8 @@ namespace AOO::Boot {
                 },
                 "Maximum depth of nested instantiations. Enter a positive integer (default: " + std::to_string(instantiationDepth) + ")."
             )->type_name("N")->take_last()->default_str(std::to_string(instantiationDepth))->group("COMPILATION");
-            app.add_flag("--no-wrappable-checks", unchecked, "Use wrapping arithmetic for runtime wrappable operations.")->group("COMPILATION");
+            toggle("--no-wrappable-checks", unchecked, true, "Use wrapping arithmetic for runtime wrappable operations.", "COMPILATION");
+            toggle("--wrappable-checks", unchecked, false, "Check runtime wrappable operations.", "COMPILATION");
 
             repeated("-L", libraryPaths, "Add a library search directory.", "DIR", "LINKING");
             repeated("-l", libraries, "Link a named library.", "NAME", "LINKING");
@@ -142,7 +173,9 @@ namespace AOO::Boot {
             };
             append("-I", includePaths);
             append("-D", definitions);
-            append("--build-option", buildOptions);
+            append("--flag", buildFlags);
+            for (const auto& [name, value] : buildOptions)
+                args.insert(args.end(), {"--option", name + "=" + value});
             append("-L", libraryPaths);
             append("-l", libraries);
             append("--no-std-module", excludedModules);

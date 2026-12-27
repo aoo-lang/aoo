@@ -174,7 +174,7 @@ def standard_forwarded_packs(compiler: Path, root: Path) -> None:
     one = 'print(f"Hello, World!\\n"); println(f"line"); eprint(f"error"); eprintln(f"error line");'
     two = 'print(f"value {1u8}"); println(f"value {1u8}"); eprint(f"value {1u8}"); eprintln(f"value {1u8}");'
     program: Message = {"name": "app", "arguments": [app.name, str(ROOT / "std")]}
-    signature = ("void ByteSink:appendFormat<u8[auto]... Pieces, type... Ts>(self!, Ts... args) "
+    signature = ("void ByteSink:appendFormat<u8[auto]... Pieces, Printable... Ts>(self!, Ts... args) "
                  "if Pieces:len == 0 || Pieces:len == Ts:len + 1")
     docs = "Appends the bytes of its arguments and any formatted text pieces."
     with server(compiler, root, [program], capabilities=MARKDOWN, stdio=True) as client:

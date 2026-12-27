@@ -241,7 +241,7 @@ def hover_sections(compiler: Path, root: Path) -> None:
     path = root / "hover_sections.aoo"
     code = ('import std:io:print;\nimport module std:io;\nimport std:panic;\n'
             'i32 main() { print("Hello, World!\\n"); return 0; }')
-    declaration = ("import void std:io:print<u8[auto]... Pieces, type... Ts>(Ts... args) "
+    declaration = ("import void std:io:print<u8[auto]... Pieces, Printable... Ts>(Ts... args) "
                    "if piecesLenValid<Pieces:len, Ts:len>")
     details = "Pieces = (pack)\nTs = (pack u8[14])\nargs:len = 1"
     for plaintext in (False, True):

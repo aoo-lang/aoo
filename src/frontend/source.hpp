@@ -183,7 +183,21 @@ namespace AOO::Frontend {
         std::string help = {};
         std::vector<DiagnosticFix> fixes = {};
         std::optional<SourceRange> definitionOperation = {};
+        std::optional<std::size_t> instantiation = {};
+        std::optional<SourceRange> outerInstantiation = {};
     };
+
+    inline Diagnostic postfixAdjacency(std::string_view source, SourceRange gap, std::string_view postfix) {
+        const auto token = "`" + std::string(postfix) + "`";
+        const auto explanation = postfix == "(" ? "The parentheses of a call must directly follow the function."
+            : postfix == "[" ? "The brackets of an index must directly follow the operand."
+            : "A postfix operator must directly follow its operand.";
+        Diagnostic diagnostic{"parse.postfix-adjacency", "Remove the space before " + token + ". " + explanation, gap};
+        const auto trivia = source.substr(gap.begin, gap.end - gap.begin);
+        if (trivia.find_first_not_of(" \t") == std::string_view::npos)
+            diagnostic.fixes.push_back({"Remove whitespace before " + token, {{gap, ""}}, true});
+        return diagnostic;
+    }
 
     inline std::string diagnosticCode(std::string_view text) {
         std::string quoted;

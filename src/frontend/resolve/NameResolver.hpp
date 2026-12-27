@@ -478,6 +478,10 @@ namespace AOO::Frontend {
                 error(range, "resolve.pack-expansion", "This expansion must select at least one pack element.");
         }
 
+        inline void walk(const ExpansionStmt& stmt) {
+            expanding(file.ast.stmts[std::get<StmtID>(owner).index].source, stmt.label, [&] { walk(stmt.pattern); });
+        }
+
         inline void walk(const FoldExpr& fold) {
             expanding(file.ast.exprs[std::get<ExprID>(owner).index].source, fold.label, [&] { walk(fold.operand); });
         }

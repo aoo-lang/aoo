@@ -230,6 +230,7 @@ namespace AOO::Frontend::detail {
                     K::Block,
                     K::ExpressionBody,
                     K::ExprStmt,
+                    K::ExpansionStmt,
                     K::ReturnStmt,
                     K::YieldStmt,
                     K::BreakStmt,

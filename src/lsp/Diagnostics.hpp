@@ -66,6 +66,13 @@ namespace AOO::LSP {
             session.forEachDiagnostic(
                 [&](const Frontend::Diagnostic& d) {
                     add(locations.location(d.range), d.severity == Frontend::DiagnosticSeverity::Error ? 1 : 2, d.code, d.message, &d);
+                    if (d.severity == Frontend::DiagnosticSeverity::Error && d.outerInstantiation
+                        && d.outerInstantiation->file != d.range.file) {
+                        auto linked = d;
+                        linked.related.insert(linked.related.begin(), {d.range, "Error in this instantiation"});
+                        linked.fixes.clear();
+                        add(locations.location(*d.outerInstantiation), 1, d.code, d.message, &linked);
+                    }
                 },
                 [&] {
                     for (const auto& d : session.headerDiagnostics.items) {

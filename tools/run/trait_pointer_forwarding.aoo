@@ -1,0 +1,55 @@
+trait Shape {
+    u32 area(self);
+    u32 adjusted(self) => self.area() + 1;
+    u32 scaled<type N>(self, N factor) => self.area() * (factor as u32);
+}
+
+trait Shape in Shape*;
+
+type Square {
+    public u32 side;
+    trait Shape {
+        u32 area(self) => self.side * self.side;
+        u32 adjusted(self) => self.side + 11;
+    }
+}
+
+type Scaled<Shape T> {
+    public T value;
+    trait Shape { u32 area(self) => self.value.area() * 2; }
+}
+
+u32 total<Shape T>(T[] items) {
+    u32! result = 0;
+    for T item in items { result += item.area(); }
+    return result;
+}
+u32 adjusted<Shape T>(T shape) => shape.adjusted();
+u32 scaled<Shape T>(T shape) => shape.scaled(3u8);
+
+trait Grow { void grow(self!); }
+trait Grow in Grow!*;
+
+type Seed {
+    public u8 size;
+    trait Grow { void grow(self!) { self.size++; } }
+}
+void grow<Grow T>(T! item) { item.grow(); }
+
+i32 main() {
+    Square square {side = 3};
+    Shape* shape = &square as Shape*;
+    Shape*[2] shapes = [shape, shape];
+    if total(shapes[..]) != 18 { return 1; }
+    if adjusted(square) != adjusted(shape) { return 2; }
+    if scaled(square) != scaled(shape) { return 3; }
+    Scaled<Shape*> wrapped {value = shape};
+    Shape* nested = &wrapped as Shape*;
+    Shape*[1] more = [nested];
+    if total(more[..]) != 18 { return 4; }
+    Seed! seed {size = 1};
+    Grow!*! pointer = &seed! as Grow!*;
+    grow(pointer!);
+    if seed.size != 2 { return 5; }
+    return 0;
+}

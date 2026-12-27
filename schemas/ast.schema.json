@@ -615,12 +615,13 @@
       "type": "object",
       "properties": {
         "inlineImplementation": {"type": "boolean"},
+        "forwarding": {"type": "boolean"},
         "trait": {"type": "array", "items": {"$ref": "#/$defs/PathSegment"}},
         "target": {"oneOf": [{"$ref": "#/$defs/TypeID"}, {"type": "null"}]},
         "condition": {"oneOf": [{"$ref": "#/$defs/DeclarationCondition"}, {"type": "null"}]},
         "body": {"$ref": "#/$defs/DeclarationBody"}
       },
-      "required": ["inlineImplementation", "trait", "target", "condition", "body"]
+      "required": ["inlineImplementation", "forwarding", "trait", "target", "condition", "body"]
     },
     "MemberDecl": {
       "type": "object",
@@ -671,6 +672,14 @@
       "type": "object",
       "properties": {"expression": {"$ref": "#/$defs/ExprID"}},
       "required": ["expression"]
+    },
+    "ExpansionStmt": {
+      "type": "object",
+      "properties": {
+        "label": {"oneOf": [{"$ref": "#/$defs/SpelledName"}, {"type": "null"}]},
+        "pattern": {"$ref": "#/$defs/ExprID"}
+      },
+      "required": ["label", "pattern"]
     },
     "DeclarationStmt": {
       "type": "object",
@@ -1163,6 +1172,11 @@
         {
           "type": "object",
           "properties": {"kind": {"const": "ExpressionStmt"}, "fields": {"$ref": "#/$defs/ExpressionStmt"}},
+          "required": ["kind", "fields"]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "ExpansionStmt"}, "fields": {"$ref": "#/$defs/ExpansionStmt"}},
           "required": ["kind", "fields"]
         },
         {

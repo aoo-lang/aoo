@@ -85,6 +85,13 @@ namespace AOO::Frontend::detail {
             return true;
         }
 
+    protected:
+        inline bool expansionStatement(Mark start) {
+            if (!at("...") || foldStart()) return false;
+            listExpansion(start, {}, true, CSTKind::ExpansionStmt);
+            return true;
+        }
+
     private:
         enum struct TypeCall { All, None, ExceptLast };
 
@@ -94,6 +101,8 @@ namespace AOO::Frontend::detail {
             bool range = false;
             bool boundedRange = false;
             bool valuePathBase = false;
+            bool literal = false;
+            bool missing = false;
         };
 
         struct TypePathProbe {
@@ -199,6 +208,7 @@ namespace AOO::Frontend::detail {
         }
 
         inline void listExpansion(Mark start, Context context, bool positional, CSTKind item = CSTKind::PackExpansion, bool fields = false) {
+            const bool statement = item == CSTKind::ExpansionStmt;
             const auto pattern = kind(1) == TokenKind::Label ? 2u : 1u;
             if (!positional && !(fields && text(pattern) == "(" && text(pattern + 1) == "." && text(pattern + 2) == "("))
                 error("parse.pack-expansion-position", "A list expansion must occupy a positional item.");
@@ -216,8 +226,13 @@ namespace AOO::Frontend::detail {
                 if (eat("(")) {
                     if (fields && at(".") && text(1) == "(") initializerItem(true);
                     else {
-                        const auto pattern = parseExpression(If, {});
+                        const auto pattern = parseExpression(statement ? Assignment : If, {});
                         if (!context.comptime) value(pattern);
+                        if (at("else") && text(1) != ":") {
+                            error("parse.pack-expansion-handler", "An expansion pattern cannot have an `else` handler.");
+                            bump();
+                            recoverExpansionItem(context);
+                        }
                     }
                     expect(")");
                 } else {
@@ -227,7 +242,17 @@ namespace AOO::Frontend::detail {
                     else postfix(context);
                 }
             }
-            if (!boundary() && !(context.comptime && hasGreater())) {
+            if (statement) {
+                if (!at(";") && !boundary() && !lineBreakBefore() && precedence(text()) != None) {
+                    error("parse.pack-expansion-statement", assignmentOperator(text())
+                        ? "An assignment pattern needs parentheses."
+                        : "An expansion statement has no result. Enclose the whole pattern in parentheses.");
+                    recoverExpansionItem(context);
+                    eat(";");
+                } else {
+                    expect(";");
+                }
+            } else if (!boundary() && !(context.comptime && hasGreater())) {
                 error("parse.pack-expansion-item", "The pattern ends here. A list expansion occupies one entire positional item.");
                 recoverExpansionItem(context);
             }
@@ -657,12 +682,13 @@ namespace AOO::Frontend::detail {
                     continue;
                 }
                 const auto right = parseExpression(level == Assignment ? If : static_cast<Precedence>(std::to_underlying(level) + 1), context);
+                const bool missing = left.missing || right.missing;
                 if (op == "in" || level == Equality) {
                     nesting.finish(op == "in" ? CSTKind::TraitQueryExpression : CSTKind::ComparisonExpression);
-                    left = {};
+                    left = {.missing = missing};
                 } else if ((op == "|" || op == "&") && left.canBeType && right.canBeType) {
                     nesting.finish(CSTKind::BinaryExpression);
-                    left = {true, left.typeOnly || right.typeOnly};
+                    left = {.canBeType = true, .typeOnly = left.typeOnly || right.typeOnly, .missing = missing};
                 } else {
                     value(left);
                     value(right);
@@ -673,7 +699,7 @@ namespace AOO::Frontend::detail {
                                 CSTKind::ComparisonExpression
                                 : CSTKind::BinaryExpression
                     );
-                    left = {};
+                    left = {.missing = missing};
                 }
             }
         }
@@ -683,9 +709,28 @@ namespace AOO::Frontend::detail {
             auto nesting = nest();
             if (at("~")) directPrefix("~");
             else bump();
-            value(prefix(context));
+            const auto operand = prefix(context);
+            value(operand);
             nesting.finish(CSTKind::PrefixExpression);
-            return {};
+            return {.missing = operand.missing};
+        }
+
+        inline bool spacedCall(Shape left, Context context, const TypePathProbe* probe) const {
+            if (probe || inLookAhead() || lineBreakBefore() || left.literal || left.typeOnly)
+                return false;
+            if (context.beforeBlock) {
+                const auto after = afterGroup(0);
+                return after && text(after) == "{";
+            }
+            return true;
+        }
+
+        inline bool spacedIndex(Shape left, Context context, const TypePathProbe* probe) const {
+            if (context.beforeDeclarationBody || probe || inLookAhead() || lineBreakBefore()) return false;
+            if (!left.canBeType) return true;
+            // An omitted bound is only valid in a slice, never in a positional list.
+            const auto after = afterGroup(0);
+            return after > 2 && (oneOf(text(1), {"..", "..="}) || text(after - 2) == "..");
         }
 
         inline Shape postfix(Context context, std::optional<Cursor> end = {}, TypePathProbe* probe = nullptr) {
@@ -693,19 +738,22 @@ namespace AOO::Frontend::detail {
             auto left = primary(context);
             left.valuePathBase |= !left.canBeType;
             while (!eof() && (!end || position() != *end)) {
+                if (left.missing && !adjacent() && oneOf(text(), {"(", "[", "++", "--", "??", "!"})) return left;
                 if (probe && at(":") && adjacent() && left.valuePathBase && diagnosticCount() == probe->diagnostics)
                     probe->colon = position();
                 if (kind() == TokenKind::Label && (expansionDepth || (adjacent() && text(1) != ":"))) {
                     selectedElement(start);
-                } else if (adjacent() && at("(")) {
+                } else if (at("(") && (adjacent() || spacedCall(left, context, probe))) {
                     if (probe && !probe->allowCalls) return left;
+                    if (!adjacent()) postfixSpacing();
                     auto nesting = nest(start);
                     const auto arguments = callArguments();
                     if (!left.canBeType) value(arguments);
                     left = {left.canBeType && arguments.canBeType, left.canBeType && (left.typeOnly || arguments.typeOnly),
                         false, false, true};
                     nesting.finish(CSTKind::CallExpression);
-                } else if (adjacent() && at("[")) {
+                } else if (at("[") && (adjacent() || spacedIndex(left, context, probe))) {
+                    if (!adjacent()) postfixSpacing();
                     auto nesting = nest(start);
                     bump();
                     const bool typeConstruct = at("]") || at("auto");
@@ -747,7 +795,10 @@ namespace AOO::Frontend::detail {
                     pathPart(context, false);
                     nesting.finish(CSTKind::PathExpression);
                     left = {true, false};
-                } else if (adjacent() && oneOf(text(), {"!", "??", "++", "--", "*", "?"})) {
+                } else if ((adjacent() && oneOf(text(), {"!", "??", "++", "--", "*", "?"}))
+                    || (!probe && !inLookAhead() && !lineBreakBefore()
+                        && (oneOf(text(), {"??", "++", "--"}) || (at("!") && oneOf(text(1), {")", "]", ",", ";"}))))) {
+                    if (!adjacent()) postfixSpacing();
                     auto nesting = nest(start);
                     const auto op = text();
                     if (op == "*" || op == "?") {
@@ -784,7 +835,8 @@ namespace AOO::Frontend::detail {
             const auto category = kind();
             if (at("...")) {
                 if (foldStart()) return fold(context, false);
-                error("parse.pack-expansion-position", "A list expansion must occupy a positional list item.");
+                error("parse.pack-expansion-position", "An expansion must occupy a positional list item or a statement.",
+                    "Write `{ ...pattern; }` for an expansion in a function body.");
                 listExpansion(start, context, true, CSTKind::Error);
                 return {};
             }
@@ -798,10 +850,11 @@ namespace AOO::Frontend::detail {
                         return {};
                     }
                 }
+                const bool literal = at("true") || at("false");
                 bump();
                 namedComptime(context, false);
                 finish(start, CSTKind::NameExpression);
-                return {type, false};
+                return {.canBeType = type, .literal = literal};
             }
             if (
                 category == TokenKind::String
@@ -811,9 +864,10 @@ namespace AOO::Frontend::detail {
                 || oneOf(text(), {"void", "self"})
             ) {
                 const bool type = at("void");
+                const bool literal = !at("self");
                 bump();
                 finish(start, CSTKind::LiteralExpression);
-                return {type, false};
+                return {.canBeType = type, .literal = literal};
             }
             if (at("^")) {
                 postfixType(context, TypeCall::All, true);
@@ -863,7 +917,7 @@ namespace AOO::Frontend::detail {
                 bump();
                 finish(bad, CSTKind::Error);
             }
-            return {};
+            return {.missing = true};
         }
 
         inline void parseValueIf(Context context) {
@@ -1036,9 +1090,8 @@ namespace AOO::Frontend::detail {
 
         inline void initializerItem(bool named) {
             const auto start = mark();
-            if (at("...") && text(1) == "=" && (named || !adjacent(1) || text(2) != "(")) {
+            if (at("...") && text(1) == "=") {
                 bump();
-                if (adjacent()) error("parse.spread-spacing", "Write `... = source` with trivia between `...` and `=`.");
                 bump();
                 ifLevel();
                 finish(start, CSTKind::Spread);

@@ -617,26 +617,43 @@ namespace AOO::Frontend {
                     return value;
                 }
                 if (compiler && compiler->arguments == CompilerArguments::OptionName) {
+                    const bool flag = compiler->member == "flag";
                     const auto& args = call.arguments.items;
                     if (args.size() != 1 || args[0].name || args[0].expansion || !args[0].value)
-                        return fail(call.arguments.at.source, "type.build-option", "Expected one compile-time option name.");
+                        return fail(call.arguments.at.source, "type.build-option", flag
+                            ? "Expected one compile-time flag name." : "Expected one compile-time option name.");
                     const auto arg = *args[0].value;
                     const auto type = expression(file, arg);
                     if (type == error || type == deferred) return type;
                     const auto value = knownValue(file, arg, type);
                     if (result.table[type].form != TypeForm::Array || result.table[type].parts.front() != result.table.primitive("u8")
                         || value.index <= inferred.index)
-                        return fail(args[0].at.source, "type.build-option", "The option name must be a compile-time known u8 array.");
+                        return fail(args[0].at.source, "type.build-option", flag
+                            ? "The flag name must be a compile-time known u8 array."
+                            : "The option name must be a compile-time known u8 array.");
                     const auto& bytes = result.table[value].elements;
-                    const auto enabled = std::ranges::any_of(index.files.at(file)->buildOptions, [&](const std::string& option) {
-                        if (bytes.size() != option.size()) return false;
-                        for (std::size_t i = 0; i < option.size(); ++i)
-                            if (result.table[bytes.at(i)].bits != static_cast<unsigned char>(option[i])) return false;
-                        return true;
-                    });
-                    record(file, id).constantBits = enabled;
+                    std::string spelling;
+                    spelling.reserve(bytes.size());
+                    for (std::size_t i = 0; i < bytes.size(); ++i)
+                        spelling.push_back(static_cast<char>(result.table[bytes.at(i)].bits.value_or(0)));
+                    const auto& input = *index.files.at(file);
                     record(file, id).builtin = "comptime-value";
-                    return result.table.primitive("bool");
+                    if (flag) {
+                        record(file, id).constantBits = input.buildFlags && input.buildFlags->contains(spelling);
+                        return result.table.primitive("bool");
+                    }
+                    std::string_view text;
+                    if (input.buildOptions) {
+                        const auto found = input.buildOptions->find(spelling);
+                        if (found != input.buildOptions->end()) text = found->second;
+                    }
+                    const auto u8 = result.table.primitive("u8");
+                    const auto array = result.table.wrap(TypeForm::Array, u8, text.size());
+                    SemanticType data{TypeForm::ValueArgument, {}, {array}};
+                    for (auto byte : text)
+                        data.elements.append(result.table.valueArgument(u8, static_cast<unsigned char>(byte)));
+                    setConstant(file, id, result.table.intern(std::move(data)));
+                    return array;
                 }
             }
             const auto* entry = use(file, calleeID);

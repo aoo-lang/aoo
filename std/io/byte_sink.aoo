@@ -1,13 +1,13 @@
 module std:io;
 
-import std:fmt:{Display, Formatter};
+import std:fmt:{Display, Formatter, Printable};
 
 /// A destination that accepts bytes in order.
 export trait ByteSink {
     void append(self!, u8[] bytes);
 
     /// Appends the bytes of its arguments and any formatted text pieces.
-    void appendFormat<u8[auto]... Pieces, type... Ts>(self!, Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
+    void appendFormat<u8[auto]... Pieces, Printable... Ts>(self!, Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
         if Pieces:len == 0 {
             for auto arg in args { appendValue(&self!, arg); }
         } else {
@@ -16,9 +16,7 @@ export trait ByteSink {
     }
 }
 
-void appendDisplay<Display T, ByteSink S>(S!* out, T value) => Display:format(value, (*out)!);
-
-void appendValue<ByteSink S, type T>(S!* out, T value) {
+void appendValue<ByteSink S, Printable T>(S!* out, T value) {
     if T == Display* || T == Display!* {
         if S == Formatter {
             value->format_dyn((*out)!);
@@ -26,21 +24,17 @@ void appendValue<ByteSink S, type T>(S!* out, T value) {
             Formatter! formatter = Formatter:new(out as ByteSink!*);
             value->format_dyn(formatter!);
         }
-    } else if if (T:type:is_array) T:type:ElementType == u8 else false {
-        (ByteSink in *out).append(value[..]);
     } else {
-        appendDisplay(out, value);
+        Display:format(value, (*out)!);
     }
 }
 
-void appendPair<u8[auto] Piece, ByteSink S, type T>(S!* out, T value) {
+void appendPair<u8[auto] Piece, ByteSink S, Printable T>(S!* out, T value) {
     appendValue(out, value);
     (ByteSink in *out).append(Piece[..]);
 }
 
-void discard<type... Ts>(Ts... args) {}
-
-void appendPieces<u8[auto] First, u8[auto]... Rest, ByteSink S, type... Ts>(S!* out, Ts... args) {
+void appendPieces<u8[auto] First, u8[auto]... Rest, ByteSink S, Printable... Ts>(S!* out, Ts... args) {
     (ByteSink in *out).append(First[..]);
-    discard(...appendPair<Rest>(out, args));
+    ...appendPair<Rest>(out, args);
 }

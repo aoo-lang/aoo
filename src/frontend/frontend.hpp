@@ -50,7 +50,8 @@ namespace AOO::Frontend {
     }
     struct CompilationTarget {
         std::string_view triple;
-        std::span<const std::string> options;
+        const std::set<std::string, std::less<>>& flags;
+        const std::map<std::string, std::string, std::less<>>& options;
 
         // Keep the same variant, layout and reflection machinery as ordinary
         // enums. The module has a symbol that no program can declare or import.
@@ -67,7 +68,7 @@ namespace AOO::Frontend {
             const auto tokens = lex(source);
             auto ast = lowerAST(source, tokens, parse(source, tokens), names);
             ast.module->segments.front().symbol = names.intern("#target");
-            return {std::move(ast), {}, source.path(), options, true};
+            return {std::move(ast), {}, source.path(), &flags, &options, true};
         }
 
         static inline bool usesTarget(const SourceFile& source, const LexResult& tokens, const ParseResult& tree) {
@@ -135,7 +136,7 @@ namespace AOO::Frontend {
                 const auto expression = std::get<VariableDecl>(ast.decls.front().syntax).declarators.front().initializer;
                 if (conditionSyntax(ast, names, expression)) {
                     const SourceFile target{source.id() + 1, "<#target>", declarations()};
-                    const ProgramFile units[] = {{std::move(ast), {}, source.path(), options}, module(target, names)};
+                    const ProgramFile units[] = {{std::move(ast), {}, source.path(), &flags, &options}, module(target, names)};
                     const auto graph = resolveModules(units, names);
                     const NameIndex index(graph, units, CImports::empty());
                     std::map<FileID, FileNames> resolved;

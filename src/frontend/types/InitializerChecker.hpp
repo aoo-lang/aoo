@@ -371,7 +371,18 @@ namespace AOO::Frontend {
             }
             if (!members && shape.form != TypeForm::Array) {
                 if ((expected == deferred && (context.allowUntyped || evaluatingDefault)) || shape.form == TypeForm::Parameter) return deferred;
-                return fail(at, "type.initializer", "An initializer list requires a known compound or array type.");
+                std::string hint;
+                if (init.directDeclarator && init.items.size() == 1) {
+                    const auto& item = init.items.front();
+                    auto constants = literals(file);
+                    if (item.value && !item.spread && !item.expansion && !item.repeat && constants.matches(*item.value))
+                        if (const auto length = constants.integerValue(*item.value, 64, false)) {
+                            const auto type = result.table.spelling(expected) + "[" + std::to_string(*length) + "] ";
+                            hint = "Write " + diagnosticCode(type + std::string(interner.text(init.directDeclarator->symbol)))
+                                + " to declare an array of " + std::to_string(*length) + " elements.";
+                        }
+                }
+                return fail(at, "type.initializer", "An initializer list requires a known compound or array type.", std::move(hint));
             }
             if (init.named && !members) return fail(at, "type.array-initializer", "Use a positional initializer for an array.");
             if (!init.named && members && !members->positional)

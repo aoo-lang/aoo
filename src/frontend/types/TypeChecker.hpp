@@ -250,6 +250,7 @@ namespace AOO::Frontend {
             // in a trait argument, alias or target type can test a constraint.
             collectingImplementations = false;
             concreteTypes.clear();
+            validatePointerForwarding(implementationPatterns);
             for (const auto& [params, args, at, trait] : pendingRequirements)
                 if (!requirements(*params, args, at) && trait != deferred) rejectedTypes.insert(trait);
             for (const auto& [owner, at] : pendingTypes)
@@ -259,24 +260,6 @@ namespace AOO::Frontend {
             for (auto& [site, generic] : generics) {
                 const auto& fn = std::get<FunctionDecl>(ast(site.first).decls[site.second].syntax);
                 if (!owners.contains(site)) generic.signature = signature(site.first, fn.result, fn.parameters, TypeForm::Closure);
-            }
-            for (const auto& [owner, params] : typeParameters) {
-                const auto& members = index.members.at(owner);
-                for (auto ref : members.duplications) {
-                    const auto& d = std::get<DupDecl>(ast(ref.file).decls[ref.declaration.index].syntax);
-                    if (!d.condition) continue;
-                    const auto& tree = ast(ref.file);
-                    const auto at = tree.exprs[d.condition->expression.index].source;
-                    for (std::size_t i = 0; i < tree.exprs.size(); ++i) {
-                        if (tree.exprs[i].source.begin < at.begin || tree.exprs[i].source.end > at.end) continue;
-                        const auto q = dupQuery(ref.file, ExprID{i});
-                        if (!q) continue;
-                        const auto* e = std::get_if<ExprID>(&q->first);
-                        const auto* target = e ? identity(use(ref.file, *e)) : nullptr;
-                        if (target && target->file == owner.first && target->declaration.index == owner.second && circularDup.emplace(ref.file, i).second)
-                            fail(tree.exprs[i].source, "own.dup-cycle", "This condition depends on the `dup` mode it defines.");
-                    }
-                }
             }
             for (const auto& [file, input] : index.files)
                 for (auto id : input->ast.declarations) declaration(file, id, false);
@@ -421,6 +404,37 @@ namespace AOO::Frontend {
                 if (!definitionTypeEvaluation) definitionTypeEvaluation.emplace(*this);
                 return *definitionTypeEvaluation;
             };
+            for (const auto& [site, pattern] : typeParameters) {
+                const auto& members = index.members.at(site);
+                if (members.duplications.empty()) continue;
+                const auto ref = members.duplications.front();
+                const auto& declaration = ast(ref.file).decls[ref.declaration.index];
+                const auto& policy = std::get<DupDecl>(declaration.syntax);
+                if (!policy.condition || circularDup.contains({ref.file, declaration.source.begin})) continue;
+                auto& evaluation = reflectionEvaluation();
+                const DeclarationRef primary{site.first, DeclID{site.second}};
+                const auto& syntax = syntaxOf(primary);
+                const auto* record = std::get_if<TypeDecl>(&syntax);
+                const auto& name = record ? record->name : std::get<EnumDecl>(syntax).name;
+                if (!name) continue;
+                auto type = evaluation.result.table[evaluation.nominal(primary, *name)];
+                type.parts = pattern.parameters;
+                const auto owner = evaluation.result.table.intern(std::move(type));
+                const auto before = evaluation.result.diagnostics.size();
+                // Check the uninstantiated policy with symbolic arguments. The
+                // same evaluator only reports cycles on branches it can reach.
+                const auto previous = std::exchange(evaluation.checkingDefinitions, true);
+                try {
+                    std::erase_if(evaluation.result.duplication, [&](const auto& entry) { return !evaluation.concreteType(entry.first); });
+                    evaluation.duplication(owner);
+                } catch (const InstantiationLimit&) {
+                    // A concrete instantiation owns evaluation limits.
+                }
+                evaluation.checkingDefinitions = previous;
+                for (auto& issue : evaluation.result.diagnostics | std::views::drop(before))
+                    if (issue.code == "own.dup-cycle") result.diagnostics.push_back(std::move(issue));
+                evaluation.result.diagnostics.resize(before);
+            }
             DefinitionDependencies definitionDependencies;
             GenericBodyChecks::check(index, names, interner, exposures, implementationDefinitions,
                 [&](FileID file, ExprID id, bool independent) -> std::optional<bool> {
@@ -538,13 +552,14 @@ namespace AOO::Frontend {
                     const auto iterations = checker.definitionPackIterations(file, iterable);
                     checker.result.diagnostics.resize(before);
                     return iterations;
-                }, result, definitionDependencies);
+                }, [&](SourceRange binding) { return typePackBinding(binding); }, result, definitionDependencies);
             if (definitions || !definitionDependencies.bodies.empty() || !parametricBindings.empty()) {
                 TypeChecker evaluation = *this;
                 std::vector<Diagnostic> independent;
                 evaluation.checkDefinitions(definitions, definitionDependencies, independent);
                 GenericBodyChecks::publishIndependent(std::move(independent), result.diagnostics);
             }
+            finishInstantiationPaths();
             return std::move(result);
         } catch (const InstantiationLimit& limit) {
             // Partially built instances cannot be lowered. Keep the source
@@ -559,6 +574,42 @@ namespace AOO::Frontend {
         }
 
     private:
+        inline void finishInstantiationPaths() {
+            const auto root = result.instances.size();
+            std::vector<std::vector<const InstantiationEdge*>> outgoing(root + 1);
+            for (const auto& edge : instantiationEdges)
+                outgoing[edge.caller.value_or(root)].push_back(&edge);
+            const auto sourceOrder = [&](const InstantiationEdge* edge) {
+                const auto& callee = result.instances[edge->callee];
+                return std::tuple{index.files.at(edge->site.file)->path, edge->site.begin, edge->site.end,
+                    index.files.at(callee.source.file)->path, callee.source.begin};
+            };
+            for (auto& edges : outgoing) std::ranges::sort(edges, {}, sourceOrder);
+            // Choose the shortest path from a non-instantiated caller. Source
+            // order resolves competing paths at each level of the traversal.
+            std::vector<std::size_t> queue{root};
+            for (std::size_t i = 0; i < queue.size(); ++i) for (const auto* edge : outgoing[queue[i]]) {
+                auto& callee = result.instances[edge->callee];
+                if (!callee.instantiationPath.empty()) continue;
+                callee.instantiationPath.push_back(edge->site);
+                if (edge->caller) {
+                    const auto& caller = result.instances[*edge->caller];
+                    callee.instantiationPath.append_range(caller.instantiationPath);
+                    callee.omittedInstantiations = caller.omittedInstantiations;
+                }
+                if (callee.instantiationPath.size() > 8) {
+                    callee.instantiationPath.erase(callee.instantiationPath.begin() + 4);
+                    ++callee.omittedInstantiations;
+                }
+                queue.push_back(edge->callee);
+            }
+            for (auto& diagnostic : result.diagnostics) {
+                if (!diagnostic.instantiation || *diagnostic.instantiation >= root) continue;
+                const auto& instance = result.instances[*diagnostic.instantiation];
+                instance.annotate(diagnostic, diagnostic.context);
+            }
+        }
+
         std::map<Site, std::pair<SpelledName, GenericBodyChecks::DefinitionBinding>> definitionLocalBindings;
 
         inline RuntimePresence definitionRuntimeOperation(FileID file, ExprID id, bool condition) {
@@ -1125,6 +1176,30 @@ namespace AOO::Frontend {
             }
             else if (const auto* stmt = std::get_if<ExpressionStmt>(&syntax))
                 return result.table[finalExpression(file, stmt->expression, fixedType(deferred), false, ExpressionUse::Discarded)].name != "^";
+            else if (const auto* stmt = std::get_if<ExpansionStmt>(&syntax)) {
+                if (index.files.at(file)->hasError(node.source, false) || !names.at(file).expansionUses.contains(node.source.begin))
+                    return true;
+                const auto pattern = ungroup(file, stmt->pattern);
+                const auto* selection = use(file, pattern);
+                if (selection && selection->expansion && selection->expansion->begin == node.source.begin
+                    && (selection->target.kind == "pack" || possibleFieldPack(selection))) {
+                    fail(ast(file).exprs[stmt->pattern.index].source, "type.discarded-place",
+                        "A place by itself has no effect here.", "Write `...(~args);` to destroy the pack elements.");
+                    return true;
+                }
+                const auto frames = expand(node.source);
+                if (!frames) return true;
+                statementRecord(file, id).packIterations = frames->size();
+                for (const auto& frame : *frames) {
+                    const auto type = inExpansion(frame, [&] {
+                        return finalExpression(file, stmt->pattern, fixedType(deferred), false, ExpressionUse::Discarded);
+                    });
+                    if (result.table[type].name == "^") {
+                        specialized = true;
+                        return false;
+                    }
+                }
+            }
             else if (const auto* branch = std::get_if<IfStmt>(&syntax)) {
                 const auto [known, pending] = chooseBranch(file, node.source, branch->head, branch->thenBranch, branch->otherwise);
                 if (pending) return false;

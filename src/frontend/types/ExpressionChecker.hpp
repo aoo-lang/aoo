@@ -21,7 +21,7 @@ namespace AOO::Frontend {
             const auto& node = ast(file).exprs[id.index];
             const auto& syntax = node.syntax;
             if (std::holds_alternative<ErrorExpr>(syntax)) return error;
-            if (targetType.operandProbe && !std::holds_alternative<GroupExpr>(syntax)) {
+            if (targetType.operandProbe) {
                 const auto kind = argumentKind(file, id);
                 if (kind == ArgumentKind::Contextual || kind == ArgumentKind::Quoted) {
                     operandNeedsContext = true;
@@ -150,7 +150,30 @@ namespace AOO::Frontend {
                 return inferPrefix(file, id, *prefix, targetType, context, constants);
             if (const auto* cast = std::get_if<ConversionExpr>(&syntax)) return conversion(file, id, *cast, targetType);
             if (const auto* construct = std::get_if<ConstructionExpr>(&syntax)) {
+                const auto firstDiagnostic = result.diagnostics.size();
                 auto target = typeArgument(file, construct->constructor);
+                if (target == error && result.diagnostics.size() == firstDiagnostic + 1
+                    && result.diagnostics.back().code == "type.name-category") {
+                    const auto base = operandRange(file, construct->constructor);
+                    const auto list = ast(file).exprs[construct->initializer.index].source;
+                    const auto source = index.files.at(file)->sourceBytes;
+                    const auto* name = operandName(file, construct->constructor);
+                    if ((!name || name->target.kind != "module") && base.end < list.begin && list.begin < source.size()
+                        && source[list.begin] == '[' && source.substr(base.end, list.begin - base.end).find_first_of("\r\n") == source.npos) {
+                        const SourceRange gap{file, base.end, list.begin};
+                        result.diagnostics.pop_back();
+                        if (std::ranges::none_of(result.diagnostics, [&](const Diagnostic& diagnostic) {
+                            return diagnostic.code == "parse.postfix-adjacency" && diagnostic.range == gap;
+                        })) result.diagnostics.push_back(postfixAdjacency(source, gap, "["));
+                        const auto* operand = std::get_if<ExprID>(&construct->constructor);
+                        const auto* init = std::get_if<InitializerExpr>(&ast(file).exprs[construct->initializer.index].syntax);
+                        if (!operand || !init || init->items.size() != 1) return error;
+                        const auto& item = init->items.front();
+                        if (!item.value || item.repeat || item.useDefault || item.spread || item.expansion || !item.errors.empty())
+                            return error;
+                        return inferIndex(file, id, {*operand, *item.value, false}, targetType, context);
+                    }
+                }
                 const auto value = expression(file, construct->initializer, {target, writtenPattern(file, construct->constructor, target)});
                 record(file, id).constantValue = record(file, construct->initializer).constantValue;
                 return value;

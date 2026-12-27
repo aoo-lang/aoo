@@ -11,6 +11,7 @@ from check_runner import CheckRunner, add_jobs, isolated, task
 from test_frontend import RunnerOptions, check
 
 from lsp_checks.client import Message, server
+from navigation_checks.support import Token, definition, hover_text, point, span, token_map
 from lsp_checks.diagnostics import unreachable, generic_bodies, structured_diagnostics, type_alias_recovery, dependent_type_recovery
 from lsp_checks.fixes import named_argument_fixes, label_separator_fixes
 from lsp_checks.headers import c_headers, cached_header_dependencies, shared_header_cache, header_case
@@ -180,12 +181,12 @@ def top_level_branch_edits(compiler: Path, root: Path) -> None:
     right = root / "right.aoo"
     left.write_text("module left; export i32 answer() => 1;", encoding="utf-8")
     right.write_text("module right; export i32 answer() => 2;", encoding="utf-8")
-    source = ('if #build:option("extra") { import left:answer; }\n'
+    source = ('if #build:flag("extra") { import left:answer; }\n'
               'else if #target:os == Windows { import right:answer; }\n'
               'else { import missing:answer; }\n'
               'i32 main() => answer();\n'
               '#target:Os os = #target:os;')
-    configuration = [{"name": "app", "arguments": [main.name, left.name, right.name, "--no-std", "--build-option", "extra"]}]
+    configuration = [{"name": "app", "arguments": [main.name, left.name, right.name, "--no-std", "--flag", "extra"]}]
     with server(compiler, root, configuration) as client:
         client.open(main, source)
         at = {"textDocument": {"uri": main.as_uri()}, "position": {"line": 3, "character": 16}}
@@ -197,6 +198,83 @@ def top_level_branch_edits(compiler: Path, root: Path) -> None:
             definition = client.request("textDocument/definition", **at)
             check(definition["uri"] == selected.as_uri(), repr(definition))
         check(not client.request("textDocument/definition", **builtin), "Compiler-provided enum has a source definition")
+
+
+def statement_and_option_edits(compiler: Path, root: Path) -> None:
+    main, lib = root / "main.aoo", root / "lib.aoo"
+    source = """import lib:outer;
+if #build:option("mode") == "wide" { u16 chosen = 1; }
+else { u8 chosen = 1; }
+void log(i32 x) {}
+void expand(i32... values) { ...'a(log(values'a)); }
+void fails(u32~>^ input) { outer(input); }
+u8 read() => chosen;
+"""
+    helper = """module lib;
+import std:io:println;
+void inner<type T>(T input) { println(f"x{input}y"); }
+export void outer<type T>(T input) { inner(input); }
+"""
+    lib.write_text(helper, encoding="utf8")
+    settings = {"name": "app", "arguments": [main.name, lib.name, "--option", "mode=narrow"]}
+    with server(compiler, root, [settings]) as client:
+        client.open(main, source)
+        outer_issue, = client.diagnostics(main)
+        check(outer_issue["code"] == "type.constraint", repr(outer_issue))
+        assert outer_issue["relatedInformation"][0]["location"]["uri"] == lib.as_uri()
+        inner_issue, = client.diagnostics(lib, None)
+        check(inner_issue["code"] == "type.constraint" and
+              inner_issue["range"] == span(helper, helper.index("{input}") + 1, "input"), repr(inner_issue))
+
+        labels = [source.index("'a("), source.index("'a)")]
+        marked = token_map(client, main.as_uri(), source)
+        for i, label in enumerate(labels):
+            pos = point(source, label)
+            check(marked[pos["line"], pos["character"]] == Token("'a", "label", i == 0), repr(marked))
+            answer = client.request("textDocument/hover", textDocument={"uri": main.as_uri()}, position=pos)
+            check("(label) 'a" in hover_text(answer), repr(answer))
+        check(definition(client, main.as_uri(), source, labels[1]) ==
+              {"uri": main.as_uri(), "range": span(source, labels[0], "'a")}, "Expansion label does not resolve")
+        references = client.request("textDocument/references", textDocument={"uri": main.as_uri()},
+                                    position=point(source, labels[0]), context={"includeDeclaration": True})
+        check(references == [{"uri": main.as_uri(), "range": span(source, label, "'a")} for label in labels],
+              repr(references))
+
+        wide = {"name": "app", "arguments": [main.name, lib.name, "--option", "mode=wide"]}
+        client.send("workspace/didChangeConfiguration", {"settings": {"aoo": {"programs": [wide]}}})
+        changed = client.diagnostics(main)
+        check(any(issue["code"] == "type.mismatch" for issue in changed), repr(changed))
+        reader = source.rindex("chosen")
+        hover = client.request("textDocument/hover", textDocument={"uri": main.as_uri()}, position=point(source, reader))
+        check("u16 chosen" in hover_text(hover), repr(hover))
+        edited = source.replace("u32~>^ input", "u8 input").replace("u8 read()", "u16 read()")
+        client.pending.clear()
+        client.edit(main, 2, edited)
+        check(not client.diagnostics(main, 2), "Stale outer instantiation diagnostic")
+        check(not client.diagnostics(lib, None), "Stale inner instantiation diagnostic")
+        same_file = helper.split("\n", 1)[1] + "void fails(u32~>^ input) { outer(input); }"
+        client.edit(main, 3, same_file)
+        issue, = client.diagnostics(main, 3)
+        check(issue["code"] == "type.constraint" and issue["range"] ==
+              span(same_file, same_file.index("{input}") + 1, "input"), repr(issue))
+
+    code = "void call(u8 n) {} void f(u8 n) { call (n); }"
+    with server(compiler, root) as client:
+        client.open(main, code)
+        issue, = client.diagnostics(main)
+        gap = span(code, code.index("call (") + len("call"), " ")
+        check(issue["code"] == "parse.postfix-adjacency" and issue["range"] == gap, repr(issue))
+        args = {"textDocument": {"uri": main.as_uri()}, "range": gap, "context": {"diagnostics": [issue]}}
+        fix, = client.request("textDocument/codeAction", **args)
+        change, = fix["edit"]["documentChanges"]
+        check(change["edits"] == [{"range": gap, "newText": ""}], repr(change))
+        client.edit(main, 2, "", gap)
+        check(not client.diagnostics(main, 2), "Postfix diagnostic survived applying its edit")
+        client.edit(main, 3, code.replace("call (", "call /* remark */ ("))
+        commented, = client.diagnostics(main, 3)
+        fix = client.request("textDocument/codeAction", **{**args, "range": commented["range"],
+                             "context": {"diagnostics": [commented]}})
+        check(not fix, repr(fix))
 
 
 def foreign_modifier_edits(compiler: Path, root: Path) -> None:
@@ -260,6 +338,7 @@ def main() -> None:
         isolated(symbol_highlights, compiler),
         isolated(highlight_roles, compiler),
         isolated(top_level_branch_edits, compiler),
+        isolated(statement_and_option_edits, compiler),
         isolated(foreign_modifier_edits, compiler),
     ]
     if options.jobs == 1:

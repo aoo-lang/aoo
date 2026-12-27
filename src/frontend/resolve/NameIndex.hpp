@@ -127,7 +127,7 @@ namespace AOO::Frontend {
                             if (element && element->name && !element->arguments && !element->cRoot)
                                 for (std::size_t slot = 0; slot < params->items.size(); ++slot) {
                                     const auto& param = params->items[slot];
-                                    if (param.pack && param.category && param.name && param.name->symbol == element->name->symbol)
+                                    if (param.pack && param.name && param.name->symbol == element->name->symbol)
                                         table.fieldPacks.emplace(name->symbol, slot);
                                 }
                         }
