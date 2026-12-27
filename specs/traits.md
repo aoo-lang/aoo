@@ -159,7 +159,7 @@ An out-of-line implementation can cover all types that a type construct builds, 
 1. As the pointee of a pointer type or the element type of a slice or an array, as in `trait Show in type T[] if Show in T { ... }` and `trait Same in type T* { ... }`.
 2. As the length of an array type, as in `trait Hash in u8[usize N] { ... }`. Its type must be `usize`.
 3. As the yield type or the return type of an iterator type, as in `trait Adapters in type Y~>type R { ... }` ([Iterator types](types.md#iterator-types)).
-4. As a comptime argument of a named type, as in `trait Clone in Vec<type T> { ... }`.
+4. As a comptime argument of a named type, as in `trait Clone in Vec<type T> { ... }`, or of the trait that a trait pointer points to, as in `trait Show in Source<type T>* { ... }`.
 
 A parameter in the first or the third position is declared with `type`, and any requirement on it is written in the condition. A parameter can't be used in another position of the implemented type, so types whose parts must be equal are selected with a condition too, as in `trait Pipe in type Y~>type R if Y == R { ... }`. A parameter can't be declared inside a closure type, a function type or a range type, so `trait Run in type R(type A) { ... }` is a compile error.
 
@@ -418,6 +418,8 @@ An implementation of a trait for a pointer to the same trait can't have any othe
 
 `trait Shape in Shape*;` covers `Shape*` and `Shape!*`, and `trait Shape in Shape!*;` covers only `Shape!*`. If a function of the trait has a `self!` receiver, `trait Shape in Shape*;` is a compile error and only the second form can be written, because the function can't be called through a `Shape*`. The receiver of such a function is the pointer, so calling it needs a mutable place that holds the pointer, or a prvalue, although only the pointee is modified. Nullable trait pointers and pointers to intersections aren't covered, and implementations of a trait for them or for a pointer to another trait are ordinary implementations with a body.
 
+A forwarding implementation of a parametric trait can cover one instantiation, as in `trait Source<u8> in Source<u8>*;`, or declare the comptime parameters in the pointer type, as in `trait Source<T> in Source<type T>*;`, which covers the pointers to every instantiation. Each instantiation is a trait of its own, so `trait Source<u8> in Source<u16>*;` is a compile error, while the same implementation with a body is an ordinary one. If the comptime parameters decide whether both are the same trait, this is checked for each instantiation, so `trait Source<u8> in Source<type T>* { ... }` needs a condition that excludes `u8`, such as `if T != u8`.
+
 Each member of the trait is treated by the first of these rules that applies:
 
 1. A function whose condition is `false` for the pointer type doesn't exist for it ([Signatures of implementations](#signatures-of-implementations)). So a trait can leave a function out for its pointers with the condition `if !(type(self):type:is_trait_pointer)`.
@@ -425,7 +427,7 @@ Each member of the trait is treated by the first of these rules that applies:
 3. A function that can't be called through the pointer only because it has comptime parameters of its own uses its default implementation, if it has one, with the pointer as `self`. The functions that the default implementation calls on `self` follow these rules in turn.
 4. Any other member is a compile error at the forwarding implementation, which names the member. This includes a field requirement, because a pointer has no fields.
 
-If a trait has a forwarding implementation, no implementation of the trait can replace the default implementation of a function that rule 3 applies to, and doing so is a compile error. Otherwise, the function could do something else for a value than for a pointer to it. A default implementation that asks about `type(self)`, for example about its size, still gets the answer for the pointer type.
+If a trait has a forwarding implementation, no implementation of the trait can replace the default implementation of a function that rule 3 applies to, and doing so is a compile error. Otherwise, the function could do something else for a value than for a pointer to it. Each instantiation of a parametric trait counts separately here too: if only `Source<u8>` has a forwarding implementation, `trait Source<T> in Box<type T> { ... }` can replace the default, but using it for `Box<u8>` is a compile error. A default implementation that asks about `type(self)`, for example about its size, still gets the answer for the pointer type.
 
 ```aoo
 trait Shape {

@@ -91,3 +91,61 @@ trait Marker in Marker*; // OK: The trait has no members.
 trait Other { u32 other(self); }
 trait Other in Shape* { u32 other(self) => self->area(); } // OK: An ordinary implementation of another trait.
 trait Other in Other*? { u32 other(self) => if (auto p = self) p->other() else 0; } // OK: An ordinary implementation for another type.
+
+trait Source<type T> {
+    T first(self);
+    u32 rank<type N>(self, N value) => 1;
+}
+trait Source<T> in Source<type T>*; // OK: Covers the pointers to every instantiation.
+
+T firstOf<type T, Source<T> S>(S source) => source.first();
+void sources(Source<u8>* bytes, Source<u16>!* words) {
+    u8 a = firstOf<u8>(bytes); // OK
+    u16 b = firstOf<u16>(words); // OK
+}
+
+type Crate<type T> { public T item; }
+trait Source<T> in Crate<type T> {
+    T first(self) => self.item;
+    u32 rank<type N>(self, N value) => 2; // Error: Every instantiation of `Source` has a forwarding implementation.
+}
+
+trait Sink<type T> {
+    u32 put(self, T item);
+    u32 rank<type N>(self, N value) => 1;
+}
+trait Sink<u8> in Sink<u8>*; // OK: Covers only the pointers to `Sink<u8>`.
+trait Sink<u8> in Sink<u16>*; // Error: `Sink<u16>` is another trait.
+trait Sink<u8> in Sink<u32>* { u32 put(self, u8 item) => self->put(item as u32); } // OK: An ordinary implementation.
+type Slot<type T> { public T item; }
+trait Sink<T> in Slot<type T> {
+    u32 put(self, T item) => 0;
+    u32 rank<type N>(self, N value) => 2; // Error: For `Slot<u8>`, `Sink<u8>` has a forwarding implementation.
+}
+
+u32 rankOf<type T, Sink<T> S>(S sink) => sink.rank(1u8);
+void ranks(Slot<u8> bytes, Slot<u16> words) {
+    u32 a = rankOf<u16>(words); // OK
+    u32 b = rankOf<u8>(bytes);
+}
+
+trait Stream<type T> { T next(self); }
+trait Stream<T> in Stream<type T>* { T next(self) => self->next(); } // Error: Write `trait Stream<T> in Stream<type T>*;`.
+
+trait Peek<type T> { u32 peek(self); }
+trait Peek<u8> in Peek<type T>* if T != u8 { u32 peek(self) => self->peek(); } // OK: The condition excludes `Peek<u8>*`.
+void acceptPeek<Peek<u8> T>() {}
+void peeks() {
+    acceptPeek<Peek<u16>*>(); // OK
+    acceptPeek<Peek<u8>*>(); // Error: The condition is `false` for `Peek<u8>*`.
+}
+
+trait Gate {
+    u32 make();
+    u32 rank<type N>(self, N value) => 1;
+}
+trait Gate in Gate* if false; // OK: This implementation doesn't exist, so `make` isn't checked.
+trait Gate in u8 {
+    u32 make() => 0;
+    u32 rank<type N>(self, N value) => 2; // OK: There is no forwarding implementation.
+}
