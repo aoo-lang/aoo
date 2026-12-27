@@ -25,7 +25,8 @@ namespace AOO::Frontend {
             return TypeTable::error;
         }
 
-        inline SemanticTypeID quoted(std::string_view token, bool character, SemanticTypeID expected, Use use = Use::Value) {
+        inline SemanticTypeID quoted(std::string_view token, bool character, SemanticTypeID expected, Use use = Use::Value,
+            std::size_t* encodedLength = nullptr) {
             record.stringSliceLength.reset();
             const char quote = character ? '\'' : '"';
             const auto opening = token.find(quote);
@@ -80,6 +81,7 @@ namespace AOO::Frontend {
                 }
             }
             const auto units = codeUnits.size();
+            if (encodedLength) *encodedLength = units;
             if (use != Use::Value) {
                 // Probe the receiving shape without interning a value or an
                 // array type for a rejected encoding or distribution.

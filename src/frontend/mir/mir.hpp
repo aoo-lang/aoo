@@ -36,6 +36,8 @@ namespace AOO::Frontend::MIR {
         Place place;
         Access access = Access::Read;
         std::optional<SourceRange> source{};
+        bool checkedBorrow = false;
+        bool dependentMove = false;
     };
     struct Local {
         SemanticTypeID type;

@@ -334,6 +334,30 @@ namespace AOO::Frontend {
                         if (actual) call.remember(i, *actual);
                     }
                 }
+                if (!direct && !trait && !path.segment.arguments && concreteType(owner)) {
+                    const auto fits = [&](std::size_t receiver) -> std::optional<bool> {
+                        const auto match = *matches[receiver].ref;
+                        const auto& declaration = operatorDecl(match);
+                        if (declaration.condition || declaration.comptimeParameters) return {};
+                        const auto sig = knownOperatorSignature(match, owner);
+                        if (!concreteType(sig) || result.table[sig].parts.size() != 3) return {};
+                        for (std::size_t slot = 0; slot < 2; ++slot) {
+                            const auto want = result.table.valueType(slot == receiver ? owner : result.table[sig].parts[slot + 1]);
+                            if (const auto actual = call.checked(slot)) {
+                                if (!result.table.accepts(want, *actual, true)) return false;
+                            } else if (args.items[slot].value) {
+                                const auto compatible = inExpansion(call.frames[slot], [&] {
+                                    return compatibleLiteral(file, *args.items[slot].value, want, false);
+                                });
+                                if (compatible != true) return compatible;
+                            } else return {};
+                        }
+                        return true;
+                    };
+                    const auto left = fits(0);
+                    if (left == true) return apply(checker(), call, 0);
+                    if (left == false && fits(1) == true) return apply(checker(), call, 1);
+                }
                 const auto attempt = [&](std::size_t slot) {
                     return checkingTrial([&](Derived& checker) {
                         auto prepared = call;

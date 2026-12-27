@@ -413,7 +413,7 @@ namespace AOO::Frontend {
             if (!pointer && !checkObjectSize(shape.form == TypeForm::Array ? container : shape.parts.front(), node.source)) return error;
             const auto offset = pointer ? deferred : result.table.primitive("usize");
             const auto key = expression(file, subscript.index, fixedType(offset), false, ExpressionUse::Index);
-            if (key == error) return error;
+            if (key == error || result.table[key].name == "^") return key;
             const auto form = result.table[key].form;
             const bool slice = subscript.slice || form == TypeForm::Range || form == TypeForm::InclusiveRange;
             if (slice && shape.form == TypeForm::Array && targetType.operandProbe && mutableStorage(file, subscript.operand)) {
@@ -516,7 +516,7 @@ namespace AOO::Frontend {
                 false,
                 mutablePostfix(op) ? ExpressionUse::MutablePlace : ExpressionUse::Value
             );
-            if (value == error || value == deferred) return value;
+            if (value == error || value == deferred || result.table[value].name == "^") return value;
             if (op == "!") {
                 if (category(file, postfix.operand) == ValueCategory::Prvalue)
                     return fail(node.source, "type.prvalue-marker", "A prvalue already grants mutable access.");
@@ -541,6 +541,7 @@ namespace AOO::Frontend {
             if (op == "dup") return expression(file, prefix.operand, targetType);
             if (op == "&") {
                 auto value = expression(file, prefix.operand);
+                if (result.table[value].name == "^") return value;
                 if (value != error && value != deferred && category(file, prefix.operand) != ValueCategory::Place)
                     return fail(node.source, "type.address-place", "Taking an address requires a place.");
                 const auto* post = std::get_if<PostfixExpr>(&ast(file).exprs[ungroup(file, prefix.operand).index].syntax);
@@ -571,7 +572,7 @@ namespace AOO::Frontend {
             if (op == "~") {
                 const bool marker = context == ExpressionUse::Consuming;
                 const auto value = expression(file, prefix.operand);
-                if (value == error) return error;
+                if (value == error || result.table[value].name == "^") return value;
                 if (category(file, prefix.operand, marker) == ValueCategory::Prvalue)
                     return fail(node.source, "type.void-place", marker ? "The `~` marker requires a named place." : "Voiding requires a place.");
                 return marker ? value : result.table.primitive("void");

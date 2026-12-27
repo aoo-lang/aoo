@@ -25,7 +25,7 @@ EXITS = {
     "completeness_construction": 42, "completeness_comptime": 42,
     "completeness_access": 42, "completeness_flow": 42,
     "completeness_consuming": 42, "completeness_nullable": 42,
-    "abandoned_arguments": 42,
+    "abandoned_arguments": 42, "completeness_dup": 42,
     "dependent_types": 20,
     "type_aliases": 42,
     "minimal": 7, "calls": 42, "floating": 42, "layout": 42, "pointer": 42,
@@ -409,6 +409,151 @@ def indirect_overlap(compiler: Path, cwd: Path) -> int:
             check(result.returncode == 42 and not result.stdout and not result.stderr, repr(result))
             count += 1
     return count
+
+
+def diverging_expressions(compiler: Path, cwd: Path) -> int:
+    common = "type R { public u8 n,m; } enum E { Pick(R), Stop } u8 echo(u8 n) => n; ^ die() { for {} }\n"
+    cases = (
+        ("u8 p = EXIT; return p;", "x", 3), ("u8! p = 1; p = EXIT; return p;", "x", 3),
+        ("return x + EXIT;", "x", 6), ("return EXIT;", "x", 3), ("u8[2] p = [x, EXIT]; return p[1];", "x", 3),
+        ("R p = {n = EXIT, m = 3}; return p.n;", "x", 3), ("u8[2] p = [EXIT; 2]; return p[1];", "x", 3),
+        ("E p = Pick(R {n = EXIT, m = 1}); return 3;", "x", 3),
+        ("u8! v = 1; auto p = &v!; *p := EXIT; return v;", "x + 0", 3),
+        ("bool c = x == EXIT; return if (c) 3 else 0;", "x", 3), ("bool c = EXIT == x; return if (c) 3 else 0;", "x", 3),
+        ("return EXIT as u8;", "x", 3), ("u8 z = x; u8* p = ptr else EXIT; return *p;", "&z", 3),
+        ("bool c = !EXIT; return if (c) 3 else 0;", "false", 3), ("if (EXIT) { return 3; } return 4;", "true", 3),
+        ("bool c = flag && EXIT; return if (c) 3 else 0;", "true", 3), ("bool c = EXIT || flag; return if (c) 3 else 0;", "false", 3),
+        ("u8 z = x; return *EXIT;", "&z", 3), ("u8[2] a = [x, 5]; return a[EXIT];", "0usize", 3),
+        ("u8[2] a = [x, 5]; return a[EXIT..][0];", "0usize", 3), ("u8[2] a = [x, 5]; return a[..EXIT][0];", "1usize", 3),
+        ("u8[2] a = [x, 5]; return a[EXIT..1][0];", "0usize", 3), ("u8[2] a = [x, 5]; return a[0..EXIT][0];", "1usize", 3),
+        ("u8! v = 1; v += EXIT; return v;", "x", 4), ("u8! v = 2; v *= EXIT; return v;", "x", 6),
+        ("return echo(EXIT);", "x", 3), ("return EXIT + x;", "x", 6),
+        ("u8 z = x; u8*? p = &z; return *(EXIT??);", "p", 3),
+        ("u8 z = x; u8*? p = &z; if (auto val = EXIT) { return *val; } return 0;", "p", 3),
+        ("u8 z = x; u8*? p = &z; for auto val = EXIT { return *val; } return 0;", "p", 3),
+        ("u8 z = x; u8*? p = &z; u8* q = EXIT else return 0; return *q;", "p", 3),
+        ("return 1 + EXIT;", "x", 4), ("return 1 << EXIT;", "0u8", 1),
+        ("return if (1 == EXIT) 3 else 0;", "1u8", 3), ("return if ('a' == EXIT) 3 else 0;", "97u8", 3),
+    )
+    count = 0
+    for mode in ("return", "match", "parametric", "break", "continue", "noreturn"):
+        defs: list[str] = []
+        checks: list[str] = []
+        for i, (body, fallback, expected) in enumerate(cases):
+            generic = ""
+            if mode == "parametric":
+                expr = f"(if (B) {{ return 7; }} else {fallback})"
+                generic = "<bool B>"
+            elif mode == "match":
+                expr = "(match x { 3 { return 7; } else { return 8; } })"
+            elif mode == "noreturn":
+                expr = "die()"
+            elif mode == "return":
+                expr = "(if (flag) { return 7; } else { return 8; })"
+            else:
+                expr = f"(if (flag) {{ {mode} 'outer; }} else {{ {mode} 'outer; }})"
+            snippet = body.replace("EXIT", expr)
+            if mode in ("break", "continue"):
+                snippet = f"bool! again = true; 'outer: for (; again; again = false) {{ {snippet} }} return 7;"
+            elif mode == "noreturn":
+                snippet = f"if flag {{ {snippet} }} return 7;"
+            defs.append(f"u8 probe{i}{generic}(u8 x, bool flag, u8*? ptr) {{ {snippet} }}\n")
+            flag = "false" if mode == "noreturn" else "true"
+            yes = "<true>" if generic else ""
+            checks.append(f"if (probe{i}{yes}(3, {flag}, void) != 7) return {i+1};\n")
+            if generic:
+                checks.append(f"if (probe{i}<false>(3, true, void) != {expected}) return {i+101};\n")
+        path = cwd / f"{mode}.aoo"
+        path.write_text(common + "".join(defs) + "i32 main() {\n" + "".join(checks) + "return 42; }", encoding="utf-8")
+        for opt in ((), ("-O2",)):
+            image = cwd / "exit.exe"
+            result = invoke(compiler, path, "--no-std", *opt, "-o", image, cwd=cwd)
+            notes = [(int(m[2]), m[6], m[7]) for m, _ in diagnostic_messages(result)]
+            check(result.returncode == 0 and notes and all(2 <= line <= len(cases) + 1 and severity == "warning" and code == "flow.unreachable"
+                  for line, severity, code in notes), f"{mode}: {result.stderr.decode()}")
+            program = invoke(image, cwd=cwd)
+            check(program.returncode == 42 and not program.stdout and not program.stderr, f"{mode} {opt}: {program!r}")
+            count += 1
+    return count
+
+
+def loop_head_exits(compiler: Path, cwd: Path) -> int:
+    source = cwd / "loop-head.aoo"
+    source.write_text(
+        "u8 leave(bool flag, u8*? p) { for auto value = (if (flag) { break; } else p) { return *value; } return 7; }\n"
+        "u8 repeat(u8*? p) { bool! once = true; for auto value = (if (once) { once = false; continue; } else p) { return *value; } return 0; }\n"
+        "i32 main() { u8 n = 35; u8*? p = &n; return (leave(true, p) as i32) + (repeat(p) as i32); }",
+        encoding="utf-8",
+    )
+    for flags in ((), ("-O2",)):
+        image = cwd / "loop-head.exe"
+        compile_ok(compiler, cwd, source, "--no-std", *flags, "-o", image)
+        result = invoke(image, cwd=cwd)
+        check(result.returncode == 42 and not result.stdout and not result.stderr, repr(result))
+    return 2
+
+
+def noreturn_call_runs(compiler: Path, cwd: Path) -> int:
+    header = cwd / "exit.h"
+    header.write_text("void exit(int status);", encoding="utf-8")
+    source = cwd / "never.aoo"
+    source.write_text('import "C":exit; bool ready() => true; ^ die() { exit(42); for {} }\n'
+                      "i32 main() { if (ready()) { return 1 + die(); } return 3; }", encoding="utf-8")
+    for flags in ((), ("-O2",)):
+        image = cwd / "never.exe"
+        compile_ok(compiler, cwd, source, header, "--no-std", *flags, "-o", image)
+        result = invoke(image, cwd=cwd)
+        check(result.returncode == 42 and not result.stdout and not result.stderr, repr(result))
+    return 2
+
+
+def diverging_range_runs(compiler: Path, cwd: Path) -> int:
+    source = cwd / "diverging-range.aoo"
+    source.write_text(
+        "^ die() { for {} }\n"
+        "u8 fromBranch(bool flag) { auto x = 0..(if (flag) { return 7; } else { return 8; }); }\n"
+        "u8 fromCall(bool flag) { if flag { auto x = 0..=die(); } return 35; }\n"
+        "i32 main() => (fromBranch(true) + fromCall(false)) as i32;",
+        encoding="utf-8",
+    )
+    for flags in ((), ("-O2",)):
+        image = cwd / "diverging-range.exe"
+        compile_ok(compiler, cwd, source, "--no-std", *flags, "-o", image)
+        result = invoke(image, cwd=cwd)
+        check(result.returncode == 42 and not result.stdout and not result.stderr, repr(result))
+    return 2
+
+
+def partial_construction_exits(compiler: Path, cwd: Path) -> int:
+    common = ("i32! history = 0; type Res { public i32 n; ~self { history = history * 10 + self.n; } } "
+              "type Parts { public Res a,b,c,d; } enum Msg { All(Parts), Empty } "
+              "Res make(i32 n) { if (n == 9) history = 99; return Res {n=n}; } "
+              "void send(~Res a, ~Res b, ~Res c, ~Res d) { history = 99; }\n")
+    setups = ("Parts r = Parts {a=make(2),b=make(4),c=EXIT,d=make(9)};",
+              "Res[4] r = [make(2),make(4),EXIT,make(9)];",
+              "Msg r = All(Parts {a=make(2),b=make(4),c=EXIT,d=make(9)});",
+              "send(make(2),make(4),EXIT,make(9));")
+    cases: list[str] = []
+    checks: list[str] = []
+    for setup in setups:
+        for mode in ("return", "break", "continue", "parametric"):
+            i = len(cases)
+            generic = "<bool B>" if mode == "parametric" else ""
+            expr = "(if (B) { return; } else make(8))" if generic else f"(if (flag) {{ {mode}; }} else {{ {mode}; }})"
+            body = setup.replace("EXIT", expr)
+            if mode in ("break", "continue"):
+                body = f"bool! once = true; for (; once; once = false) {{ {body} }}"
+            cases.append(f"void probe{i}{generic}(bool flag) {{ {body} }}\n")
+            call = "<true>" if generic else ""
+            checks.append(f"history = 0; probe{i}{call}(true); if (history != 42) return {i+1};\n")
+    source = cwd / "cleanup.aoo"
+    source.write_text(common + "".join(cases) + "i32 main() {\n" + "".join(checks) + "return 42; }", encoding="utf-8")
+    for flags in ((), ("-O2",)):
+        image = cwd / "cleanup.exe"
+        compile_ok(compiler, cwd, source, "--no-std", *flags, "-o", image)
+        result = invoke(image, cwd=cwd)
+        check(result.returncode == 42 and not result.stdout and not result.stderr, repr(result))
+    return 2
 
 
 def c_exports_and_std(compiler: Path, cwd: Path) -> None:
@@ -985,6 +1130,11 @@ def main() -> int:
         yield isolated(completeness_c, compiler)
         yield isolated(completeness_overlap_panic, compiler)
         yield isolated(indirect_overlap, compiler)
+        yield isolated(diverging_expressions, compiler)
+        yield isolated(loop_head_exits, compiler)
+        yield isolated(noreturn_call_runs, compiler)
+        yield isolated(diverging_range_runs, compiler)
+        yield isolated(partial_construction_exits, compiler)
         yield isolated(c_exports_and_std, compiler)
         yield isolated(allocator_runs, compiler)
         yield isolated(container_panics, compiler)
@@ -998,6 +1148,7 @@ def main() -> int:
         yield isolated(shorthand_conversions, compiler)
         yield isolated(branch_conversions, compiler)
         yield from (native(name, expected) for name, expected in EXITS.items())
+        yield native("completeness_dup", EXITS["completeness_dup"], "-O2")
         yield native("nested_implemented_types", EXITS["nested_implemented_types"], "--no-std")
         yield native("nested_implementation_packs", EXITS["nested_implementation_packs"], "--no-std")
         for name in ("completeness_construction", "completeness_comptime"):

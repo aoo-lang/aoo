@@ -891,10 +891,14 @@ namespace AOO::Frontend {
         inline void conditionHead(FileID file, const ConditionHead& head) {
             const auto source = constantExpression(file, head.condition, fixedType(deferred));
             if (!head.type) { condition(file, head.condition, source); return; }
-            std::vector<DeclarationRef> failures;
-            const auto success = successType(head.at.source, {source, expressionPattern(file, head.condition)}, failures);
             const auto declared = type(file, *head.type);
             const auto want = result.table.valueType(declared);
+            if (result.table[source].name == "^") {
+                bind(head.name, bindingType(fixedType(want == inferred ? source : declared), writtenMutableType(file, *head.type)));
+                return;
+            }
+            std::vector<DeclarationRef> failures;
+            const auto success = successType(head.at.source, {source, expressionPattern(file, head.condition)}, failures);
             if (result.table[success.type].name == "void" && want == inferred) {
                 fail(head.at.source, "type.unwrap-binding", "This success variant has no payload to bind.");
             }
@@ -909,7 +913,13 @@ namespace AOO::Frontend {
             const auto binding = head.type ? type(file, *head.type) : inferred;
             const auto bound = result.table.valueType(binding);
             const auto iterable = ungroup(file, head.iterable);
-            const auto* range = std::get_if<RangeExpr>(&ast(file).exprs[iterable.index].syntax);
+            const auto& syntax = ast(file).exprs[iterable.index].syntax;
+            if (const auto* prefix = std::get_if<PrefixExpr>(&syntax); prefix && interner.text(prefix->operation) == "~") {
+                expression(file, prefix->operand);
+                statementRecord(file, id).iterator = error;
+                return fail(ast(file).stmts[id.index].source, "own.loop-void", "A loop cannot consume its iterable.");
+            }
+            const auto* range = std::get_if<RangeExpr>(&syntax);
             auto source = deferred;
             if (range && range->first && range->last) {
                 const auto hint = bound != inferred ? bound : deferred;

@@ -149,7 +149,8 @@ namespace AOO::Frontend::MIR {
             if (move) {
                 for (const auto& [id, loans] : state.calls) for (const auto& loan : loans)
                     if (overlaps(p, loan.place)) {
-                        error(at, p.root, "own.access-overlap", "Voiding this place overlaps another argument's live access.", "", loan.place.root);
+                        if (!loan.consuming)
+                            error(at, p.root, "own.access-overlap", "Voiding this place overlaps another argument's live access.", "", loan.place.root);
                         rejectedMoves.emplace(at, p.root);
                     }
             }
@@ -192,10 +193,10 @@ namespace AOO::Frontend::MIR {
             }
             for (const auto& a : added) for (const auto& b : loans)
                 if ((a.exclusive || b.exclusive)
-                    && (op.operation == "consume" ? overlaps(a.place, b.place) : overlapsKnown(a.place, b.place))) {
-                    if (op.operation == "consume" && b.consuming) {
+                    && (a.consuming || b.consuming ? overlaps(a.place, b.place) : overlapsKnown(a.place, b.place))) {
+                    if (b.consuming) {
                         error(op.at, a.place.root, "own.use-void", "An earlier argument already hands over this place.", "", b.place.root);
-                        rejectedMoves.emplace(op.at, a.place.root);
+                        rejectedMoves.emplace(op.at, op.place.local);
                     } else if (a.definite && b.definite)
                         error(op.at, a.place.root, "own.access-overlap", "These arguments keep overlapping accesses alive.", "", b.place.root);
                 }

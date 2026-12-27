@@ -258,11 +258,47 @@ namespace AOO::Frontend {
             return ArgumentKind::Typed;
         }
 
-        inline bool compatibleQuote(std::string_view spelling, bool character, ID expected, bool constant) {
+        inline bool compatibleQuote(std::string_view spelling, bool character, ID expected, bool constant,
+            std::size_t* encodedLength = nullptr) {
             std::vector<Diagnostic> ignored;
             TypedExpression checked;
             const auto use = constant ? LiteralTyper::Use::ConstantProbe : LiteralTyper::Use::Probe;
-            return LiteralTyper{result.table, ignored, {}, checked}.quoted(spelling, character, expected, use) != error;
+            return LiteralTyper{result.table, ignored, {}, checked}.quoted(spelling, character, expected, use, encodedLength) != error;
+        }
+
+        inline std::optional<bool> literalCondition(FileID file, ExprID expr) const {
+            const auto id = ungroup(file, expr);
+            const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[id.index].syntax);
+            if (!literal) return {};
+            const auto spelling = interner.text(literal->spelling);
+            if (spelling == "true" || spelling == "false") return spelling == "true";
+            return {};
+        }
+
+        inline bool nullableLiteral(FileID file, ExprID expr) const {
+            const auto id = ungroup(file, expr);
+            const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[id.index].syntax);
+            return literal && interner.text(literal->spelling) == "void";
+        }
+
+        inline bool namedEmptyVariant(FileID file, ExprID expr, ID want) const {
+            const auto id = ungroup(file, expr);
+            const auto* name = std::get_if<NameExpr>(&ast(file).exprs[id.index].syntax);
+            const auto* entry = use(file, id);
+            if (!name || !name->name || name->arguments || !entry || entry->target.status != NameStatus::None) return false;
+            const auto* members = membersOf(want);
+            if (!members || !members->enumeration) return false;
+            const auto found = members->names.find(name->name->symbol);
+            if (found == members->names.end() || found->second.kind != "variant") return false;
+            const auto* ref = identityOf(found->second);
+            return ref && !variantItem(*ref).payload;
+        }
+
+        inline const ExprID* literalBranch(FileID file, const IfExpr& branch) const {
+            if (branch.head.type) return nullptr;
+            if (auto selected = literalCondition(file, branch.head.condition))
+                return std::get_if<ExprID>(*selected ? &branch.thenBranch : &branch.otherwise);
+            return nullptr;
         }
 
         inline std::optional<bool> compatibleLiteral(FileID file, ExprID expr, ID want, bool constant) {
@@ -280,7 +316,42 @@ namespace AOO::Frontend {
                 }
             }
             if (literals(file).matches(expr)) return literals(file).fits(expr, want);
+            if (!constant && namedEmptyVariant(file, expr, want)) return true;
+            if (const auto* init = std::get_if<InitializerExpr>(&ast(file).exprs[expr.index].syntax); init && !constant) {
+                const auto& array = result.table[want];
+                if (array.form != TypeForm::Array || !array.length || init->named || init->hole) return {};
+                const auto element = result.table.valueType(array.parts.front());
+                const auto& type = result.table[element];
+                if (type.form != TypeForm::Primitive || (!TypeTable::width(type.name) && type.name != "bool")) return {};
+                auto remaining = *array.length;
+                bool fits = true;
+                for (const auto& item : init->items) {
+                    if (!item.value || item.field || item.useDefault || item.expansion || item.spread) return {};
+                    const auto count = item.repeat ? literalRepeatCount(file, *item.repeat) : std::optional<std::uint64_t>{1};
+                    if (!count || !*count || compatibleLiteral(file, *item.value, element, false) != true) return {};
+                    if (*count > remaining) fits = false;
+                    else remaining -= *count;
+                }
+                return fits && remaining == 0;
+            }
+            if (const auto* branch = std::get_if<IfExpr>(&ast(file).exprs[expr.index].syntax)) {
+                // A literal guard selects one arm. Prove compatible types
+                // without instantiating or checking a discarded alternative.
+                if (const auto* selected = literalBranch(file, *branch);
+                    selected && compatibleLiteral(file, *selected, want, constant) == true) return true;
+            }
             return {};
+        }
+
+        inline std::optional<std::uint64_t> literalRepeatCount(FileID file, ExprID expr) {
+            expr = ungroup(file, expr);
+            if (const auto* branch = std::get_if<IfExpr>(&ast(file).exprs[expr.index].syntax)) {
+                const auto* selected = literalBranch(file, *branch);
+                return selected ? literalRepeatCount(file, *selected) : std::nullopt;
+            }
+            const auto usize = result.table.primitive("usize");
+            if (compatibleLiteral(file, expr, usize, true) != true || !literals(file).matches(expr)) return {};
+            return literals(file).integerValue(expr, TypeTable::width("usize"), false);
         }
 
         struct PendingComptimeArgument {

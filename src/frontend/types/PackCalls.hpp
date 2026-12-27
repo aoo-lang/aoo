@@ -185,6 +185,17 @@ namespace AOO::Frontend {
                         return true;
                     if (std::ranges::none_of(initializer->items, [](const InitializerItem& item) { return item.repeat.has_value(); }))
                         return initializer->items.size() == *shape.length;
+                    const auto fits = [&]() -> std::optional<bool> {
+                        auto remaining = *shape.length;
+                        for (const auto& item : initializer->items) {
+                            const auto count = item.repeat ? literalRepeatCount(file, *item.repeat) : std::optional<std::uint64_t>{1};
+                            if (!count) return {};
+                            if (!*count || *count > remaining) return false;
+                            remaining -= *count;
+                        }
+                        return remaining == 0;
+                    }();
+                    if (fits) return *fits;
                     return argumentTrial([&](Derived& trial) {
                         auto remaining = *shape.length;
                         const auto usize = trial.result.table.primitive("usize");

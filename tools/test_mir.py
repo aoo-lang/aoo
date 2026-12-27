@@ -282,6 +282,8 @@ def unreachable(exe: Path) -> None:
     verify(f"void f() {{ for {{ break; {dead} }} }}", immutable)
     verify(f"void f(bool b) {{ for {{ if b {{ break; }} continue; {dead} }} }}", immutable)
     verify(f"^ stop() {{ for {{}} }} void f() {{ stop(); {dead} }}", immutable, never=True)
+    source = "^ stop() { for {} } i32 f(bool flag) { if flag { return (1 / 0) + stop(); } return 2; }"
+    exact_error(run(exe, "--emit", "mir", "--literal-code", source), source, "1 / 0", "type.literal-zero")
     verify(f"void f(bool b) {{ if b {{ return; }} else {{ return; }} {dead} }}", immutable)
     verify(f"enum E {{ A, B }} void f(E e) {{ match e {{ A {{ return; }} B {{ return; }} }}; {dead} }}", immutable)
     verify("void f(u8 x) { return; x = 2; }", immutable)
@@ -1026,6 +1028,229 @@ def ownership_diagnostic_counts(exe: Path) -> None:
     probe(exe, "void swap(u8! a, u8! b) {} void f(u8[2]! a) { swap(a[0]!, a[0]!); swap(a[1]!, a[1]!); }",
           ("own.access-overlap", "own.access-overlap"))
 
+    text = "type Text { public u8 n; ~self {} public void close(~self, Text other) {} } "
+    for head, body, marker, code in (
+        ("void both(~Text owned, Text seen) {}", "both(~t, t);", "t);", "own.use-void"),
+        ("", "t.close(t);", "t);", "own.use-void"),
+        ("void both(Text seen, ~Text owned) {}", "both(t, ~t);", "~t);", "own.access-overlap"),
+    ):
+        source = text + head + f" void f(~Text t) {{ {body} }}"
+        exact_error(run(exe, "--emit", "mir", "--literal-code", source), source, marker, code)
+    partial = text + "type Pair { public Text a,b; } "
+    for signature, call, marker, code in (
+        ("Pair p, Text seen", "hand(~p, p.a);", "p.a);", "own.use-void"),
+        ("Text seen, Pair p", "hand(p.a, ~p);", "~p);", "own.access-overlap"),
+    ):
+        source = partial + f"void hand({signature}) ~p.a {{}} void f(~Pair p) {{ {call} }}"
+        exact_error(run(exe, "--emit", "mir", "--literal-code", source), source, marker, code)
+    probe(exe, partial + "void hand(Pair p, Text seen) ~p.a {} void f(~Pair p) { hand(~p, p.b); }")
+    nested = (text + "void both(~Text a, u8 n) {} u8 from(Text k, u8 n) => n; "
+              "void f(~Text t, bool flag) { both(~t, from(t, if (flag) { return; } else { return; })); }")
+    exact_error(run(exe, "--emit", "mir", "--literal-code", nested), nested, "t, if", "own.use-void")
+
+
+def definition_owned_operations(exe: Path) -> None:
+    common = ("type Text { public u8 n; ~self {} public void close(~self, Text other) {} public void read(self) {} } "
+              "void eat(~Text t) {} bool take(~Text t) => true; void use(u8 n) {} "
+              "type Holder { u8 hidden; } enum Link { Open(Text), else: Closed, ~self {} }\n")
+    cases = (
+        ("~Text t", "{\n eat(t); }", "own.missing-void-marker"),
+        ("u8! m", "{\n use(m!); }", "own.view-marker"),
+        ("Text! t", "{\n (t!).read(); }", "own.receiver-marker"),
+        ("u8! n", "{\n match n! { 0 {} else {} }; }", "own.match-grant"),
+        ("Text t", "{\n auto a = dup t; }", "own.disabled-dup"),
+        ("~Text t", "{\n Text a := t; }", "own.transfer-place"),
+        ("u8[] v", "{\n for auto! x in v {} }", "own.loop-grant"),
+        ("u8[] v", "{\n for auto x in ~v {} }", "own.loop-void"),
+        ("Holder p", "\n ~p.hidden {}", "own.contract-visibility"),
+        ("~Link link", "{\n Text t = link else return; }", "own.destructor-field"),
+        ("~Link link", "{\n if (auto t = link) {} }", "own.destructor-field"),
+        ("~Link link", "{\n for auto t = link {} }", "own.destructor-field"),
+        ("", "{\n auto callback = [] void (~Text k) { eat(~k); eat(~k); }; }", "own.use-void"),
+        ("", "{\n auto callback = [] void (~Text k) { eat(k); }; }", "own.missing-void-marker"),
+        ("", "{\n auto callback = [] void (bool flag, ~Text k) { if flag { eat(~k); } }; }", "own.merge-state"),
+        ("", "{\n auto callback = [] u8* (~u8 k) => &k; }", "own.pointer-escape"),
+        ("~Text t", "{\n auto callback = [Text held = t] void () { eat(~held); }; }", "own.not-owned"),
+        ("", "{\n auto callback = [] void () { auto nested = [] void (~Text k) { eat(~k); eat(~k); }; }; }", "own.use-void"),
+    )
+    for params, body, code in cases:
+        arguments = {"~Text t": "~t", "Text! t": "t!", "Text t": "t", "~Link link": "~link", "Holder p": "~p",
+                     "u8[] v": "v", "u8! m": "m!", "u8! n": "n!", "": ""}[params]
+        caller_params = "~Holder p" if params == "Holder p" else params
+        caller_tail = ", " + caller_params if caller_params else ""
+        for method in (False, True):
+            params_tail = ", " + params if params and method else params
+            signature = f"type ReceiverGEN {{ public void f(self{params_tail})" if method else f"void fGEN({params})"
+            template = common + signature + body + (" }" if method else "")
+            plain = run(exe, "--emit", "mir", "--literal-code", template.replace("GEN", ""))
+            expected = [(line, column, kind) for _, line, column, _, _, kind in diagnostics(plain)]
+            check(len(expected) == 1 and expected[0][2] == code, template + "\n" + plain.stderr.decode())
+            generic = template.replace("GEN", "<type T>")
+            for picked in ((), ("u8",), ("u8", "u16"), ("u16", "u8")):
+                source = generic
+                for j, arg in enumerate(picked):
+                    source += (f"\nvoid inst{j}(Receiver<{arg}> r{caller_tail}) {{ r.f({arguments}); }}" if method
+                               else f"\nvoid inst{j}({caller_params}) {{ f<{arg}>({arguments}); }}")
+                output = run(exe, "--emit", "mir", "--literal-code", source)
+                actual = [(line, column, kind) for _, line, column, _, _, kind in diagnostics(output)]
+                check(actual == expected and b"Instantiated here" not in output.stderr, source + "\n" + output.stderr.decode())
+
+    for body in ("bool c = B && take(~t);", "if B { eat(~t); }"):
+        source = common + f"void f<bool B>(~Text t, ~Text w) {{ {body} eat(~w); eat(~w); }}"
+        for tail in ("", " void g(~Text t, ~Text w) { f<true>(~t,~w); }",
+                     " void g(~Text t, ~Text w, ~Text x, ~Text y) { f<true>(~t,~w); f<false>(~x,~y); }"):
+            probe(exe, source + tail, ("own.use-void",))
+    for body in ("T* f<type T>(~T value) => &value;", "T* f<type T>(T!* p) { T a := *p; return &a; }"):
+        probe(exe, common + body, ("own.pointer-escape",))
+    probe(exe, common + "void f<type T>(~T t) { auto a = dup t; }")
+
+    guarded_codes: set[str] = set()
+    for params, body, code in cases:
+        if not body.startswith("{") or code in guarded_codes:
+            continue
+        guarded_codes.add(code)
+        guarded = "if T == u16 {" + body[1:]
+        arguments = {"~Text t": "~t", "Text! t": "t!", "Text t": "t", "~Link link": "~link",
+                     "u8[] v": "v", "u8! m": "m!", "u8! n": "n!", "": ""}[params]
+        method_params = ", " + params if params else ""
+        for definition, invocation in (
+            (f"void f<type T>({params}) {{ {guarded} }}", f"void inst({params}) {{ f<X>({arguments}); }}"),
+            (f"type R<type T> {{ public void f(self{method_params}) {{ {guarded} }} }}",
+             f"void inst(R<X> r{method_params}) {{ r.f({arguments}); }}"),
+            (f"void f<type T>() {{ auto nested = [] void ({params}) {{ {guarded} }}; }}", "void inst() { f<X>(); }"),
+        ):
+            source = common + definition
+            probe(exe, source)
+            probe(exe, source + invocation.replace("X", "u8"))
+            plain = source.replace("<type T>", "").replace("T == u16", "true")
+            reference = run(exe, "--emit", "mir", "--literal-code", plain)
+            expected = [(line, column, kind) for _, line, column, _, _, kind in diagnostics(reference)]
+            check(len(expected) == 1 and expected[0][2] == code, plain + "\n" + reference.stderr.decode())
+            selected = source + invocation.replace("X", "u16")
+            output = run(exe, "--emit", "mir", "--literal-code", selected)
+            actual = [(line, column, kind) for _, line, column, _, _, kind in diagnostics(output)]
+            check(actual == expected and b"Instantiated here" in output.stderr, selected + "\n" + output.stderr.decode())
+
+
+def parametric_dup_ownership(exe: Path) -> None:
+    common = ("type Text { public u8 n; ~self {} } type Box<type T> { public T v; dup = auto; } "
+              "type Raw<type T> { public T v; } enum Opt<type T> { Some(T), else: None } "
+              "void eat<type T>(~T value) {} void two<type T>(~T a, ~T b) {} void put<type T>(~T a, T! b) {} ")
+    missing, overlap = "own.missing-void-marker", "own.access-overlap"
+    cases = (
+        ("void f<type T>(~T a) { eat(a); }", "~X x", "f<X>(~x);", ("a);",)),
+        ("Opt<T> f<type T>(T a) => Some(a);", "X x", "f<X>(x);", ("a);",)),
+        ("R f<type T, type R>(T[] a, []R(~T) g) => g(a[0]);", "X[] x, []u8(~X) g", "f<X,u8>(x,g);", ("a[0]",)),
+        ("void f<type T>(~T[2] a) { eat(a); }", "~X[2] x", "f<X>(~x);", ("a);",)),
+        ("void f<type T>(~Box<T> a) { eat(a); }", "~Box<X> x", "f<X>(~x);", ()),
+        ("void f<type T>(~T a) { eat(a); eat(a); }", "~X x", "f<X>(~x);", ("a); eat", "a); }")),
+        ("void f<type T>() { auto g = [] void (~T k) { eat(k); }; }", "", "f<X>();", ("k);",)),
+        ("void f<type T>(~T a) { two(a, ~a); }", "~X x", "f<X>(~x);", ("a, ~a", "~a);")),
+        ("void f<type T>(~T! a) { put(a, a!); }", "~X! x", "f<X>(~x!);", ("a, a!", "a!);")),
+        ("type C<type T> { public void eatSelf(self, ~T a) {} public void f(self, ~T a) { self.eatSelf(a); } }",
+         "C<X> c, ~X x", "c.f(~x);", ("a);",)),
+    )
+    for definition, params, call, markers in cases:
+        source = common + definition
+        probe(exe, source)
+        def instantiate(name: str) -> str:
+            return source + f" void inst({params.replace('X', name)}) {{ {call.replace('X', name)} }}"
+        probe(exe, instantiate("u8"))
+        if not markers:
+            continue
+        codes = (missing, overlap) if "two(a" in definition or "put(a" in definition else (missing,) * len(markers)
+        output = run(exe, "--emit", "mir", "--literal-code", instantiate("Text"))
+        expected = [(1, source.rindex(marker) + 1, code) for marker, code in zip(markers, codes, strict=True)]
+        actual = [(line, column, code) for _, line, column, _, _, code in diagnostics(output)]
+        check(actual == expected and b"Instantiated here" in output.stderr, instantiate("Text") + "\n" + output.stderr.decode())
+
+    for declaration, marker, code in (
+        ("void f<type T>(~Text t) { eat(t); }", "t);", missing),
+        ("void f<type T>(~Raw<T> a) { eat(a); }", "a);", missing),
+        ("void f<type T, usize N>(~Raw<T>[N] a) { eat(a); }", "a);", missing),
+        ("void f<type T>(~T a) { eat(~a); eat(~a); }", "~a); }", "own.use-void"),
+        ("void f<type T>(~T a) { two(~a, a); }", "a);", "own.use-void"),
+        ("type C<type T> { public u8 n; dup = void if T == u16; } void f<type T>(~C<T> a) { eat(a); }", "a);", missing),
+        ("void partial<type T>(Raw<T> p) ~p.v {} void f<type T>(~Raw<T> a) { partial(a); }", "a);", missing),
+        ("void partial<type T>(Box<T>! p) ~p.v {} void f<type T>(~Box<T>! a) { partial(a!); }", "a!);", missing),
+        ("type No<type T> { public T v; dup = void; } void partial<type T>(No<T> p) ~p.v {} "
+         "void f<type T>(~No<T> a) { partial(a); }", "a);", missing),
+    ):
+        source = common + declaration
+        output = run(exe, "--emit", "mir", "--literal-code", source)
+        exact_error(output, source, marker, code)
+        check(b"Instantiated here" not in output.stderr, output.stderr.decode())
+
+    probe(exe, common + "void partial<type T>(Box<T> box) ~box.v {} "
+          "void f<type T>(Box<T> box) { partial(box); partial(box); } void inst(Box<u8> box) { f(box); }")
+    probe(exe, common + "type C<type T> { public u8 n; dup = auto if T == u8; } "
+          "void f<type T>(C<T> a) { eat(a); eat(a); } void inst(C<u8> a) { f(a); }")
+    probe(exe, common + "type C<type T> { public u8 n; dup = auto; } "
+          "void f<type T>(C<T> a) { eat(a); eat(a); } void inst(C<Text> a) { f(a); }")
+    probe(exe, common + "T f<type T>(T a) { auto g = [T saved = a] T () => saved; return g(); } "
+          "u8 inst(u8 a) => f(a);")
+    for field in ("A<T[]> x;", "A<T[2]> x;", "A<T[]>* x;"):
+        for mode in ("", "dup = void;", "~self {}"):
+            probe(exe, f"type A<type T> {{ public {field} {mode} }} void f<type T>(~A<T> a) {{}}")
+    probe(exe, "enum Chain<type T> { More(Chain<T[2]>), End } void f<type T>(~Chain<T> a) {}")
+    recursive = "type Node<type T> { public Node<T[2]>* link; } "
+    probe(exe, recursive + "void f<type T>(~Node<T> a) {}")
+    source = common + recursive + "void f<type T>(~Node<T> a) { eat(a); }"
+    exact_error(run(exe, "--emit", "mir", "--literal-code", source), source, "a);", missing)
+    for condition, flips in (("B", False), ("!B", True), ("B && true", False), ("false || B", False),
+                             ("true && B", False), ("B == true", False), ("B != false", False)):
+        source = (common + f"type C<bool B> {{ public u8 n; dup = auto if {condition}; }} "
+                  "void f<bool B>(~C<B> a) { eat(a); }")
+        good, bad = ("false", "true") if flips else ("true", "false")
+        good_call = f"void ok(~C<{good}> x) {{ f<{good}>(~x); }}"
+        bad_call = f"void no(~C<{bad}> x) {{ f<{bad}>(~x); }}"
+        probe(exe, source)
+        probe(exe, source + good_call)
+        for calls in (good_call + bad_call, bad_call + good_call):
+            text = source + calls
+            output = run(exe, "--emit", "mir", "--literal-code", text)
+            exact_error(output, text, "a);", missing)
+            about = f"Instantiated here at <literal-code>:1:{text.index(f'f<{bad}>(~x)') + 1}."
+            check(about.encode() in output.stderr, text + "\n" + output.stderr.decode())
+    for definition, good, bad in (
+        ("void f<type T>(T p) ~p.hidden {}", "f<Visible>(~x);", "f<Private>(~x);"),
+        ("type R<type T> { public void f(self,T p) ~p.hidden {} }", "r.f(~x);", "r.f(~x);"),
+    ):
+        source = "type Visible { public u8 hidden; } type Private { u8 hidden; } " + definition
+        method = "type R" in definition
+        probe(exe, source)
+        for name, call in (("Visible", good), ("Private", bad)):
+            receiver = f"R<{name}> r, " if method else ""
+            text = source + f" void inst({receiver}~{name} x) {{ {call} }}"
+            output = run(exe, "--emit", "mir", "--literal-code", text)
+            if name == "Visible":
+                check(not diagnostics(output), text + "\n" + output.stderr.decode())
+            else:
+                exact_error(output, text, "~p.hidden", "own.contract-visibility")
+
+
+def nested_argument_moves(exe: Path) -> None:
+    common = ("type Text { public u8 n; ~self {} } bool take(~Text a) => true; "
+              "void hold(~Text a, bool c) {} void both(~Text a, Text b) {} void see(Text a, bool c) {} ")
+    for body, marker, code in (
+        ("hold(~t, take(~t));", "~t));", "own.use-void"),
+        ("both(~t, if (b) t else Text {n = 1});", "t else", "own.use-void"),
+        ("see(t, take(~t));", "~t));", "own.access-overlap"),
+    ):
+        source = common + f"void f(~Text t, bool b) {{ {body} }}"
+        exact_error(run(exe, "--emit", "mir", "--literal-code", source), source, marker, code)
+
+
+def diverging_range_bounds(exe: Path) -> None:
+    common = "^ die() { for {} } "
+    for op in ("..", "..="):
+        for value in (f"0{op}die()", f"0{op}(if (b) {{ return; }} else {{ return; }})", f"0u8{op}die()", f"die(){op}3"):
+            probe(exe, common + f"void f(bool b) {{ if b {{ auto range = {value}; }} }}")
+        probe(exe, common + f"void f(bool b) {{ if b {{ for u8 x in 0{op}die() {{}} }} }}")
+        for left, marker, code in (("(1 / 0)", "1 / 0", "type.literal-zero"), ("true", "true", "type.range-bounds")):
+            source = common + f"void f(bool b) {{ if b {{ auto range = {left}{op}die(); }} }}"
+            exact_error(run(exe, "--emit", "mir", "--literal-code", source), source, marker, code)
+
 
 def independent_ownership_diagnostics(exe: Path) -> None:
     common = ("type Text { public u8 n; ~self {} } type Field { public u8 n; } type Box { public Field x; } "
@@ -1184,6 +1409,10 @@ def main() -> None:
         isolated(forward_global_values, exe, subdir="forward-globals"),
         task(partial_address_and_indirect_overlap, exe),
         task(ownership_diagnostic_counts, exe),
+        task(definition_owned_operations, exe),
+        task(parametric_dup_ownership, exe),
+        task(nested_argument_moves, exe),
+        task(diverging_range_bounds, exe),
         task(independent_ownership_diagnostics, exe),
         task(focused, exe),
     ])

@@ -122,10 +122,12 @@ namespace AOO::Frontend::MIR {
             return types.table.ids.at({TypeForm::Primitive, std::move(name)});
         }
 
-        inline bool implicitDup(SemanticTypeID type) const {
+        inline DupMode duplication(SemanticTypeID type) const {
             auto it = types.duplication.find(types.table.valueType(type));
-            return it != types.duplication.end() && it->second == DupMode::Implicit;
+            return it != types.duplication.end() ? it->second : DupMode::Explicit;
         }
+
+        inline bool implicitDup(SemanticTypeID type) const { return duplication(type) == DupMode::Implicit; }
 
         inline bool marker(ExprID id, std::string_view op) const {
             const auto& s = ast.exprs[id.index].syntax;
@@ -140,9 +142,9 @@ namespace AOO::Frontend::MIR {
         }
 
         inline void ownershipError(SourceRange at, std::string code, std::string message, LocalID subject,
-            std::optional<LocalID> peer = {}) {
-            if (definition) fn.definitionIssues.push_back({{std::move(code), std::move(message), at}, subject, peer});
-            else error(at, std::move(code), std::move(message));
+            std::optional<LocalID> peer = {}, std::string help = {}) {
+            if (definition) fn.definitionIssues.push_back({{std::move(code), std::move(message), at, {}, DiagnosticSeverity::Error, {}, std::move(help)}, subject, peer});
+            else error(at, std::move(code), std::move(message), std::move(help));
         }
 
         inline BlockID block() { fn.blocks.emplace_back(); return fn.blocks.size() - 1; }
@@ -212,7 +214,9 @@ namespace AOO::Frontend::MIR {
         }
 
         inline Operand take(const Place& p) const {
-            return {p, p.type.index > TypeTable::inferred.index && !implicitDup(p.type) ? Access::Move : Access::Read};
+            const auto mode = duplication(p.type);
+            if (definition && mode == DupMode::Dependent) return {p, Access::Read, {}, false, true};
+            return {p, p.type.index > TypeTable::inferred.index && mode != DupMode::Implicit ? Access::Move : Access::Read};
         }
 
         inline std::vector<Place> contract(const FunctionDecl* f, std::size_t slot, Place base, bool declaration = false) {
@@ -246,7 +250,7 @@ namespace AOO::Frontend::MIR {
                             && types.table[parent].declaration
                             && !index.members.at(*types.table[parent].declaration).fieldVisible(c.path[i].symbol, c.at.source, names)
                         )
-                            error(c.at.source, "own.contract-visibility", "This field is private at the contract declaration.");
+                            ownershipError(c.at.source, "own.contract-visibility", "This field is private at the contract declaration.", base.local);
                     } else order.push_back(c.path[i].symbol.index);
                     p = project(p, {ProjectionKind::Field, field, step});
                 }

@@ -412,3 +412,31 @@ def check_independent_projections(executable: Path) -> None:
         loop = "void f<type... Ts>(u16 y) { for type U in Ts { if U == u8 { u8 s = y; } } }"
         verify(executable, loop + " void use(u16 y) { f<>(y); f<u16>(y); }", shipped_std=shipped_std)
         verify(executable, loop + " void use(u16 y) { f<u8>(y); }", "y;", "type.mismatch", shipped_std=shipped_std)
+
+
+def check_contextual_trial_paths(executable: Path) -> None:
+    comparisons = (
+        ("Color x", "x == Red", "Red == x"),
+        ("u8*? x", "x == void", "void == x"),
+        ("u16[] x", 'x == "é"', '"é" == x'),
+        ("u8 x, bool flag", "x == (if (flag) 3 else 4)", "(if (flag) 3 else 4) == x"),
+        ("u8 x, u8 k", "x == (match k { 0 => 3; else => 4; })", "(match k { 0 => 3; else => 4; }) == x"),
+        ("Color x, bool flag", "x == (if (flag) Red else Blue)", "(if (flag) Red else Blue) == x"),
+        ("u16[] x, u8 k", 'x == (match k { 0 => "😀"; else => "😎"; })', '(match k { 0 => "😀"; else => "😎"; }) == x'),
+        ("u8 x, u8 y, bool flag", "x == (if (flag) y else 3)", "(if (flag) y else 3u8) == x"),
+        ("u16[] x, u16[2] y, bool flag", 'x == (if (flag) y else "😀")', '(if (flag) "😀" else y) == x'),
+        ("Color x, Color y, bool flag", "x == (if (flag) y else Red)", "(if (flag) Red else y) == x"),
+    )
+    for generic in ("", "<type T>"):
+        for params, direct, reverse in comparisons:
+            verify(executable, f"enum Color {{ Red, Blue, dup = auto; }} bool f{generic}({params}) => {direct} && {reverse};", stage="mir")
+        verify(executable, "u8 C = 3; usize select<u8... Ns>() => Ns:len; "
+               f"usize f{generic}() => select<C + 1, (if (true) 2 else 3)>();", stage="mir")
+        verify(executable, "void collect(u8[2]... values) {} "
+               f"void f{generic}() {{ collect([1; if (true) 2 else 3]); }}", stage="mir")
+        verify(executable, "void collect(u8[2]... values) {} "
+               f"void f{generic}() {{ collect([1; 1 + 1]); }}", stage="mir")
+        verify(executable, "type X { public u8 n; u16 op+(self, u8 n) => n; u8 op+(u8 n, self) => n; } "
+               f"void f{generic}(X x) {{ u16 left = X:op+(x, 3); u8 right = X:op+(3, x); }}", stage="mir")
+    verify(executable, "u16 C = 3; void select<u8... Ns>() {} void f() { select<C + 1>(); }",
+           "C + 1", "type.argument-distribution")

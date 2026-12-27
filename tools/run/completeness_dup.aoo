@@ -1,0 +1,37 @@
+type Box<type T> { public T value; dup = auto; }
+enum Opt<type T> { Some(T), else: None }
+
+void eat<type T>(~T a) {}
+void both<type T>(~T a, ~T b) {}
+void partial<type T>(Box<T> a) ~a.value {}
+
+T keep<type T>(~T a) { eat(a); eat(a); return a; }
+Opt<T> makeOpt<type T>(T a) => Some(a);
+void copyThenMove<type T>(~T a) { both(a, ~a); }
+T keepCapture<type T>(T a) {
+    auto action = [T saved = a] T () => saved;
+    return action();
+}
+
+type Processor<type T> {
+    void consume(self, ~T a) {}
+    public T keep(self, ~T a) { self.consume(a); return a; }
+}
+
+u8 keepPart<type T>(Box<T> a, []u8(T) read) {
+    partial(a);
+    return read(a.value);
+}
+
+i32 main() {
+    Processor<u8> processor = {};
+    u8 source = 7;
+    copyThenMove(source);
+    u8 a = keep(source);
+    u8 b = makeOpt(a) else return 1;
+    u8 c = keepCapture(b);
+    u8 d = processor.keep(c);
+    Box<u8> box = {value = d};
+    u8 e = keepPart(box, [] u8(u8 n) => n);
+    return (a + b + c + d + e + source) as i32;
+}

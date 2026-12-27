@@ -43,6 +43,15 @@ namespace AOO::Frontend {
             return *cached;
         }
 
+        inline std::optional<std::uint64_t> integerValue(ExprID id, unsigned width, bool signedType) {
+            auto at = ast.exprs[id.index].source;
+            try {
+                const auto value = evaluate(id, at, false);
+                if (!value.floating && value.integral()) return value.integerBits(width, signedType);
+            } catch (const ExactNumber::Error&) {}
+            return {};
+        }
+
         inline std::string_view signedSuffix(ExprID operand) const {
             while (const auto* group = std::get_if<GroupExpr>(&ast.exprs[operand.index].syntax)) operand = group->expression;
             const auto* literal = std::get_if<LiteralExpr>(&ast.exprs[operand.index].syntax);

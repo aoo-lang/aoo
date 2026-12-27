@@ -95,7 +95,7 @@ namespace AOO::Frontend::MIR {
             const auto make = [&] { return Lowerer(index, names, types, resolved.at(ref.file), ref, instance, options, program, !definitions.empty()); };
             if (auto fn = make().run()) {
                 program.functions.push_back(std::move(*fn));
-                if (!options.checkDefinitionOwnership) addLambdas(ref, instance, ast.decls[ref.declaration.index].source);
+                addLambdas(ref, instance, ast.decls[ref.declaration.index].source);
             }
         };
         if (!definitions.empty()) {

@@ -159,7 +159,7 @@ namespace AOO::Frontend::MIR {
         }
         inline void use(State& state, const Operand& arg, SourceRange at) {
             at = arg.source.value_or(at);
-            if (arg.access == Access::Move && rejectedMoves && rejectedMoves->contains({at, arg.place.local})) return;
+            if (arg.checkedBorrow || (rejectedMoves && rejectedMoves->contains({at, arg.place.local}))) return;
             if ((arg.access == Access::Move || arg.access == Access::Transfer) && !canMove(arg.place, at, arg.access == Access::Transfer)) return;
             access(state, arg.place, at, arg.access);
         }
@@ -176,7 +176,10 @@ namespace AOO::Frontend::MIR {
                     if (canMove(op.place, op.at, true, true)) access(state, op.place, op.at, Access::Move);
                     break;
                 case InstructionKind::Observe: {
-                    if (op.region) break;
+                    if (op.region) {
+                        if (op.operation == "borrow" || op.operation == "borrow-mut") use(state, {op.place}, op.at);
+                        break;
+                    }
                     const auto& p = op.place;
                     if (op.operation == "consume-part") { use(state, {p, Access::Move}, op.at); break; }
                     if (op.operation == "frame-address") break;
@@ -613,6 +616,14 @@ namespace AOO::Frontend::MIR {
                 unknown[p.local] = std::min(unknown[p.local], at.begin);
             };
             const auto read = [&](const Operand& arg, SourceRange at) {
+                if (arg.dependentMove) {
+                    // The read itself is required, while any invalidation is instance-specific.
+                    unknown[arg.place.local] = std::min(unknown[arg.place.local], arg.source.value_or(at).end);
+                    if (const auto& view = fn.locals[arg.place.local].packElementView)
+                        unknown[view->local] = std::min(unknown[view->local], arg.source.value_or(at).end);
+                    return;
+                }
+                if (arg.access == Access::Address || arg.access == Access::Transfer) return;
                 const auto type = types.valueType(arg.place.type);
                 const auto form = types[type].form;
                 // A pointer or slice has a fixed ownership rule even when
@@ -631,7 +642,7 @@ namespace AOO::Frontend::MIR {
                 for (const auto& arg : block.exit->inputs) read(arg, block.exit->at);
                 for (const auto& op : block.instructions) {
                     if (op.kind == InstructionKind::Assign) produced[op.place.local] = true;
-                    for (const auto& arg : op.inputs) read(arg, op.at);
+                    if (op.operation != "&") for (const auto& arg : op.inputs) read(arg, op.at);
                     if (op.place.type.index <= TypeTable::inferred.index) unstable(op.place, op.at);
                 }
             }

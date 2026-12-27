@@ -737,13 +737,17 @@ namespace AOO::Frontend {
             ID first = deferred, last = deferred;
             if (range.first && !inferFirst) first = checker().expression(file, *range.first, fixedType(bound));
             if (range.last) last = checker().expression(file, *range.last, fixedType(bound == deferred && integerType(first) && constants.matches(*range.last) ? first : bound));
-            if (inferFirst) first = checker().expression(file, *range.first, fixedType(last));
+            if (inferFirst) first = checker().expression(file, *range.first, fixedType(result.table[last].name == "^" ? deferred : last));
             if (first == error || last == error) return error;
-            if ((range.first && first == deferred) || (range.last && last == deferred)) return deferred;
+            const auto leaves = [&](ID type) { return result.table[type].name == "^"; };
+            const bool diverges = leaves(first) || leaves(last);
+            if (!diverges && ((range.first && first == deferred) || (range.last && last == deferred))) return deferred;
             for (auto item : {range.first, range.last}) {
-                if (item && !integerType(record(file, *item).type))
+                const auto type = item ? record(file, *item).type : deferred;
+                if (type != deferred && !leaves(type) && !integerType(type))
                     return fail(ast(file).exprs[item->index].source, "type.range-bounds", "A range bound must have an integer type.");
             }
+            if (diverges) return result.table.primitive("^");
             if (bound != deferred) return result.table.wrap(form, bound);
             if (!range.first) return result.table.wrap(form, last);
             if (!range.last) return result.table.wrap(form, first);

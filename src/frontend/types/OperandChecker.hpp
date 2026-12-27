@@ -578,7 +578,13 @@ namespace AOO::Frontend {
             if (lhsType == error || rhsType == error) return error;
             const auto diverges = [&](std::optional<ID> type) { return type && result.table[*type].name == "^"; };
             const auto traitObject = [&](std::optional<ID> type) { return type && result.table[*type].form == TypeForm::TraitImplementation; };
-            if (diverges(lhsType) || diverges(rhsType)) return result.table.primitive("^");
+            const auto divergingOperands = [&](bool checkLeft, bool checkRight) {
+                // The operator will not run, but its operands still need their own types.
+                const auto left = checkLeft ? inLeft([&] { return expression(file, lhs); }) : deferred;
+                const auto right = checkRight ? expression(file, rhs) : deferred;
+                return left == error || right == error ? error : result.table.primitive("^");
+            };
+            if (diverges(lhsType) || diverges(rhsType)) return divergingOperands(!lhsType, !rhsType);
             if (traitObject(lhsType) || traitObject(rhsType))
                 return fail(ast(file).exprs[id.index].source, "type.operator-operand", "A trait implementation object cannot be an operator operand.");
             std::optional<Diagnostic> rejected;
@@ -588,7 +594,7 @@ namespace AOO::Frontend {
             auto left = lhsType ? *lhsType : leftLiteral ? deferred : inLeft([&] { return expression(file, lhs, unboundOperand()); });
             auto right = rhsType ? *rhsType : rightLiteral ? deferred : expression(file, rhs, unboundOperand());
             if (left == error || right == error) return error;
-            if (diverges(left) || diverges(right)) return result.table.primitive("^");
+            if (diverges(left) || diverges(right)) return divergingOperands(leftLiteral, rightLiteral);
             if (traitObject(left) || traitObject(right))
                 return fail(ast(file).exprs[id.index].source, "type.operator-operand", "A trait implementation object cannot be an operator operand.");
             const auto noOperator = [&](SourceRange at) {

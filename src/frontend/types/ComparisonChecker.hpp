@@ -445,6 +445,12 @@ namespace AOO::Frontend {
             const auto a = leftKind == ArgumentKind::Quoted ? std::nullopt : probeOperand(file, *left);
             const auto b = rightKind == ArgumentKind::Quoted ? std::nullopt : probeOperand(file, *right);
             if (a == error || b == error) return error;
+            const auto diverges = [&](std::optional<ID> type) { return type && result.table[*type].name == "^"; };
+            if (diverges(a) || diverges(b)) {
+                const auto x = a ? *a : expression(file, *left);
+                const auto y = b ? *b : expression(file, *right);
+                return x == error || y == error ? error : result.table.primitive("^");
+            }
             const auto traitObject = [&](std::optional<ID> type) {
                 return type && result.table[*type].form == TypeForm::TraitImplementation;
             };
@@ -520,24 +526,84 @@ namespace AOO::Frontend {
                 const auto& operand = result.table[type];
                 return operand.form == TypeForm::Primitive && TypeTable::width(operand.name) != 0;
             };
-            const bool numericLeft = a && !b && numeric(*a) && constants.matches(*right);
-            const bool numericRight = b && !a && numeric(*b) && constants.matches(*left);
+            const auto everyValue = [&](this const auto& visit, ExprID expr, const auto& accept) -> bool {
+                const auto id = ungroup(file, expr);
+                const auto& syntax = ast(file).exprs[id.index].syntax;
+                const auto arm = [&](const BodySyntax& body) {
+                    const auto* value = std::get_if<ExprID>(&body);
+                    return value && visit(*value, accept);
+                };
+                if (const auto* branch = std::get_if<IfExpr>(&syntax)) return arm(branch->thenBranch) && arm(branch->otherwise);
+                if (const auto* match = std::get_if<MatchExpr>(&syntax)) return !match->body.arms.empty()
+                    && std::ranges::all_of(match->body.arms, [&](const auto& item) { return arm(item.body); });
+                return accept(id);
+            };
+            const auto fixedTypeOf = [&](ExprID value) -> ID {
+                const auto& syntax = ast(file).exprs[value.index].syntax;
+                if (const auto* literal = std::get_if<LiteralExpr>(&syntax);
+                    literal && (literal->tokenKind == TokenKind::Integer || literal->tokenKind == TokenKind::Float)) {
+                    const auto token = interner.text(literal->spelling);
+                    const auto suffix = NumericLiteral(token, literal->tokenKind == TokenKind::Float).suffix;
+                    return suffix.empty() ? deferred : result.table.primitive(suffix);
+                }
+                if (!std::holds_alternative<NameExpr>(syntax)) return deferred;
+                const auto* entry = use(file, value);
+                if (!entry) return deferred;
+                if (const auto& binding = entry->target.binding) {
+                    const auto& scope = lexicalBindings(*entry);
+                    if (const auto found = scope.find({binding->file, binding->begin}); found != scope.end())
+                        return result.table.valueType(found->second);
+                }
+                if (const auto* ref = identity(entry))
+                    if (const auto found = global.declared.find({ref->file, ref->declaration.index, ref->declarator}); found != global.declared.end())
+                        return result.table.valueType(found->second);
+                return deferred;
+            };
+            const auto fixedBuiltin = [&](ID known, ExprID contextual) {
+                const auto& shape = result.table[known];
+                if (numeric(known) && everyValue(contextual, [&](ExprID value) {
+                    if (constants.matches(value)) return constants.fits(value, known);
+                    const auto type = fixedTypeOf(value);
+                    return numeric(type) && result.table.accepts(known, type, false);
+                })) return true;
+                if (op != "==" && op != "!=") return false;
+                if (shape.form == TypeForm::Nullable && nullableLiteral(file, contextual)) return true;
+                if (const auto* members = membersOf(known); members && members->enumeration && everyValue(contextual, [&](ExprID value) {
+                    return fixedTypeOf(value) == known || namedEmptyVariant(file, value, known);
+                })) {
+                    return enumTag(*members) != result.table.primitive("void") && equalityType(known, true) == boolean;
+                }
+                if (shape.form != TypeForm::Array && shape.form != TypeForm::Slice) return false;
+                const auto element = result.table.valueType(shape.parts.front());
+                const auto& encoding = result.table[element].name;
+                if (encoding != "u8" && encoding != "u16" && encoding != "u32") return false;
+                const auto expected = result.table.wrap(TypeForm::Array, element);
+                std::optional<std::size_t> length;
+                return everyValue(contextual, [&](ExprID value) {
+                    const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[value.index].syntax);
+                    std::size_t units = 0;
+                    if (literal && literal->tokenKind == TokenKind::String) {
+                        if (!compatibleQuote(interner.text(literal->spelling), false, expected, false, &units)) return false;
+                    } else {
+                        const auto& fixed = result.table[fixedTypeOf(value)];
+                        if (fixed.form != TypeForm::Array || result.table.valueType(fixed.parts.front()) != element || !fixed.length) return false;
+                        units = *fixed.length;
+                    }
+                    if (!length) length = units;
+                    return length == units;
+                });
+            };
             if (a && b) {
                 if (auto builtin = builtinComparison(file, id, left, *a, right, *b, op)) return *builtin;
-            } else if (numericLeft || numericRight) {
-                // A pure numeric literal tree has no declarations or candidate
-                // side effects to roll back. A fitting primitive context gives
-                // the same built-in result as the speculative check.
-                const auto operand = numericLeft ? *right : *left;
-                const auto other = numericLeft ? *a : *b;
-                if (constants.fits(operand, other)) {
-                    const auto actual = checker().expression(file, operand, fixedType(other));
-                    if (actual == error) return error;
-                    if (auto builtin = builtinComparison(file, id, left, numericLeft ? other : actual,
-                        right, numericLeft ? actual : other, op)) return *builtin;
-                }
+            } else if ((a && !b && fixedBuiltin(*a, *right)) || (b && !a && fixedBuiltin(*b, *left))) {
+                // The operand form and its context establish built-in
+                // compatibility without speculatively checking the program.
+                const auto [x, y] = natural(checker(), false);
+                if (x == error || y == error) return error;
+                if (auto builtin = builtinComparison(file, id, left, x, right, y, op)) return *builtin;
             }
-            else if ((!a || builtinOperator(*a, primary, 2)) && (!b || builtinOperator(*b, primary, 2))) {
+            else if ((!a || builtinOperator(*a, primary, 2)) && (!b || builtinOperator(*b, primary, 2))
+                && !(a && numeric(*a) && constants.matches(*right)) && !(b && numeric(*b) && constants.matches(*left))) {
                 const bool builtinApplies = checkingTrial([&](Derived& trial) {
                     const auto [x, y] = natural(trial, false);
                     return x != error && y != error && trial.builtinComparison(file, id, left, x, right, y, op).has_value()

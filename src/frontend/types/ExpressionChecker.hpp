@@ -123,7 +123,8 @@ namespace AOO::Frontend {
                 const bool contextual = shape.form == TypeForm::Range || shape.form == TypeForm::InclusiveRange;
                 const auto bound = context == ExpressionUse::Index ? expected : contextual ? shape.parts.front() : deferred;
                 const auto type = rangeType(file, *range, bound);
-                if (range->first && range->last && type.index > inferred.index) {
+                const auto form = result.table[type].form;
+                if (range->first && range->last && (form == TypeForm::Range || form == TypeForm::InclusiveRange)) {
                     const auto element = result.table[type].parts.front();
                     const auto first = knownValue(file, *range->first, element);
                     const auto last = knownValue(file, *range->last, element);
@@ -158,7 +159,7 @@ namespace AOO::Frontend {
             if (const auto* assign = std::get_if<AssignmentExpr>(&syntax)) {
                 const auto op = interner.text(assign->operation);
                 const auto left = expression(file, assign->left, fixedType(deferred), false, ExpressionUse::MutablePlace);
-                if (left == error) return error;
+                if (left == error || result.table[left].name == "^") return left;
                 if (left != deferred && category(file, assign->left) != ValueCategory::Place)
                     return fail(node.source, "type.assignment-place", "The left operand of an assignment must be a place.");
                 if (left == deferred) return deferred;
@@ -168,7 +169,7 @@ namespace AOO::Frontend {
                 else {
                     const auto value = binaryType(file, id, assign->left, assign->right, op.substr(0, op.size() - 1), left);
                     record(file, id).constantBits.reset();
-                    if (value == error || value == deferred) return value;
+                    if (value == error || value == deferred || result.table[value].name == "^") return value;
                     if (!result.table.accepts(left, value, false))
                         return fail(node.source, "type.mismatch", "The operator result cannot be assigned back to this place.");
                 }
@@ -437,6 +438,7 @@ namespace AOO::Frontend {
         inline ID unwrapType(FileID file, ExprID id, const UnwrapExpr& unwrap) {
             const auto at = ast(file).exprs[id.index].source;
             const auto source = expression(file, unwrap.operand);
+            if (result.table[source].name == "^") return source;
             auto& failures = record(file, id).failures;
             failures.clear();
             record(file, id).forwardedFailures.clear();

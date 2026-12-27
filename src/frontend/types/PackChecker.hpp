@@ -641,7 +641,7 @@ namespace AOO::Frontend {
             };
             for (const auto& diagnostic : result.diagnostics | std::views::drop(first)) {
                 if (diagnostic.severity != DiagnosticSeverity::Error
-                    || (!diagnostic.code.starts_with("type.") && !diagnostic.code.starts_with("resolve."))
+                    || (!diagnostic.code.starts_with("type.") && !diagnostic.code.starts_with("resolve.") && !diagnostic.code.starts_with("own."))
                     || !containsExposure(body, diagnostic.range)) continue;
                 const auto operation = diagnostic.definitionOperation.value_or(body);
                 if (dependsOnParameter(operation) || overlaps(dependencies.guarded, operation)) continue;
@@ -746,11 +746,27 @@ namespace AOO::Frontend {
             }
         }
 
-        inline GenericDefinitions::OwnershipScope ownershipScope(const DefinitionDependencies& dependencies, SourceRange body) {
+        inline GenericDefinitions::OwnershipScope ownershipScope(const DefinitionDependencies& dependencies, const FunctionInstance& frame, SourceRange body) {
             GenericDefinitions::OwnershipScope scope{body.end};
             const auto pending = dependencies.pendingControl.find(body.file);
             if (pending == dependencies.pendingControl.end()) return scope;
             const auto& tree = ast(body.file);
+            const auto callCanExit = [&](const auto& expression, const CallExpr& call) {
+                const auto id = static_cast<std::size_t>(&expression - tree.exprs.data());
+                if (const auto found = frame.expressions.find(id); found != frame.expressions.end()) {
+                    const auto type = found->second.type;
+                    if (type.index > inferred.index && concreteType(type)) return result.table[type].name == "^";
+                }
+                const auto* ref = identity(use(body.file, ungroup(body.file, call.callee)));
+                if (!ref) return true;
+                const auto& node = syntaxOf(*ref);
+                const auto* fn = std::get_if<FunctionDecl>(&node);
+                if (!fn) return true;
+                const auto& written = ast(ref->file).types[fn->result.index].syntax;
+                if (const auto* builtin = std::get_if<BuiltinType>(&written)) return interner.text(builtin->spelling) == "^";
+                const auto* resolved = use(ref->file, fn->result);
+                return !resolved || resolved->target.status != NameStatus::Builtin;
+            };
             for (auto at : pending->second) {
                 if (!containsExposure(body, at)) continue;
                 scope.pending.push_back(at);
@@ -770,8 +786,9 @@ namespace AOO::Frontend {
                         || std::holds_alternative<BreakStmt>(stmt.syntax) || std::holds_alternative<ContinueStmt>(stmt.syntax)
                         || std::holds_alternative<ForStmt>(stmt.syntax) || std::holds_alternative<YieldStmt>(stmt.syntax));
                 }) || std::ranges::any_of(tree.exprs, [&](const auto& expr) {
-                    return containsExposure(at, expr.source) && (std::holds_alternative<CallExpr>(expr.syntax)
-                        || std::holds_alternative<UnwrapExpr>(expr.syntax));
+                    if (!containsExposure(at, expr.source)) return false;
+                    if (const auto* call = std::get_if<CallExpr>(&expr.syntax)) return callCanExit(expr, *call);
+                    return std::holds_alternative<UnwrapExpr>(expr.syntax);
                 });
                 if (canLeave) scope.before = std::min(scope.before, first);
             }
@@ -783,6 +800,7 @@ namespace AOO::Frontend {
         inline void checkDefinitions(GenericDefinitions* definitions, const DefinitionDependencies& dependencies,
             std::vector<Diagnostic>& independent) try {
             checkingDefinitions = true;
+            std::erase_if(result.duplication, [&](const auto& item) { return !concreteType(item.first); });
             for (auto& [file, types] : result.files) types.aliasApplications.clear();
             result.checkedBranches.clear();
             for (const auto& [file, input] : index.files) {
@@ -847,7 +865,7 @@ namespace AOO::Frontend {
                                 if (!definitions->ownershipOnly) definitions->bodies.push_back(slot);
                                 if (publish) {
                                     definitions->ownershipBodies.push_back(slot);
-                                    definitions->ownershipScopes.emplace(slot, ownershipScope(dependencies, node.source));
+                                    definitions->ownershipScopes.emplace(slot, ownershipScope(dependencies, frame, node.source));
                                 }
                             }
                         }
@@ -861,9 +879,13 @@ namespace AOO::Frontend {
                 }
             }
             if (!definitions) return;
-            if (!definitions->ownershipOnly) for (std::size_t i = 0; i < result.table.entries.size(); ++i) {
+            // A field can name another specialization without needing its layout.
+            // Inspect checked types, leaving field discovery to the recursive duplication query.
+            const auto checkedTypes = result.table.entries.size();
+            for (std::size_t i = 0; i < checkedTypes; ++i) {
                 const ID id{i};
                 checker().duplication(id);
+                if (definitions->ownershipOnly) continue;
                 const auto* members = membersOf(id);
                 if (!members || result.table[id].parts.empty()) continue;
                 if (members->enumeration && concreteType(id) && !result.enums.contains(id))

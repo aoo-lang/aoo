@@ -843,7 +843,9 @@ namespace AOO::Frontend {
         std::map<std::pair<FileID, std::size_t>, SemanticTypeID> payloadTypes;
     };
 
-    enum struct DupMode { Explicit, Implicit, Disabled };
+    // In a symbolic check, NonImplicit groups explicit and disabled.
+    // Dependent leaves implicit duplication possible as well.
+    enum struct DupMode { Explicit, Implicit, Disabled, NonImplicit, Dependent };
 
     // Append ranges from one file in start order. An earlier range with a
     // greater end already contains every query that a later, shorter range could cover.

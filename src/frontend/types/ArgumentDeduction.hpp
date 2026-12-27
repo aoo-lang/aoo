@@ -147,6 +147,44 @@ namespace AOO::Frontend {
             });
         }
 
+        inline std::optional<ID> constantIntegerOperationType(FileID file, ExprID expr) {
+            const auto id = ungroup(file, expr);
+            const auto* binary = std::get_if<BinaryExpr>(&ast(file).exprs[id.index].syntax);
+            if (!binary) return {};
+            const auto op = interner.text(binary->operation);
+            if (op != "+" && op != "-" && op != "*" && op != "/" && op != "%" && op != "&" && op != "|" && op != "^") return {};
+            const auto constant = [&](ExprID operand) {
+                const auto name = ungroup(file, operand);
+                if (!std::holds_alternative<NameExpr>(ast(file).exprs[name.index].syntax)) return deferred;
+                const auto* entry = use(file, name);
+                if (!entry) return deferred;
+                const auto* ref = identity(entry);
+                if (entry->target.kind != "comptime-parameter" && (!ref || !std::holds_alternative<VariableDecl>(syntaxOf(*ref)))) return deferred;
+                return checker().bindingValue(*entry);
+            };
+            const auto left = constant(binary->left), right = constant(binary->right);
+            const auto first = left == deferred ? right : left;
+            if (first == deferred) return {};
+            const auto& sample = result.table[first];
+            if (!sample.bits) return {};
+            const auto type = sample.parts.front();
+            if (!integerType(type)) return {};
+            const auto& name = result.table[type].name;
+            const IntegerValue integer{TypeTable::width(name), name.starts_with('i')};
+            const auto bits = [&](ID known, ExprID operand) -> std::optional<std::uint64_t> {
+                if (known != deferred) {
+                    const auto& value = result.table[known];
+                    return value.parts.front() == type ? value.bits : std::nullopt;
+                }
+                auto numbers = literals(file);
+                if (!numbers.matches(operand) || compatibleLiteral(file, operand, type, true) != true) return {};
+                return numbers.integerValue(operand, integer.width, integer.signedType);
+            };
+            const auto a = bits(left, binary->left), b = bits(right, binary->right);
+            if (a && b && integer.apply(op, *a, *b, wrapping)) return type;
+            return {};
+        }
+
         inline bool writtenTraitCombination(FileID file, TypeOrExpr operand) {
             if (const auto* id = std::get_if<TypeID>(&operand)) {
                 const auto& syntax = ast(file).types[id->index].syntax;
@@ -347,6 +385,8 @@ namespace AOO::Frontend {
                         return entry->second = result.table.accepts(want, result.table[bound].parts.front(), true);
                     if (const auto compatible = compatibleLiteral(file, expr, want, true))
                         return entry->second = *compatible;
+                    if (const auto actual = inExpansion(frames[arg], [&] { return constantIntegerOperationType(file, expr); }))
+                        return entry->second = result.table.accepts(want, *actual, true);
                     entry->second = argumentTrial([&](Derived& trial) {
                         return trial.inExpansion(frames[arg], [&] {
                             return trial.comptimeArgument(file, expr, generic, types, offset + slot, owner, trait);
