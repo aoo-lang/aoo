@@ -121,7 +121,7 @@ public:
 
     /// Destroys the elements in reverse order and keeps the capacity.
     void clear(self!) {
-        for (; self.count != 0;) {
+        for self.count != 0 {
             self.count--;
             ~self.storage[self.count];
         }
