@@ -63,3 +63,7 @@ enum Kind<type T> if T:type:size <= 8 as u8 { // OK: `8 as u8` is a conversion i
     Plain,
     Fancy,
 }
+
+trait Checked {}
+type Unused<type T> {}
+trait Checked in Unused<type T> if Undeclared in T {} // Error: `Undeclared` isn't declared, whatever `T` is.

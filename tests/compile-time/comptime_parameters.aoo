@@ -213,3 +213,23 @@ void addressConstants() {
     type Bytes = u8[identifier<(Ref {target = &left, id = 4})>]; // OK: `u8[4]`. The address isn't used.
     u8* pointer = address<(Ref {target = &left})>; // Error: The initializer isn't compile-time known for this argument.
 }
+
+trait Drawn {}
+void drawn<Drawn* Target>() {} // Error: A trait pointer can't be the type of a comptime value parameter.
+
+^ stop() { for {} }
+void consumeAny<type T>(T value) {}
+void consumeBoth<type T>(T one, T two) {}
+void consumeAll<type... Ts>(Ts... values) {}
+
+void neverReturns() {
+    consumeBoth(stop(), 1u8); // OK: `T` is `u8` from the other argument.
+}
+
+void neverDecides() {
+    consumeAny(stop()); // OK: Nothing else decides `T`, so it's `^`.
+}
+
+void neverInPack() {
+    consumeAll(stop(), 1u8); // OK: The first element is `^`.
+}

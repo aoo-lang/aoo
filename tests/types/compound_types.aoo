@@ -162,3 +162,30 @@ type Tagged<type U := u8> {} // Error: The parameter is named `T` in the other b
 type Tagged<type T> {} // Error: The other blocks give `T` a default value.
 type Tagged<type T := u16> {} // Error: The default value is `u8` in the other blocks.
 type Tagged<enum T := u8> {} // Error: `T` is declared with `type` in the other blocks.
+
+type DuplicateMethod {
+    public u8 get(self) => 1;
+    public u8 get(self, u8 index) => index; // Error: `get` is already declared. There's no overloading.
+}
+
+type FieldAndMethod {
+    public u8 count;
+    public u8 count(self) => self.count; // Error: The field `count` has the same name.
+}
+
+type StaticAndMethod {
+    public u8 make() => 1;
+    public u8 make(self) => 2; // Error: `make` is already declared.
+}
+
+type AcrossBlocks {
+    public u8 value;
+}
+
+type AcrossBlocks {
+    public u8 value(self) => 1; // Error: The other block declares a field with this name.
+}
+
+type Parametric<type count> {
+    public u8 count; // OK: A field isn't a name in any scope.
+}

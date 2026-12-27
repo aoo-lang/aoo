@@ -384,3 +384,20 @@ void onlyElse(Grade grade, ~Message message) {
         else { print("done"); } // Error: A `match` whose only arm is `else` always runs that arm. Write its body without the `match`, then `~message;`.
     };
 }
+
+u8 genericCover<u8 High>(u8 value) => match value {
+    0..High => 1; // OK: Also if the range is empty.
+    3 => 2; // OK: It's only covered by a pattern that depends on a comptime parameter.
+    else => 3; // OK
+};
+
+u8 genericFull<u8 High>(u8 value) => match value {
+    0..=High => 1;
+    else => 2; // OK: Also for `255`, because the previous arm depends on a comptime parameter.
+};
+
+void genericCovers() {
+    u8 empty = genericCover<0>(1); // OK
+    u8 covered = genericCover<10>(1); // OK
+    u8 full = genericFull<255>(1); // OK
+}

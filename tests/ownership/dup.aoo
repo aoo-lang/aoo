@@ -179,3 +179,13 @@ bool closer_void = Closer:type:dup_void; // true: Disabled automatically by the 
 bool pair_auto = Pair<u8, f32>:type:dup_auto; // true
 bool pair_with_a_auto = Pair<u8, A>:type:dup_auto; // false
 bool wrapper_auto = Wrapper:type:dup_auto; // Error: `Wrapper` is parametric. Use a concrete instantiation like `Wrapper<u8>`.
+
+type UnknownTrait<type T> {
+    public T value;
+    dup = auto if Undeclared in T; // Error: `Undeclared` isn't declared, whatever `T` is.
+}
+
+type UnknownName<type T> {
+    public T value;
+    dup = void if undeclared; // Error: `undeclared` isn't declared.
+}

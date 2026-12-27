@@ -498,3 +498,29 @@ Offset rightOperand() {
 void pathEvaluationOrder() {
     u8 first = Offset:op-(leftOperand(), rightOperand()); // `1`: The arguments are evaluated from left to right, although `self` is the second one.
 }
+
+type RepeatedForms {
+    u8 op-(self) => 1;
+    u8 op-(self, u8 other) => other; // OK: The binary form is a separate declaration.
+    u8 op-(u8 other, self) => other; // OK: So is the right form.
+    u8 op-(self) => 2; // Error: The unary form is already declared.
+    u8 op-(self, u16 other) => 1; // Error: The left form is already declared.
+}
+
+type RepeatedIndex {
+    public u8 first;
+
+    u8* op[](self, usize index) => &self.first;
+    u8* op[](self, u8 index) => &self.first; // Error: `op[]` is already declared.
+}
+
+type RepeatedConversion {
+    op u8(~self) => 1;
+    op u16(~self) => 1; // OK: A conversion to another type.
+    op u8(~self) => 2; // Error: The conversion to `u8` is already declared.
+}
+
+trait RepeatedInTrait {
+    u8 op+(self, u8 other);
+    u8 op+(self, u16 other); // Error: The left form is already declared.
+}

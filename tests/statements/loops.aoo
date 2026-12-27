@@ -417,3 +417,10 @@ void builtInReturnTypes(u8[] bytes, u8![] buffer, u8[4]! array, usize n) {
     usize*~>void d = in 0..n; // OK
     usize!*~>void e = in 0..n; // OK: A prvalue gives mutable access when the expected type needs it.
 }
+
+void discardedPlaces(u8! n) {
+    for (n; n < 3; n++) {} // Error: `init` is only a place.
+    for ; n < 3; n { // Error: `post` is only a place.
+        n++;
+    }
+}

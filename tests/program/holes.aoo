@@ -30,3 +30,12 @@ u8 zero = ...; // Error: A hole must be the whole content of a body.
 Table call() => parseTable(...); // Error: A hole must be the whole content of a body.
 void partial() { crash(); ... } // Error: A hole must be the whole content of a body.
 Table mixed() => Table {rows = 1, ...}; // Error: A hole must be the whole content of a body.
+
+enum Unknown {...}
+
+u8 unknownVariants(Unknown value) {
+    Unknown first = Unknown:First; // OK: The variants are unknown.
+    Unknown second = Second; // OK
+    Unknown third = Third(1u8); // OK
+    return match value { Fourth => 1; Fifth(payload) => 2; }; // OK
+}

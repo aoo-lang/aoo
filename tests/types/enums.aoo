@@ -288,3 +288,28 @@ enum Sign for Named as u8 { // Error: The tag type is written before the traits.
     Plus,
     Minus,
 }
+
+enum RepeatedVariant {
+    Left,
+    Right,
+    Left, // Error: `Left` is already declared.
+}
+
+enum RepeatedFailure {
+    Done,
+else:
+    Failed,
+    Done, // Error: `Done` is already declared.
+}
+
+enum VariantAndMethod {
+    Open,
+    Shut
+
+    public bool Open(self) => true; // Error: The variant `Open` has the same name.
+}
+
+enum NoFailure {
+    Only,
+else: // Error: An `else:` section needs at least one failure variant.
+}

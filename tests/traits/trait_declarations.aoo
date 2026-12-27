@@ -141,3 +141,14 @@ type Unnamed {
     trait AlwaysForwarded {}
     trait AlwaysConverted {}
 }
+
+trait Defaults {
+    u32 width(self);
+
+    u32 missing<type T>(self, T factor) => self.height(); // Error: The trait doesn't declare `height`, whatever `T` is.
+    u32 wrongCount<type T>(self, T factor) => self.width(1); // Error: `width` takes no argument.
+    void immutable(self) {
+        u8 value = 1;
+        value = 2; // Error: `value` is immutable. The trait doesn't need an implementation for this error.
+    }
+}

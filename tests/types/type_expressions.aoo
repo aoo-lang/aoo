@@ -4,3 +4,8 @@ u8 a = 1;
 type(a) b = 2;          // b : u8
 type(a + a) c = 3;      // c : u8
 SharedPtr <u8>*? d = void; // Error: No trivia is allowed before the `<` of a comptime argument list.
+
+bool sameVoid = void == void!; // OK: `true`. The other operand is a type, so `void` is one too.
+usize voidSize = void:type:size; // OK: `0`
+u8[auto] voidName = void:type:name; // OK: "void"
+bool notVoid<type T>() => void != T; // OK
