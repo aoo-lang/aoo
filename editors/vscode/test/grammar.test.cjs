@@ -94,6 +94,20 @@ test("raw fences, nested interpolations and double braces", () => {
     has("1.0e-3f64", "constant.numeric");
 });
 
+test("only interpolation delimiters use template expression punctuation", () => {
+    const begin = "punctuation.definition.template-expression.begin.aoo";
+    const end = "punctuation.definition.template-expression.end.aoo";
+    const cases = [
+        ['f"{{{x}}}"', [["{", begin], ["}", end]]],
+        ['fr##"{T {x = \"}\"}} {send(f\"{y}\")}"##', [["{", begin], ["}", end], ["{", begin], ["{", begin], ["}", end], ["}", end]]],
+        ['"{x}"; r"{x}"; c"{x}"; fr"{{x}}"; f"\\{x\\}"', []]
+    ];
+    for (const [source, expected] of cases) {
+        const tokens = tokenize(source);
+        assert.deepEqual(tokens.filter(([, scope]) => scope === begin || scope === end), expected, source);
+    }
+});
+
 test("type declarations and recovery at the end of a line", () => {
     const has = scan('trait Move { void move(self); }\n"broken\nif true { return; }');
     has("Move", "entity.name.type");
@@ -274,6 +288,10 @@ test("type names, null literals and default placeholders in hover code", () => {
     scan("(literal) []i32()? = void")("void", literal);
     scan("(parameter) i64*? ptr := void")("void", literal);
     scan("(default) auto")("auto", literal);
+    const placeholder = scan('(default) auto = "aa"');
+    placeholder("(default)", "storage.modifier");
+    placeholder("auto", literal);
+    placeholder("aa", "string.quoted.double");
     scan("f(auto, x)")("auto", literal);
     scan("u8[auto] bytes")("auto", scopes.type[0]);
     scan("(skip) void")("void", "keyword.other");

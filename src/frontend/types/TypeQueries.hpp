@@ -590,7 +590,6 @@ namespace AOO::Frontend {
             return it != uses.end() && (*it)->range.begin < at.end;
         }
 
-        std::map<std::tuple<ID, FileID, std::size_t>, ID> fieldDefaultValues;
 
         std::set<Site> invalidConstantSites;
 

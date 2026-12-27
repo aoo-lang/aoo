@@ -118,18 +118,18 @@ namespace AOO::LSP {
             return uses.empty() ? nullptr : &resolved.uses[uses.back()];
         }
 
-    private:
-        inline std::string fieldDefault(Frontend::SourceRange at) const {
-            const auto bytes = session.sources.file(at.file).bytes().substr(at.begin, at.end - at.begin);
+        inline std::string defaultPreview(Frontend::SourceRange at) const {
+            const auto bytes = text(at);
             if (bytes.empty()) return {};
             std::size_t offset = 0;
             for (std::size_t count = 0; count < fieldDefaultCharacters && offset < bytes.size(); ++count) {
-                if (bytes[offset] == '\r' || bytes[offset] == '\n') return " = ...";
+                if (bytes[offset] == '\r' || bytes[offset] == '\n') return "...";
                 offset += Frontend::decodeUTF8(bytes, offset).width;
             }
-            return offset == bytes.size() ? " = " + std::string(bytes) : " = ...";
+            return offset == bytes.size() ? std::string(bytes) : "...";
         }
 
+    private:
         std::map<Key, const Entry*> declarations, variants;
         std::map<std::size_t, const Entry*> modules;
         std::map<Frontend::FileID, const Frontend::ParseResult*> syntaxTrees;
@@ -466,7 +466,10 @@ namespace AOO::LSP {
                         if (!field.name) continue;
                         auto name = field.name->at.source;
                         auto description = "(field) " + text(ast.types[fields->type.index].source) + " " + prefix + text(name);
-                        if (field.initializer) description += fieldDefault(ast.exprs[field.initializer->index].source);
+                        if (field.initializer) {
+                            const auto preview = defaultPreview(ast.exprs[field.initializer->index].source);
+                            if (!preview.empty()) description += " = " + preview;
+                        }
                         declare(name, Kind::Property, std::move(description), slot, fields->type);
                     }
                 }

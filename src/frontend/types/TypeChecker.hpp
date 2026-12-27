@@ -1312,6 +1312,10 @@ namespace AOO::Frontend {
             for (const auto& param : fn.parameters.items)
                 if (param.type && !validateSpecializedAlias(file, *param.type)) return;
             const bool packed = current && runtimePacks(fn.parameters);
+            const auto checkParameterDefault = [&](ExprID value, Expected expected) {
+                const auto checked = checkDefault(file, value, expected);
+                if (current && checked.index > inferred.index) current->parameterDefaults.insert_or_assign(value.index, checked);
+            };
             for (std::size_t i = 0; i < fn.parameters.items.size(); ++i) {
                 const auto& param = fn.parameters.items[i];
                 const bool mut = mutableParameter(file, param);
@@ -1330,7 +1334,7 @@ namespace AOO::Frontend {
                         for (std::size_t j = 0; j < current->parameterSlots.size(); ++j) {
                             if (current->parameterSlots[j] != i) continue;
                             if (element < param.defaults.size())
-                                checkDefault(file, param.defaults[element], fixedType(result.table.valueType(parts[j + 1])));
+                                checkParameterDefault(param.defaults[element], fixedType(result.table.valueType(parts[j + 1])));
                             ++element;
                         }
                     }
@@ -1341,7 +1345,7 @@ namespace AOO::Frontend {
                 if (param.type) requireType(file, *param.type, binding, RequiredOperation::Signature, binding == error);
                 const auto pattern = param.type ? writtenPattern(file, *param.type, binding) : ownerPattern(binding);
                 bind(param.name, {binding, bindingType(pattern, mut)});
-                for (auto value : param.defaults) checkDefault(file, value, {binding, pattern});
+                for (auto value : param.defaults) checkParameterDefault(value, {binding, pattern});
             }
             if (fn.body) {
                 const auto pattern = output ? writtenPattern(file, *output, parts.front()) : parts.front();

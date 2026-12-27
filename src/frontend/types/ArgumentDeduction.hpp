@@ -38,6 +38,7 @@ namespace AOO::Frontend {
             std::vector<std::size_t> parameterSlots;
             std::vector<std::optional<ID>> actual;
             std::vector<std::pair<std::size_t, ExprID>> defaults;
+            std::map<std::size_t, std::size_t> defaultArguments;
             std::map<std::pair<std::size_t, std::size_t>, SourceRange> deductions;
         };
 
@@ -250,6 +251,7 @@ namespace AOO::Frontend {
             const GenericFunction& generic,
             std::vector<ID>& types,
             std::vector<bool>& fixed,
+            ComptimeDefaultSites& defaultSites,
             std::optional<ID> owner = {},
             std::optional<ID> trait = {},
             std::vector<PendingComptimeArgument>* pending = nullptr,
@@ -412,6 +414,7 @@ namespace AOO::Frontend {
                     if (arguments[first].useDefault) {
                         if (params.items[i].defaults.empty())
                             return fail(arguments[first].at.source, "type.argument-default", "This compile-time parameter has no default.");
+                        if (!speculative) defaultSites.push_back({arguments[first].at, &params.items[i], slot});
                         continue;
                     }
                     std::vector<ID> elements;
@@ -466,6 +469,7 @@ namespace AOO::Frontend {
                 if (arg.useDefault) {
                     if (params.items[*slot - offset].defaults.empty())
                         return fail(arg.at.source, "type.argument-default", "This compile-time parameter has no default.");
+                    if (!speculative) defaultSites.push_back({arg.at, &params.items[*slot - offset], *slot});
                 }
                 else if (arg.value || text[i] || declaredArguments[i] != deferred) {
                     supplied[*slot] = original[i];

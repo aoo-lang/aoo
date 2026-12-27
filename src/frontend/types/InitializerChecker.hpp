@@ -227,7 +227,8 @@ namespace AOO::Frontend {
             if (!generic) return deferred;
             std::vector<ID> arguments(params.items.size(), deferred);
             std::vector<bool> supplied(arguments.size());
-            if (auto issue = checker().explicitArguments(file, *args, params, *generic, arguments, supplied)) return *issue;
+            ComptimeDefaultSites defaults;
+            if (auto issue = checker().explicitArguments(file, *args, params, *generic, arguments, supplied, defaults)) return *issue;
             for (std::size_t i = 0; i < arguments.size(); ++i) {
                 if (arguments[i] != deferred) continue;
                 if (params.items[i].defaults.empty() && !params.items[i].pack)
@@ -235,6 +236,7 @@ namespace AOO::Frontend {
                 arguments[i] = defaultArgument(params, *generic, arguments, i);
                 if (arguments[i].index <= inferred.index) return arguments[i];
             }
+            recordComptimeDefaults(defaults, arguments);
             const auto lexical = environment(definition.source, ref.declaration);
             const std::optional<std::size_t> parent = lexical.instance ? std::optional{lexical.id} : std::nullopt;
             if (!std::ranges::all_of(arguments, [&](ID argument) { return concreteType(argument); })) return deferred;
@@ -474,6 +476,7 @@ namespace AOO::Frontend {
                 if (!members && item.useDefault)
                     return fail(item.at.source, "type.field-default", "An array element has no default value.");
                 std::size_t firstField = static_cast<std::size_t>(position);
+                std::vector<DeclarationRef> defaults;
                 if (members) {
                     const SpelledName* field = item.field ? &*item.field : nullptr;
                     std::optional<DeclarationRef> designator;
@@ -521,8 +524,10 @@ namespace AOO::Frontend {
                         pattern = ref.fieldElement ? fieldType : specializeType(context.pattern, declarationType(ref));
                         if (item.useDefault && !binding.initializer && !index.cImports.translatedFiles.contains(ref.file))
                             return fail(item.at.source, "type.field-default", "This field has no default value.");
+                        if (item.useDefault) defaults.push_back(ref);
                     }
                 }
+                if (!defaults.empty()) recordDefault(item.at, ProgramTypes::FieldsDefault{std::move(defaults), expected});
                 (*lowered)[i].firstField = firstField;
                 (*lowered)[i].count = count;
                 if (item.repeat && item.value && concreteType(element) && duplication(element) == DupMode::Disabled)

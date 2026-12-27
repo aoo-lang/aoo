@@ -299,11 +299,12 @@ void sample(~i64 fe, i64 size) {
             role(snippet, "void", "aooLiteral", "(literal) []i32()? = void",
                  "The null value of a nullable closure. No function is bound.")
         role("[a, void]", "void", "keyword", "(skip) void", "Skips this field or element without binding, moving or duplicating it.")
-        for snippet in ("[auto, 2]", "[auto; 2]"):
-            role(snippet, "auto", "aooLiteral", "(default) auto", "Uses the default value of each corresponding field.")
-        for snippet in ("<auto>", "(auto)", "N := auto", "value := auto", "xs := auto"):
-            role(snippet, "auto", "aooLiteral", "(default) auto",
-                 "Uses the default value of this parameter. A parameter pack uses all its defaults.")
+        role("[auto, 2]", "auto", "aooLiteral", "(default) auto = 1", "Uses the default value of field `a`.")
+        role("[auto; 2]", "auto", "aooLiteral", "(default) auto\n\na = 1\nb = 2", "Uses the default value of each corresponding field.")
+        for snippet, name, value in (("<auto>", "N", "1"), ("(auto)", "value", "N"),
+                                     ("N := auto", "N", "1"), ("value := auto", "value", "N")):
+            role(snippet, "auto", "aooLiteral", f"(default) auto = {value}", f"Uses the default value of parameter `{name}`.")
+        role("xs := auto", "auto", "aooLiteral", "(default) auto = (pack 1, 2)", "Uses all default values of parameter pack `xs`.")
         for snippet, word, expected in (
             ("~i64 fe", "fe", "(local) ~i64 fe"),
             ("fe +", "fe", "(local) ~i64 fe"),
@@ -318,6 +319,71 @@ void sample(~i64 fe, i64 size) {
             pos = point(code, code.index(snippet) + snippet.index(word))
             modifiers = styles[pos["line"], pos["character"]]
             check(("aooView" in modifiers) == (word == "size"), f"{snippet}: {modifiers}")
+
+
+def default_placeholders(compiler: Path, root: Path) -> None:
+    library = root / "library.aoo"
+    library.write_text('''module library;
+export void iota(~u32 i := 1, u32 j := 2) {}
+export void encode<u8[auto] bytes := "aa">() {}
+export void collect(u8... xs := 1; 2; 3; 4; 5; 6; 7; 8; 9; 10) {}
+export trait Scale { i32 scaled(self, i32 factor := 7); }
+export type Renamed {
+    public i32 side;
+    public i32 scaled(self, i32 scale := 9) => self.side * scale;
+    trait Scale { i32 scaled(self, i32 k) => self.side * k; }
+}
+''', encoding="utf-8")
+    path = root / "default_placeholders.aoo"
+    code = '''import module library;
+import library:Scale;
+void pick<u8 N>(u8 x := N + 1) {}
+void tag<u8 K, u8 N := K + 1>() {}
+type Duo<u8 N> [ public u8 a = N; public u8 b = N + 1; ]
+void repeat<u8 M>() {
+    pick<M>(auto);
+    tag<K := M, N := auto>();
+    Duo<M> both = [auto; 2];
+}
+void uses() {
+    library:iota(j := auto, i := auto);
+    library:encode<bytes := auto>();
+    library:collect(xs := auto);
+    library:Renamed value {side = 3};
+    (Scale in value).scaled(factor := auto);
+    value.scaled(scale := auto);
+    repeat<3>(); repeat<5>();
+}
+'''
+    program = {"name": "default-placeholders", "arguments": [path.name, library.name, "--no-std"]}
+    for plaintext in (False, True):
+        with server(compiler, root, [program], capabilities={} if plaintext else MARKDOWN, stdio=True) as client:
+            client.open(path, code)
+            check(not (issues := client.diagnostics(path)), repr(issues))
+            for snippet, value, description in (
+                ("i := auto", "1", "parameter `i`"), ("j := auto", "2", "parameter `j`"),
+                ("bytes := auto", '"aa"', "parameter `bytes`"),
+                ("xs := auto", "(pack 1, 2, 3, 4, 5, 6, 7, 8, ...)", "parameter pack `xs`"),
+                ("factor := auto", "7", "parameter `factor`"),
+                ("scale := auto", "9", "parameter `scale`"),
+            ):
+                docs = ("Uses all default values of " if "pack" in description else "Uses the default value of ") + description + "."
+                exact(client, path, code, snippet, "auto", f"(default) auto = {value}", docs, plaintext=plaintext, caret=3)
+            exact(client, path, code, "pick<M>(auto)", "auto",
+                  "(default) auto = N + 1\n\nauto = 4 if (M = 3)\nauto = 6 if (M = 5)",
+                  "Uses the default value of parameter `x`.", plaintext=plaintext)
+            exact(client, path, code, "N := auto", "auto",
+                  "(default) auto = K + 1\n\nauto = 4 if (M = 3)\nauto = 6 if (M = 5)",
+                  "Uses the default value of parameter `N`.", plaintext=plaintext)
+            exact(client, path, code, "[auto; 2]", "auto",
+                  "(default) auto\n\na = N\nb = N + 1\n\nif (M = 3)\na = 3\nb = 4\n\nif (M = 5)\na = 5\nb = 6",
+                  "Uses the default value of each corresponding field.", plaintext=plaintext)
+
+            unresolved = "void uses() { missing(x := auto); }"
+            client.edit(path, 2, unresolved)
+            check(client.diagnostics(path, 2), "the missing call was not diagnosed")
+            exact(client, path, unresolved, "x := auto", "auto", "(default) auto",
+                  "Uses the default value of this parameter. A parameter pack uses all its defaults.", plaintext=plaintext)
 
 
 def container_contexts(compiler: Path) -> None:

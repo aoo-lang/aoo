@@ -833,6 +833,8 @@ namespace AOO::Frontend {
             bool argumentsOK = true;
             for (std::size_t i = 0; i < slots.size(); ++i) {
                 const auto& arg = normalized->arguments.items[i];
+                if (arg.useDefault && function)
+                    recordDefault(arg.at, ProgramTypes::RuntimeDefault{&function->parameters.items[slots[i]], calleeID, slots[i], expansionContext().path});
                 if (const auto value = arg.value) {
                     checked.arguments->push_back({*value, arg.at.source, slots[i], normalized->frames[i].path});
                     const auto slot = slots[i] + 1;

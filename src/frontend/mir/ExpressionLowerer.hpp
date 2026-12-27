@@ -74,6 +74,24 @@ namespace AOO::Frontend::MIR {
             return subject;
         }
 
+        inline void observeDup(SourceRange at, ExprID operand, const Place& place, DupMode mode) {
+            const auto& checked = info(operand);
+            const auto& local = fn.locals[place.local];
+            const bool redundant = (mode == DupMode::Implicit || mode == DupMode::Explicit)
+                && checked.category == ValueCategory::Prvalue && place.type.index > TypeTable::inferred.index
+                && local.temporary && local.owned && !local.global && !local.invalid && !indirect(place)
+                && !protectedProjection(place, local, records, types.table)
+                && std::ranges::none_of(place.path, [](const Projection& step) {
+                    return step.kind == ProjectionKind::Element && !step.constantIndex;
+                });
+            if (definition) {
+                if (redundant) fn.definitionDups.emplace_back(at, place.local);
+                return;
+            }
+            const auto [entry, fresh] = program.redundantDups.try_emplace(at, redundant);
+            if (!fresh) entry->second &= redundant;
+        }
+
         inline Place expression(ExprID id) {
             const auto& typed = info(id);
             if (typed.type.index <= TypeTable::inferred.index) fn.complete = false;
@@ -400,8 +418,12 @@ namespace AOO::Frontend::MIR {
                     return value(type, "unit", at);
                 }
                 if (t.target) return operatorCall(*t.target, type, at, {{arg}}, t.instance);
-                if (op == "dup" && types.duplication.contains(types.table.valueType(arg.type)) && types.duplication.at(types.table.valueType(arg.type)) == DupMode::Disabled)
-                    ownershipError(at, "own.disabled-dup", "This type has `dup` disabled.", arg.local);
+                if (op == "dup") {
+                    const auto mode = types.duplication.find(types.table.valueType(arg.type));
+                    observeDup(at, p->operand, arg, mode != types.duplication.end() ? mode->second : DupMode::Dependent);
+                    if (mode != types.duplication.end() && mode->second == DupMode::Disabled)
+                        ownershipError(at, "own.disabled-dup", "This type has `dup` disabled.", arg.local);
+                }
                 if (op == "-") arithmetic(op, type, at, {{arg}});
                 return value(type, op, at, {{arg}});
             }

@@ -116,23 +116,7 @@ namespace AOO::Frontend::MIR {
                 error(p, at, "own.destructor-self", "Cannot hand over the whole receiver while its destructor is running.");
                 return false;
             }
-            auto id = local.type;
-            bool protectedField = false;
-            for (std::size_t i = 0; i < p.path.size(); ++i) {
-                const auto& step = p.path[i];
-                if (step.kind == ProjectionKind::Dereference) protectedField = false;
-                if (step.kind == ProjectionKind::Field || step.kind == ProjectionKind::Payload) {
-                    auto r = program.records.find(types.valueType(id));
-                    if (
-                        r != program.records.end()
-                        && (
-                            (r->second.destructor && !(local.dismantlesSelf && i == 0))
-                            || (step.kind == ProjectionKind::Payload && r->second.tag && types[*r->second.tag].name == "void")
-                        )
-                    ) protectedField = true;
-                }
-                id = step.type;
-            }
+            const bool protectedField = protectedProjection(p, local, program.records, types);
             if (std::ranges::any_of(p.path, [](const auto& part) { return part.dispatchSlot.has_value(); }))
                 error(p, at, "own.indirect-move", "cannot be moved or voided through a trait pointer.");
             else if (protectedField) error(p, at, "own.destructor-field", "cannot void this field or payload independently.");
@@ -657,6 +641,8 @@ namespace AOO::Frontend::MIR {
             };
             for (auto& issue : fn.definitionIssues)
                 if (proof(issue.diagnostic.range, issue.subject, issue.peer)) independent.push_back(std::move(issue.diagnostic));
+            for (const auto& [at, subject] : fn.definitionDups)
+                if (proof(at, subject, {})) program.redundantDups.try_emplace(at, true);
             const auto first = program.diagnostics.size();
             AccessAnalysis accesses(fn, program, types, proof);
             InitializationAnalysis(fn, program, types, proof).run(nullptr, &accesses.run());

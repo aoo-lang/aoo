@@ -103,12 +103,13 @@ from navigation_checks.support import (
     exact,
     hover_sections_text,
 )
-from navigation_checks.tokens import angle_brackets, colors, control_labels
+from navigation_checks.tokens import angle_brackets, colors, control_labels, formatted_delimiters
 from navigation_checks.types import (
     field_defaults,
     type_constructor_hovers,
     builtin_types,
     keyword_roles,
+    default_placeholders,
     container_contexts,
 )
 
@@ -141,6 +142,8 @@ def main() -> None:
         isolated(field_defaults, compiler),
         isolated(type_constructor_hovers, compiler),
         isolated(keyword_roles, compiler),
+        isolated(default_placeholders, compiler),
+        isolated(formatted_delimiters, compiler),
         isolated(documentation, compiler),
         isolated(documentation_program, compiler),
         isolated(standard_documentation, compiler),

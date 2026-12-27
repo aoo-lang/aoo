@@ -298,7 +298,8 @@ namespace AOO::Frontend {
             if (pattern == traitParameters.end()) return deferred;
             std::vector<ID> values(params->items.size(), deferred);
             std::vector<bool> supplied(values.size());
-            if (auto issue = checker().explicitArguments(file, args, *params, pattern->second, values, supplied)) return *issue;
+            ComptimeDefaultSites defaults;
+            if (auto issue = checker().explicitArguments(file, args, *params, pattern->second, values, supplied, defaults)) return *issue;
             for (std::size_t i = 0; i < values.size(); ++i) {
                 if (values[i] == deferred && (params->items[i].pack || !params->items[i].defaults.empty())) values[i] = defaultArgument(*params, pattern->second, values, i);
                 if (values[i] == deferred) return path ? missingPathTraitArguments(args.at.source)
@@ -309,6 +310,7 @@ namespace AOO::Frontend {
                 : deferred;
             if (collectingImplementations) pendingRequirements.push_back({&*params, values, args.at.source, id});
             else if (!requirements(*params, values, args.at.source)) return error;
+            recordComptimeDefaults(defaults, values);
             if (alias) {
                 if (std::ranges::any_of(params->items, &ComptimeParameter::pack)) {
                     auto& definition = typeAlias(ref, *params);

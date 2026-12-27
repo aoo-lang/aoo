@@ -348,6 +348,15 @@ u16 unwrap(u16@{pointer|*}? ptr) {
 usize~>usize run() { @{yield|yield} 2; @{return|return} 0; }
 usize evaluate(usize n) => @{match|match} n { 0 => 2; @{else match|else} => 1; };
 u16 operatorPath(Buffer b) => Buffer:@{op index|op[]}(b, 0)??;
+@{void type|void} defaults@{generic open|<}u8 N @{comptime default|:=} 1, u8 M @{comptime default|:=} 2@{generic close|>}(
+    u8 left @{runtime default|:=} N, u8 right @{runtime default|:=} M) {}
+@{void type|void} transfers(u8@{mutable|!}@{pointer|*} p, u8@{mutable|!}@{pointer|*} q) {
+    defaults@{generic open|<}M@{comptime named|:=}4, N @{comptime named|:=} 3@{generic close|>}(right@{runtime named|:=}5, left @{runtime named|:=} 6);
+    u8 a @{transfer initialization|:=} @{dereference|*}p;
+    u8 b @{transfer initialization|:=} @{dereference|*}q;
+    @{dereference|*}p @{transfer assignment|:=} a;
+    @{dereference|*}q @{transfer assignment|:=} b;
+}
 @{void type|void} text(u16 @{word|index}) {
     // Do not highlight index, if, as or [ ] in a comment.
     /// Do not highlight index or T:type:size in documentation.

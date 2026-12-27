@@ -339,6 +339,38 @@ namespace AOO::Frontend {
             return result.expression(at, id, current);
         }
 
+        inline void recordDefault(ASTOrigin at, ProgramTypes::DefaultSelection selection) {
+            if (speculative) return;
+            const auto caller = environment(at.source);
+            const auto instance = caller.instance && caller.id < result.instances.size() && caller.instance == &result.instances[caller.id]
+                ? std::optional{caller.id} : std::nullopt;
+            auto& selections = result.defaultPlaceholders[at.source.file][at.origin];
+            auto [item, added] = selections.try_emplace(instance, std::move(selection));
+            if (added || !item->second || *item->second == selection) return;
+            if (auto* previous = std::get_if<ProgramTypes::ComptimeDefault>(&*item->second)) {
+                if (const auto* next = std::get_if<ProgramTypes::ComptimeDefault>(&selection); next && previous->parameter == next->parameter) {
+                    if (next->value.index <= inferred.index) return;
+                    if (previous->value.index <= inferred.index) {
+                        *previous = *next;
+                        return;
+                    }
+                }
+            }
+            item->second.reset();
+        }
+
+        struct ComptimeDefaultSite {
+            ASTOrigin at;
+            const ComptimeParameter* parameter;
+            std::size_t slot;
+        };
+        using ComptimeDefaultSites = std::vector<ComptimeDefaultSite>;
+
+        inline void recordComptimeDefaults(const ComptimeDefaultSites& sites, const std::vector<ID>& values) {
+            for (const auto& [at, parameter, slot] : sites)
+                recordDefault(at, ProgramTypes::ComptimeDefault{parameter, values[slot]});
+        }
+
         inline const NameUse* placeBinding(FileID file, ExprID id) const {
             id = ungroup(file, id);
             const auto& node = ast(file).exprs[id.index].syntax;

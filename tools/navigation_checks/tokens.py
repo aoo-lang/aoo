@@ -3,9 +3,29 @@ from __future__ import annotations
 from pathlib import Path
 
 from test_frontend import check
-from lsp_checks.client import server
+from lsp_checks.client import server, units
 
 from .support import Token, point, span, token_map, definition, MARKDOWN, exact
+
+
+def formatted_delimiters(compiler: Path, root: Path) -> None:
+    path = root / "formatted.aoo"
+    code = '''void write<u8[auto]... Pieces, type... Ts>(Ts... xs) {}
+void show(u8 item) {
+    write(f"{{{item}}}");
+    write(fr#"{item} {{keep}}"#);
+}'''
+    with server(compiler, root, stdio=True) as client:
+        client.open(path, code)
+        check(not (issues := client.diagnostics(path)), repr(issues))
+        marked = token_map(client, path.as_uri(), code)
+        for offset in (code.index("{item}", code.index('f"')), code.index("{item}", code.index('fr#"'))):
+            for at in (offset, offset + len("{item}") - 1):
+                pos = point(code, at)
+                check(all(line != pos["line"] or not column <= pos["character"] < column + units(item.text)
+                          for (line, column), item in marked.items()), repr((pos, marked)))
+            pos = point(code, offset + 1)
+            check(marked[pos["line"], pos["character"]].text == "item", repr(marked))
 
 
 def angle_brackets(compiler: Path, root: Path) -> None:

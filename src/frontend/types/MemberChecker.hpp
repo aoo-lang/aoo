@@ -359,7 +359,7 @@ namespace AOO::Frontend {
             const bool dependent = dependsOnParameter(at) || !concreteType(declarationType(ref));
             if (dependent && !concreteType(owner)) return deferred;
             const auto key = std::tuple{dependent ? owner : deferred, ref.file, expr.index};
-            const auto [cached, inserted] = fieldDefaultValues.try_emplace(key, deferred);
+            const auto [cached, inserted] = result.fieldDefaultValues.try_emplace(key, deferred);
             if (!inserted) {
                 if (cached->second == error) explainFailure();
                 return cached->second;

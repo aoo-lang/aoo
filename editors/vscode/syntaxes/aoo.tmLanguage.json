@@ -156,13 +156,13 @@
                     "begin": "\\{",
                     "beginCaptures": {
                         "0": {
-                            "name": "punctuation.section.interpolation.begin.aoo"
+                            "name": "punctuation.definition.template-expression.begin.aoo"
                         }
                     },
                     "end": "\\}",
                     "endCaptures": {
                         "0": {
-                            "name": "punctuation.section.interpolation.end.aoo"
+                            "name": "punctuation.definition.template-expression.end.aoo"
                         }
                     },
                     "patterns": [
@@ -586,7 +586,7 @@
                     }
                 },
                 {
-                    "match": "^(\\(default\\))\\s+(auto)$",
+                    "match": "^(\\(default\\))\\s+(auto)(?=\\s*=|$)",
                     "captures": {
                         "1": { "name": "storage.modifier.aoo" },
                         "2": { "name": "constant.language.aoo" }

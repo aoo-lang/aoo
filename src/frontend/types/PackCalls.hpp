@@ -113,9 +113,10 @@ namespace AOO::Frontend {
                 std::copy(bound.begin(), bound.end(), deduction.types.begin());
                 std::fill_n(deduction.fixed.begin(), bound.size(), true);
             }
+            ComptimeDefaultSites defaults;
             if (const auto* list = typeArguments(file, id)) {
                 if (!fn.comptimeParameters) return fail(list->at.source, "type.argument-count", "This member takes no compile-time arguments.");
-                if (auto issue = explicitArguments(file, *list, *fn.comptimeParameters, generic, deduction.types, deduction.fixed,
+                if (auto issue = explicitArguments(file, *list, *fn.comptimeParameters, generic, deduction.types, deduction.fixed, defaults,
                     explicitOwner == deferred ? traitOwner : std::optional{explicitOwner}, trait,
                     &deduction.pending, &deduction.argumentPatterns, {}, &deduction.spellings)) return *issue;
             }
@@ -132,6 +133,7 @@ namespace AOO::Frontend {
             std::optional<ID> owner;
             if (ownerPattern) owner = runtimeType(substitute(generic, *ownerPattern, deduction.types));
             if (!requirements(params, deduction.types, at, owner ? owner : traitOwner, trait)) return error;
+            recordComptimeDefaults(defaults, deduction.types);
             if (!checked) return sig;
             const auto firstNewInstance = result.instances.size();
             if (traitOwner && trait) {
@@ -499,6 +501,8 @@ namespace AOO::Frontend {
                     fail(call.arguments.at.source, "type.argument-count", "The call is missing an argument.");
                     return result;
                 }
+                if (!incoming.empty() && arguments[incoming.front()].useDefault)
+                    result.defaultArguments.emplace(incoming.front(), slot);
                 const auto count = param.pack ? countOf(slot) : 1;
                 for (std::size_t i = 0; i < count; ++i) {
                     const auto index = shape.transfers.size();
@@ -560,13 +564,14 @@ namespace AOO::Frontend {
                 }
             }
             const auto* explicitList = typeArguments(file, callee);
+            ComptimeDefaultSites defaults;
             if (explicitList || !normalized->pieces.empty()) {
                 const ComptimeArgumentList empty{call.arguments.at, {}, {}};
                 const auto& list = explicitList ? *explicitList : empty;
                 if (!fn.comptimeParameters) return fail(list.at.source, "type.argument-count", "This function takes no compile-time arguments.");
                 const auto& method = record(file, callee);
                 const auto owner = explicitOwner == deferred ? method.traitOwner : std::optional{explicitOwner};
-                if (auto issue = explicitArguments(file, list, *fn.comptimeParameters, generic, types, deduction.fixed, owner,
+                if (auto issue = explicitArguments(file, list, *fn.comptimeParameters, generic, types, deduction.fixed, defaults, owner,
                     method.trait, &deduction.pending, &deduction.argumentPatterns, normalized->pieces, &deduction.spellings)) return *issue;
             }
 
@@ -592,8 +597,12 @@ namespace AOO::Frontend {
             const auto& patterns = result.table[shaped.signature].parts;
             for (std::size_t i = 0; i < distribution.slots.size(); ++i) {
                 const auto& arg = normalized->arguments.items[i];
-                if (!arg.value) continue;
                 const auto slot = distribution.slots[i];
+                if (arg.useDefault) {
+                    const auto parameter = packed ? distribution.defaultArguments.at(i) : slot;
+                    recordDefault(arg.at, ProgramTypes::RuntimeDefault{&fn.parameters.items[parameter], callee, parameter, expansionContext().path});
+                }
+                if (!arg.value) continue;
                 const auto actual = normalized->checked(i);
                 checkedCall.arguments->push_back({*arg.value, arg.at.source, slot, normalized->frames[i].path});
                 deduction.inputs.push_back({
@@ -608,6 +617,7 @@ namespace AOO::Frontend {
             const auto& selection = record(file, callee);
             const auto signature = deduceSignature(file, id, expected, deduction, mode, ownerPattern, selection.traitOwner, selection.trait);
             if (checkingDefinitions && signature != error) record(file, callee).symbolicArguments = types;
+            if (signature != error) recordComptimeDefaults(defaults, types);
             if (signature.index <= inferred.index) {
                 recordGroupedCallee(file, call.callee, callee);
                 return signature;

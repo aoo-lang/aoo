@@ -198,7 +198,8 @@ namespace AOO::Frontend {
             shape.parts.resize(params.items.size(), deferred);
             std::vector<bool> supplied(shape.parts.size());
             std::vector<ID> patterns(current ? shape.parts.size() : 0, deferred);
-            if (auto issue = checker().explicitArguments(file, args, params, generic, shape.parts, supplied, {}, {}, nullptr, &patterns)) return *issue;
+            ComptimeDefaultSites defaults;
+            if (auto issue = checker().explicitArguments(file, args, params, generic, shape.parts, supplied, defaults, {}, {}, nullptr, &patterns)) return *issue;
             for (std::size_t i = 0; i < shape.parts.size(); ++i) {
                 if (shape.parts[i] != deferred) continue;
                 if (params.items[i].defaults.empty() && !params.items[i].pack)
@@ -206,6 +207,7 @@ namespace AOO::Frontend {
                 shape.parts[i] = defaultArgument(params, generic, shape.parts, i);
                 if (shape.parts[i].index <= inferred.index) return shape.parts[i];
             }
+            recordComptimeDefaults(defaults, shape.parts);
             const auto id = internType(std::move(shape), args.at.source);
             if (current) {
                 auto pattern = result.table[id];
@@ -287,7 +289,8 @@ namespace AOO::Frontend {
             const auto* enclosing = environment(source, ref.declaration).instance;
             const auto owner = enclosing ? enclosing->owner : std::nullopt;
             const auto trait = enclosing ? enclosing->trait : std::nullopt;
-            if (auto issue = checker().explicitArguments(file, args, params, generic, values, supplied, owner, trait, nullptr, &patterns)) return *issue;
+            ComptimeDefaultSites defaults;
+            if (auto issue = checker().explicitArguments(file, args, params, generic, values, supplied, defaults, owner, trait, nullptr, &patterns)) return *issue;
             for (std::size_t i = 0; i < values.size(); ++i) {
                 if (values[i] != deferred) continue;
                 if (params.items[i].defaults.empty() && !params.items[i].pack) return fail(args.at.source, "type.deduction-missing", "Supply the missing compile-time argument.");
@@ -296,6 +299,7 @@ namespace AOO::Frontend {
             }
             if (collectingImplementations) pendingRequirements.push_back({&params, values, args.at.source, deferred});
             else if (!checker().requirements(params, values, args.at.source, owner, trait)) return error;
+            recordComptimeDefaults(defaults, values);
             const auto target = aliasTarget(ref, alias, definition, values, args.at.source);
             if (current && activeTypeAliases.empty() && target.index > inferred.index) {
                 for (std::size_t i = 0; i < patterns.size(); ++i)

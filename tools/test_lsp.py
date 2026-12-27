@@ -13,7 +13,7 @@ from test_frontend import RunnerOptions, check
 from lsp_checks.client import Message, server
 from navigation_checks.support import Token, definition, hover_text, point, span, token_map
 from lsp_checks.diagnostics import unreachable, generic_bodies, structured_diagnostics, type_alias_recovery, dependent_type_recovery
-from lsp_checks.fixes import named_argument_fixes, label_separator_fixes
+from lsp_checks.fixes import named_argument_fixes, label_separator_fixes, formatted_brace_fixes, redundant_dup_fixes
 from lsp_checks.headers import c_headers, cached_header_dependencies, shared_header_cache, header_case, crt_header_configuration
 from lsp_checks.limits import type_depth, instantiation_limits, nesting_recovery
 from lsp_checks.sessions import subcommand, single_file, standard_library, multiple_files
@@ -321,6 +321,8 @@ def main() -> None:
         isolated(shared_header_cache, compiler),
         isolated(named_argument_fixes, compiler),
         isolated(label_separator_fixes, compiler),
+        isolated(formatted_brace_fixes, compiler),
+        isolated(redundant_dup_fixes, compiler),
         isolated(single_file, compiler),
         isolated(type_depth, compiler),
         isolated(instantiation_limits, compiler),

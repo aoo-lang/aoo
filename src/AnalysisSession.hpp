@@ -185,7 +185,9 @@ namespace AOO::Boot {
                             auto symbolic = Frontend::MIR::lower(*index, resolved, names, definitions->types, proof, definitions->ownershipBodies);
                             Frontend::GenericBodyChecks::publishIndependent(
                                 Frontend::MIR::definitionOwnership(symbolic, *definitions), mir.diagnostics);
+                            mir.redundantDups.merge(symbolic.redundantDups);
                         }
+                        Frontend::MIR::publishRedundantDups(mir, *index, names, types);
                         if (!editorHints) genericDefinitions.reset();
                     }
                 }

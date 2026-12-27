@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ResolvedNavigation.hpp"
+#include "DefaultHovers.hpp"
 #include "ExpressionHovers.hpp"
 #include "HoverBuilder.hpp"
 #include "Navigation.hpp"
@@ -766,6 +767,7 @@ namespace AOO::LSP {
         }
 
         inline void syntaxColors() {
+            const DefaultHovers defaults(hover, ast.file, parsed);
             auto type = [&](Frontend::SourceRange at) { result.highlights.try_emplace(at.begin, Navigation::Highlight{at, Kind::Type}); };
             auto symbol = [&](std::size_t start, std::size_t end, std::string_view word) {
                 if (auto at = details.token(start, end, word)) type(*at);
@@ -784,10 +786,14 @@ namespace AOO::LSP {
                 }
                 else if (role == K::Destructuring && word == "void")
                     describe(Kind::Keyword, "(skip) void", "Skips this field or element without binding, moving or duplicating it.");
-                else if (word == "auto" && (role == K::Argument || role == K::ComptimeArgument))
+                else if (word == "auto" && (role == K::Argument || role == K::ComptimeArgument)) {
                     describe(Kind::Literal, "(default) auto", "Uses the default value of this parameter. A parameter pack uses all its defaults.");
-                else if (word == "auto" && role == K::PositionalInitializer)
+                    defaults.describe(result.hovers.at(site.begin));
+                }
+                else if (word == "auto" && role == K::PositionalInitializer) {
                     describe(Kind::Literal, "(default) auto", "Uses the default value of each corresponding field.");
+                    defaults.describe(result.hovers.at(site.begin));
+                }
                 else if (role == K::BuiltinType || role == K::Destructuring || role == K::ArrayType) {
                     type(site);
                     result.hovers.try_emplace(site.begin, Navigation::Hover{site, word, role == K::ArrayType ?

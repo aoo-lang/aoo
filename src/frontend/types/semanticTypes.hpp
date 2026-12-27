@@ -773,6 +773,7 @@ namespace AOO::Frontend {
         std::map<ExpansionPath, TypedExpansion> expansions{};
         std::vector<std::size_t> parameterSlots{};
         std::vector<ValueSpelling> callSpelling{};
+        std::map<std::size_t, SemanticTypeID> parameterDefaults{};
         std::set<std::size_t> emptyExpansions{};
         bool incompleteChecks = false;
 
@@ -945,6 +946,27 @@ namespace AOO::Frontend {
     };
 
     struct ProgramTypes {
+        struct RuntimeDefault {
+            const Parameter* parameter;
+            ExprID callee;
+            std::size_t slot;
+            ExpansionPath expansion;
+            inline bool operator==(const RuntimeDefault&) const = default;
+        };
+        struct ComptimeDefault {
+            const ComptimeParameter* parameter;
+            SemanticTypeID value;
+            inline bool operator==(const ComptimeDefault&) const = default;
+        };
+        struct FieldsDefault {
+            std::vector<DeclarationRef> fields;
+            SemanticTypeID owner;
+            inline bool operator==(const FieldsDefault&) const = default;
+        };
+        using DefaultSelection = std::variant<RuntimeDefault, ComptimeDefault, FieldsDefault>;
+        // A source occurrence can be checked in several instances or pack expansions.
+        using DefaultSelections = std::map<std::optional<std::size_t>, std::optional<DefaultSelection>>;
+        std::map<FileID, std::map<NodeID, DefaultSelections>> defaultPlaceholders;
         std::map<FileID, std::map<SourceRange, std::vector<ReflectionFact>>> reflections;
         bool stopped = false;
         std::map<std::pair<SemanticTypeID, SemanticTypeID>, DispatchTable> dispatchTables;
@@ -978,6 +1000,7 @@ namespace AOO::Frontend {
             return found == expandedFields.end() ? fields : found->second;
         }
         std::map<std::tuple<SemanticTypeID, FileID, std::size_t>, std::size_t> fieldDefaultInstances;
+        std::map<std::tuple<SemanticTypeID, FileID, std::size_t>, SemanticTypeID> fieldDefaultValues;
         std::map<SemanticTypeID, DupMode> duplication;
         std::map<SemanticTypeID, std::size_t> destructorInstances;
         TypeTable table;

@@ -355,7 +355,7 @@ namespace AOO::Frontend::detail {
             return true;
         }
 
-        inline bool scanEscape() {
+        inline bool scanEscape(bool formattedText) {
             const auto begin = pos++;
             if (pos == input.size() || lineBreakWidth(input, pos) != 0) {
                 error("lex.incomplete-escape", "A backslash must be followed by an escape character.", begin, pos);
@@ -420,10 +420,21 @@ namespace AOO::Frontend::detail {
                     }
                     return false;
                 }
-                default:
+                default: {
+                    const auto byte = input[pos];
                     pos += scalarWidth(pos);
-                    error("lex.unknown-escape", "Unknown escape sequence.", begin, pos);
+                    if (formattedText && (byte == '{' || byte == '}')) {
+                        const bool opening = byte == '{';
+                        const std::string replacement = opening ? "{{" : "}}";
+                        error("lex.unknown-escape", "Unknown escape sequence.", begin, pos, opening
+                            ? "Write `{{` for a literal opening brace in a formatted string."
+                            : "Write `}}` for a literal closing brace in a formatted string.");
+                        result.diagnostics.back().fixes.push_back({"Replace " + diagnosticCode(input.substr(begin, pos - begin))
+                            + " with " + diagnosticCode(replacement), {{{file, begin, pos}, replacement}}, true});
+                    }
+                    else error("lex.unknown-escape", "Unknown escape sequence.", begin, pos);
                     return false;
+                }
             }
         }
 
@@ -505,7 +516,7 @@ namespace AOO::Frontend::detail {
 
                 const auto unitStart = pos;
                 bool nul = byte == '\0';
-                if (!raw && byte == '\\') nul = scanEscape();
+                if (!raw && byte == '\\') nul = scanEscape(textStart.has_value());
                 else pos += scalarWidth(pos);
                 if (cString && nul) {
                     error("lex.c-string-nul", "A C string cannot contain U+0000.", unitStart, pos);

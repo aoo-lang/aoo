@@ -660,8 +660,9 @@ namespace AOO::Frontend {
             const auto& params = *op.comptimeParameters;
             Deduction deduction{params, *pattern};
             auto& types = deduction.types;
+            ComptimeDefaultSites defaults;
             if (explicitArgs) {
-                if (auto issue = checker().explicitArguments(file, *explicitArgs, params, *pattern, types, deduction.fixed, owner, match.trait, &deduction.pending, &deduction.argumentPatterns))
+                if (auto issue = checker().explicitArguments(file, *explicitArgs, params, *pattern, types, deduction.fixed, defaults, owner, match.trait, &deduction.pending, &deduction.argumentPatterns))
                     return *issue;
             }
             if (operand) {
@@ -681,6 +682,7 @@ namespace AOO::Frontend {
                 rejected, expectedClosure, rejected ? SignatureUse::OperatorCandidate : SignatureUse::Call);
             if (signature.index <= inferred.index) return signature;
             if (!requirements(params, types, at, owner, match.trait, rejected)) return rejected && rejected->parameter ? deferred : error;
+            recordComptimeDefaults(defaults, types);
             if (validatingDefault()) return signature;
             const auto concrete = runtimeType(owner);
             for (auto& arg : types) arg = runtimeType(arg);

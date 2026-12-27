@@ -125,6 +125,7 @@ namespace AOO::Frontend::MIR {
         std::optional<SemanticTypeID> generatorReturn{};
         ExpansionPath lambdaExpansion{};
         std::vector<OwnershipIssue> definitionIssues{};
+        std::vector<std::pair<SourceRange, LocalID>> definitionDups{};
         inline SemanticTypeID bodyResult() const { return generatorReturn.value_or(result); }
     };
     struct Field {
@@ -145,6 +146,24 @@ namespace AOO::Frontend::MIR {
         std::optional<DeclarationRef> destructor{};
         std::optional<std::size_t> destructorInstance{};
     };
+
+    inline bool protectedProjection(const Place& place, const Local& local, const std::map<SemanticTypeID, Record>& records, const TypeTable& types) {
+        auto type = local.type;
+        bool protectedField = false;
+        for (std::size_t i = 0; i < place.path.size(); ++i) {
+            const auto& step = place.path[i];
+            if (step.kind == ProjectionKind::Dereference) protectedField = false;
+            if (step.kind == ProjectionKind::Field || step.kind == ProjectionKind::Payload) {
+                const auto record = records.find(types.valueType(type));
+                if (record != records.end() && ((record->second.destructor && !(local.dismantlesSelf && i == 0))
+                    || (step.kind == ProjectionKind::Payload && record->second.tag && types[*record->second.tag].name == "void")))
+                    protectedField = true;
+            }
+            type = step.type;
+        }
+        return protectedField;
+    }
+
     struct Program {
         std::map<std::pair<FileID, std::size_t>, std::set<const FunctionInstance*>> implicitCopies;
         std::map<std::pair<SemanticTypeID, SemanticTypeID>, DispatchTable> dispatchTables;
@@ -155,6 +174,7 @@ namespace AOO::Frontend::MIR {
         std::map<SemanticTypeID, std::uint64_t> aggregateSizes;
         std::map<SemanticTypeID, Record> records;
         std::map<ConstantTarget, SemanticTypeID> globalInitializers;
+        std::map<SourceRange, bool> redundantDups;
     };
     struct Options {
         bool checkWrappable = true;
