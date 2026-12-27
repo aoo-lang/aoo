@@ -13,6 +13,50 @@ AOO is NOT memory safe. Thanks for asking.
 3. Unsafe-ize Rust. The world is full of unsafe things, and we need to embrace them. Let the strong LLMs write Rust and ship the boring parts. WE want to play with the unsafe world and have fun with it.
 4. Make programming fun for humans and cats, because we are adorable and we deserve it. Honk!
 
+## Example
+
+```aoo
+import std:io:println;
+
+type Cat {
+    // A C++-style `public:` section works too.
+    public u8[] name;
+    public u32 naps;
+
+    // Destructor.
+    ~self { println(f"{self.name} went home."); }
+}
+
+// Prints every field of a value, without macros.
+// Generics need no `template` boilerplate, and `T` is deduced from the argument.
+void show<type T>(T value) {
+    // Reflection is ordinary code: this loops over the fields of `T`, unrolled at compile time.
+    for auto field in T:type:fields {
+        // f-strings are split at compile time, so no format string is parsed at runtime.
+        println(f"{field:name} = {value.(field)}");
+    }
+}
+
+u16 nap(Cat! cat) {
+    // return cat.naps++; // Error: `++` returns `void`, so there is no old or new value to guess.
+    cat.naps++;
+    // Narrowing needs a cast, and the last expression is never returned implicitly.
+    return cat.naps as u16;
+}
+
+// `Cat`'s `~self` runs when this function ends.
+void adopt(~Cat cat) {}
+
+i32 main() {
+    Cat! cat = {name = "Mochi", naps = 0};
+    show(cat);   // Equivalent to `show<Cat>(cat);`.
+    nap(cat!);   // `nap` can change it.
+    adopt(~cat); // `adopt` takes it away.
+    // show(cat);   // Error: `cat` is gone.
+    return 0;
+}
+```
+
 ## Philosophy
 
 - **Check what's free, trust the programmer with the rest.** AOO is C with ownership checks, not Rust without lifetimes. The compiler checks moves, destruction and mutable access wherever that costs no expressiveness. Pointers are plain, unchecked addresses, and what you do through them is your business.
