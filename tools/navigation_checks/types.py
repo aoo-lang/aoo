@@ -386,6 +386,40 @@ void uses() {
                   "Uses the default value of this parameter. A parameter pack uses all its defaults.", plaintext=plaintext)
 
 
+def expanded_defaults(compiler: Path, root: Path) -> None:
+    path = root / "expanded.aoo"
+    prefix = '''u32 f(~u32 a, ~u32 b := 8) => a;
+void r<type... Ts>(Ts... xs) { ...f(xs as u32, auto); }
+void sized<type T>(T x, usize scale := T:type:size) {}
+void varied<type... Ts>(Ts... xs) { ...sized<Ts>(xs, auto); }
+void c<type T, usize Value := 8>(T x) {}
+void cSized<type T, usize Value := T:type:size>(T x) {}
+void arguments<type... Ts>(Ts... xs) { ...c<Ts, auto>(xs); ...cSized<Ts, auto>(xs); }
+'''
+    with server(compiler, root, capabilities=MARKDOWN) as client:
+        for version, args in enumerate(("", "1u8", "1u8, 2u16"), 1):
+            code = prefix + f"void test() {{ r({args}); varied({args}); arguments({args}); }}"
+            if version == 1:
+                client.open(path, code)
+            else:
+                client.edit(path, version, code)
+            issues = client.diagnostics(path, version)
+            check(not any(issue["severity"] == 1 for issue in issues), repr(issues))
+            for snippet, value, parameter in (
+                ("f(xs as u32, auto)", "8", "b"), ("sized<Ts>(xs, auto)", "T:type:size", "scale"),
+                ("c<Ts, auto>", "8", "Value"), ("cSized<Ts, auto>", "T:type:size", "Value"),
+            ):
+                offset = code.index(snippet) + snippet.index("auto")
+                answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(code, offset))
+                text = hover_text(answer)
+                if not args:
+                    check("(default) auto" in text and "Uses the default value" in text, text)
+                else:
+                    check(f"(default) auto = {value}" in text and f"parameter `{parameter}`" in text, text)
+                    if version == 3 and value == "T:type:size":
+                        check("auto = 1" not in text and "auto = 2" not in text, text)
+
+
 def container_contexts(compiler: Path) -> None:
     path = ROOT / "std/container/array.aoo"
     code = path.read_text("utf-8")

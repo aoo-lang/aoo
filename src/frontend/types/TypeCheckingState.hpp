@@ -347,13 +347,21 @@ namespace AOO::Frontend {
             auto& selections = result.defaultPlaceholders[at.source.file][at.origin];
             auto [item, added] = selections.try_emplace(instance, std::move(selection));
             if (added || !item->second || *item->second == selection) return;
+            if (auto* previous = std::get_if<ProgramTypes::RuntimeDefault>(&*item->second)) {
+                if (const auto* next = std::get_if<ProgramTypes::RuntimeDefault>(&selection); next && next->parameter == previous->parameter) {
+                    previous->severalSelections = true;
+                    return;
+                }
+            }
             if (auto* previous = std::get_if<ProgramTypes::ComptimeDefault>(&*item->second)) {
                 if (const auto* next = std::get_if<ProgramTypes::ComptimeDefault>(&selection); next && previous->parameter == next->parameter) {
-                    if (next->value.index <= inferred.index) return;
-                    if (previous->value.index <= inferred.index) {
-                        *previous = *next;
-                        return;
+                    if (previous->differentValues || next->value.index <= inferred.index) return;
+                    if (previous->value.index <= inferred.index) *previous = *next;
+                    else {
+                        previous->value = deferred;
+                        previous->differentValues = true;
                     }
+                    return;
                 }
             }
             item->second.reset();

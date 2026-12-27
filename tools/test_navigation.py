@@ -110,6 +110,7 @@ from navigation_checks.types import (
     builtin_types,
     keyword_roles,
     default_placeholders,
+    expanded_defaults,
     container_contexts,
 )
 
@@ -143,6 +144,7 @@ def main() -> None:
         isolated(type_constructor_hovers, compiler),
         isolated(keyword_roles, compiler),
         isolated(default_placeholders, compiler),
+        isolated(expanded_defaults, compiler),
         isolated(formatted_delimiters, compiler),
         isolated(documentation, compiler),
         isolated(documentation_program, compiler),

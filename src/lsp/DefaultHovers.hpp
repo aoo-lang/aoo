@@ -108,7 +108,7 @@ namespace AOO::LSP {
             if (const auto* fields = std::get_if<Frontend::ProgramTypes::FieldsDefault>(&selection))
                 return fieldValues(*fields);
             const auto* runtime = std::get_if<Frontend::ProgramTypes::RuntimeDefault>(&selection);
-            if (!runtime) return {};
+            if (!runtime || runtime->severalSelections) return {};
             const auto* expressions = &caller.expressions;
             if (!runtime->expansion.empty()) {
                 const auto found = caller.expansions.find(runtime->expansion);

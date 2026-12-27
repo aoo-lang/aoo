@@ -951,11 +951,13 @@ namespace AOO::Frontend {
             ExprID callee;
             std::size_t slot;
             ExpansionPath expansion;
+            bool severalSelections = false;
             inline bool operator==(const RuntimeDefault&) const = default;
         };
         struct ComptimeDefault {
             const ComptimeParameter* parameter;
             SemanticTypeID value;
+            bool differentValues = false;
             inline bool operator==(const ComptimeDefault&) const = default;
         };
         struct FieldsDefault {
