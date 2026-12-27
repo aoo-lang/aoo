@@ -11,7 +11,7 @@ if #target:c_library == Ucrt { // OK: `Ucrt` is looked up in `#target:CLibrary`.
     i32 errno() => *__errno_location()??;
 }
 
-if (#target:os == #target:Os:Windows && !#build:option("portable")) { // OK
+if (#target:os == #target:Os:Windows && !#build:flag("portable")) { // OK
     public:
     u8 separator = 92;
 } else if #target:os == Linux {

@@ -19,6 +19,7 @@ The compiler identifiers that this chapter defines are either required or option
 | Compiler identifier | Kind | Definition |
 |---|---|---|
 | `#arith:wrapping` | Optional | [`#arith:wrapping`](#arithwrapping) |
+| `#build:flag` | Required | [`#build:flag`](#buildflag) |
 | `#build:option` | Required | [`#build:option`](#buildoption) |
 | `#error` | Required | [`#error`](#error) |
 | `#error_if` | Required | [`#error_if`](#error_if) |
@@ -69,8 +70,8 @@ A branch that is discarded at compile time can contain compiler identifiers that
 
 ```aoo
 u32 countBits(u32 x) {
-    if #build:option("vendor-intrinsics") {
-        return #vendor:count_bits(x); // Error only if the option is set and the compiler doesn't provide `#vendor:count_bits`.
+    if #build:flag("vendor-intrinsics") {
+        return #vendor:count_bits(x); // Error only if the flag is set and the compiler doesn't provide `#vendor:count_bits`.
     } else {
         u32! bits = 0;
         for (u32! rest = x; rest != 0; rest >>= 1) { bits += rest & 1; }
@@ -83,14 +84,23 @@ u32 countBits(u32 x) {
 
 `#arith:wrapping(expr)` has the type and the value of `expr`, and every wrappable operation written in `expr` wraps instead of panicking ([Wrappable operations](expressions.md#wrappable-operations)). It's compile-time known if `expr` is.
 
-## `#build:option`
+## `#build:flag`
 
-`#build:option(name)` is a compile-time known `bool` that tells whether the build sets the option `name` ([Modules](program.md#modules)). `name` must be a compile-time known `u8[N]`, such as a string literal ([Encoding](lexical.md#encoding)). It's `false` for every option that the build doesn't set, including one that nothing else mentions.
+`#build:flag(name)` is a compile-time known `bool` that tells whether the build sets the flag `name` ([Modules](program.md#modules)). `name` must be a compile-time known `u8[N]`, such as a string literal ([Encoding](lexical.md#encoding)). It's `false` for every flag that the build doesn't set, including one that nothing else mentions.
 
 ```aoo
 void check(u8[] data) {
-    if #build:option("extra-checks") { validate(data); } // Only compiled if the build sets the option.
+    if #build:flag("extra-checks") { validate(data); } // Only compiled if the build sets the flag.
 }
+```
+
+## `#build:option`
+
+`#build:option(name)` is the text that the build gives to the option `name` ([Modules](program.md#modules)). It's a compile-time known `u8[N]` that holds the text in UTF-8, where `N` is its length in bytes. `name` must be a compile-time known `u8[N]` too, as for [`#build:flag`](#buildflag). The text is empty for every option that the build doesn't set, including one that nothing else mentions, so a program can't tell such an option from one that is set to an empty text. Flags and options are separate, so setting the flag `backend` doesn't set the option `backend`.
+
+```aoo
+if #build:option("backend") == "metal" { import module app:metal as backend; }
+else { import module app:vulkan as backend; }
 ```
 
 ## `#error`
@@ -167,6 +177,5 @@ usize pageSize() {
 
 ## Not yet specified
 
-- Options of the build with a value other than a `bool`.
 - `#restrict`, a modifier that promises that a pointer isn't aliased, which every compiler accepts and may ignore.
 - `#volatile:read(p)` and `#volatile:write(p, value)`, which access memory without being removed, merged or reordered with each other.

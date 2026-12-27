@@ -1,0 +1,8 @@
+bool tracing = #build:flag("tracing"); // OK: `false` unless the build sets the flag.
+
+void trace(u8[] name) {
+    if #build:flag("tracing") { record(name); } // Only compiled if the flag is set.
+    #build:flag(name); // Error: `name` isn't compile-time known.
+}
+
+void record(u8[] name) {}

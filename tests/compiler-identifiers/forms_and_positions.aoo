@@ -18,8 +18,8 @@ void perInstance<type T>(T value) {
     if T:type:is_array { #nothing:here(4) unroll(value); } // OK as long as no instantiation takes the branch.
 }
 
-if #build:option("never-set") {
-    export u8 flag = #nothing:here(1); // OK if the build doesn't set the option.
+if #build:flag("never-set") {
+    export u8 flag = #nothing:here(1); // OK if the build doesn't set the flag.
 }
 
 // Modifiers of other compilers are ignored in every position of a modifier.

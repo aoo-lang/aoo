@@ -1,8 +1,16 @@
-bool tracing = #build:option("tracing"); // OK: `false` unless the build sets the option.
+u8[auto] backend = #build:option("backend"); // OK: Empty unless the build sets the option.
 
-void trace(u8[] name) {
-    if #build:option("tracing") { record(name); } // Only compiled if the option is set.
-    #build:option(name); // Error: `name` isn't compile-time known.
+if #build:option("backend") == "metal" { // OK
+    u8 renderer = 1;
+} else {
+    u32 renderer = 2;
 }
 
-void record(u8[] name) {}
+u32* chosen = &renderer; // OK: The option isn't set, so the second branch is taken.
+
+void choose(u8[] name) {
+    u8[0] unset = #build:option("never-set"); // OK
+    bool flag = #build:option("never-set"); // Error: An option is a text, not a `bool`.
+    if #build:option("never-set") {} // Error: A `u8[0]` isn't a condition.
+    #build:option(name); // Error: `name` isn't compile-time known.
+}
