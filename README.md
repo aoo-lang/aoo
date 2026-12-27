@@ -49,7 +49,7 @@ void adopt(~Cat cat) {}
 
 i32 main() {
     Cat! cat = {name = "Mochi", naps = 0};
-    show(cat);   // Equivalent to `show<Cat>(cat);`.
+    show(cat);   // `show` can only read `cat`. Same as `show<Cat>(cat)`.
     nap(cat!);   // `nap` can change it.
     adopt(~cat); // `adopt` takes it away.
     // show(cat);   // Error: `cat` is gone.
