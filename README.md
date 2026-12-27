@@ -48,7 +48,7 @@ u16 nap(Cat! cat) {
 void adopt(~Cat cat) {}
 
 i32 main() {
-    Cat! cat = {name = "Mochi", naps = 0};
+    Cat! cat = {name = "Mochi", naps = 0}; // `!` means mutable.
     show(cat);   // `show` can only read `cat`. Same as `show<Cat>(cat)`.
     nap(cat!);   // `nap` can change it.
     adopt(~cat); // `adopt` takes it away.
