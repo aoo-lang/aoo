@@ -6,17 +6,19 @@ This chapter defines comptime parameters and parameter packs, which expressions 
 
 A type, trait, enum or function declaration can have compile time parameters. If they have compile time parameters, they are called "parametric".
 
-Providing an argument for a comptime parameter is called "instantiating" the parametric item. If the receiver no longer has any required comptime parameters after instantiation, it's called a "concrete" item. Else, it's still called a parametric item, because there are still some comptime parameters left. For example, if a trait `Trait` has a comptime parameter `type T, u64 N`, then `Trait<type T, 42>` is a parametric trait, while `Trait<SomeType, 42>` is a concrete trait. The implementation may limit the depth of nested instantiations and their number, and exceeding a limit is a compile error.
+Providing an argument for a comptime parameter is called "instantiating" the parametric item. If the receiver no longer has any required comptime parameters after instantiation, it's called a "concrete" item. Else, it's still called a parametric item, because there are still some comptime parameters left. For example, for `type StaticArray<type T, usize N>`, `StaticArray` is a parametric type, while `StaticArray<u8, 42>` is a concrete type. How many arguments are already given makes no difference: `type Bytes<usize N> = StaticArray<u8, N>;` declares a parametric type like any other ([Type aliases](types.md#type-aliases)). The implementation may limit the depth of nested instantiations and their number, and exceeding a limit is a compile error.
+
+A comptime argument list after a type or a trait must give every argument, apart from parameters with a default value and parameter packs, so `StaticArray<u8>` is a compile error. Some of the arguments are given with an alias that declares the others as its own parameters, as `Bytes` does. The arguments that are left out in a call of a function are deduced instead ([Comptime argument deduction](#comptime-argument-deduction)).
 
 Comptime parameters are compile-time values that can be used to control code generation. They are declared in the angle brackets `<>` after the type/trait/function/enum name in the declaration, with the `<` directly after the name, as in a comptime argument list ([The `<` token](expressions.md#the--token-1)). The first closing `>` outside of nested brackets ends the list. Write an ordinary comparison, `&&` or `||` in a default value in parentheses, as in `bool Wide := (A > B)`. The operator of a [fold](#folds) is skipped when matching angle brackets, so `...>>(Ns)` and `...&&(Bs)` need no extra grouping.
 
 The syntax is `paramKind paramName`, where `paramKind` can be `trait` (meta-trait), `enum`, a trait or a type.
 
-If `paramKind` is `trait`, the parameter represents an arbitrary trait.
+If `paramKind` is `trait`, the parameter represents an arbitrary concrete trait.
 
 If `paramKind` is `enum`, the parameter represents an arbitrary enum type. It's a type parameter like one declared with `type`, with the extra requirement that its argument is an enum type, where a `!` at the outermost level is ignored, so `void debug<enum E>(E value)` is the same as `void debug<type E>(E value) if E:type:is_enum` ([Conditional declarations](#conditional-declarations), [`type` items](reflection.md#type-items)).
 
-If `paramKind` is a trait, the parameter represents a type that implements the trait, where a `!` at the outermost level of the argument is ignored ([Trait implementations](traits.md#trait-implementations)). In particular, if `paramKind` is `type`, the parameter represents an arbitrary type.
+If `paramKind` is a trait, the parameter represents a type that implements the trait, where a `!` at the outermost level of the argument is ignored ([Trait implementations](traits.md#trait-implementations)). In particular, if `paramKind` is `type`, the parameter represents an arbitrary concrete type. A union or an intersection works like a trait here, as in `<(u8 | u16) T>`. The types that meet each of them are defined in [Requirements](traits.md#requirements).
 
 If `paramKind` is a type, the parameter represents a comptime value of that type. The length of an array type can be written `auto`, as in `u8[auto] Name`, and is then deduced from the argument ([Arrays](types.md#arrays)).
 
@@ -127,6 +129,8 @@ void deduce(u16 small, u32 large, u8! count, u8![] bytes, u16[2] wide, u8[] text
 ### Deducing the parameters of a type
 
 A member function without a receiver ([Methods and receivers](functions.md#methods-and-receivers)) can be called through a parametric type written without its comptime arguments, as in `SharedPtr:adopt(5u32)`. The comptime parameters of the type are then deduced together with those of the function, as if the function declared them before its own: `SharedPtr<T> adopt(~T obj)` declared in `type SharedPtr<type T>` is deduced like `SharedPtr<T> adopt<type T>(~T obj)`. An enum variant constructed through a parametric enum written without its comptime arguments is deduced the same way, with its payload as the argument ([Enum variant construction](expressions.md#enum-variant-construction)).
+
+An alias of a parametric type or enum can be used here like the type itself ([Type aliases](types.md#type-aliases)). If the alias declares comptime parameters, these are deduced, after they replace the parameters of the original type in the signature of the member. So for `type NumTo<type V> = Map<u16, V>;` and `Map<K, V> of(~K key, ~V value)` declared in `Map`, `NumTo:of(1, 6u8)` only deduces `V`, and `1` is a `u16`.
 
 Inside the body of a type, a member is still named through a value or the path of the type ([Methods and receivers](functions.md#methods-and-receivers)). The comptime parameters of the type are visible there, so `Box<T>:wrap` in the body of `type Box<type T>` is the member of the current instantiation, whose comptime arguments are already known, and so is `self:wrap` in a member function with a receiver ([Paths](program.md#paths)), while `Box:wrap` deduces them as anywhere else.
 

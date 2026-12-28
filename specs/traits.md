@@ -99,7 +99,7 @@ trait Into<Line> in Point {...} // OK: `Point` is private, so only this file can
 
 A `!` at the outermost level of a type doesn't affect which traits the type implements, because it only says whether a value can be modified ([Postfix type constructs](types.md#postfix-type-constructs)). `u8!` implements exactly the traits that `u8` implements, through the same implementations, and `type(self)` in them is `u8`. An implementation is therefore written for the type without this `!`, and `trait Show in u8! { ... }` is a compile error.
 
-This applies wherever a type is checked against a trait: the requirement of a comptime parameter ([Comptime parameters](compile-time.md#comptime-parameters)), a trait query ([Trait queries](#trait-queries)) and the payload types of an enum that forwards a trait. It also applies when a type or a function type is written in place of the trait, where a `!` at the outermost level of either side is ignored, so `(u8 | u16) in u8!` is `true`. Every other type attribute counts: `(u8[] | u16[]) in u8![]` and `(u8* | u16*) in u8*?` are `false`. A type comparison doesn't ignore the `!`, so `u8! == u8` is `false` ([Type identity](types.md#type-identity)).
+This applies wherever a type is checked against a trait: the requirement of a comptime parameter ([Comptime parameters](compile-time.md#comptime-parameters)), a trait query ([Trait queries](#trait-queries)) and the payload types of an enum that forwards a trait. It also applies to a type in a requirement ([Requirements](#requirements)), so a `!` at the outermost level of either side is ignored, and `(u8 | u16) in u8!` is `true`. Every other type attribute counts: `(u8[] | u16[]) in u8![]` and `(u8* | u16*) in u8*?` are `false`. A type comparison doesn't ignore the `!`, so `u8! == u8` is `false` ([Type identity](types.md#type-identity)).
 
 ```aoo
 type Packet {
@@ -162,6 +162,8 @@ An out-of-line implementation can cover all types that a type construct builds, 
 4. As a comptime argument of a named type, as in `trait Clone in Vec<type T> { ... }`, or of the trait that a trait pointer points to, as in `trait Show in Source<type T>* { ... }`.
 
 A parameter in the first or the third position is declared with `type`, and any requirement on it is written in the condition. A parameter can't be used in another position of the implemented type, so types whose parts must be equal are selected with a condition too, as in `trait Pipe in type Y~>type R if Y == R { ... }`. A parameter can't be declared inside a closure type, a function type or a range type, so `trait Run in type R(type A) { ... }` is a compile error.
+
+An implementation for a function type, such as `trait Show in u8(u8) { ... }`, also covers every closure type with the same signature, because a function type leaves the captures open ([Open arguments](#open-arguments)). Its body is checked separately for each type that it's used for, like the body of a parametric declaration ([Checking parametric declarations](compile-time.md#checking-parametric-declarations)), and `type(self)` in it is that type. An implementation for a closure type covers only that closure type, so `trait Show in u8(u8) { ... }` and `trait Show in []u8(u8) { ... }` both cover `[]u8(u8)` and can't both exist ([Trait implementations](#trait-implementations)).
 
 A type is covered if it matches the implemented type part by part, as in deduction ([Comptime argument deduction](compile-time.md#comptime-argument-deduction)). In particular, a pointee or an element declared without `!` gets the `!` of the type, so `type T[]` covers `u8![]` with `T` as `u8!`, and `type T*` doesn't cover a `u8*?`. A trait isn't a type, so `type T*` doesn't cover trait pointers either. `type(self)` is the whole covered type.
 
@@ -316,13 +318,102 @@ These rules also apply to operator overloads, which are just special methods wit
 2. reports an error about incorrect arguments if it exists but isn't callable with the given arguments, or
 3. calls the method if it exists and is callable with the given arguments.
 
+## Requirements
+
+A type or a trait can be used as a requirement. It's written as the kind of a comptime parameter, as in `<Hash K>` ([Comptime parameters](compile-time.md#comptime-parameters)), or on the left of a trait query, as in `Hash in K` ([Trait queries](#trait-queries)). As the kind of a comptime parameter, a single type declares a value parameter instead, as in `<u8 N>`.
+
+A type meets a requirement in these cases:
+
+| Requirement | A type meets it if |
+|---|---|
+| A concrete trait, such as `Hash` or `Into<u8>` | it implements the trait ([Trait implementations](#trait-implementations)) |
+| A concrete type other than a function type, such as `User` or `u8[]` | it's this type |
+| A function type, such as `u8(u8)` | it's this function type or a closure type with the same signature, whatever it captures ([Callable types](types.md#callable-types)) |
+| A parametric type or trait without its comptime arguments, such as `Map` or `Into` | it meets one of its instantiations |
+| A union, such as `A \| B` | it meets at least one of its members ([Unions and intersections](#unions-and-intersections)) |
+| An intersection, such as `A & B` | it meets all of its members |
+
+A `!` at the outermost level of a type is ignored, both in the requirement and in the type that is checked ([Trait implementations](#trait-implementations)).
+
+`X in Y` is `true` if `X` is one of the requirements that `Y` meets, and `false` otherwise. So the `in` of a query has the same direction as the one of an implementation: `trait Hash in User { ... }` gives `Hash` to `User`, `Hash in User` asks whether `User` has it, and `(Hash in User):hash(user)` uses it. For example, a `type User` that implements `Hash` and `Into<u8>` meets `User`, `Hash`, `Into<u8>`, `Into`, `Hash & Into<u8>` and every union with one of them as a member, such as `User | u8`.
+
+A trait, a union or an intersection on the right meets the requirements that follow from it, as `Draw & Click` meets `Draw` ([Traits on the right](#traits-on-the-right)). It always meets itself, like a type does, so `X in X` is `true`. If `X in Y` and `Y in Z` are `true`, so is `X in Z`, because `Z` meets everything that follows from `Y`.
+
+### Open arguments
+
+A parametric type or trait written without its comptime arguments leaves them open, so a type meets it whatever they are: `Map in T` asks whether `T` is a `Map<K, V>` for any `K` and `V`, and `Into in T` whether `T` implements any instantiation of `Into`. An alias that gives only some of the arguments leaves the others open, as `type NumTo<type V> = Map<u16, V>;` does ([Type aliases](types.md#type-aliases)). Giving an argument makes the requirement stricter, so `Map in NumTo<u8>` is `true`, while `NumTo in Map<u8, u8>` is `false`.
+
+A function type leaves the captures open in the same way. `[]u8(u8)` gives an empty capture list, so only the closure type without captures meets it, while `u8(u8)` is met by closure types with any captures. A nullable closure type doesn't meet a function type, because a nullable closure value can't be called ([Nullable closure types](types.md#nullable-closure-types)), and neither does an iterator type.
+
+The following rules apply to a parametric type or trait on the left of a query:
+
+1. Every comptime parameter is open, even one with a default value and a parameter pack. So for `type Bytes<usize N := 2> = u8[N];`, `Bytes in T` asks whether `T` is a `u8[N]` of any length, and `Bytes<auto> in T` whether it's a `u8[2]`. Adding a default value to a parameter therefore doesn't change the meaning of a query.
+2. The type is matched against the declaration, or against the original type of an alias, part by part, as in deduction ([Comptime argument deduction](compile-time.md#comptime-argument-deduction)). For a trait, the comptime arguments of the trait are matched in the same way with those of each instantiation that the type implements.
+3. If the match would give a parameter two different arguments, or an argument doesn't meet the requirement of its parameter or the condition of the declaration ([Conditional declarations](compile-time.md#conditional-declarations)), there's no such instantiation, and the query is `false`.
+4. Matching must be able to decide every parameter. An alias with a parameter that can't be deduced from its original type is a compile error here, like `type Even<usize N> = u8[N * 2];`, and so is a parametric alias for a union or an intersection.
+
+A parametric type or trait can't be written on the right of a query without its comptime arguments, unless all of them have default values, which are then used as in any other position. It also can't be the kind of a comptime parameter, where `Map M` would look like a value of the type `Map`. The requirement is written as a condition instead, as in `void save<type T>(T value) if Map in T`.
+
+```aoo
+type Map<type K, type V> {...}
+type NumTo<type V> = Map<u16, V>;
+type Twin<type T> = Map<T, T>;
+type Even<usize N> = u8[N * 2];
+
+trait Into<type T> {...}
+
+type User {
+    trait Into<u8> {...}
+}
+
+void open<type T>(T value) if Map in T {...} // OK: Accepts every `Map<K, V>`.
+void kind<Map T>(T value) {...} // Error: `Map` needs its comptime arguments here. Write `if Map in T`.
+
+void queries() {
+    bool a = Map in Map<u16, u8>; // OK: `true`.
+    bool b = NumTo in Map<u8, u8>; // OK: `false`. The first argument isn't `u16`.
+    bool c = Twin in Map<u8, u16>; // OK: `false`. `T` can't be both `u8` and `u16`.
+    bool d = Into in User; // OK: `true`. `User` implements `Into<u8>`.
+    bool e = Into<u16> in User; // OK: `false`.
+    bool f = u8(u8) in [u64]u8(u8); // OK: `true`. The captures are open.
+    bool g = []u8(u8) in [u64]u8(u8); // OK: `false`.
+    bool h = Even in u8[6]; // Error: `N` can't be deduced from `N * 2`.
+    bool i = Into in Map; // Error: `Map` needs its comptime arguments on the right.
+}
+```
+
+### Traits on the right
+
+A trait, a union or an intersection can also be written on the right of a query, directly or as a `trait` parameter. Such a query is decided from what is written, by the rules below, and never from which types implement a trait, because a type that is declared later must not change it:
+
+1. `X in Tr` for a concrete trait `Tr` is `true` if `X` is the same trait as `Tr` ([Type identity](types.md#type-identity)), or a parametric trait without its arguments that `Tr` is an instantiation of. It's `false` for any other single type or trait `X`, so `Hash in Ordered` is `false` even if every type that implements `Ordered` also implements `Hash`.
+2. `X in (A | B)` is `true` if both `X in A` and `X in B` are, and `(A & B) in Y` is `true` if both `A in Y` and `B in Y` are.
+3. `X in (A & B)` is `true` if `X in A` or `X in B` is, and `(A | B) in Y` is `true` if `A in Y` or `B in Y` is.
+
+Before the rules are applied, `&` is distributed over `|` on the right, so that it becomes a union of intersections, and `|` over `&` on the left, so that it becomes an intersection of unions. Rule 2 is applied before rule 3. The order in which the members are written therefore doesn't matter.
+
+```aoo
+void traits() {
+    bool a = Draw in (Draw & Click); // OK: `true`.
+    bool b = (Draw & Click) in Draw; // OK: `false`.
+    bool c = (Draw | Click) in Draw; // OK: `true`.
+    bool d = Into in Into<u8>; // OK: `true`.
+    bool e = Into<u8> in Into<u16>; // OK: `false`. They're different traits.
+    bool f = Draw in Click; // OK: `false`.
+}
+
+bool drawable<trait Tr> = Draw in Tr; // OK: `drawable<Draw & Click>` is `true`.
+```
+
 ## Trait queries
 
-A trait query is written with the binary `in`, which has the precedence of the relational operators ([Operator precedence](expressions.md#operator-precedence)).
+A trait query is written with the binary `in`, which has the precedence of the relational operators ([Operator precedence](expressions.md#operator-precedence)). Whether it's `true` is defined in [Requirements](#requirements).
 
 The syntax for getting a declaration space trait implementation is `Trait in Type`, which evaluates to a trait-like compile time object that doesn't need to have a visible type and should usually be enclosed in parentheses.
 
 The syntax for getting a memory space trait implementation is `Trait in instance`, which evaluates to a compile time object that behaves like a view to the instance from the trait, doesn't need to have a visible type, and should usually be enclosed in parentheses. This syntax can be used for getting a field specification from a trait ([Field requirements](#field-requirements)), in addition to calling a trait method on the instance.
+
+In both forms, only one concrete trait on the left gives an implementation whose members can be used. A query with any other requirement on the left, such as `Into in T`, `User in T` or `(Draw | Click) in T`, or with a trait on the right only says whether it's `true`, so the object that it gives has no members apart from its `op if`.
 
 A path from a trait implementation object only uses the type of an instance, like any path that starts from a value ([Paths](program.md#paths)). `(Trait in instance):name` is the same as `(Trait in type(instance)):name`, so `instance` isn't evaluated and isn't passed as the receiver. Only `.` uses the instance as the receiver.
 
@@ -348,19 +439,19 @@ void cats(Cat cat) {
 }
 ```
 
-The trait implementation object has a built-in `op if` ([Condition operator](expressions.md#condition-operator)), which returns `true` if the type implements the trait and `false` otherwise at compile time. This allows it to be used as a condition ([Conditions](expressions.md#conditions)), for conditional branching based on trait implementation.
+The trait implementation object has a built-in `op if` ([Condition operator](expressions.md#condition-operator)), which returns at compile time whether the query is `true`. This allows it to be used as a condition ([Conditions](expressions.md#conditions)), for conditional branching based on trait implementation.
 
 Where the expected type is `bool` ([Expected type](expressions.md#expected-type)), a trait query evaluates to this `bool` itself instead of the object, as in `bool shown = Show in T;`, in `return Show in T;` for a function returning `bool`, or as the argument for a `bool` parameter. This doesn't apply to an operand of an operator. Where no type is expected, `!!(Show in T)` gives the `bool`.
 
 A trait implementation object can't be the operand of an operator function, so `(Trait in x) + y` and `(Trait in x)[i]` are compile errors, and `!(Trait in x)` always inverts whether the type implements the trait, even if the trait declares `op!`. An operator function of the trait is called through a path instead, as in `Trait:op+(a, b)` or `(Trait in Type):op+(a, b)` ([Method resolution](#method-resolution)).
 
-In a declaration space query `Trait in Type`, a function type can be written in place of the trait. `(ReturnType(ParamType1, ParamType2, ...) in F)` is `true` if `F` is a closure type or a function type with exactly that signature ([Callable types](types.md#callable-types)), and `false` for an iterator type. It's also `false` for a nullable closure type, because a nullable closure value can't be called ([Nullable closure types](types.md#nullable-closure-types)). Combined with a declaration condition ([Conditional declarations](compile-time.md#conditional-declarations)), it lets generic code accept any closure value or function value without converting it to a function type, so no block is allocated. Values of `F` can be called in such a declaration. The query is only about the signature: a closure value with a mutable capture still has to be a mutable place or a prvalue to be called ([Lambdas and captures](functions.md#lambdas-and-captures)), so a function that accepts such values takes them as `F! f` or `~F! f`.
+A query with a function type on the left, `(ReturnType(ParamType1, ParamType2, ...) in F)`, is `true` if `F` is a closure type or a function type with exactly that signature, because a function type leaves the captures open ([Open arguments](#open-arguments)). Combined with a declaration condition ([Conditional declarations](compile-time.md#conditional-declarations)), it lets generic code accept any closure value or function value without converting it to a function type, so no block is allocated. Values of `F` can be called in such a declaration. The query is only about the signature: a closure value with a mutable capture still has to be a mutable place or a prvalue to be called ([Lambdas and captures](functions.md#lambdas-and-captures)), so a function that accepts such values takes them as `F! f` or `~F! f`.
 
 ## Unions and intersections
 
 Unions and intersections of types and traits are written with `|` and `&` respectively. Use `...|(Ts)` for the union of the elements of a pack and `...&(Rs)` for their intersection. Each [fold](compile-time.md#folds) is a single operand, so `T | ...|(Ts)` requires a nonempty `Ts`. A label can select a type before applying an array constructor, as in `...|'a(Ts'a[2])`.
 
-A union or an intersection is identified by its members, whatever their order. Members that are themselves a union in a union, or an intersection in an intersection, written directly or through an alias, are replaced with their own members, and a member that occurs several times counts once. So `A & B`, `B & A` and `A & (B & A)` are the same intersection, and `A & A` is `A` itself. Nothing else is rewritten: `A & (B | C)` and `(A & B) | (A & C)` are met by the same types, but they're different. This decides whether two traits are equal and whether two comptime arguments are the same ([Type identity](types.md#type-identity)).
+A union or an intersection is identified by its members, whatever their order. Members that are themselves a union in a union, or an intersection in an intersection, written directly or through an alias, are replaced with their own members, and a member that occurs several times counts once. So `A & B`, `B & A` and `A & (B & A)` are the same intersection, and `A & A` is `A` itself. Nothing else is rewritten: `A & (B | C)` and `(A & B) | (A & C)` are met by the same types, so each of them is `in` the other ([Requirements](#requirements)), but they're different. This decides whether two traits are equal and whether two comptime arguments are the same ([Type identity](types.md#type-identity)).
 
 ## Trait aliases
 

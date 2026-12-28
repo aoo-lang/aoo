@@ -1,0 +1,130 @@
+type Map<type K, type V> {
+public:
+    K key;
+    V value;
+
+    Map<K, V> of(~K key, ~V value) => {key = key, value = value};
+}
+
+type NumTo<type V> = Map<u16, V>;
+type Twin<type T> = Map<T, T>;
+type Bytes<usize N := 2> = u8[N];
+type Even<usize N> = u8[N * 2];
+
+trait Draw {}
+trait Click {}
+trait Hash {}
+
+type Checked<Hash K> {
+    K key;
+}
+
+enum Result<type T, type E> {
+    Ok(T),
+    Err(E)
+}
+
+type NumResult<type T> = Result<T, u16>;
+
+trait Into<type T> {
+    T into(self);
+}
+
+trait Convert<type From, type To> {
+    To convert(self, From from);
+}
+
+trait FromNum<type To> = Convert<u16, To>;
+trait Linked<type T> = Into<T> & Convert<T, T>;
+
+type User {
+    public u8 age;
+
+    trait Draw {}
+    trait Hash {}
+    trait Into<u8> { u8 into(self) => self.age; }
+    trait Convert<u16, u8> { u8 convert(self, u16 from) => self.age; }
+}
+
+void types() {
+    bool same = User in User; // OK: `true`.
+    bool other = User in u8; // OK: `false`.
+    bool mutable = User in User!; // OK: `true`. The outermost `!` is ignored.
+    bool union = (u8 | User) in User; // OK: `true`.
+    bool both = (Draw & Hash) in User; // OK: `true`.
+    bool one = (Draw & Click) in User; // OK: `false`.
+}
+
+void openTypes() {
+    bool instance = Map in Map<u16, u8>; // OK: `true`.
+    bool unrelated = Map in User; // OK: `false`.
+    bool part = NumTo in Map<u16, u8>; // OK: `true`.
+    bool wrong = NumTo in Map<u8, u8>; // OK: `false`. The first argument isn't `u16`.
+    bool outer = Map in NumTo<u8>; // OK: `true`.
+    bool twin = Twin in Map<u8, u8>; // OK: `true`.
+    bool uneven = Twin in Map<u8, u16>; // OK: `false`. `T` can't be both `u8` and `u16`.
+    bool checked = Checked in Checked<User>; // OK: `true`.
+    bool enums = NumResult in Result<u8, u16>; // OK: `true`.
+    bool length = Bytes in u8[6]; // OK: `true`. `N` is open although it has a default value.
+    bool defaults = Bytes<auto> in u8[6]; // OK: `false`. `Bytes<auto>` is `u8[2]`.
+    bool computed = Even in u8[6]; // Error: `N` can't be deduced from `N * 2`.
+    bool right = Draw in Map; // Error: `Map` needs its comptime arguments on the right.
+}
+
+void openTraits() {
+    bool given = Into<u8> in User; // OK: `true`.
+    bool missing = Into<u16> in User; // OK: `false`.
+    bool any = Into in User; // OK: `true`. `User` implements `Into<u8>`.
+    bool none = Into in u8; // OK: `false`.
+    bool part = FromNum in User; // OK: `true`. `User` implements `Convert<u16, u8>`.
+    bool linked = Linked in User; // Error: `Linked` is a parametric alias for an intersection.
+}
+
+u8 anyInto(User user) => (Into in user).into(); // Error: `Into` doesn't say which implementation is meant. Write `Into<u8>`.
+u8 byteInto(User user) => (Into<u8> in user).into(); // OK
+
+void captures() {
+    bool itself = u8(u8) in u8(u8); // OK: `true`.
+    bool other = u8(u16) in u8(u8); // OK: `false`.
+}
+
+bool callable<type F>(F f) => u8(u8) in F;
+bool plain<type F>(F f) => []u8(u8) in F;
+
+void closures(u8 n) {
+    bool none = callable([] u8 (u8 x) => x); // OK: `true`.
+    bool some = callable([n] u8 (u8 x) => x + n); // OK: `true`. The captures are open.
+    bool empty = plain([] u8 (u8 x) => x); // OK: `true`.
+    bool filled = plain([n] u8 (u8 x) => x + n); // OK: `false`. `[]` gives an empty capture list.
+}
+
+void traits() {
+    bool same = Draw in Draw; // OK: `true`.
+    bool other = Draw in Click; // OK: `false`.
+    bool member = Draw in (Draw & Click); // OK: `true`.
+    bool more = (Draw & Click) in Draw; // OK: `false`.
+    bool either = (Draw | Click) in Draw; // OK: `true`.
+    bool less = Draw in (Draw | Click); // OK: `false`.
+    bool nested = (Draw | Click) in (Hash & (Click | Draw)); // OK: `true`.
+    bool family = Into in Into<u8>; // OK: `true`.
+    bool different = Into<u8> in Into<u16>; // OK: `false`.
+    bool part = FromNum in Convert<u16, u8>; // OK: `true`.
+    bool single = User in Draw; // OK: `false`.
+}
+
+bool drawable<trait Tr> = Draw in Tr;
+
+void traitParameters() {
+    bool yes = drawable<Draw & Click>; // OK: `true`.
+    bool no = drawable<Click>; // OK: `false`.
+    bool family = drawable<Into>; // Error: The argument for a `trait` parameter must be concrete.
+}
+
+void open<type T>(T value) if Map in T {}
+void kind<Map T>(T value) {} // Error: `Map` needs its comptime arguments here. Write `if Map in T`.
+
+void calls(User user) {
+    open(NumTo:of(1, 6u8)); // OK: `V` is `u8`, and `1` is a `u16`.
+    open(user); // Error: The condition `Map in T` is `false` for `User`.
+    NumResult<u8> result = NumResult:Ok(4); // OK: `T` is `u8`.
+}

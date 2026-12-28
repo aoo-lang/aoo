@@ -108,21 +108,37 @@ At a position where both a declaration and an expression can begin, such as the 
 
 ## Type identity
 
-Types, traits and enums can be compared using `==` and `!=`. The equal comparison is `true` if one of the following conditions is met, and `false` otherwise:
+Types, traits and enums can be compared using `==` and `!=`. Both operands must be concrete ([Comptime parameters](compile-time.md#comptime-parameters)). The equal comparison is `true` if one of the following conditions is met, and `false` otherwise:
 
-1. Both declarations are concrete and are the same type.
-2. Both are the same parametric declaration or instantiations of it, and in each position of its comptime parameters, either neither has an argument yet, or both have arguments that are the same type, trait or compile time value, where whether type and trait are the same is determined recursively with the same rules, and whether two compile time values are the same is defined by the type of the parameter ([Comptime parameters](compile-time.md#comptime-parameters)).
+1. Both are the same type or trait.
+2. Both are instantiations of the same parametric declaration, and the arguments for each of its comptime parameters are the same type, trait or compile time value, where whether type and trait are the same is determined recursively with the same rules, and whether two compile time values are the same is defined by the type of the parameter ([Comptime parameters](compile-time.md#comptime-parameters)).
 3. Both are unions, or both are intersections, with the same members, as defined in [Unions and intersections](traits.md#unions-and-intersections).
 
-A declaration is identified by the declaration itself, not by its name or its parameters. Types declared with the same name in different modules, and private ones in different files of a module, are different declarations ([Declaration blocks](#declaration-blocks)), so if the modules `a` and `b` each declare `Box<type T>`, `a:Box == b:Box` is `false`, and so is `a:Box<u8> == b:Box<u8>`. A type alias is the same type as its original type, so `originalType == aliasName` is `true` ([Type aliases](#type-aliases)), and an alias of a parametric declaration is that declaration.
+A declaration is identified by the declaration itself, not by its name or its parameters. Types declared with the same name in different modules, and private ones in different files of a module, are different declarations ([Declaration blocks](#declaration-blocks)), so if the modules `a` and `b` each declare `Box<type T>`, `a:Box<u8> == b:Box<u8>` is `false`. A type alias is the same type as its original type, so `originalType == aliasName` is `true` ([Type aliases](#type-aliases)).
+
+Comparing a parametric type or trait that still needs comptime arguments is a compile error, because two of them can stand for the same types and still give different types for the same arguments. For `type Swap<type A, type B> = Map<B, A>;`, every `Map<X, Y>` is a `Swap<Y, X>`, but `Swap<u8, u16>` isn't `Map<u8, u16>`, so neither answer to `Swap == Map` would be right. Whether a type is an instantiation of a parametric type is asked with `in`, as in `Map in T` ([Requirements](traits.md#requirements)).
+
+```aoo
+type Map<type K, type V> {...}
+type NumTo<type V> = Map<u16, V>;
+
+void compare<type T>() {
+    bool a = NumTo<u8> == Map<u16, u8>; // OK: `true`.
+    bool b = NumTo == Map; // Error: Both operands still need comptime arguments.
+    bool c = T == Map; // Error: `Map` still needs its comptime arguments. Write `Map in T`.
+    bool d = Map in T; // OK
+}
+```
 
 ## Type aliases
 
-Type aliases or parametric type (partial) specializations can be declared with the syntax `type AliasName = ExistingType;` and `type AliasName = ExistingType<...>;`.
+A type alias is declared with the syntax `type AliasName = ExistingType;`, where `ExistingType` is a type expression or the name of a parametric type, as in `type Both = Tuple;`. An alias of a parametric type is used with its comptime arguments like the type itself, as in `Both<u8, u16>`.
 
 An alias is not a new type. It's another name for the original type, so they can be used in place of each other without any conversion ([Type identity](#type-identity)).
 
 An alias can declare comptime parameters, written after its name like those of a type, as in `type Pair<type T> = Tuple<T, T>;` ([Comptime parameters](compile-time.md#comptime-parameters)). It's used with comptime arguments, and `Pair<u8>` is the same type as `Tuple<u8, u8>`. Deduction sees through it, matching the original type with its parameters replaced ([Comptime argument deduction](compile-time.md#comptime-argument-deduction)).
+
+An alias can give some of the arguments of a parametric type and leave the others to its own parameters, in any position, as in `type NumTo<type V> = Map<u16, V>;`. `NumTo` is then a parametric type like `Map`, and it can be used wherever a parametric type can: with its comptime arguments, as the original type of another alias, to call a static member function or to construct a variant with deduced arguments ([Deducing the parameters of a type](compile-time.md#deducing-the-parameters-of-a-type)), as the type that an implementation covers ([Trait implementations](traits.md#trait-implementations)), and as a requirement ([Requirements](traits.md#requirements)). The same goes for enums and, with a trait alias, for traits ([Trait aliases](traits.md#trait-aliases)).
 
 A type alias can be declared at the top level of a file or as a statement in a block, such as a function body. A top-level alias is visible in its file, and with `public` or `export` it can also be used outside it, like the other top-level declarations ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)). An alias can't stand for a type that is written with the alias itself, directly or through other aliases, because replacing it would never end. So `type A = B*;` together with `type B = A*;` is a compile error that reports the cycle, even though a pointer has a known size. A recursive structure is declared with a named type instead, as in `type Node { Link next; }` with `type Link = Node*?;`. The same goes for trait aliases ([Trait aliases](traits.md#trait-aliases)).
 

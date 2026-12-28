@@ -121,3 +121,29 @@ void cycles() {
     bool skipped = false && Odd in Box<u8>; // OK: The query isn't evaluated.
     bool nested = Nested in Box<Box<u8>>; // OK: `true`.
 }
+
+trait Describe {
+    u8 describe(self);
+}
+
+trait Describe in u8(u8) { // OK: Covers `u8(u8)` and every closure type with this signature.
+    u8 describe(self) => self(1);
+}
+
+trait Pick {}
+trait Pick in []void() {} // OK: Covers only the closure type without captures.
+
+u8 described<Describe F>(F f) => f.describe();
+bool picked<type F>(F f) => Pick in F;
+
+void callableTypes(u8 n) {
+    u8 a = described([n] u8 (u8 x) => x + n); // OK
+    u8 b = described([] u8 (u8 x) => x); // OK
+    u8 c = described([] u8 (u16 x) => 1); // Error: The signature isn't `u8(u8)`.
+    bool plain = picked([] void () {}); // OK: `true`.
+    bool filled = picked([n] void () {}); // OK: `false`.
+}
+
+trait Overlap {}
+trait Overlap in u8() {}
+trait Overlap in []u8() {} // Error: The implementation for `u8()` covers `[]u8()` too.

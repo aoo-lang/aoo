@@ -14,7 +14,8 @@ void accept<type T>(Pair<T> pair) {}
 
 void aliases(Tuple<u8, u8> equal, Tuple<u8, u16> mixed) {
     bool sameType = Pair<u8> == Tuple<u8, u8>; // OK: An alias keeps the identity of the original type.
-    bool sameDeclaration = Both == Tuple; // OK: Both names refer to the same parametric declaration.
+    bool sameDeclaration = Both == Tuple; // Error: Both operands still need comptime arguments.
+    bool instantiated = Both<u8, u16> == Tuple<u8, u16>; // OK: `true`.
     Both<u8, u16> item {first = 1, second = 2}; // OK
     Same<u8> pair {first = 3, second = 4}; // OK
     accept(equal); // OK: Both occurrences of `T` match `u8`.
@@ -80,4 +81,20 @@ T? empty<type T>() => void;
 void nullableParameters() {
     u8*? none = empty<u8*>(); // OK: `T?` is `u8*?`.
     empty<u8>(); // Error: `T?` applies `?` to `u8`.
+}
+
+type ByteFirst<type B> = Tuple<u8, B>; // OK: Gives one argument and leaves the other open.
+type ByteSecond<type A> = Tuple<A, u8>; // OK: The argument can be in any position.
+type Swap<type A, type B> = Tuple<B, A>;
+type Incomplete = Tuple<u8>; // Error: `Tuple` takes two arguments. Declare the other one as a parameter of the alias.
+type Again = ByteFirst; // OK: `ByteFirst` is a parametric type like any other.
+
+void partialAliases<type T>() {
+    bool full = ByteFirst<u16> == Tuple<u8, u16>; // OK: `true`.
+    bool second = ByteSecond<u16> == Tuple<u16, u8>; // OK: `true`.
+    bool swapped = Swap<u8, u16> == Tuple<u16, u8>; // OK: `true`.
+    bool renamed = Again<u16> == ByteFirst<u16>; // OK: `true`.
+    bool bare = Swap == Tuple; // Error: Both operands still need comptime arguments.
+    bool mixed = T == Tuple; // Error: `Tuple` still needs its comptime arguments. Write `Tuple in T`.
+    Again<u16> item {first = 1, second = 2}; // OK
 }

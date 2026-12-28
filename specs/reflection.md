@@ -12,7 +12,7 @@ There is one namespace for each kind of declaration:
 2. `enum` applies only to enum types. It adds the items that only enums have on top of `type`, so an enum type has both its `type` items and its `enum` items. Using it on anything else is a compile error.
 3. `trait` applies only to traits. Traits aren't types, so `Tr:type:item` on a trait and `T:trait:item` on a type are compile errors, and the two namespaces don't share items. A trait pointer such as `Tr*` is a type, so it has `type` items.
 
-Reflection only applies to concrete types and traits ([Comptime parameters](compile-time.md#comptime-parameters)). A parametric type or trait that still has required comptime parameters, such as `StaticArray<u8>` for a type declared as `type StaticArray<type T, usize N>`, isn't a subject, and writing a namespace after it is a compile error. Reflection on the comptime parameters of a parametric declaration, such as `T:type:size` in its body, is evaluated for each instantiation, when they are concrete.
+Reflection only applies to concrete types and traits ([Comptime parameters](compile-time.md#comptime-parameters)). A parametric type or trait that still has required comptime parameters, such as `StaticArray` for a type declared as `type StaticArray<type T, usize N>`, isn't a subject, and writing a namespace after it is a compile error. Reflection on the comptime parameters of a parametric declaration, such as `T:type:size` in its body, is evaluated for each instantiation, when they are concrete.
 
 A value expression followed by a namespace stands for its static type, as it does at the start of any path ([Paths](program.md#paths)), and the expression isn't evaluated: `value:type:size` is the same as `type(value):type:size`. That static type doesn't carry a `!` at its outermost level, which belongs to the place, but keeps a `?` there ([Type expressions](types.md#type-expressions)). So for `u8! x` and `u8*? p`, `x:type:is_mutable` and `type(x):type:is_mutable` are `false`, while `u8!:type:is_mutable` is `true`, and `p:type:is_nullable` is `true`. No item reads a value through `:`. The tag of an enum value is read by calling the item `E:enum:tag_of`, which takes the value as an argument ([`enum` items](#enum-items)).
 
@@ -88,7 +88,7 @@ The `trait` items are:
 
 | Item | Produces | Exists for | Meaning |
 |---|---|---|---|
-| `is_named` | `bool` | every trait | Whether the trait is declared with `trait Name`. It's `false` for unions and intersections ([Unions and intersections](traits.md#unions-and-intersections)) and for a function type written in place of a trait ([Trait queries](traits.md#trait-queries)). |
+| `is_named` | `bool` | every trait | Whether the trait is declared with `trait Name`. It's `false` for unions and intersections ([Unions and intersections](traits.md#unions-and-intersections)) and for a function type written in place of a trait ([Requirements](traits.md#requirements)). |
 | `name` | `u8[N]` | named traits | The name of the trait, without its module path or its comptime arguments. |
 | `module` | `u8[N]` | named traits | The full path of the module that declares the trait, or `""` for the root module. As for types, private traits in different files can have the same `name` and `module`. |
 | `args` | a pack of argument handles | named traits | The comptime arguments of the trait in order, like the `args` of a type. |
