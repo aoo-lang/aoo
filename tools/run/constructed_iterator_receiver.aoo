@@ -1,0 +1,33 @@
+trait Taking<type Y> { Y~>void taking(~self, ~usize count); }
+trait Taking<Y> in type Y~>type R {
+    Y~>void taking(~self, ~usize count) {
+        for void in 0..count { Y x = self() else return; yield x; }
+    }
+}
+trait LocalTaking<type Y> { Y~>void localTaking(~self, ~usize count); }
+trait LocalTaking<Y> in type Y~>type R {
+    Y~>void localTaking(~self, ~usize count) {
+        Y~>R source = self;
+        for void in 0..count { Y x = source() else return; yield x; }
+    }
+}
+
+u64~>^ infinite() { for { yield 7; } }
+u64~>u32 finite() { yield 3; return 8; }
+
+i32 main() {
+    u64! sum = 0;
+    for auto value in infinite().taking(2) { sum += value; }
+    for auto value in infinite().localTaking(2) { sum += value; }
+    for auto value in finite().taking(3) { sum += value; }
+    for auto value in finite().localTaking(3) { sum += value; }
+    u64~>u32 source = finite();
+    u64 first = source() else return 1;
+    if first != 3 { return 2; }
+    match source() {
+        Yielded(value) { return 3; }
+        Returned(last) { if last != 8 { return 4; } }
+    };
+    if sum != 34 { return 5; }
+    return 42;
+}

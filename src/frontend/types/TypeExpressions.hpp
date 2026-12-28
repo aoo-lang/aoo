@@ -23,8 +23,15 @@ namespace AOO::Frontend {
             if (item->kind != ReflectionKind::Type && item->kind != ReflectionKind::Trait)
                 return fail(segment.name->at.source, "type.name-category", "This reflection item does not denote a type or trait.");
             if (item->type == deferred) {
-                if (auto dependent = checker().dependentSyntax(file, written))
-                    return checker().deferredType(std::move(*dependent), std::string(interner.text(segment.name->symbol)));
+                if (auto dependent = checker().dependentSyntax(file, written)) {
+                    auto name = std::string(interner.text(segment.name->symbol));
+                    if (item->dependentSubject) {
+                        const auto [space, subject] = *item->dependentSubject;
+                        dependent->reflectionSpace = space;
+                        return checker().deferredType(std::move(*dependent), std::move(name), {subject});
+                    }
+                    return checker().deferredType(std::move(*dependent), std::move(name));
+                }
             }
             return item->type;
         }

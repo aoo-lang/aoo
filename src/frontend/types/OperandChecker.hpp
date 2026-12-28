@@ -164,6 +164,8 @@ namespace AOO::Frontend {
                 instance = currentID;
             }
             const auto form = result.table[actual].form;
+            if (operation != RequiredOperation::Signature)
+                checker().requireIteratorImplementation(result.table.valueType(actual));
             const bool unresolved = !explained && (actual == deferred || actual == inferred || actual == error
                 || form == TypeForm::Parameter || form == TypeForm::PackElement || hasDependentType(actual));
             if (!unresolved && pendingChecks.empty()) return actual;

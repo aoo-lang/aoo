@@ -64,6 +64,7 @@ namespace AOO::Frontend {
             std::optional<ID> layoutType{};
             std::optional<std::string> text{};
             bool unevaluated = false;
+            std::optional<std::pair<ReflectionSpace, ID>> dependentSubject{};
         };
 
         std::map<Site, Handle> loopHandles;
@@ -277,7 +278,9 @@ namespace AOO::Frontend {
         inline Reflection namespaceItem(FileID file, TypeOrExpr base, const PathSegment& segment, ReflectionSpace space,
                                         const NameUse* qualifier = nullptr) {
             ID subject = deferred;
-            const auto resolved = readNamespaceItem(file, base, segment, space, subject, qualifier);
+            auto resolved = readNamespaceItem(file, base, segment, space, subject, qualifier);
+            if (resolved.type == deferred && subject.index > inferred.index)
+                resolved.dependentSubject = {space, subject};
             if (resolved.type != error)
                 recordReflection(segment.name->at.source, {space, interner.text(segment.name->symbol), resolved.kind,
                     subject, resolved.type, resolved.value, resolved.pack ? std::optional{resolved.pack->length} : std::nullopt});
@@ -641,6 +644,8 @@ namespace AOO::Frontend {
                 if (word == "Type") return {kind, shape.parts.front()};
                 if (word == "is_named" || word == "is_public") return reflectionBool(true);
                 if (word == "name") return reflectionText(field);
+                if (word == "has_default") return reflectionBool(false);
+                if (word == "default_value") return invalid("type.field-default", "This field has no default value.");
                 if (word == "offset") {
                     const auto layout = checkedLayout(owner, at);
                     if (layout.value) return reflectionCount(layout.value->offsets.at(handle.index));
@@ -649,8 +654,20 @@ namespace AOO::Frontend {
             }
             if (handle.kind == HandleKind::Field) {
                 const auto ref = handleMember(handle);
-                const auto& name = fieldBinding(ref).name;
+                const auto& field = fieldBinding(ref);
+                const auto& name = field.name;
                 if (word == "Type") return {kind, checker().concreteField(owner, ref, at)};
+                if (word == "has_default" || word == "default_value") {
+                    const auto element = checker().concreteField(owner, ref, at);
+                    if (element.index <= inferred.index) return {kind, element};
+                    const bool hasDefault = !ref.fieldElement && (field.initializer
+                        || result.table[element].name == "void" || index.cImports.translatedFiles.contains(ref.file));
+                    if (word == "has_default") return reflectionBool(hasDefault);
+                    if (!hasDefault) return invalid("type.field-default", "This field has no default value.");
+                    const auto value = checker().fieldDefault(ref, owner, element, at);
+                    if (value.index <= inferred.index) return {kind, value};
+                    return {kind, element, {}, value};
+                }
                 if (word == "is_named") return reflectionBool(name && !ref.fieldElement);
                 if (word == "name") {
                     if (name && !ref.fieldElement) return reflectionText(interner.text(name->symbol));

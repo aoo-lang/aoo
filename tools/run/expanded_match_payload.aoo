@@ -1,0 +1,79 @@
+enum Made<type T> { Ok(T), else: Bad }
+type Mixed {
+public:
+    bool a;
+    u32 b;
+}
+type Reverse {
+public:
+    u32 a;
+    bool b;
+}
+type Same { public u32 a, b; }
+Made<T> make<type T>() {
+    if T == bool { return Ok(true); }
+    else { return Ok(7); }
+}
+Made<T> build<type T>() => Ok(T {
+    ...'f(.(T:type:fields'f) = match make<T:type:fields'f:Type>() {
+        Ok(v) => v;
+        Bad { return Bad; }
+    })
+});
+
+u32! dropped = 0;
+type Digit {
+    public u32 n;
+    ~self { dropped = dropped * 10 + self.n; }
+}
+type MovePair { public Digit a, b; }
+type Moves { public MovePair a, b; }
+
+Made<Digit> digit(u32 n, u32 stop) {
+    if n == stop { return Bad; }
+    return Ok(Digit {n = n});
+}
+
+Made<T> buildPair<type T>(u32 offset, u32 stop) => Ok(T {
+    ...'f(.(T:type:fields'f) = match digit(offset + T:type:fields'f:index as u32, stop) {
+        Ok(v) => v;
+        Bad { return Bad; }
+    })
+});
+
+Made<T> buildNested<type T>(u32 stop) => Ok(T {
+    ...'f(.(T:type:fields'f) = T:type:fields'f:Type {
+        ...'g(.(T:type:fields'f:Type:type:fields'g) = match digit(1 + 2 * (T:type:fields'f:index as u32) + (T:type:fields'f:Type:type:fields'g:index as u32), stop) {
+            Ok(v) => v;
+            Bad { return Bad; }
+        })
+    })
+});
+
+i32 main() {
+    Mixed mixed = build<Mixed>() else return 1;
+    Reverse reverse = build<Reverse>() else return 2;
+    Same same = build<Same>() else return 3;
+    if !mixed.a || mixed.b != 7 || reverse.a != 7 || !reverse.b || same.a != 7 || same.b != 7 { return 4; }
+
+    match buildPair<MovePair>(1, 2) {
+        Ok(pair) { return 5; }
+        Bad {}
+    };
+    if dropped != 1 { return 6; }
+
+    dropped = 0;
+    match buildNested<Moves>(4) {
+        Ok(moves) { return 7; }
+        Bad {}
+    };
+    if dropped != 321 { return 8; }
+
+    dropped = 0;
+    {
+        Moves moves = buildNested<Moves>(0) else return 9;
+        if moves.a.a.n != 1 || moves.a.b.n != 2 || moves.b.a.n != 3 || moves.b.b.n != 4 { return 10; }
+    }
+    if dropped != 4321 { return 11; }
+    return 42;
+}

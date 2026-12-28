@@ -667,16 +667,17 @@ namespace AOO::Frontend {
             const auto& op = operatorDecl(ref);
             const auto spelling = op.operation.spelling ? interner.text(*op.operation.spelling) : std::string_view{};
             const bool iteration = spelling == "in" || spelling == "in!";
+            const bool indexed = spelling == "[]" || spelling == "[]!" || spelling == "[..]" || spelling == "[..]!";
             if (!op.comptimeParameters) {
                 if (explicitArgs) return fail(explicitArgs->at.source, "type.argument-count", "This operator has no compile-time parameters.");
-                if (op.condition && (iteration || spelling == "==" || spelling == "<" || spelling == ">")
+                if (op.condition && (iteration || indexed || spelling == "==" || spelling == "<" || spelling == ">")
                     && result.table[owner].form != TypeForm::TraitSelf && concreteType(owner)) {
                     const auto sig = traitSignature(ref, owner, match.trait);
                     if (sig.index <= inferred.index) return sig;
                     const auto at = ast(file).exprs[id.index].source;
                     const auto concrete = runtimeType(owner);
                     const std::vector args{concrete};
-                    const bool enabled = iteration ? permits(ref, op.condition, {}, {}, args, concrete, at)
+                    const bool enabled = iteration || indexed ? permits(ref, op.condition, {}, {}, args, concrete, at)
                         : permitsComparisonOperator(ref, concrete, args, at, probe);
                     if (!enabled) return error;
                     if (match.trait) {
@@ -714,7 +715,6 @@ namespace AOO::Frontend {
             if (operand) {
                 const auto other = result.table.valueType(parts[receiver ? 1 : 2]);
                 const auto kind = actual == deferred ? argumentKind(file, *operand) : ArgumentKind::Typed;
-                const bool indexed = op.operation.spelling && interner.text(*op.operation.spelling).starts_with('[');
                 deduction.inputs.push_back({
                     *operand,
                     other,

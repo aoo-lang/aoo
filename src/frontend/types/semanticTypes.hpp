@@ -115,6 +115,7 @@ namespace AOO::Frontend {
         std::vector<std::pair<std::size_t, std::size_t>> expansion{};
         SourceRange elementSite{};
         std::optional<TypeForm> callableForm{};
+        std::optional<ReflectionSpace> reflectionSpace{};
         std::vector<CallableExpansion> callableExpansions{};
         inline auto operator<=>(const DependentExpression&) const = default;
     };

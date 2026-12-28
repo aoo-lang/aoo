@@ -243,7 +243,7 @@ namespace AOO::Frontend {
                 }
             }
             else if (const auto* field = std::get_if<FieldDecl>(&syntax)) {
-                writtenInterfaceType(file, visibility, field->type);
+                writtenInterfaceType(file, visibility, field->type, field->pack);
             }
             else if (const auto* field = std::get_if<FieldRequirementDecl>(&syntax)) {
                 writtenInterfaceType(file, visibility, field->type);

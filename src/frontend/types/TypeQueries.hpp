@@ -707,6 +707,7 @@ namespace AOO::Frontend {
             }
             if (const auto* literal = std::get_if<LiteralExpr>(&syntax)) return interner.text(literal->spelling) == "self";
             if (!std::holds_alternative<NameExpr>(syntax) && !std::holds_alternative<PathExpr>(syntax)) return false;
+            if (record(file, id).builtin == "comptime-value") return false;
             // A bare variant gets its declaration during contextual type checking.
             if (const auto target = record(file, id).target; target && std::holds_alternative<EnumDecl>(syntaxOf(*target))) return false;
             const auto* entry = use(file, id);

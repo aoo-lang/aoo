@@ -26,6 +26,31 @@ namespace AOO::Frontend {
             CallChecker(index, names, interner, depth)
         {}
 
+        std::set<ID> iteratorSignatureTypes;
+        std::set<ID> pendingIteratorImplementations;
+        std::set<ID> checkedIteratorImplementations;
+        bool checkingImplementationSignatures = false;
+
+        inline void requireIteratorImplementation(ID owner) {
+            if (result.table[owner].form == TypeForm::Iterator
+                && !checkingImplementationSignatures && !checkingDefinitions && !speculative
+                && iteratorSignatureTypes.erase(owner)) pendingIteratorImplementations.insert(owner);
+        }
+
+        inline void checkConcreteImplementations(ID owner) {
+            if (result.table[owner].form == TypeForm::Iterator
+                && (iteratorSignatureTypes.contains(owner) || !checkedIteratorImplementations.insert(owner).second)) return;
+            // Eagerly checking an iterator trait's signatures can describe a
+            // new iterator (for example, indexed items). That declaration
+            // alone does not instantiate the trait again for the new type.
+            const auto first = result.table.entries.size();
+            const auto saved = std::exchange(checkingImplementationSignatures, true);
+            validateImplementations(owner);
+            checkingImplementationSignatures = saved;
+            for (auto i = first; i < result.table.entries.size(); ++i)
+                if (result.table[ID{i}].form == TypeForm::Iterator) iteratorSignatureTypes.insert(ID{i});
+        }
+
         inline void markStoredGlobalValue(FileID file, ExprID id) {
             id = ungroup(file, id);
             storedGlobalValues.emplace(file, id.index);
@@ -309,9 +334,10 @@ namespace AOO::Frontend {
             std::size_t checkedInstances = 0;
             const auto checkPendingInstances = [&] {
                 do {
+                    for (auto owner : std::exchange(pendingIteratorImplementations, {})) checkConcreteImplementations(owner);
                     while (checkedInstances < result.instances.size()) checkInstance(checkedInstances++);
                     completePackedDispatch();
-                } while (checkedInstances < result.instances.size());
+                } while (checkedInstances < result.instances.size() || !pendingIteratorImplementations.empty());
             };
             checkPendingInstances();
             for (std::size_t i = 0; i < result.table.entries.size(); ++i) {
@@ -324,7 +350,7 @@ namespace AOO::Frontend {
                         const auto& operators = traits.at(*shape.declaration).operators;
                         if (!operators.empty()) checkMemberOperators(operators, traitSelf(id), id);
                     }
-                    validateImplementations(id);
+                    checkConcreteImplementations(id);
                 }
                 duplication(id);
                 checkPendingInstances();
@@ -1331,6 +1357,11 @@ namespace AOO::Frontend {
             for (const auto& param : fn.parameters.items)
                 if (param.type && !validateSpecializedAlias(file, *param.type)) return;
             const bool packed = current && runtimePacks(fn.parameters);
+            if constexpr (std::is_same_v<Callable, FunctionDecl>) {
+                if (packed && fn.comptimeParameters && std::ranges::any_of(fn.comptimeParameters->items, [&](const auto& parameter) {
+                    return parameter.pack && parameter.name && !global.bindings.contains({file, parameter.name->at.source.begin});
+                })) methodPattern({file, current->declaration});
+            }
             const auto checkParameterDefault = [&](ExprID value, Expected expected) {
                 const auto checked = checkDefault(file, value, expected);
                 if (current && checked.index > inferred.index) current->parameterDefaults.insert_or_assign(value.index, checked);
@@ -1347,7 +1378,10 @@ namespace AOO::Frontend {
                 if (!param.receiver && std::ranges::any_of(elements, [&](ID type) { return !checkObjectSize(type, param.at.source); })) return;
                 if (param.pack) {
                     if (param.name) runtimePackBindings.emplace(file, param.name->at.source.begin);
-                    bind(param.name, fixedType(result.table.pack(std::move(elements))));
+                    auto patterns = elements;
+                    if (param.type) for (auto& element : patterns) element = writtenPattern(file, *param.type, element);
+                    const auto pack = result.table.pack(std::move(elements));
+                    bind(param.name, {pack, result.table.pack(std::move(patterns))});
                     if (packed && !param.defaults.empty()) {
                         std::size_t element = 0;
                         for (std::size_t j = 0; j < current->parameterSlots.size(); ++j) {
@@ -1362,7 +1396,7 @@ namespace AOO::Frontend {
                 if (elements.size() != 1) continue;
                 const auto binding = elements.front();
                 if (param.type) requireType(file, *param.type, binding, RequiredOperation::Signature, binding == error);
-                const auto pattern = param.type ? writtenPattern(file, *param.type, binding) : ownerPattern(binding);
+                const auto pattern = param.type ? writtenPattern(file, *param.type, binding) : selfPattern(binding);
                 bind(param.name, {binding, bindingType(pattern, mut)});
                 for (auto value : param.defaults) checkParameterDefault(value, {binding, pattern});
             }

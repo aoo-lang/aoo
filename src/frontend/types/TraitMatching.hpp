@@ -126,6 +126,15 @@ namespace AOO::Frontend {
             if (pattern->signature == deferred)
                 fail(root.source, "type.trait-target", "Cannot resolve the implemented type pattern.");
             if (pattern->signature.index <= inferred.index || !deducibleImplementation(*pattern, root.source)) return true;
+            NameIndex::TypeMembers members;
+            NameIndex::addMembers(members, ast(file), std::get<TraitImplementationDecl>(syntaxOf(ref)).body.members);
+            for (const auto& [name, member] : members.names) {
+                if (member.kind != "method") continue;
+                const auto method = *identityOf(member);
+                constructedReceiverPatterns.emplace(Site{method.file, method.declaration.index}, pattern->signature);
+            }
+            for (auto op : members.operators)
+                constructedReceiverPatterns.emplace(Site{op.file, op.declaration.index}, pattern->signature);
             auto& entries = constructedImplementations[result.table[pattern->signature].form];
             entries.push_back({ref, std::move(*pattern), std::move(parameters)});
             return true;
@@ -820,6 +829,7 @@ namespace AOO::Frontend {
                     pendingPointerDefaults.push_back({owner, *selected, at});
                 return {selected};
             }();
+            if (query.value) checker().requireIteratorImplementation(owner);
             if (outermost) {
                 activeTraitQueries.erase(key);
                 finishPointerDefaults();
@@ -1109,8 +1119,25 @@ namespace AOO::Frontend {
         }
 
         inline bool matchingSignature(DeclarationRef requirement, DeclarationRef definition, ID owner, ID trait, bool independentOnly = false) {
+            const auto equivalent = [&](this const auto& compare, ID want, ID got) -> bool {
+                if (want == got) return true;
+                const auto& a = result.table[want];
+                const auto& b = result.table[got];
+                if (a.form != b.form || a.name != b.name) return false;
+                if (a.form == TypeForm::DependentType)
+                    return a.dependentExpression->reflectionSpace
+                        && a.dependentExpression->reflectionSpace == b.dependentExpression->reflectionSpace
+                        && compare(a.parts.front(), b.parts.front());
+                if (a.parts.empty() && a.captures.empty()) return false;
+                const auto same = [&](ID first, ID second) { return compare(first, second); };
+                if (!std::ranges::equal(a.parts, b.parts, same) || !std::ranges::equal(a.captures, b.captures, same)) return false;
+                auto normalized = b;
+                normalized.parts = a.parts;
+                normalized.captures = a.captures;
+                return a == normalized;
+            };
             const auto matches = [&](ID want, ID got) {
-                return want == got || (independentOnly && (!concreteType(want) || !concreteType(got)));
+                return equivalent(want, got) || (independentOnly && (!concreteType(want) || !concreteType(got)));
             };
             if (const auto* expected = std::get_if<FunctionDecl>(&syntaxOf(requirement))) {
                 const auto& actual = std::get<FunctionDecl>(syntaxOf(definition));
@@ -1141,7 +1168,8 @@ namespace AOO::Frontend {
             }
             const auto want = traitSignature(requirement, owner, trait, expected->parameters);
             const auto got = traitSignature(definition, owner, trait, expected->parameters);
-            if (want == got || !independentOnly) return want == got;
+            if (equivalent(want, got)) return true;
+            if (!independentOnly) return false;
             const auto& a = result.table[want];
             const auto& b = result.table[got];
             if (a.form != TypeForm::Closure || b.form != TypeForm::Closure) return true;

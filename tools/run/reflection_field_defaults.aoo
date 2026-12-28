@@ -1,0 +1,79 @@
+import "C":{struct_Event, struct_Handlers};
+
+type Position { public u32 x, y; }
+type Defaults {
+public:
+    u16 port = 8080;
+    u8[] title = "untitled";
+    Position origin;
+
+private:
+    u8 retries = 3;
+}
+type Mirror { public u16 port = Defaults:port:default_value; }
+type Slot<type T> { public T value; }
+type Source<type T, T N> { public T value = N; }
+type Target<type T, T N> { public T value = Source<T, N>:value:default_value; }
+type Pack<type... Ts> [ public Ts... fields; ]
+
+u32 data = 13;
+type Address {
+public:
+    u32* pointer = &data;
+    u16 number = 24;
+}
+type AddressDefault { public Address value = {}; }
+type Choice<u16 N> {}
+type Fresh { public u16[2] data = [2, 3]; }
+
+u8[] title = Defaults:title:default_value;
+Address address = AddressDefault:value:default_value;
+bool hasPort = Defaults:port:has_default;
+bool hasOrigin = Defaults:origin:has_default;
+bool hasVoid = Slot<void>:value:has_default;
+bool hasByte = Slot<u8>:value:has_default;
+bool hasPackElement = Pack<u8, u16>:type:fields[0]:has_default;
+bool hasRangeBound = (u8..u8):type:fields[0]:has_default;
+bool hasCInt = struct_Event:type:fields[1]:has_default;
+bool hasCCallback = struct_Handlers:on_key:has_default;
+i32 cDefault = struct_Event:type:fields[1]:default_value;
+
+bool sameType<type A, type B>() => A == B;
+bool test(bool value) => value;
+bool missing(type(struct_Handlers:on_key:default_value) callback) {
+    if (auto f = callback) { return false; }
+    return true;
+}
+
+void verifyVoid() { Slot<void>:value:default_value; }
+
+u16 selected() => Defaults:type:fields[0]:default_value;
+u16 expanded(u16 n) => n;
+u16 expandedDefaults() => expanded(...'f(Mirror:type:fields'f:default_value));
+u32 allNumbers<type T>() {
+    u32! result = 0;
+    for auto f in T:type:fields {
+        if f:has_default && (f:Type == u8 || f:Type == u16) { result += f:default_value as u32; }
+    }
+    return result;
+}
+
+i32 main() {
+    verifyVoid();
+    if test(!hasPort || hasOrigin || !hasVoid || hasByte || hasPackElement || hasRangeBound) { return 1; }
+    if test(!hasCInt || !hasCCallback || cDefault != 0) { return 2; }
+    if !missing(struct_Handlers:on_key:default_value) { return 3; }
+    if selected() != 8080 || expandedDefaults() != 8080 || allNumbers<Defaults>() != 8083 { return 4; }
+    if test(Defaults:retries:default_value != 3 || Mirror:port:default_value != 8080) { return 5; }
+    if test(Target<u8, 15>:value:default_value != 15 || Target<u32, 123456>:value:default_value != 123456) { return 6; }
+    if title.len() != 8 || title[0] != 117 || *address.pointer != 13 { return 7; }
+    Address local = AddressDefault:value:default_value;
+    if *local.pointer != 13 || local.number != 24 { return 8; }
+    if !sameType<Choice<AddressDefault:value:default_value.number>, Choice<24>>() { return 9; }
+    Fresh omitted = {};
+    u16[2]! first = Fresh:data:default_value;
+    u16[2] second = Fresh:data:default_value;
+    first[0] = 9;
+    if first[0] != 9 || second[0] != 2 || omitted.data[0] != 2 { return 10; }
+    return 42;
+}

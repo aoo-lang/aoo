@@ -351,22 +351,38 @@ namespace AOO::Frontend {
             }
         }
 
-        inline ID fieldDefault(DeclarationRef ref, ID owner, ID element) {
+        inline ID zeroFieldValue(ID type) {
+            const auto& shape = result.table[type];
+            if (shape.form != TypeForm::Array && shape.form != TypeForm::Nominal)
+                return result.table.valueArgument(type, 0);
+            SemanticType value{TypeForm::ValueArgument, {}, {type}};
+            if (shape.form == TypeForm::Array) {
+                if (*shape.length) value.elements.append(zeroFieldValue(shape.parts.front()), *shape.length);
+            } else if (const auto* members = membersOf(type)) {
+                if (members->enumeration) return result.table.valueArgument(type, 0);
+                for (auto field : members->fields) value.elements.append(zeroFieldValue(concreteField(type, field)));
+            }
+            return result.table.intern(std::move(value));
+        }
+
+        inline ID fieldDefault(DeclarationRef ref, ID owner, ID element, std::optional<SourceRange> use = {}) {
             const auto& field = fieldBinding(ref);
+            if (!concreteType(element)) return deferred;
             if (result.table[element].name == "void") return result.table.valueArgument(element, 0);
-            if (!field.initializer || !concreteType(element)) return deferred;
+            if (ref.fieldElement) return deferred;
+            if (!field.initializer)
+                return index.cImports.translatedFiles.contains(ref.file) ? zeroFieldValue(element) : deferred;
             const auto expr = *field.initializer;
             const auto at = ast(ref.file).exprs[expr.index].source;
             const bool dependent = dependsOnParameter(at) || !concreteType(declarationType(ref));
             if (dependent && !concreteType(owner)) return deferred;
             const auto key = std::tuple{dependent ? owner : deferred, ref.file, expr.index};
-            const auto [cached, inserted] = result.fieldDefaultValues.try_emplace(key, deferred);
-            if (!inserted) {
+            if (const auto cached = result.fieldDefaultValues.find(key); cached != result.fieldDefaultValues.end()) {
                 if (cached->second == error) explainFailure();
                 return cached->second;
             }
-            if (!evaluatingDefaults.emplace(at.file, at.begin).second)
-                return cached->second = fail(at, "type.declaration-cycle", "This field depends on its own default.");
+            if (!evaluatingFieldDefaults.insert(key).second)
+                return fail(use.value_or(at), "type.declaration-cycle", "This field depends on its own default.");
 
             checkEvaluation(at);
             // Keep specialized expression records for lowering, including any lambda bodies.
@@ -375,17 +391,22 @@ namespace AOO::Frontend {
             current = nullptr;
             if (dependent) {
                 currentID = result.instances.size();
-                result.fieldDefaultInstances.emplace(key, currentID);
+                result.fieldDefaultInstances.insert_or_assign(key, currentID);
                 current = &result.instances.emplace_back(FunctionInstance{at, ref.declaration, result.table[owner].parts, element, {}});
                 current->owner = owner;
             }
-            cached->second = checkDefault(ref.file, expr, {element, declarationType(ref)});
+            const auto savedWrapping = std::exchange(wrapping, false);
+            const auto savedShortCircuit = std::exchange(shortCircuited, false);
+            const auto value = checkDefault(ref.file, expr, {element, declarationType(ref)});
+            shortCircuited = savedShortCircuit;
+            wrapping = savedWrapping;
             current = constantCallers.back().instance;
             currentID = constantCallers.back().id;
             constantCallers.pop_back();
             local = std::move(callerScope);
-            evaluatingDefaults.erase({at.file, at.begin});
-            return cached->second;
+            evaluatingFieldDefaults.erase(key);
+            if (value != deferred) result.fieldDefaultValues.emplace(key, value);
+            return value;
         }
 
         inline std::optional<LayoutMembers> layoutMembers(ID id) {

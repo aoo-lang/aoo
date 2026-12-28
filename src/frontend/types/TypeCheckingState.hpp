@@ -83,6 +83,7 @@ namespace AOO::Frontend {
         };
         std::vector<InstantiationEdge> instantiationEdges;
         std::map<Site, ID> implementationOwners;
+        std::map<Site, ID> constructedReceiverPatterns;
         std::set<Site> rejectedImplementationDefinitions;
         std::map<Site, std::vector<DeclarationRef>> genericImplementations;
         struct AliasedImplementation {
@@ -526,6 +527,7 @@ namespace AOO::Frontend {
         }
 
         std::set<Site> evaluatingDefaults;
+        std::set<std::tuple<ID, FileID, std::size_t>> evaluatingFieldDefaults;
 
         inline ValueSpelling literalSpelling(FileID file, TypeOrExpr operand) const {
             const auto* id = std::get_if<ExprID>(&operand);
@@ -621,11 +623,17 @@ namespace AOO::Frontend {
             const auto at = name->at.source;
             const Site site{at.file, at.begin};
             auto& state = scope(at);
-            if (state.bindings.emplace(site, value.type).second) {
+            if (auto* expansion = activeExpansion(at)) {
+                state.bindings.insert_or_assign(site, value.type);
+                if (value.pattern != value.type) state.bindingPatterns.insert_or_assign(site, value.pattern);
+                else state.bindingPatterns.erase(site);
+                auto& declarations = expansion->declarations;
+                const auto existing = std::ranges::find(declarations, at, &TypedBinding::site);
+                if (existing == declarations.end()) declarations.push_back({name->symbol, at, value.type});
+                else existing->type = value.type;
+            } else if (state.bindings.emplace(site, value.type).second) {
                 if (value.pattern != value.type) state.bindingPatterns.emplace(site, value.pattern);
-                auto* expansion = activeExpansion(at);
-                auto& declarations = expansion ? expansion->declarations
-                    : current && current->contains(at) ? current->declarations : result.files.at(at.file).declarations;
+                auto& declarations = current && current->contains(at) ? current->declarations : result.files.at(at.file).declarations;
                 declarations.push_back({name->symbol, at, value.type});
             }
         }
@@ -783,6 +791,14 @@ namespace AOO::Frontend {
             return result.table.intern(std::move(pattern));
         }
 
+        inline ID selfPattern(ID owner) {
+            if (current) {
+                const auto found = constructedReceiverPatterns.find({current->source.file, current->declaration.index});
+                if (found != constructedReceiverPatterns.end()) return found->second;
+            }
+            return ownerPattern(owner);
+        }
+
         inline ID bindingPattern(const NameUse* entry, ID actual) {
             if (!entry || !entry->target.binding) return actual;
             const auto at = *entry->target.binding;
@@ -791,9 +807,16 @@ namespace AOO::Frontend {
                 const auto it = global.bindings.find(site);
                 return it == global.bindings.end() ? inferred : it->second;
             }
+            if (entry->target.kind == "pack")
+                if (const auto it = global.bindings.find(site); it != global.bindings.end() && packParameters.contains(it->second))
+                    return it->second;
             const auto& patterns = scope(at).bindingPatterns;
             const auto it = patterns.find(site);
-            return it == patterns.end() ? actual : it->second;
+            if (it == patterns.end()) return actual;
+            if (entry->target.kind == "pack" && result.table[it->second].form == TypeForm::Pack)
+                if (const auto element = selectedPackElement(*entry); element && *element < result.table[it->second].parts.size())
+                    return result.table[it->second].parts[*element];
+            return it->second;
         }
 
         inline ID elementPattern(ID pattern) const {

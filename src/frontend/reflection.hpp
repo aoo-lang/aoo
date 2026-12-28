@@ -75,6 +75,8 @@ namespace AOO::Frontend {
         {HandleKind::Field, "index", ReflectionKind::Value, "usize", "The position of the field in declaration order, counting each field-pack element."},
         {HandleKind::Field, "offset", ReflectionKind::Value, "usize", "The distance in bytes from the start of the value to the field."},
         {HandleKind::Field, "is_public", ReflectionKind::Value, "bool", "Whether the field is public."},
+        {HandleKind::Field, "has_default", ReflectionKind::Value, "bool", "Whether a value construction may omit this field."},
+        {HandleKind::Field, "default_value", ReflectionKind::Value, "field type", "Creates a new value from the field's declared default."},
         {HandleKind::Variant, "tag", ReflectionKind::Value, "enum tag", "The discriminant value of the variant."},
         {HandleKind::Variant, "PayloadType", ReflectionKind::Type, "type", "The payload type of the variant, or void if it has no payload."},
         {HandleKind::Variant, "name", ReflectionKind::Value, "u8[N]", "The name of the variant."},

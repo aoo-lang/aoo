@@ -298,6 +298,7 @@ namespace AOO::Frontend::MIR {
                 if (const auto* operand = std::get_if<ExprID>(&query->subject); operand && info(*operand).type != TypeTable::deferred) expression(*operand);
                 return value(type, *t.constantBits ? "true" : "false", at);
             }
+            if (t.builtin == "comptime-value" && types.table[type].name == "void") return value(type, "unit", at);
             if ((t.numericLiteral || (std::holds_alternative<PathExpr>(s) && !t.target)) && t.constantBits) return value(type, "bits." + std::to_string(*t.constantBits), at);
             if (t.stringUnits) return stringLiteral(type, at, *t.stringUnits);
             if (t.builtin == "comptime-value" && t.constantBits) return value(type, "bits." + std::to_string(*t.constantBits), at);

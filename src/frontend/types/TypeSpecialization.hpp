@@ -37,7 +37,7 @@ namespace AOO::Frontend {
             signatureBindings.emplace_back();
             const SignatureScope pending{signatureBindings};
             if (receiverType != deferred) for (const auto& p : params.items)
-                    if (p.receiver) bind(p.name, bindingType({receiverType, ownerPattern(receiverType)}, p.mutableReceiver));
+                    if (p.receiver) bind(p.name, bindingType({receiverType, selfPattern(receiverType)}, p.mutableReceiver));
             SemanticType shape{form, {}, {checker().type(file, returns)}};
             if (source != SignatureSource::Lambda && requireWrittenCallableType(file, returns, shape.parts.front(), true) == error) return error;
             const bool writtenType = source == SignatureSource::WrittenType;
@@ -140,8 +140,9 @@ namespace AOO::Frontend {
                         complete &= concreteType(argument);
                         return argument != error;
                     };
-                    if (expression.callableForm) {
+                    if (expression.reflectionSpace || expression.callableForm)
                         for (auto& part : shape.parts) if (!update(part)) return error;
+                    if (expression.callableForm) {
                         for (auto& part : expression.callableExpansions) for (auto& pack : part.packs)
                             pack = substitute(generic, pack, arguments, expansion, true);
                     }
@@ -191,7 +192,7 @@ namespace AOO::Frontend {
                 if (part == TypeTable::deferred || part == TypeTable::error) return part;
                 // The signature already records which parameters were declared mutable.
                 if (callable && i != 0 && table[original.parts[i]].form != TypeForm::Mutable) part = table.valueType(part);
-                if (shape.form == TypeForm::Pack && table.identityPackExpansion(original.parts[i])
+                if (shape.form == TypeForm::Pack && table[original.parts[i]].packPatternParameter
                     && table[part].form == TypeForm::Pack && !table[part].packPatternParameter) {
                     if (!spreadPack) expandedPack.assign(shape.parts.begin(), shape.parts.begin() + i);
                     const auto& items = table[part].parts;

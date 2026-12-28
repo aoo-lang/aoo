@@ -262,30 +262,61 @@ namespace AOO::Frontend {
             // On a method, only the trailing parameters are named by this list.
             // Keep the outer slots available to substitute dependent value types.
             const auto offset = types.size() - params.items.size();
-            // Keep a forwarded type pack symbolic until the enclosing type or
-            // function acquires its arguments. A direct forwarding is deducible.
-            if (params.items.size() == 1 && params.items.front().pack && list.items.size() == 1 && pieces.empty()) {
-                const auto* arg = std::get_if<ComptimeArgument>(&list.items.front());
-                if (arg && arg->expansion && arg->value) {
-                    const auto& resolved = names.at(file);
-                    const auto selections = resolved.expansionUses.find(arg->at.source.begin);
-                    if (selections != resolved.expansionUses.end() && selections->second.size() == 1) {
-                        const auto source = packBinding(&resolved.uses[selections->second.front()], true);
-                        if (packParameters.contains(source) && result.table[source].form == TypeForm::Parameter) {
-                            const auto previous = std::exchange(readingPackPattern, true);
-                            const auto pattern = typeArgument(file, *arg->value);
-                            readingPackPattern = previous;
-                            if (pattern.index <= inferred.index) return pattern;
-                            if (source == pattern) types[offset] = source;
-                            else {
-                                SemanticType mapped{TypeForm::Pack, {}, {pattern}};
-                                mapped.packPatternParameter = source;
-                                types[offset] = result.table.intern(std::move(mapped));
-                            }
-                            fixed[offset] = true;
-                            return {};
+            // With a single destination pack, positional arguments and mapped
+            // fragments can be placed before the source pack lengths are known.
+            if (params.items.size() == 1 && params.items.front().pack && pieces.empty()
+                && std::ranges::all_of(list.items, [](const auto& item) {
+                    const auto* arg = std::get_if<ComptimeArgument>(&item);
+                    return arg && arg->value && !arg->name && !arg->useDefault;
+                })) {
+                const auto& resolved = names.at(file);
+                std::vector<ID> sources;
+                for (const auto& item : list.items) {
+                    const auto& arg = std::get<ComptimeArgument>(item);
+                    auto source = deferred;
+                    if (arg.expansion) {
+                        const auto selected = resolved.expansionUses.find(arg.at.source.begin);
+                        if (selected != resolved.expansionUses.end() && selected->second.size() == 1) {
+                            const auto pack = packBinding(&resolved.uses[selected->second.front()], true);
+                            if (packParameters.contains(pack) && result.table[pack].form == TypeForm::Parameter) source = pack;
                         }
                     }
+                    sources.push_back(source);
+                }
+                if (std::ranges::any_of(sources, [&](ID source) { return source != deferred; })) {
+                    std::vector<ID> elements;
+                    for (std::size_t i = 0; i < list.items.size(); ++i) {
+                        const auto& arg = std::get<ComptimeArgument>(list.items[i]);
+                        if (const auto source = sources[i]; source != deferred) {
+                            const auto previous = std::exchange(readingPackPattern, true);
+                            const auto pattern = typeArgument(file, *arg.value);
+                            readingPackPattern = previous;
+                            if (pattern.index <= inferred.index) return pattern;
+                            if (list.items.size() == 1 && pattern == source) {
+                                types[offset] = source;
+                                fixed[offset] = true;
+                                return {};
+                            }
+                            SemanticType mapped{TypeForm::Pack, {}, {pattern}};
+                            mapped.packPatternParameter = source;
+                            elements.push_back(result.table.intern(std::move(mapped)));
+                        }
+                        else {
+                            const auto count = result.diagnostics.size();
+                            const auto frames = arg.expansion ? expand(arg.at.source) : std::optional{std::vector{expansionContext()}};
+                            if (!frames) return result.diagnostics.size() == count ? deferred : error;
+                            for (const auto& frame : *frames) {
+                                const auto element = inExpansion(frame, [&] {
+                                    return comptimeArgument(file, *arg.value, generic, types, offset, owner, trait, arg.expansion);
+                                });
+                                if (element.index <= inferred.index) return element;
+                                elements.push_back(element);
+                            }
+                        }
+                    }
+                    types[offset] = elements.size() == 1 ? elements.front() : result.table.pack(std::move(elements));
+                    fixed[offset] = true;
+                    return {};
                 }
             }
             if (checkingDefinitions) {

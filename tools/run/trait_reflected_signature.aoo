@@ -1,0 +1,15 @@
+trait Apply<type Y> { F:type:ReturnType apply<type F>(self, F f); }
+type Seven { trait Apply<u8> { F:type:ReturnType apply<type F>(self, F f) => f(7); } }
+type Renamed { trait Apply<u8> { G:type:ReturnType apply<type G>(self, G g) => g(7); } }
+
+u32 widen(u8 value) => value as u32;
+bool isSeven(u8 value) => value == 7;
+
+i32 main() {
+    Seven seven = {};
+    Renamed renamed = {};
+    u32 a = seven.apply(widen), b = renamed.apply(widen);
+    bool c = seven.apply(isSeven), d = renamed.apply(isSeven);
+    if a != 7 || b != 7 || !c || !d { return 1; }
+    return 42;
+}

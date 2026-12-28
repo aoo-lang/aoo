@@ -1192,6 +1192,112 @@ def reflection_runs(compiler: Path, cwd: Path) -> int:
     return 2 * len(cases)
 
 
+def standard_library_foundation_runs(compiler: Path, cwd: Path) -> int:
+    header = CASES.parent / "fixtures/c-interop.h"
+    cases = (
+        ("trait_reflected_signature", ("--no-std",)),
+        ("constructed_iterator_receiver", ()),
+        ("expanded_match_payload", ("--no-std",)),
+        ("iterator_direct_without_std", ("--no-std",)),
+        ("reflection_field_defaults", ("--no-std", header)),
+    )
+    image = cwd / "program.exe"
+    mir = cwd / "program.jsonl"
+    typed = cwd / "types.jsonl"
+    for name, options in cases:
+        source = CASES / f"{name}.aoo"
+        for flags in ((), ("-O2",)):
+            compile_ok(compiler, cwd, source, *options, *flags, "--emit", f"types={typed}",
+                       "--emit", f"mir={mir}", "--emit", f"exe={image}")
+            check(bool(records("types", typed.read_bytes())), f"{name} {flags}: no type records")
+            functions = records("mir", mir.read_bytes())
+            check(bool(functions) and all(row["complete"] for row in functions), f"{name} {flags}: incomplete MIR")
+            result = invoke(image, cwd=cwd)
+            check(result.returncode == 42 and not result.stdout and not result.stderr,
+                  f"{name} {flags}: exit {result.returncode}, stdout {result.stdout!r}, stderr {result.stderr!r}")
+    return 2 * len(cases)
+
+
+def standard_library_foundation_errors(compiler: Path, cwd: Path) -> None:
+    step_source = """u8~>void items() { yield 7; }
+void read() { u8~>void source = items(); source(); }"""
+    cases: tuple[tuple[str, tuple[tuple[int, int, str], ...]], ...] = (
+        ("""
+trait Apply<type Y> { F:type:ReturnType apply<type F, type G>(self, F f, G g); }
+type Seven {
+    trait Apply<u8> { G:type:ReturnType apply<type F, type G>(self, F f, G g) => g(7); }
+}
+""".strip(), ((3, 41, "type.trait-signature"),)),
+        ("""
+trait Apply<type Y> { F:type:ReturnType apply<type F>(self, F f); }
+type Seven { trait Apply<u8> { F:type:ReturnType apply<type F>(self!, F f) => f(7); } }
+""".strip(), ((2, 50, "type.trait-signature"),)),
+        ("""
+trait Apply<type Y> { F:type:ReturnType apply<type F>(self, F f); }
+type Seven { trait Apply<u8> { F:type:ElementType apply<type F>(self, F f) => f[0]; } }
+""".strip(), ((2, 51, "type.trait-signature"),)),
+        (step_source, ((2, 42, "type.iterator-step-missing"),)),
+        ("""
+trait Taking<type Y> { Y~>void taking(~self); }
+trait Taking<Y> in type Y~>^ {
+    Y~>void taking(~self) { Y value = self() else return; yield value; }
+}
+u8~>^ items() { for { yield 7; } }
+void use() { for void in items().taking() {} }
+""".strip(), ((3, 39, "type.unwrap"),)),
+        ("""
+type First { public u8 number = Second:number:default_value; }
+type Second { public u8 number = First:number:default_value; }
+""".strip(), ((2, 47, "type.declaration-cycle"),)),
+        ("""
+type Settings { u8 retries = 3; }
+u8 read(Settings settings) => settings.(Settings:retries);
+""".strip(), ((2, 41, "type.private-field"),)),
+        ("""
+type Settings { public u8[] title = "untitled"; }
+bool compare = Settings:title:default_value == "untitled";
+""".strip(), ((2, 16, "type.global-initializer"),)),
+        ("""
+type Settings { public u8 port; }
+u8 value = Settings:port:default_value;
+""".strip(), ((2, 26, "type.field-default"),)),
+        ("""
+type Owned {
+    public u32 n;
+    ~self {}
+}
+type Settings { public Owned item = {n = 5}; }
+""".strip(), ((5, 37, "type.default-constant"),)),
+        ("""
+type Need { public u32 value; }
+Need missing<type T>() => T {};
+i32 main() { Need value = missing<Need>(); return 0; }
+""".strip(), ((2, 30, "type.missing-field"),)),
+        ("""
+enum Made<type T> { Ok(T), else: Bad }
+type Digit { public u32 n; ~self {} }
+Made<T> make<type T>(~T value) => Ok(~value);
+void consume(~Digit value) {}
+void check<type... Ts>(~Ts... values) {
+    ...'t(match make(~values't) { Ok(v) { consume(~v); consume(~v); } Bad {} });
+}
+i32 main() { check(Digit {n = 1}, Digit {n = 2}); return 0; }
+""".strip(), ((6, 64, "own.use-void"), (6, 64, "own.use-void"))),
+
+    )
+    for source, expected in cases:
+        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        issues = tuple((int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result))
+        check(result.returncode == 1 and issues == expected, result.stderr.decode())
+
+    step = cwd / "step.aoo"
+    step.write_text("""module std:iterator;
+export enum Step<type Y, type R> { Yielded(Y), Returned(R) }""", encoding="utf-8")
+    result = invoke(compiler, "--no-std", "--literal-code", step_source, step, "--emit", "mir", cwd=cwd)
+    issues = tuple((int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result))
+    check(result.returncode == 1 and issues == ((2, 42, "type.iterator-step-shape"),), result.stderr.decode())
+
+
 def language_identity_runs(compiler: Path, cwd: Path) -> int:
     image = cwd / "language.exe"
     mir = cwd / "language.mir"
@@ -1721,6 +1827,8 @@ def main() -> int:
         yield isolated(visibility_runs, compiler)
         yield isolated(reexport_runs, compiler)
         yield isolated(reflection_runs, compiler)
+        yield isolated(standard_library_foundation_runs, compiler)
+        yield isolated(standard_library_foundation_errors, compiler)
         yield isolated(language_identity_runs, compiler)
         yield isolated(statement_and_option_runs, compiler)
         yield isolated(syntax_comparison_diagnostics, compiler)
