@@ -111,8 +111,8 @@ u64 combineKeyWords(u32 low, u32 high) => (low as u64) | ((high as u64) << 32u32
 // Acquire all four words before publishing the key.
 public Option<HashKey> readHashKey<type F>(F draw) if Option<u32>() in F {
     u32[4]! words = [0; 4];
-    for usize index in 0..4 { words[index] = draw() else return Option<HashKey>:None; }
-    return Option<HashKey>:Some(HashKey {low = combineKeyWords(words[0], words[1]), high = combineKeyWords(words[2], words[3])});
+    for usize index in 0..4 { words[index] = draw() else return None; }
+    return Some(HashKey {low = combineKeyWords(words[0], words[1]), high = combineKeyWords(words[2], words[3])});
 }
 
 HashKey processHashKey() {

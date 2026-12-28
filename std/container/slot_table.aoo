@@ -209,16 +209,16 @@ public:
     /// exhausted is retired permanently.
     Option<T> remove(self!, SlotHandle<Tag> handle) {
         u32 index = (SlotHandleParts<Tag> in SlotHandle<Tag>):number(handle);
-        if !self.current(handle, index) { return Option<T>:None; }
+        if !self.current(handle, index) { return None; }
         Slot<T>!* place = self.slotAtMut(index);
         if T == void {
             self.release(place, index);
-            return Option<T>:Some(void);
+            return Some(void);
         }
         else {
             T value := place->value;
             self.release(place, index);
-            return Option<T>:Some(~value);
+            return Some(~value);
         }
     }
 
@@ -249,7 +249,7 @@ public:
             place->nextFree := source->nextFree;
             if T != void {
                 if source->state == SlotState:Live {
-                    place->value := copyValue<T>(source->value);
+                    place->value := copyValue(source->value);
                 }
             }
         }

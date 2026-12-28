@@ -285,13 +285,13 @@ public:
 TreeNode<K, V>!* cloneNode<type K, type V>(TreeNode<K, V>* source, TreeNode<K, V>!*? parent) if canCopy<K> && canCopy<V> {
     TreeNode<K, V>!* node = createNode<K, V>(parent);
     for auto slot in source->items {
-        K key = copyValue<K>(*slot.item.key());
+        K key = copyValue(*slot.item.key());
         if V == void {
             TreeSlot<K, V> cloned = {item = module:makeEntry<K, V>(~key, void)};
             node->items.push(~cloned);
         }
         else {
-            V value = copyValue<V>(slot.item.value);
+            V value = copyValue(slot.item.value);
             TreeSlot<K, V> cloned = {item = module:makeEntry<K, V>(~key, ~value)};
             node->items.push(~cloned);
         }

@@ -10,15 +10,15 @@ bool! hasSeed = false;
 /// Gets one random word from the operating system, or None if entropy is unavailable.
 export Option<u32> randomWord() {
     u32! word = 0;
-    if rand_s(&word!) != 0 { return Option<u32>:None; }
-    return Option<u32>:Some(word);
+    if rand_s(&word!) != 0 { return None; }
+    return Some(word);
 }
 
 // Read both words before returning a seed to the caller.
 public Option<u64> readHashSeed<type F>(F draw) if Option<u32>() in F {
-    u32 low = draw() else return Option<u64>:None;
-    u32 high = draw() else return Option<u64>:None;
-    return Option<u64>:Some((low as u64) | ((high as u64) << 32u32));
+    u32 low = draw() else return None;
+    u32 high = draw() else return None;
+    return Some((low as u64) | ((high as u64) << 32u32));
 }
 
 /// Returns the shared seed for hash table lookups during this run.

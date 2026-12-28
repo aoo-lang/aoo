@@ -86,12 +86,12 @@ public:
         u64 hash = Hash:hash(key, self.seedValue);
         module:Probe probe = self.find(key, hash);
         if probe.state == module:ProbeState:Hit {
-            if V == void { return Option<V>:Some(void); }
-            else { return Option<V>:Some(replace(&self.table.entryMut(probe.index)->value!, ~value)); }
+            if V == void { return Some(void); }
+            else { return Some(replace(&self.table.entryMut(probe.index)->value!, ~value)); }
         }
         if V == void { self.add(probe, hash, module:makeEntry<K, V>(~key, void)); }
         else { self.add(probe, hash, module:makeEntry<K, V>(~key, ~value)); }
-        return Option<V>:None;
+        return None;
     }
 
     /// Borrows an existing value mutably or inserts and borrows the supplied value.
@@ -114,11 +114,11 @@ public:
     /// Destroys an equal stored key and returns its value, or returns `None`.
     Option<V> remove<Hash Q := K>(self!, Q key) {
         module:Probe probe = self.find(key, Hash:hash(key, self.seedValue));
-        if probe.state != module:ProbeState:Hit { return Option<V>:None; }
+        if probe.state != module:ProbeState:Hit { return None; }
         auto removed = self.table.remove(probe.index);
         Pair<K, V> parts = module:takeEntry(~removed.item);
-        if V == void { return Option<V>:Some(void); }
-        else { return Option<V>:Some(~parts.second); }
+        if V == void { return Some(void); }
+        else { return Some(~parts.second); }
     }
 
     /// Destroys all entries and releases their storage.

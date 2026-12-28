@@ -106,17 +106,15 @@ public:
         else if isMap<T> { return self.map<T>(value); }
         else if T:type:is_enum { return self.enumeration<T>(value); }
         else if isRecord<T> { return self.record<T>(value); }
-        else {
-            #error("Cannot read ", T, " from JSON. Implement FromJson for a custom representation.");
-        }
+        else #error("Cannot read ", T, " from JSON. Implement FromJson for a custom representation.");
     }
 
     trait ReadOptionsInternals {
-        JsonReadOptions root(bool rejectUnknown, bool requireAll) => {path = String:new(""), rejectUnknown = rejectUnknown, requireAll = requireAll};
+        JsonReadOptions root(bool rejectUnknown, bool requireAll) => {path = String:new(""), rejectUnknown, requireAll};
     }
 
 private:
-    JsonError failure(self, ~String message) => Mismatch(JsonMismatch {path = self.path.clone(), message = message});
+    JsonError failure(self, ~String message) => Mismatch(JsonMismatch {path = self.path.clone(), message});
 
     JsonError expected(self, Json value, u8[] wanted) => self.failure(String:fromFormat(f"expected {wanted}, found {description(value)}"));
 
@@ -376,7 +374,7 @@ private:
                             }
                         }
                         else if member:has_default { made.put<member:Type>(member:offset, member:default_value); }
-                        else { #error("Cannot construct a private or unnamed field of ", T, " without a default. Implement FromJson."); }
+                        else #error("Cannot construct a private or unnamed field of ", T, " without a default. Implement FromJson.");
                     }
                     return Ok(made.finish());
                 }
@@ -462,11 +460,9 @@ public:
                 destroyAt<T:type:ElementType>(self.data, count * T:type:ElementType:type:size);
             }
         }
-        else {
-            for auto ordinal in T:type:fields {
-                if T:type:fields:len - 1 - ordinal:index < self.completed {
-                    destroyMember<T, T:type:fields:len - 1 - ordinal:index>(self.data);
-                }
+        else for auto ordinal in T:type:fields {
+            if T:type:fields:len - 1 - ordinal:index < self.completed {
+                destroyMember<T, T:type:fields:len - 1 - ordinal:index>(self.data);
             }
         }
         free(self.allocation);
@@ -543,9 +539,7 @@ Json encode<type T>(T value, JsonWriteOptions options) {
             }
             panic("invalid enum tag");
         }
-        else {
-            #error("Cannot write ", T, " with payload variants. Implement ToJson.");
-        }
+        else #error("Cannot write ", T, " with payload variants. Implement ToJson.");
     }
     else if isRecord<T> {
         Map<String, Json>! fields = Map<String, Json>:new();
@@ -566,9 +560,7 @@ Json encode<type T>(T value, JsonWriteOptions options) {
         }
         return Object(~fields);
     }
-    else {
-        #error("Cannot write ", T, " to JSON. Implement ToJson for a custom representation.");
-    }
+    else #error("Cannot write ", T, " to JSON. Implement ToJson for a custom representation.");
 }
 
 /// Parses one JSON value, optionally converting it to the requested type.

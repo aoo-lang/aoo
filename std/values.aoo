@@ -9,7 +9,7 @@ import std:internal:copy:{canCopy, copyValue};
 ///
 /// ```aoo
 /// import std:Option;
-/// Option<u8> selected = Option<u8>:Some(3);
+/// Option<u8> selected = Some(3);
 /// u8 count = selected else return 1;
 /// if count != 3 { return 2; }
 /// ```
@@ -23,8 +23,8 @@ else:
     trait Clone if canCopy<T> {
         Option<T> clone(self) {
             return match self {
-                Option<T>:Some(value) => Option<T>:Some(copyValue<T>(value));
-                Option<T>:None => Option<T>:None;
+                Some(value) => Some(copyValue(value));
+                None => None;
             };
         }
     }
@@ -36,7 +36,7 @@ else:
 ///
 /// ```aoo
 /// import std:Result;
-/// Result<u8, u8[]> reply = Result<u8, u8[]>:Ok(42);
+/// Result<u8, u8[]> reply = Ok(42);
 /// u8 number = reply else return 1;
 /// if number != 42 { return 2; }
 /// ```
@@ -50,8 +50,8 @@ else:
     trait Clone if canCopy<T> && canCopy<E> {
         Result<T, E> clone(self) {
             return match self {
-                Result<T, E>:Ok(value) => Result<T, E>:Ok(copyValue<T>(value));
-                Result<T, E>:Err(error) => Result<T, E>:Err(copyValue<E>(error));
+                Ok(value) => Ok(copyValue(value));
+                Err(error) => Err(copyValue(error));
             };
         }
     }
@@ -72,7 +72,7 @@ public:
     U second;
 
     trait Clone if canCopy<T> && canCopy<U> {
-        Pair<T, U> clone(self) => {first = copyValue<T>(self.first), second = copyValue<U>(self.second)};
+        Pair<T, U> clone(self) => {first = copyValue(self.first), second = copyValue(self.second)};
     }
 }
 

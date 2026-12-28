@@ -228,7 +228,7 @@ public:
         T![] next = self.space(extra);
         // The source may be a slice into the old storage. Copy it before moving anything.
         for usize i in 0..extra {
-            next[self.count + i] := copyValue<T>(items[i]);
+            next[self.count + i] := copyValue(items[i]);
         }
         self.adopt(next);
         self.count += extra;

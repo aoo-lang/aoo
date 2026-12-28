@@ -228,7 +228,7 @@ public:
             usize top = frames.len() - 1;
             if frames[top].fresh && self.byte() == frames[top].closing() {
                 self.offset++;
-                return Ok(Option<Json>:Some(frames.pop().take()));
+                return Ok(Some(frames.pop().take()));
             }
             if frames[top].object {
                 if self.byte() != '"' { return Err(self.problem("expected an object key")); }
@@ -249,10 +249,10 @@ public:
             if frames.len() >= self.maxDepth { return Err(self.problem("maximum nesting depth exceeded")); }
             self.offset++;
             frames.push(module:JsonBuilder:new(byte == '{'));
-            return Ok(Option<Json>:None);
+            return Ok(None);
         }
         Json value = self.atom() else match { Err(error) { return Err(~error); } };
-        return Ok(Option<Json>:Some(~value));
+        return Ok(Some(~value));
     }
 
     Result<Json, JsonError> value(self!) {
