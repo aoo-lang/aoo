@@ -1,0 +1,90 @@
+module std:io;
+
+import std:{Option, Result, file:File, memory:replace};
+import std:io:{ByteSink, IoError};
+
+usize writerCapacity = 1024;
+
+/// Buffers writes to a file. The first error is retained and stops further writes.
+/// Call [`Writer:close`] to flush and close while checking for errors.
+///
+/// ```aoo
+/// import module std:file;
+/// import std:{text:String, io:Writer};
+/// Writer! writer = file:create("writer-example.txt") else return 1;
+/// writer.append("oak");
+/// writer.close() else return 2;
+/// String stored = file:read("writer-example.txt") else return 3;
+/// file:remove("writer-example.txt") else return 4;
+/// if stored != "oak" { return 5; }
+/// ```
+export type Writer {
+    dup = void;
+    Option<File> file;
+    u8[writerCapacity] buffer = [0; writerCapacity];
+    usize used = 0;
+    Option<IoError> first = None;
+
+public:
+    /// Takes ownership of a file and starts writing at its current logical position.
+    Writer new(~File file) => {file = Some(~file)};
+
+    /// Appends bytes, flushing when the buffer fills. Does nothing after the first error.
+    /// Use [`Writer:flush`] or [`Writer:close`] to receive any stored error.
+    void append(self!, u8[] bytes) {
+        usize! start = 0;
+        for start < bytes.len() {
+            if IoError ignored = dup self.first { return; }
+            usize remaining = bytes.len() - start, room = writerCapacity - self.used;
+            usize count = if (remaining < room) remaining else room;
+            for usize offset in 0..count { self.buffer[self.used + offset]! = bytes[start + offset]; }
+            self.used += count;
+            start += count;
+            if self.used == writerCapacity {
+                match self.flush() {
+                    Ok {}
+                    Err { return; }
+                };
+            }
+        }
+    }
+
+    /// Attempts to write all buffered bytes and returns the first recorded error, if any.
+    Result<void, IoError> flush(self!) {
+        if IoError error = dup self.first { return Err(~error); }
+        if self.used == 0 { return Ok; }
+        u8[] bytes = self.buffer[..self.used];
+        self.used = 0;
+        match self.file! {
+            Some(file) {
+                match file.write(bytes) {
+                    Ok { return Ok; }
+                    Err(error) {
+                        self.first = Some(dup error);
+                        return Err(~error);
+                    }
+                };
+            }
+            None { return Ok; }
+        };
+    }
+
+    /// Consumes the writer, flushing and closing its file even if flushing fails.
+    /// If both operations fail, returns the first error.
+    Result<void, IoError> close(~self) {
+        Writer! owner = self;
+        Result<void, IoError> flushed = owner.flush();
+        File file = replace(&owner.file!, None) else return flushed;
+        Result<void, IoError> closed = file.close();
+        match ~flushed {
+            Ok { return closed; }
+            Err(error) { return Err(~error); }
+        };
+    }
+
+    trait ByteSink {
+        void append(self!, u8[] bytes) { self.append(bytes); }
+    }
+
+    ~self! { self.flush(); }
+}

@@ -1,0 +1,152 @@
+module std:file;
+
+import std:{Result, container:Array, text:String, io:{IoError, Reader, Writer}};
+import std:internal:{wide:{fromWide, toWide}, winio:systemError};
+import std:{file:File, path:join};
+import "C":{
+    AooFindData,
+    CopyFileW,
+    CreateDirectoryW,
+    DeleteFileW,
+    FindClose,
+    FindFirstFileW,
+    FindNextFileW,
+    GetFileAttributesW,
+    GetLastError,
+    MoveFileExW,
+    RemoveDirectoryW
+};
+
+/// Opens an existing file as a buffered reader.
+export Result<Reader, IoError> open(u8[] path) {
+    File file = File:open(path) else match { Err(error) { return Err(~error); } };
+    return Ok(Reader:new(~file));
+}
+
+/// Creates or truncates a file and returns a buffered writer.
+export Result<Writer, IoError> create(u8[] path) {
+    File file = File:create(path) else match { Err(error) { return Err(~error); } };
+    return Ok(Writer:new(~file));
+}
+
+/// Reads all file bytes unchanged, including zero bytes and invalid UTF-8.
+///
+/// ```aoo
+/// import module std:file;
+/// import std:text:String;
+/// file:write("note.txt", "oak\0leaf") else return 1;
+/// String data = file:read("note.txt") else return 2;
+/// if data != "oak\0leaf" { return 3; }
+/// file:remove("note.txt") else return 4;
+/// ```
+export Result<String, IoError> read(u8[] path) {
+    File! file = File:open(path) else match { Err(error) { return Err(~error); } };
+    String! text = String:new("");
+    u8[4096]! buffer = [0; 4096];
+    for {
+        match file.read(buffer[..]) {
+            Data(count) { text.append(buffer[..count]); }
+            End { break; }
+            Failed(error) { return Err(~error); }
+        };
+    }
+    file.close() else match { Err(error) { return Err(~error); } };
+    return Ok(~text);
+}
+
+/// Creates or truncates a file, writes all bytes, and reports errors from writing or closing.
+export Result<void, IoError> write(u8[] path, u8[] bytes) {
+    Writer! writer = module:create(path) else match { Err(error) { return Err(~error); } };
+    writer.append(bytes);
+    return writer.close();
+}
+
+/// Opens or creates a file and writes all bytes at its end.
+/// Other handles can change the file between finding its end and writing.
+export Result<void, IoError> append(u8[] path, u8[] bytes) {
+    File! file = (module:FileInternals in File):openHandle(path, 0xC0000000, 4) else match { Err(error) { return Err(~error); } };
+    u64 end = file.size() else match { Err(error) { return Err(~error); } };
+    file.seek(end) else match { Err(error) { return Err(~error); } };
+    Writer! writer = Writer:new(~file);
+    writer.append(bytes);
+    return writer.close();
+}
+
+/// Reports whether a file or directory exists at the given path.
+export bool exists(u8[] path) {
+    Array<u16> wide = toWide(path) else return false;
+    return GetFileAttributesW(wide[..].ptr()) != !0u32;
+}
+
+/// Removes a file or an empty directory.
+export Result<void, IoError> remove(u8[] path) {
+    Array<u16> wide = toWide(path) else return Err(Other(123));
+    u16* name = wide[..].ptr();
+    u32 attributes = GetFileAttributesW(name);
+    if attributes == !0u32 { return Err(module:lastError()); }
+    i32 result = if ((attributes & 16) != 0) RemoveDirectoryW(name) else DeleteFileW(name);
+    if result == 0 { return Err(module:lastError()); }
+    return Ok;
+}
+
+/// Renames a file or directory. An existing destination is preserved unless overwrite is true.
+export Result<void, IoError> rename(u8[] from, u8[] to, bool overwrite := false) {
+    Array<u16> source = toWide(from) else return Err(Other(123));
+    Array<u16> target = toWide(to) else return Err(Other(123));
+    if MoveFileExW(source[..].ptr(), target[..].ptr(), if (overwrite) 1u32 else 0u32) == 0 { return Err(module:lastError()); }
+    return Ok;
+}
+
+/// Copies a file. An existing destination is preserved unless overwrite is true.
+export Result<void, IoError> copy(u8[] from, u8[] to, bool overwrite := false) {
+    Array<u16> source = toWide(from) else return Err(Other(123));
+    Array<u16> target = toWide(to) else return Err(Other(123));
+    if CopyFileW(source[..].ptr(), target[..].ptr(), if (overwrite) 0i32 else 1i32) == 0 { return Err(module:lastError()); }
+    return Ok;
+}
+
+/// Creates one directory. The parent directory must already exist.
+export Result<void, IoError> createDirectory(u8[] path) {
+    Array<u16> wide = toWide(path) else return Err(Other(123));
+    if CreateDirectoryW(wide[..].ptr(), void) == 0 { return Err(module:lastError()); }
+    return Ok;
+}
+
+type Search {
+public:
+    void* handle;
+    void* get(self) => self.handle;
+    ~self { FindClose(self.handle); }
+}
+
+/// Returns the direct child names of a directory, in no guaranteed order.
+/// The directory itself and its parent are excluded.
+export Result<Array<String>, IoError> entries(u8[] path) {
+    Array<u16> wide = toWide(path) else return Err(Other(123));
+    u32 attributes = GetFileAttributesW(wide[..].ptr());
+    if attributes == !0u32 { return Err(module:lastError()); }
+    if ((attributes & 16) == 0) { return Err(Other(267)); }
+    String wildcard = join(path, "*");
+    Array<u16> pattern = toWide(wildcard[..]) else return Err(Other(123));
+    Array<String>! names = Array<String>:new();
+    AooFindData! data = {};
+    void*? handle = FindFirstFileW(pattern[..].ptr(), &data!);
+    if handle == (!0usize as void*?) || handle == void {
+        u32 error = GetLastError();
+        if error == 2 { return Ok(~names); }
+        return Err(systemError(error));
+    }
+    Search search = {handle = handle??};
+    for {
+        usize! length = 0;
+        for length < 260 && data.name[length] != 0 { length++; }
+        String name = fromWide(data.name[..length]);
+        if name == "." || name == ".." { ~name; }
+        else { names.push(~name); }
+        if FindNextFileW(search.get(), &data!) == 0 {
+            u32 error = GetLastError();
+            if error == 18 { return Ok(~names); }
+            return Err(systemError(error));
+        }
+    }
+}

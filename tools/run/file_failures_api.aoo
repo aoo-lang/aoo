@@ -1,0 +1,45 @@
+module file_failures_api;
+
+import "C":SetLastError;
+
+u32! mode = 0, writes = 0, closes = 0;
+u64! written = 0;
+
+export "C" void resetFileCalls(~u32 scenario) {
+    mode = scenario;
+    writes = 0;
+    closes = 0;
+    written = 0;
+}
+
+export "C" u32 fileWriteCalls() => writes;
+export "C" u32 fileCloseCalls() => closes;
+export "C" u64 fileWrittenBytes() => written;
+
+export "C" void*? fixtureCreateFile(~u16*? path, ~u32 access, ~u32 share, ~void*? security, ~u32 disposition, ~u32 flags, ~void*? templateFile) => 1usize as void*?;
+
+export "C" i32 fixtureWriteFile(~void*? file, ~void*? bytes, ~u32 size, ~u32!*? count, ~void*? async) {
+    writes++;
+    if mode == 1 && writes == 2 {
+        *(count??) = 0;
+        SetLastError(32);
+        return 0;
+    }
+    if mode == 3 {
+        *(count??) = 0;
+        return 1;
+    }
+    u32 amount = if (mode == 1 && writes == 1 && size > 2) 2 else size;
+    *(count??) = amount;
+    written += amount as u64;
+    return 1;
+}
+
+export "C" i32 fixtureCloseHandle(~void*? handle) {
+    closes++;
+    if mode == 1 || mode == 2 {
+        SetLastError(5);
+        return 0;
+    }
+    return 1;
+}

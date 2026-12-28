@@ -1,0 +1,85 @@
+/// This module is for internal use by the standard library only and may change at any time.
+/// Converts Windows UTF-16 interface strings to and from UTF-8.
+module std:internal:wide;
+
+import std:{Option, container:Array, text:{String, Text}};
+import "C":MultiByteToWideChar;
+
+/// Converts valid UTF-8 without embedded zeroes to a zero-terminated Windows string.
+/// Returns None when the input cannot be passed to a Windows wide-character interface.
+export Option<Array<u16>> toWide(u8[] text) {
+    if text.len() > 0x7FFFFFFF || text.contains("\0") { return None; }
+    Array<u16>! wide = Array<u16>:new();
+    if text.len() == 0 {
+        wide.push(0);
+        return Some(~wide);
+    }
+    i32 count = MultiByteToWideChar(65001, 8, text.ptr(), text.len() as i32, void, 0);
+    if count <= 0 { return None; }
+    wide.reserve(count as usize + 1);
+    for void in 0..=(count as usize) { wide.push(0); }
+    u16![] units = wide![..];
+    i32 converted = MultiByteToWideChar(65001, 8, text.ptr(), text.len() as i32, units.ptr(), count);
+    if converted != count { return None; }
+    return Some(~wide);
+}
+
+u32 nextScalar(u16[] text, usize!* offset) {
+    u16 first = text[*offset];
+    (*offset)++;
+    if first < 0xD800 || first > 0xDFFF { return first as u32; }
+    if first <= 0xDBFF && *offset < text.len() {
+        u16 second = text[*offset];
+        if second >= 0xDC00 && second <= 0xDFFF {
+            (*offset)++;
+            return 0x10000 + ((first as u32 - 0xD800) << 10u32) + (second as u32 - 0xDC00);
+        }
+    }
+    return 0xFFFD;
+}
+
+usize encodeScalar(u32 scalar, u8![] bytes) {
+    if scalar < 0x80 {
+        bytes[0]! = scalar as u8;
+        return 1;
+    }
+    if scalar < 0x800 {
+        bytes[0]! = (0xC0 | (scalar >> 6u32)) as u8;
+        bytes[1]! = (0x80 | (scalar & 0x3F)) as u8;
+        return 2;
+    }
+    if scalar < 0x10000 {
+        bytes[0]! = (0xE0 | (scalar >> 12u32)) as u8;
+        bytes[1]! = (0x80 | ((scalar >> 6u32) & 0x3F)) as u8;
+        bytes[2]! = (0x80 | (scalar & 0x3F)) as u8;
+        return 3;
+    }
+    bytes[0]! = (0xF0 | (scalar >> 18u32)) as u8;
+    bytes[1]! = (0x80 | ((scalar >> 12u32) & 0x3F)) as u8;
+    bytes[2]! = (0x80 | ((scalar >> 6u32) & 0x3F)) as u8;
+    bytes[3]! = (0x80 | (scalar & 0x3F)) as u8;
+    return 4;
+}
+
+/// Copies UTF-16 into a UTF-8 string. Replaces unpaired surrogate units.
+export String fromWide(u16[] text) {
+    String! result = String:new("");
+    usize! offset = 0;
+    for offset < text.len() {
+        u8[4]! bytes = [0, 0, 0, 0];
+        usize count = encodeScalar(nextScalar(text, &offset!), bytes[..]);
+        result.append(bytes[..count]);
+    }
+    return result;
+}
+
+/// Encodes UTF-16 into a destination with room for at least three bytes per input unit.
+/// Returns the number of bytes written. Unpaired surrogate units become replacement characters.
+export usize encodeWide(u16[] text, u8![] destination) {
+    usize! offset = 0, written = 0;
+    for offset < text.len() {
+        u32 scalar = nextScalar(text, &offset!);
+        written += encodeScalar(scalar, destination[written..]);
+    }
+    return written;
+}

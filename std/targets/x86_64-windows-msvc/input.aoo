@@ -1,0 +1,111 @@
+module std:io;
+
+import std:{panic, text:String, memory:alloc};
+import std:internal:{wide:encodeWide, winio:systemError};
+import std:io:{ByteSource, ReadResult, Reader};
+import "C":{GetConsoleMode, GetLastError, GetStdHandle, ReadConsoleW, ReadFile};
+
+type StandardInput {
+public:
+    void*? handle;
+    bool console;
+    u16 high = 0;
+    bool lineStart = true, pendingEof = false, ended = false;
+    u8[771] bytes = [0; 771];
+    usize start = 0, end = 0;
+
+    trait ByteSource {
+        ReadResult<usize> read(self!, u8![] destination) {
+            if destination.len() == 0 { return Data(0); }
+            void* handle = self.handle else return Failed(Other(6));
+            if !self.console {
+                u32 limit = if (destination.len() > 0xFFFFFFFFusize) 0xFFFFFFFF else destination.len() as u32;
+                u32! count = 0;
+                if ReadFile(handle, destination.ptr() as void*, limit, &count!, void) == 0 {
+                    u32 error = GetLastError();
+                    if error == 38 || error == 109 { return End; }
+                    return Failed(systemError(error));
+                }
+                if count == 0 { return End; }
+                return Data(count as usize);
+            }
+            for self.start == self.end {
+                if self.ended { return End; }
+                u16[257]! wide = [0; 257];
+                usize! prefix = 0;
+                if self.high != 0 {
+                    wide[0]! = self.high;
+                    prefix = 1;
+                    self.high = 0;
+                }
+                if self.pendingEof {
+                    wide[0]! = 0x1A;
+                    prefix = 1;
+                    self.pendingEof = false;
+                }
+                u16![] target = wide[prefix..];
+                u32! count = 0;
+                if ReadConsoleW(handle, target.ptr() as void*, 256, &count!, void) == 0 {
+                    u32 error = GetLastError();
+                    return Failed(systemError(error));
+                }
+                usize! length = prefix + count as usize;
+                if length == 0 { self.ended = true; return End; }
+                for usize index in 0..length {
+                    u16 unit = wide[index];
+                    if self.lineStart && unit == 0x1A {
+                        if index + 1 == length && count != 0 {
+                            self.pendingEof = true;
+                            length = index;
+                            break;
+                        }
+                        if index + 1 < length && (wide[index + 1] == 13 || wide[index + 1] == 10) {
+                            self.ended = true;
+                            length = index;
+                            break;
+                        }
+                    }
+                    self.lineStart = unit == 13 || unit == 10;
+                }
+                if count != 0 && length != 0 {
+                    u16 last = wide[length - 1];
+                    if last >= 0xD800 && last <= 0xDBFF {
+                        self.high = last;
+                        length--;
+                    }
+                }
+                u8![] bytes = self.bytes[..];
+                self.end = encodeWide(wide[..length], bytes);
+                self.start = 0;
+            }
+            usize available = self.end - self.start;
+            usize count = if (available < destination.len()) available else destination.len();
+            for usize i in 0..count { destination[i]! = self.bytes[self.start + i]; }
+            self.start += count;
+            return Data(count);
+        }
+    }
+}
+
+Reader!*?! standardInput = void;
+
+StandardInput nativeInput() {
+    void*?! handle = GetStdHandle(!9u32);
+    if handle == (!0usize as void*?) { handle = void; }
+    u32! mode = 0;
+    bool console = handle != void && GetConsoleMode(handle, &mode!) != 0;
+    return {handle = handle, console = console};
+}
+
+/// Returns the same buffered reader for every call.
+/// Console input is converted from UTF-16 to UTF-8. Ctrl+Z followed by Enter at the start of a line ends console input.
+/// Redirected input retains its original bytes.
+export Reader!* input() {
+    if Reader!* reader = standardInput { return reader; }
+    Reader!* reader = alloc(Reader:new(nativeInput())) else panic("allocation failed");
+    standardInput = reader;
+    return reader;
+}
+
+/// Reads one line from [`std:io:input`] using the same cursor as its other read methods.
+export ReadResult<String> readLine() => input()->readLine();

@@ -1,0 +1,93 @@
+/// On-demand access to the command line and environment of the current process.
+module std:process;
+
+import std:{Option, panic, container:Array, text:String};
+import std:internal:wide:{fromWide, toWide};
+import "C":{exit as exitProcess, GetCommandLineW, GetEnvironmentVariableW, GetLastError, SetLastError};
+
+bool argumentSpace(u16 unit) => unit == 32 || unit == 9;
+
+usize wideLength(u16* text) {
+    usize! length = 0;
+    for text[length] != 0 { length++; }
+    return length;
+}
+
+String argument(u16[] text, usize!* cursor, bool executable) {
+    Array<u16>! units = Array<u16>:new();
+    bool! quoted = false;
+    for *cursor < text.len() {
+        u16 unit = text[*cursor];
+        if !quoted && argumentSpace(unit) { break; }
+        if executable {
+            if unit == 34 { quoted = !quoted; }
+            else { units.push(unit); }
+            (*cursor)++;
+            continue;
+        }
+        usize! backslashes = 0;
+        for *cursor < text.len() && text[*cursor] == 92 {
+            (*cursor)++;
+            backslashes++;
+        }
+        if *cursor < text.len() && text[*cursor] == 34 {
+            for void in 0..(backslashes / 2) { units.push(92); }
+            (*cursor)++;
+            if ((backslashes & 1) != 0) { units.push(34); }
+            else if quoted && *cursor < text.len() && text[*cursor] == 34 {
+                units.push(34);
+                (*cursor)++;
+            }
+            else { quoted = !quoted; }
+            continue;
+        }
+        for void in 0..backslashes { units.push(92); }
+        if *cursor == text.len() || (!quoted && argumentSpace(text[*cursor])) { break; }
+        units.push(text[*cursor]);
+        (*cursor)++;
+    }
+    return fromWide(units[..]);
+}
+
+/// Reads the Windows command line and returns independent UTF-8 argument strings.
+/// The first item is the program name. Quotation and backslashes follow Windows C runtime rules.
+///
+/// ```aoo
+/// import std:process:args;
+/// if args().len() == 0 { return 1; }
+/// ```
+export Array<String> args() {
+    u16* command = GetCommandLineW() else panic("command line unavailable");
+    u16[] text = command[..wideLength(command)];
+    Array<String>! result = Array<String>:new();
+    usize! position = 0;
+    result.push(argument(text, &position!, true));
+    for position < text.len() {
+        for position < text.len() && argumentSpace(text[position]) { position++; }
+        if position < text.len() { result.push(argument(text, &position!, false)); }
+    }
+    return result;
+}
+
+/// Looks up a Windows environment variable and returns an independent UTF-8 copy.
+/// Returns None for a missing variable or invalid name. An empty value is still present.
+export Option<String> env(u8[] name) {
+    Array<u16> wide = toWide(name) else return None;
+    u16* key = wide[..].ptr();
+    u32! capacity = GetEnvironmentVariableW(key, void, 0);
+    if capacity == 0 { return None; }
+    for {
+        Array<u16>! units = Array<u16>:new();
+        units.reserve(capacity as usize);
+        for void in 0..(capacity as usize) { units.push(0); }
+        u16![] storage = units![..];
+        SetLastError(0);
+        u32 length = GetEnvironmentVariableW(key, storage.ptr(), capacity);
+        if length == 0 && GetLastError() != 0 { return None; }
+        if length < capacity { return Some(fromWide(units[..(length as usize)])); }
+        capacity = length;
+    }
+}
+
+/// Flushes the C runtime streams and terminates the process with the given exit code.
+export ^ exit(i32 code) => exitProcess(code);

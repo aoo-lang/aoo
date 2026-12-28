@@ -1,0 +1,33 @@
+module std:io;
+
+/// Describes the reason an operating-system I/O operation failed.
+export enum IoError {
+    /// The file, directory, or a component of its path was not found.
+    NotFound,
+    /// The operation did not have the necessary access.
+    PermissionDenied,
+    /// An existing file or directory conflicts with the operation.
+    AlreadyExists,
+    /// Sharing or locking rules prevented the operation.
+    InUse,
+    /// An operating-system error code with no more specific category.
+    Other(u32)
+}
+
+/// The outcome of a read. End and failure are distinct from a successful empty read.
+export enum ReadResult<type T> {
+    /// Data reported by a successful read.
+    Data(T),
+else:
+    /// The source reached its end.
+    End,
+    /// The operation failed.
+    Failed(IoError)
+}
+
+/// Supplies bytes in order to a consumer such as [`std:io:Reader`].
+export trait ByteSource {
+    /// Writes at most the supplied buffer length. An empty buffer returns Data(0) without reading.
+    /// For a nonempty buffer, return a positive count in Data, End at end of input, or Failed on error.
+    ReadResult<usize> read(self!, u8![] buffer);
+}

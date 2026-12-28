@@ -1,0 +1,170 @@
+module std:io;
+
+import std:{text:String, memory:{Dyn, replace}, panic};
+import std:internal:text:isAsciiWhitespace;
+import std:io:{ByteSource, ReadResult};
+
+usize readerCapacity = 1024;
+
+/// Buffers a byte source. All read methods share one cursor and one buffer.
+/// The source is moved into a single heap allocation and is destroyed with the reader.
+/// Each buffer fill calls the source once through ByteSource. Reads served from the buffer do not call the source.
+///
+/// ```aoo
+/// // standalone
+/// import std:{text:String, io:{ByteSource, ReadResult, Reader}};
+/// type SampleSource {
+/// public:
+///     bool sent = false;
+///
+///     trait ByteSource {
+///         ReadResult<usize> read(self!, u8![] output) {
+///             if output.len() == 0 { return Data(0); }
+///             if self.sent { return End; }
+///             output[0]! = 'x';
+///             self.sent = true;
+///             return Data(1);
+///         }
+///     }
+/// }
+/// i32 main() {
+///     Reader! reader = Reader:new(SampleSource {});
+///     u8 first = reader.peekByte() else return 1;
+///     String line = reader.readLine() else return 2;
+///     if first != 'x' || line != "x" { return 3; }
+///     return 0;
+/// }
+/// ```
+export type Reader {
+    dup = void;
+    Dyn<ByteSource> source;
+    u8[readerCapacity] buffer = [0; readerCapacity];
+    usize start = 0, end = 0;
+    ReadResult<void> pending = Data;
+
+    ReadResult<void> fill(self!) {
+        if self.start < self.end { return Data; }
+        ReadResult<void> prior = replace(&self.pending!, Data);
+        match ~prior {
+            Data {}
+            End { self.pending = End; return End; }
+            Failed(error) { return Failed(~error); }
+        };
+        u8![] destination = self.buffer[..];
+        match self.source.getMut()->read(destination) {
+            Data(count) {
+                if count > readerCapacity { panic("source read exceeds buffer"); }
+                if count == 0 { self.pending = End; return End; }
+                self.start = 0;
+                self.end = count;
+                return Data;
+            }
+            End { self.pending = End; return End; }
+            Failed(error) { return Failed(~error); }
+        };
+    }
+
+public:
+    /// Takes ownership of a byte source and starts with an empty buffer.
+    Reader new<ByteSource S>(~S source) => {source = Dyn<ByteSource>:adopt(~source)};
+
+    /// Copies up to the destination capacity. An empty destination returns Data(0).
+    /// If a fill ends or fails after some bytes were copied, the next read reports that outcome.
+    ReadResult<usize> read(self!, u8![] destination) {
+        usize! copied = 0;
+        for copied < destination.len() {
+            match self.fill() {
+                Data {}
+                End {
+                    if copied == 0 { return End; }
+                    return Data(copied);
+                }
+                Failed(error) {
+                    if copied == 0 { return Failed(~error); }
+                    self.pending = Failed(~error);
+                    return Data(copied);
+                }
+            };
+            usize available = self.end - self.start, wanted = destination.len() - copied;
+            usize count = if (wanted < available) wanted else available;
+            for usize offset in 0..count { destination[copied + offset]! = self.buffer[self.start + offset]; }
+            self.start += count;
+            copied += count;
+        }
+        return Data(copied);
+    }
+
+    /// Reports the next byte without consuming it.
+    ReadResult<u8> peekByte(self!) {
+        match self.fill() {
+            Data { return Data(self.buffer[self.start]); }
+            End { return End; }
+            Failed(error) { return Failed(~error); }
+        };
+    }
+
+    /// Consumes and returns the next byte.
+    ReadResult<u8> readByte(self!) {
+        ReadResult<u8> byte = self.peekByte();
+        if u8 value = dup byte { self.start++; }
+        return byte;
+    }
+
+    /// Reads a line, consuming its LF or CRLF terminator.
+    /// A lone CR remains part of the line. Returns the final unterminated line at end of input.
+    /// An I/O failure discards any incomplete line.
+    ReadResult<String> readLine(self!) {
+        String! text = String:new("");
+        bool! trailingCr = false;
+        for {
+            match self.fill() {
+                Data {}
+                End {
+                    if trailingCr { text.append("\r"); }
+                    if text.len() == 0 { return End; }
+                    return Data(~text);
+                }
+                Failed(error) { return Failed(~error); }
+            };
+            usize! stop = self.start;
+            for stop < self.end && self.buffer[stop] != 10 { stop++; }
+            bool newline = stop < self.end;
+            if trailingCr && (!newline || stop != self.start) { text.append("\r"); }
+            bool lastCr = stop > self.start && self.buffer[stop - 1] == 13;
+            usize limit = if (lastCr) stop - 1 else stop;
+            text.append(self.buffer[self.start..limit]);
+            if newline {
+                self.start = stop + 1;
+                return Data(~text);
+            }
+            self.start = stop;
+            trailingCr = lastCr;
+        }
+    }
+
+    /// Skips leading ASCII whitespace and reads one nonempty word.
+    /// Leaves the whitespace after the word for the next call. Read a line first to split it independently.
+    /// An I/O failure discards any incomplete word.
+    ReadResult<String> readWord(self!) {
+        String! text = String:new("");
+        for {
+            match self.fill() {
+                Data {}
+                End {
+                    if text.len() == 0 { return End; }
+                    return Data(~text);
+                }
+                Failed(error) { return Failed(~error); }
+            };
+            if text.len() == 0 {
+                for self.start < self.end && isAsciiWhitespace(self.buffer[self.start]) { self.start++; }
+            }
+            usize! stop = self.start;
+            for stop < self.end && !isAsciiWhitespace(self.buffer[stop]) { stop++; }
+            text.append(self.buffer[self.start..stop]);
+            self.start = stop;
+            if stop < self.end { return Data(~text); }
+        }
+    }
+
+}

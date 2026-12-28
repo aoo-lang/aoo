@@ -1,0 +1,51 @@
+import std:{text:String, io:{Reader, input, readLine}};
+
+if #build:flag("console") {
+    bool matchFirst(String line) {
+        u8[254] prefix = [65; 254];
+        return line.startsWith(prefix[..]) && line[254usize..line.len()] == "甲🍁";
+    }
+
+    i32 finish(String line, Reader!* reader) {
+        if line != "w\x1Aide" { return 9; }
+        u8[257]! expected = [65; 257];
+        expected[256]! = 0x1A;
+        String split = reader->readLine() else return 10;
+        if split != expected[..] { return 11; }
+        match reader->readLine() {
+            End {}
+            else { return 12; }
+        };
+        match reader->readByte() {
+            End { return 42; }
+            else { return 13; }
+        };
+    }
+}
+else {
+    bool matchFirst(String line) => line == "甲🍁";
+
+    i32 finish(String line, Reader!* reader) {
+        if line != "\x1A" { return 9; }
+        String remaining = reader->readLine() else return 10;
+        if remaining != "x\0\xFF" { return 11; }
+        match reader->readByte() {
+            End { return 42; }
+            else { return 12; }
+        };
+    }
+}
+
+i32 main() {
+    auto first = input();
+    auto second = input();
+    if first != second { return 1; }
+    String line = readLine() else return 2;
+    if !matchFirst(line) { return 3; }
+    String word = first->readWord() else return 4;
+    if word != "leaf" { return 5; }
+    String middle = readLine() else return 6;
+    if middle != " ending" { return 7; }
+    String bytes = second->readLine() else return 8;
+    return finish(bytes, first);
+}

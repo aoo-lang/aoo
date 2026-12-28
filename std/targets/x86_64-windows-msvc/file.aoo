@@ -1,0 +1,158 @@
+/// Unbuffered files and whole-file operations.
+module std:file;
+
+import std:{Result, container:Array, io:{ByteSource, IoError, ReadResult}};
+import std:internal:{wide:toWide, winio:systemError};
+import "C":{CloseHandle, CreateFileW, GetFileSizeEx, GetLastError, ReadFile, SetFilePointerEx, WriteFile};
+
+public IoError lastError() => systemError(GetLastError());
+
+u32 transferLength(usize length) => if (length > 0xFFFFFFFFusize) 0xFFFFFFFF else length as u32;
+
+public trait FileInternals {
+    Result<File, IoError> openHandle(u8[] path, u32 access, u32 disposition);
+    Result<void, IoError> select(self!, u64 offset);
+}
+
+/// Owns an unbuffered Windows file handle and tracks a logical sequential position.
+///
+/// ```aoo
+/// import module std:file;
+/// import std:file:File;
+/// File! target = File:create("unbuffered-example.bin") else return 1;
+/// target.write("abc") else return 2;
+/// if target.position() != 3 { return 3; }
+/// target.close() else return 4;
+/// file:remove("unbuffered-example.bin") else return 5;
+/// ```
+export type File {
+    dup = void;
+    void* handle;
+    u64 offset = 0, physical = 0;
+    bool physicalKnown = true, ownsHandle = true;
+
+public:
+    /// Opens an existing file for reads, optionally allowing writes.
+    /// Returns an error for invalid UTF-8, embedded zeroes or a system failure.
+    Result<File, IoError> open(u8[] path, bool writable := false) {
+        return (FileInternals in File):openHandle(path, if (writable) 0xC0000000 else 0x80000000, 3);
+    }
+
+    /// Creates or truncates a file and opens it for reads and writes.
+    Result<File, IoError> create(u8[] path) => (FileInternals in File):openHandle(path, 0xC0000000, 2);
+
+    /// Reads up to the buffer length and advances by the bytes actually read.
+    /// An empty buffer returns Data(0). End reports that no more bytes are available.
+    ReadResult<usize> read(self!, u8![] buffer) {
+        u64 start = self.offset;
+        ReadResult<usize> result = self.readAt(start, buffer);
+        if usize count = dup result { self.offset += count as u64; }
+        return result;
+    }
+
+    /// Reads at an absolute byte position without moving the logical sequential position.
+    ReadResult<usize> readAt(self!, u64 offset, u8![] buffer) {
+        if buffer.len() == 0 { return Data(0); }
+        match (FileInternals in self).select(offset) {
+            Err(error) { return Failed(~error); }
+            Ok {}
+        };
+        u32! transferred = 0;
+        if ReadFile(self.handle, buffer.ptr() as void*, transferLength(buffer.len()), &transferred!, void) == 0 {
+            u32 code = GetLastError();
+            self.physicalKnown = false;
+            if code == 38 { return End; }
+            return Failed(systemError(code));
+        }
+        self.physical += transferred as u64;
+        if transferred == 0 { return End; }
+        return Data(transferred as usize);
+    }
+
+    /// Writes every byte and advances the sequential position by bytes actually written.
+    /// If a later write fails, the position still accounts for prior successful writes.
+    Result<void, IoError> write(self!, u8[] bytes) {
+        if bytes.len() == 0 { return Ok; }
+        u64 start = self.offset;
+        (FileInternals in self).select(start) else match { Err(error) { return Err(~error); } };
+        Result<void, IoError> result = self.writeAt(start, bytes);
+        if self.physical >= self.offset { self.offset = self.physical; }
+        return result;
+    }
+
+    /// Writes every byte at an absolute offset while preserving the logical sequential position.
+    Result<void, IoError> writeAt(self!, u64 offset, u8[] bytes) {
+        if bytes.len() == 0 { return Ok; }
+        (FileInternals in self).select(offset) else match { Err(error) { return Err(~error); } };
+        usize! start = 0;
+        for start < bytes.len() {
+            u32! transferred = 0;
+            u8[] tail = bytes[start..];
+            if WriteFile(self.handle, tail.ptr() as void*, transferLength(tail.len()), &transferred!, void) == 0 {
+                u32 code = GetLastError();
+                self.physicalKnown = false;
+                return Err(systemError(code));
+            }
+            if transferred == 0 { return Err(Other(29)); }
+            self.physical += transferred as u64;
+            start += transferred as usize;
+        }
+        return Ok;
+    }
+
+    /// Returns the byte offset used by the next sequential read or write.
+    u64 position(self) => self.offset;
+
+    /// Returns the file size in bytes without moving the logical position.
+    Result<u64, IoError> size(self) {
+        i64! size = 0;
+        if GetFileSizeEx(self.handle, &size!) == 0 { return Err(lastError()); }
+        return Ok(size as u64);
+    }
+
+    /// Sets the logical sequential position to an absolute byte offset.
+    /// An error leaves the logical position unchanged.
+    Result<void, IoError> seek(self!, u64 offset) {
+        (FileInternals in self).select(offset) else match { Err(error) { return Err(~error); } };
+        self.offset = offset;
+        return Ok;
+    }
+
+    /// Consumes the file and attempts to close its handle exactly once.
+    /// Dropping a file also closes it but cannot report an error.
+    Result<void, IoError> close(~self) {
+        File! owner = self;
+        void* handle = owner.handle;
+        owner.ownsHandle = false;
+        if CloseHandle(handle) == 0 { return Err(lastError()); }
+        return Ok;
+    }
+
+    trait ByteSource {
+        ReadResult<usize> read(self!, u8![] buffer) => self.read(buffer);
+    }
+
+    trait FileInternals {
+        Result<File, IoError> openHandle(u8[] path, u32 access, u32 disposition) {
+            Array<u16> name = toWide(path) else return Err(Other(123));
+            void*? handle = CreateFileW(name[..].ptr(), access, 7, void, disposition, 0x80, void);
+            if handle == (!0usize as void*?) || handle == void { return Err(lastError()); }
+            return Ok(File {handle = handle??});
+        }
+
+        Result<void, IoError> select(self!, u64 offset) {
+            if self.physicalKnown && self.physical == offset { return Ok; }
+            if offset > 0x7FFFFFFFFFFFFFFFu64 { return Err(Other(87)); }
+            if SetFilePointerEx(self.handle, offset as i64, void, 0) == 0 {
+                u32 code = GetLastError();
+                self.physicalKnown = false;
+                return Err(systemError(code));
+            }
+            self.physical = offset;
+            self.physicalKnown = true;
+            return Ok;
+        }
+    }
+
+    ~self { if self.ownsHandle { CloseHandle(self.handle); } }
+}
