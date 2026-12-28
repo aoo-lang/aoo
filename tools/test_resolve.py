@@ -232,7 +232,7 @@ def check_design(executable: Path, root: Path) -> None:
         if group == "top_level_if":
             inputs.append(ROOT / "tools/fixtures/top_level_if.h")
         result = run(executable, "--emit", "mir", *inputs, "--no-std", *standard_fixtures(file), fixtures)
-        families = ("resolve.", "parse.", "type.", "own.") if group in {"top_level_visibility", "export_facade"} else ("resolve.", "parse.")
+        families = ("resolve.", "parse.", "type.", "own.") if group in {"top_level_visibility", "export_facade", "scopes"} else ("resolve.", "parse.")
         errors = {line for path, line, _, _, _, code in diagnostics(result)
                   if Path(path) == file and code.startswith(families) and code != "parse.hole"}
         seen: set[str] = set()

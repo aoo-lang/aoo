@@ -44,6 +44,7 @@ from navigation_checks.inlays import (
     standard_inlay_hints,
 )
 from navigation_checks.inlay_names import visible_inlay_type_names
+from navigation_checks.module_variables import module_and_variable
 from navigation_checks.type_tokens import empty_fold_navigation, type_tokens
 from navigation_checks.instances import (
     generic_reexport_hover,
@@ -178,6 +179,7 @@ def main() -> None:
         isolated(sticky_hover_bindings, compiler),
         isolated(inlay_hints, compiler),
         isolated(visible_inlay_type_names, compiler),
+        isolated(module_and_variable, compiler),
         isolated(type_tokens, compiler),
         isolated(empty_fold_navigation, compiler),
         isolated(generic_inlay_hints, compiler),

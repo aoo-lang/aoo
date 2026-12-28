@@ -204,7 +204,15 @@ A name can't be declared where the same name is already visible, so no declarati
 
 Fields, member functions and enum variants aren't names in any scope, so a local variable or a parameter can have the name of a field. They're reached through a value or a path ([Paths](#paths), [Methods and receivers](functions.md#methods-and-receivers)). Statement and expansion labels share a separate label scope, and the body of a lambda doesn't see the statement labels outside it ([`break` and `continue`](statements.md#break-and-continue), [Binding pack elements](compile-time.md#binding-pack-elements)).
 
-The body of a lambda doesn't see the local variables, receivers and runtime parameters of the enclosing scopes ([Lambdas and captures](functions.md#lambdas-and-captures)), so they don't count in it: a capture, a parameter or a local variable of a lambda can have the name of a local variable or a runtime parameter outside the lambda, as the capture `[x]` does. The comptime parameters of the enclosing declarations are visible in the body. The captures, the parameters and the local variables of one lambda can't have the same name as each other, and none of them can have the name of a comptime parameter of an enclosing declaration, an imported name or a top-level declaration.
+The body of a lambda doesn't see the local variables, receivers and runtime parameters of the enclosing scopes ([Lambdas and captures](functions.md#lambdas-and-captures)), so they don't count in it: a capture, a parameter or a local variable of a lambda can have the name of a local variable or a runtime parameter outside the lambda, as the capture `[x]` does. The comptime parameters of the enclosing declarations are visible in the body. The captures, the parameters and the local variables of one lambda can't have the same name as each other, and none of them can have the name of a comptime parameter of an enclosing declaration, an imported name or a top-level declaration, apart from the exception for modules below.
+
+A local variable, a runtime parameter, a capture, a loop variable, a `match` binding or an unwrapping declaration can have the name of a module that the file imports with `import module` ([Imports](#imports)). Neither one hides the other, because the place where the name is written shows which one it means:
+
+1. Directly before `:`, the name is the module, as in `path:join(a, b)`.
+2. Directly before `:type` or `:enum`, the name is the variable, as in `path:type:size`. These are keywords, so a module has no member with such a name, and they begin the [reflection items](reflection.md#reflection-items) of the type of the variable.
+3. Everywhere else, the name is the variable, as in `path.len()` and `type(path)`. So a static member function of its type is written `type(path):new()`.
+
+A runtime parameter pack and a loop variable that stands for a reflection handle can't have the name of an imported module, because their items directly follow the name, as in `args:len` ([Reflection items](reflection.md#reflection-items), [Reflection handles](reflection.md#reflection-handles)). Neither can a comptime parameter or a top-level declaration.
 
 ```aoo
 import std:io:print;
@@ -230,6 +238,19 @@ void run(u64 count) {
     u64 print = 0; // Error: `print` is imported. Import it with another name with `as`.
     auto add = [total] u64 (u64 v) => v + total; // OK: A capture can have the name of the variable it's initialized from.
     auto twice = [total] u64 (u64 total) => total * 2; // Error: `total` is already a capture of the lambda.
+}
+```
+
+```aoo
+import module std:path;
+import std:text:String;
+
+void store(u8[] folder) {
+    String path = path:join(folder, "today.txt"); // OK: `path:` is the module, and the variable is a `String`.
+    usize length = path.len(); // OK: The variable.
+    usize size = path:type:size; // OK: The size of `String`.
+    String copy = path:new(""); // Error: The module `std:path` has no `new`.
+    String empty = type(path):new(""); // OK
 }
 ```
 

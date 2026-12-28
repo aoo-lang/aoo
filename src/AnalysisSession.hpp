@@ -171,8 +171,10 @@ namespace AOO::Boot {
                     auto* definitions = editorHints || last >= Stage::MIR ? &genericDefinitions.emplace() : nullptr;
                     if (definitions) definitions->ownershipOnly = !editorHints;
                     types = Frontend::checkTypes(*index, resolved, names, options.instantiationDepth, definitions);
-                    for (auto& [file, result] : resolved)
+                    for (auto& [file, result] : resolved) {
                         std::erase_if(result.diagnostics, [&](const Frontend::Diagnostic& d) { return types.discarded(d.range); });
+                        addModulePathHelp(result);
+                    }
                     if (ready) ready(Stage::Types);
                     if (last >= Stage::MIR && !types.stopped) {
                         if (phase) phase("MIR");
@@ -204,6 +206,46 @@ namespace AOO::Boot {
                     cNative.units.emplace(0, parsed->unit.get());
                     headers.push_back(std::move(parsed));
                 }
+            }
+        }
+
+        inline bool hasModulePathAlternative(const Frontend::ProgramTypes& checked,
+            const Frontend::ModulePathAlternative& alternate, Frontend::SourceRange use) const {
+            if (!index) return false;
+            const auto hasMember = [&](const Frontend::TypedBinding& binding) {
+                if (binding.site != alternate.variable) return false;
+                const auto owner = checked.table.withoutOuterAttributes(binding.type);
+                const auto& type = checked.table[owner];
+                if (type.form != Frontend::TypeForm::Nominal || !type.declaration) return false;
+                const auto members = index->members.find(*type.declaration);
+                if (members == index->members.end()) return false;
+                const auto member = members->second.names.find(alternate.member);
+                if (member == members->second.names.end() || !member->second.identity) return false;
+                if (member->second.kind == "variant") return true;
+                if (member->second.kind != "method" || !members->second.fieldVisible(alternate.member, use, names)) return false;
+                const auto& ref = std::get<Frontend::DeclarationRef>(*member->second.identity);
+                const auto& syntax = index->files.at(ref.file)->ast.decls[ref.declaration.index].syntax;
+                const auto& method = std::get<Frontend::FunctionDecl>(syntax);
+                return method.parameters.items.empty() || !method.parameters.items.front().receiver;
+            };
+            const auto file = checked.files.find(alternate.variable.file);
+            if (file != checked.files.end() && std::ranges::any_of(file->second.declarations, hasMember)) return true;
+            return std::ranges::any_of(checked.instances, [&](const auto& instance) {
+                return instance.contains(alternate.variable) && std::ranges::any_of(instance.declarations, hasMember);
+            });
+        }
+
+        inline void addModulePathHelp(Frontend::FileNames& resolved) const {
+            if (resolved.modulePathAlternatives.empty()) return;
+            for (auto& diagnostic : resolved.diagnostics) {
+                if (diagnostic.code != "resolve.path-item" || !diagnostic.help.empty()) continue;
+                const auto found = resolved.modulePathAlternatives.find(diagnostic.range);
+                if (found == resolved.modulePathAlternatives.end()) continue;
+                const auto& path = found->second;
+                if (!hasModulePathAlternative(types, path, diagnostic.range)
+                    && (!genericDefinitions || !hasModulePathAlternative(genericDefinitions->types, path, diagnostic.range))) continue;
+                diagnostic.help = "Write " + Frontend::diagnosticCode("type(" + std::string(names.text(path.root))
+                    + "):" + std::string(names.text(path.member))) + " to use the member of the variable's type.";
             }
         }
 

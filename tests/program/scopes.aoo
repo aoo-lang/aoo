@@ -45,3 +45,55 @@ void bindings(Signal signal, u64*? maybe) {
 }
 
 void sibling(u64 count) {} // OK: Another function's parameter isn't visible here.
+
+import module std:io;
+
+type Socket {
+    public Socket new() => {};
+    public void close(self) {}
+}
+
+void sameAsModule(u8[] io) { // OK: A parameter can have the name of an imported module.
+    io:print(io); // OK: `io:` is the module, and the argument is the parameter.
+    usize length = io.len(); // OK
+    usize size = io:type:size; // OK: `io:type` is the type of the parameter.
+    bool same = type(io) == u8[]; // OK
+}
+
+void staticMember() {
+    Socket io = Socket:new(); // OK
+    io.close(); // OK
+    Socket second = io:new(); // Error: `io:` is the module, which has no `new`. Use `type(io):new`.
+    Socket third = type(io):new(); // OK
+    Socket fourth = (io):new(); // OK: The name isn't directly before `:`.
+}
+
+void otherBindings(u64 count, Signal signal, u64*? maybe) {
+    for auto io in 0..count { io:print("loop"); } // OK
+    match signal {
+        Go(io) => io:print("go"); // OK
+        else => io:print("stop"); // OK
+    };
+    if (auto io = maybe) { io:print("found"); } // OK
+    Signal io = dup signal; // OK
+    usize variants = io:enum:variants:len; // OK: `io:enum` is the enum of the variable.
+    if count > limit {
+        u64 io = 1; // Error: `io` is already declared in an enclosing scope.
+    }
+}
+
+void lambdas(u64 count) {
+    auto parameter = [] u64 (u64 io) => io + 1; // OK
+    auto capture = [u64 io = count] u64 () { io:print("capture"); return io; }; // OK
+}
+
+void moduleOnly() {
+    auto value = io; // Error: `io` is a module, not a value.
+}
+
+void comptimeName<usize io>() {} // Error: A comptime parameter can't have the name of an imported module.
+void packName<type... Ts>(Ts... io) {} // Error: `io:len` would be both an item of the pack and a path in the module.
+
+void handleName<type T>() {
+    for auto io in T:type:fields {} // Error: `io:name` would be both an item of the handle and a path in the module.
+}

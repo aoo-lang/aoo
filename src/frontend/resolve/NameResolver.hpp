@@ -60,10 +60,17 @@ namespace AOO::Frontend {
         std::map<std::size_t, std::vector<SourceRange>> reflectionDependencies;
         bool wholePack = false;
         ASTRef owner = DeclID{0};
+        std::optional<ASTRef> directModuleRoot;
         std::optional<std::size_t> declarator;
         std::optional<std::size_t> aliasScope;
 
         inline std::string spelling(Symbol name) const { return std::string(interner.text(name)); }
+
+        inline NameTarget importedModule(Symbol name) const {
+            if (const auto found = scope.imports.find(name); found != scope.imports.end() && std::holds_alternative<ModuleID>(found->second))
+                return index.describe(found->second, scope.importSites.at(name), NameStatus::Import);
+            return {};
+        }
 
         inline NameTarget lookup(Symbol name) const {
             NameTarget missing;
@@ -93,6 +100,10 @@ namespace AOO::Frontend {
             }
             if (interner.text(name) == "module")
                 return {NameStatus::Declaration, "current-module", ModuleBinding{scope.module}};
+            if (directModuleRoot == owner) {
+                auto module = importedModule(name);
+                if (module.status != NameStatus::None) return module;
+            }
             return lookup(name);
         }
 
@@ -104,10 +115,21 @@ namespace AOO::Frontend {
             result.diagnostics.push_back(std::move(diagnostic));
         }
 
-        inline void bind(const std::optional<SpelledName>& name, std::string_view kind, std::optional<ModuleBinding> identity = {}) {
+        static inline bool sharesModuleName(std::string_view kind) {
+            return kind == "variable" || kind == "parameter" || kind == "capture" || kind == "loop-variable"
+                || kind == "match-payload" || kind == "unwrap" || kind == "destructuring";
+        }
+
+        static inline bool isImportedModule(const NameTarget& target) {
+            return target.status == NameStatus::Import && target.identity && std::holds_alternative<ModuleID>(*target.identity);
+        }
+
+        inline void bind(const std::optional<SpelledName>& name, std::string_view kind, std::optional<ModuleBinding> identity = {},
+            bool reflectionHandle = false) {
             if (!name || file.hasError(name->at.source)) return;
             const auto previous = lookup(name->symbol);
-            if (previous.status != NameStatus::None && previous.status != NameStatus::Error) {
+            if (previous.status != NameStatus::None && previous.status != NameStatus::Error
+                && !(isImportedModule(previous) && sharesModuleName(kind) && !reflectionHandle)) {
                 error(name->at.source, "resolve.shadowing", diagnosticCode(spelling(name->symbol)) + " is already visible here.", previous.binding);
                 return;
             }
@@ -399,7 +421,12 @@ namespace AOO::Frontend {
         template<typename Path>
         inline void path(const Path& value) {
             const auto firstUse = result.uses.size();
+            const auto writtenName = value.segment.name ? interner.text(value.segment.name->symbol) : std::string_view{};
+            const auto priorRoot = directModuleRoot;
+            if (writtenName != "type" && writtenName != "enum")
+                std::visit([&](auto id) { directModuleRoot = id; }, value.base);
             walkPackOperand(value.base, true);
+            directModuleRoot = priorRoot;
             if (value.segment.name) {
                 NameTarget target{NameStatus::Deferred, "type-dependent"};
                 if (const auto prior = entry(value.base)) {
@@ -427,7 +454,15 @@ namespace AOO::Frontend {
                                 return std::holds_alternative<GroupExpr>(file.ast.exprs[id.index].syntax);
                             else return std::holds_alternative<GroupType>(file.ast.types[id.index].syntax);
                         }, value.base);
-                        if (!groupedVariant) target = follow(base.target, *value.segment.name);
+                        if (!groupedVariant) {
+                            target = follow(base.target, *value.segment.name);
+                            if (target.status == NameStatus::Error && isImportedModule(base.target) && base.name) {
+                                const auto variable = lookup(*base.name);
+                                if (variable.binding && sharesModuleName(variable.kind))
+                                    result.modulePathAlternatives.try_emplace(value.segment.name->at.source,
+                                        ModulePathAlternative{*base.name, *variable.binding, value.segment.name->symbol});
+                            }
+                        }
                     }
                     if (target.kind == "reflection-pack") {
                         for (std::size_t i = firstUse; i < result.uses.size(); ++i) {
@@ -602,9 +637,12 @@ namespace AOO::Frontend {
                 if (fn.condition) nested([&] {
                     // A reference to a runtime parameter makes the condition non-constant.
                     // Leave bindings already visible to the condition available as usual.
-                    for (const auto& param : fn.parameters.items)
-                        if (param.name && lookup(param.name->symbol).status == NameStatus::None)
+                    for (const auto& param : fn.parameters.items) {
+                        if (!param.name) continue;
+                        const auto previous = lookup(param.name->symbol);
+                        if (previous.status == NameStatus::None || (!param.pack && isImportedModule(previous)))
                             locals.back().emplace(param.name->symbol, NameTarget{NameStatus::Deferred, "parameter", {}, param.name->at.source});
+                    }
                     walk(fn.condition);
                 });
                 for (const auto& param : fn.parameters.items)
@@ -815,14 +853,16 @@ namespace AOO::Frontend {
                 walkPackOperand(postfix->operand, true);
                 owner = outer;
             } else walkPackOperand(head.iterable, true);
-            bind(head.name, head.category ? "comptime-parameter" : "loop-variable");
-            if (head.name) if (const auto item = entry(head.iterable)) {
+            std::optional<HandleKind> handle;
+            if (const auto item = entry(head.iterable)) {
                 const auto& use = result.uses[*item];
+                if (use.target.reflection) handle = reflectionPackKind(use.target.reflection->name);
+            }
+            bind(head.name, head.category ? "comptime-parameter" : "loop-variable", {}, handle.has_value());
+            if (head.name && handle) {
                 const auto bound = lookup(head.name->symbol).binding;
-                if (bound == head.name->at.source && use.target.reflection)
-                    if (const auto kind = reflectionPackKind(use.target.reflection->name))
-                        result.reflectionBindings.emplace(bound->begin, ReflectionBinding{*bound,
-                            file.ast.exprs[head.iterable.index].source, *kind});
+                if (bound == head.name->at.source)
+                    result.reflectionBindings.emplace(bound->begin, ReflectionBinding{*bound, file.ast.exprs[head.iterable.index].source, *handle});
             }
         }
         inline void walk(const ConditionHead& head) {

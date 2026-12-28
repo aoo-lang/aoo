@@ -204,7 +204,10 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "program/paths-5.aoo": {"resolve.": {8}},
     "program/re_exports-1.aoo": {"resolve.": {4}},
     "program/re_exports-2.aoo": {"resolve.": {4}},
-    "program/scopes.aoo": {"resolve.": {8, 22, 24, 25, 26, 27, 28, 29, 30, 36, 43}},
+    "program/scopes.aoo": {
+        "resolve.": {8, 22, 24, 25, 26, 27, 28, 29, 30, 36, 43},
+        "resolve.path-item": {66}, "type.name-category": {91}, "resolve.shadowing": {81, 94, 95, 98},
+    },
     "program/top_level_if.aoo": {"parse.top-level-condition": {34, 38, 42, 46}, "parse.": {51, 54, 58}},
     "reflection/enum_items.aoo": {"resolve.type-member": {18}, "resolve.reflection-item": {12, 14}},
     "reflection/reflection_handles.aoo": {

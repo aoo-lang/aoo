@@ -35,6 +35,12 @@ namespace AOO::Frontend {
         HandleKind kind;
     };
 
+    struct ModulePathAlternative {
+        Symbol root;
+        SourceRange variable;
+        Symbol member;
+    };
+
     struct FileNames {
         struct LocalAlias {
             Symbol name;
@@ -48,6 +54,7 @@ namespace AOO::Frontend {
         std::map<std::size_t, std::size_t> shorthandFields;
         std::map<std::size_t, std::vector<std::size_t>> expansionUses;
         std::map<std::size_t, ReflectionBinding> reflectionBindings;
+        std::map<SourceRange, ModulePathAlternative> modulePathAlternatives;
         std::map<std::size_t, std::vector<Diagnostic>> compilerMessageDiagnostics;
         std::vector<LocalAlias> localAliases;
         std::map<std::size_t, std::size_t> expressionAliasScopes;
