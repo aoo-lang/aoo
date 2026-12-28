@@ -1,0 +1,155 @@
+import module std:json;
+import std:{Clone, Result, container:seededObject, text:String, json:{Json, JsonError}};
+
+String syntaxText(~Result<Json, JsonError> result) {
+    match ~result {
+        Ok(value) { return String:new(""); }
+        Err(error) {
+            match error {
+                Syntax(details) { return String:fromFormat(error); }
+                Mismatch(details) { return String:new(""); }
+            };
+        }
+    };
+}
+
+i32 syntax() {
+    if syntaxText(json:parse("{\n \"a\": 0\n  \"b\":1}")) != "line 3, column 3: expected \",\" or \"}\"" { return 1; }
+    if syntaxText(json:parse("{\n  \"quantity\": 1e400\n}")) != "line 2, column 15: number 1e400 is out of range" { return 2; }
+    if syntaxText(json:parse("{\n  \"quantity\": -1e400\n}")) != "line 2, column 15: number -1e400 is out of range" { return 3; }
+    if syntaxText(json:parse("{\"葉\":1 \"x\":2}")) != "line 1, column 8: expected \",\" or \"}\"" { return 4; }
+    if syntaxText(json:parse("/* ignored */ {\"x\":1}//ignored")) == "" { return 5; }
+    Json withComments = json:parse("/* ignored */ {\"x\":1}//ignored", allowComments := true) else return 6;
+    if json:format(withComments) != "{\"x\":1}" { return 7; }
+    if syntaxText(json:parse("/*invalid\xFF*/2", allowComments := true)) == "" { return 8; }
+    if syntaxText(json:parse("//\xC0\xAF\n2", allowComments := true)) == "" { return 9; }
+    if syntaxText(json:parse("{\"a\":1,/*key*/\"\\u0061\":2}", allowComments := true)) == "" { return 10; }
+    if syntaxText(json:parse("{}/*ok*/x", allowComments := true)) == "" { return 11; }
+    if syntaxText(json:parse("/*unclosed", allowComments := true)) == "" { return 12; }
+    if syntaxText(json:parse("\"\\uDC00\"")) == "" || syntaxText(json:parse("\"\\uD800 \"")) == "" { return 13; }
+    if syntaxText(json:parse("\"\xF4\x90\x80\x80\"")) == "" || syntaxText(json:parse("\"\xED\xA0\x80\"")) == "" { return 14; }
+    if syntaxText(json:parse("\"\x01\"")) == "" || syntaxText(json:parse("\"\\x00\"")) == "" { return 15; }
+    u8[][11] invalid = ["+1", "01", "-01", ".5", "-.5", "1.", "1e", "1e+", "nan", "[1,]", "{\"a\":1,}"];
+    for u8[] text in invalid {
+        if syntaxText(json:parse(text)).len() == 0 { return 16; }
+    }
+    return 0;
+}
+
+i32 depth() {
+    String! text = String:new("");
+    for void in 0..256usize { text.append("["); }
+    text.append("null");
+    for void in 0..256usize { text.append("]"); }
+    Json maximum = json:parse(text[..]) else return 23;
+    if syntaxText(json:parse(text[..], maxDepth := 255)).len() == 0 { return 24; }
+    String! more = String:new("[");
+    more.append(text[..]);
+    more.append("]");
+    if syntaxText(json:parse(more[..])).len() == 0 { return 25; }
+    Json larger = json:parse(more[..], maxDepth := 257) else return 26;
+    Json scalar = json:parse("null", maxDepth := 0) else return 27;
+    if syntaxText(json:parse("{}", maxDepth := 0)).len() == 0 { return 28; }
+    if syntaxText(json:parse("{\"a\":[]}", maxDepth := 1)).len() == 0 { return 29; }
+    String! mixed = String:new("");
+    for void in 0..128usize { mixed.append("{\"x\":["); }
+    mixed.append("42");
+    for void in 0..128usize { mixed.append("]}"); }
+    Json parsed = json:parse(mixed[..]) else return 76;
+    Json cloned = Clone:clone(parsed);
+    if json:format(parsed) != mixed || json:format(cloned) != mixed { return 77; }
+    return 0;
+}
+
+i32 numbers() {
+    Json maximumSigned = json:parse("9223372036854775807") else return 31;
+    Json firstUnsigned = json:parse("9223372036854775808") else return 32;
+    Json maximumUnsigned = json:parse("18446744073709551615") else return 33;
+    Json firstFloat = json:parse("18446744073709551616") else return 34;
+    Json minimumSigned = json:parse("-9223372036854775808") else return 35;
+    Json negativeFloat = json:parse("-9223372036854775809") else return 36;
+    match maximumSigned {
+        Integer(number) { if number != 0x7FFFFFFFFFFFFFFFi64 { return 37; } }
+        else { return 37; }
+    };
+    match firstUnsigned {
+        Unsigned(number) { if number != 0x8000000000000000u64 { return 38; } }
+        else { return 38; }
+    };
+    match maximumUnsigned {
+        Unsigned(number) { if number != !0u64 { return 39; } }
+        else { return 39; }
+    };
+    match firstFloat {
+        Float(number) { if number != 18446744073709551616.0 { return 40; } }
+        else { return 40; }
+    };
+    match minimumSigned {
+        Integer(number) { if number != -9223372036854775808i64 { return 41; } }
+        else { return 41; }
+    };
+    match negativeFloat {
+        Float(number) {}
+        else { return 43; }
+    };
+    if u64 impossible = json:to<u64>(firstFloat) { return 44; }
+    u64 intact = json:to<u64>(maximumUnsigned) else return 45;
+    if intact != !0u64 { return 46; }
+    f64 subnormal = json:parse<f64>("5e-324") else return 47;
+    f64 underflow = json:parse<f64>("1e-400") else return 48;
+    f64 negativeZero = json:parse<f64>("-1e-400") else return 49;
+    if subnormal.toBits() != 1 || underflow.toBits() != 0 || negativeZero.toBits() != 0x8000000000000000u64 { return 50; }
+    f64 large = json:parse<f64>("1e300") else return 51;
+    if large != 1e300 { return 52; }
+    String! long = String:new("1");
+    for void in 0..400usize { long.append("0"); }
+    if syntaxText(json:parse(long[..])) != String:fromFormat(f"line 1, column 1: number {long} is out of range") { return 53; }
+    long.append("e-400");
+    f64 compensated = json:parse<f64>(long[..]) else return 54;
+    if compensated != 1.0 { return 55; }
+    return 0;
+}
+
+i32 formatting() {
+    Json reply = json:parse("{\"b\":[1,{\"inner\":true}],\"a\":2}") else return 61;
+    if json:format(reply) != "{\"b\":[1,{\"inner\":true}],\"a\":2}" { return 62; }
+    if json:format(reply, indent := 4) != "{\"b\":[1,{\"inner\":true}],\"a\":2}" { return 63; }
+    if json:format(reply, multiline := true) != "{\n  \"b\": [\n    1,\n    {\n      \"inner\": true\n    }\n  ],\n  \"a\": 2\n}" { return 64; }
+    if json:format(reply, multiline := true, indent := 0) != "{\n\"b\": [\n1,\n{\n\"inner\": true\n}\n],\n\"a\": 2\n}" { return 65; }
+    if json:format(reply, indent := 4, multiline := true) != "{\n    \"b\": [\n        1,\n        {\n            \"inner\": true\n        }\n    ],\n    \"a\": 2\n}" { return 66; }
+    if json:format(reply["missing"]["child"]) != "null" { return 67; }
+    Json! copy = reply.clone();
+    match copy! {
+        Object(fields) {
+            Json!* second = fields.getMut<u8[]>("a") else return 68;
+            *second = Json:Integer(99);
+            Json!* list = fields.getMut<u8[]>("b") else return 78;
+            match (*list)! {
+                List(items) { items[0]! = Json:Integer(11); }
+                else { return 79; }
+            };
+        }
+        else { return 69; }
+    };
+    if json:format(reply["a"]) != "2" || json:format(copy["a"]) != "99" { return 70; }
+    if json:format(reply["b"]) != "[1,{\"inner\":true}]" || json:format(copy["b"]) != "[11,{\"inner\":true}]" { return 80; }
+    if json:format(seededObject(0)) != "{\"b\":1,\"a\":2}" || json:format(seededObject(41)) != "{\"b\":1,\"a\":2}" { return 81; }
+    Json escaped = json:parse("\"中\\uD83C\\uDF41\\n\\r\\t\\b\\f\\/\\\\\\\"\\u0000\"") else return 71;
+    String text = json:to<String>(escaped) else return 72;
+    if text != "中🍁\n\r\t\x08\x0C/\\\"\0" { return 73; }
+    if json:format(escaped) != "\"中🍁\\n\\r\\t\\b\\f/\\\\\\\"\\u0000\"" { return 74; }
+    if json:format(Json:Float(1.0)) != "1.0" || json:format(Json:Float(-0.0)) != "-0.0" { return 75; }
+    return 0;
+}
+
+i32 main() {
+    i32 grammar = syntax();
+    if grammar != 0 { return grammar; }
+    i32 nesting = depth();
+    if nesting != 0 { return nesting; }
+    i32 numeric = numbers();
+    if numeric != 0 { return numeric; }
+    i32 output = formatting();
+    if output != 0 { return output; }
+    return 42;
+}

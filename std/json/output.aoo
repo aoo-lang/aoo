@@ -1,0 +1,130 @@
+module std:json;
+
+import std:{container:Array, text:String, panic};
+import std:json:Json;
+
+u8[16] hexDigits = "0123456789abcdef";
+
+public void appendQuoted(String! out, u8[] text) {
+    out.append("\"");
+    usize! start = 0;
+    usize! pos = 0;
+    for pos < text.len() {
+        u8 byte = text[pos];
+        if byte >= 0x80 {
+            usize width = module:utf8Width(text, pos);
+            if width == 0 { panic("invalid UTF-8 in JSON text"); }
+            pos += width;
+            continue;
+        }
+        if byte >= 32 && byte != '"' && byte != '\\' { pos++; continue; }
+        out.append(text[start..pos]);
+        if byte == '"' { out.append("\\\""); }
+        else if byte == '\\' { out.append("\\\\"); }
+        else if byte == 8 { out.append("\\b"); }
+        else if byte == 9 { out.append("\\t"); }
+        else if byte == 10 { out.append("\\n"); }
+        else if byte == 12 { out.append("\\f"); }
+        else if byte == 13 { out.append("\\r"); }
+        else {
+            u8[6] encoded = ['\\', 'u', '0', '0', hexDigits[(byte >> 4u32) as usize], hexDigits[(byte & 15) as usize]];
+            out.append(encoded[..]);
+        }
+        pos++;
+        start = pos;
+    }
+    out.append(text[start..]);
+    out.append("\"");
+}
+
+type OutputLevel {
+public:
+    bool object, first = true;
+}
+
+type Output {
+public:
+    String text;
+    bool multiline, nanAsNull;
+    usize indent;
+
+    void line(self!, usize depth) {
+        if !self.multiline { return; }
+        self.text.append("\n");
+        for void in 0..depth {
+            for void in 0..self.indent { self.text.append(" "); }
+        }
+    }
+
+    void leaf(self!, Json current) {
+        match current {
+            Null { self.text.append("null"); }
+            Boolean(flag) { self.text.append(if (flag) "true" else "false"); }
+            Integer(number) { self.text.appendFormat(number); }
+            Unsigned(number) { self.text.appendFormat(number); }
+            Float(number) {
+                if ((number.toBits() & 0x7FF0000000000000u64) == 0x7FF0000000000000u64) {
+                    if !self.nanAsNull { panic("non-finite JSON number"); }
+                    self.text.append("null");
+                    return;
+                }
+                String spelling = String:fromFormat(number);
+                self.text.append(spelling[..]);
+                if !spelling.contains(".") && !spelling.contains("e") && !spelling.contains("E") { self.text.append(".0"); }
+            }
+            Text(text) { appendQuoted(self.text!, text[..]); }
+            else { panic("expected a JSON leaf"); }
+        };
+    }
+
+    void separator(self!, Array<OutputLevel>! levels, bool key) {
+        usize depth = levels.len();
+        if depth == 0 { return; }
+        OutputLevel!* containing = &levels[depth - 1]!;
+        if containing->object != key { return; }
+        if !containing->first { self.text.append(","); }
+        containing->first! = false;
+        self.line(depth);
+    }
+
+    void value(self!, Json* current) {
+        Array<OutputLevel>! levels = Array<OutputLevel>:new();
+        for module:Visit event in module:walk(current) {
+            match event {
+                BeginList {
+                    self.separator(levels!, false);
+                    self.text.append("[");
+                    levels.push({object = false});
+                }
+                BeginObject {
+                    self.separator(levels!, false);
+                    self.text.append("{");
+                    levels.push({object = true});
+                }
+                EndList {
+                    if !levels.pop().first { self.line(levels.len()); }
+                    self.text.append("]");
+                }
+                EndObject {
+                    if !levels.pop().first { self.line(levels.len()); }
+                    self.text.append("}");
+                }
+                Key(text) {
+                    self.separator(levels!, true);
+                    appendQuoted(self.text!, (*text)[..]);
+                    self.text.append(if (self.multiline) ": " else ":");
+                }
+                Value(point) {
+                    self.separator(levels!, false);
+                    self.leaf(*point);
+                }
+            };
+        }
+    }
+}
+
+public String render(Json* value, bool multiline, usize indent, bool nanAsNull) {
+    Output! output = {text = String:new(""), multiline = multiline, nanAsNull = nanAsNull, indent = indent};
+    output.value(value);
+    return output.text;
+}

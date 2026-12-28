@@ -1,0 +1,18 @@
+module std:container;
+
+import std:{text:String, json:Json};
+
+trait SeededJsonMap {
+    module:Map<String, Json> seeded(u64 seed);
+}
+
+trait SeededJsonMap in module:Map<String, Json> {
+    module:Map<String, Json> seeded(u64 seed) => {rows = module:ProbeTable<module:Entry<String, Json>>:new(), indexTable = module:ProbeTable<usize>:new(), seedValue = seed};
+}
+
+export Json seededObject(u64 seed) {
+    module:Map<String, Json>! fields = (SeededJsonMap in module:Map<String, Json>):seeded(seed);
+    fields.insert(String:new("b"), Json:Integer(1));
+    fields.insert(String:new("a"), Json:Integer(2));
+    return Json:Object(~fields);
+}

@@ -928,6 +928,7 @@ def pack_and_format_runs(compiler: Path, cwd: Path) -> int:
     cases = (
         (examples / "helloworld.aoo", (), greeting, b""),
         (examples / "trait_pointer.aoo", (), b"Car drives 160 km.\nBoat sails 60 km.\nPlane flies 1800 km.\n", b""),
+        (examples / "json.aoo", (), b'Oslo: 600 g\n{"destination":"Oslo","weights":[120,180,250]}\n', b""),
         (CASES / "format_display.aoo", (), b"(3, 4) = (3, 4)\n", b""),
         (CASES / "format_streams.aoo", (), stream, "\n[{中文}]donefalse\n".encode()),
         (CASES / "format_without_std.aoo", ("--no-std",), b"", b""),
@@ -944,7 +945,8 @@ def pack_and_format_runs(compiler: Path, cwd: Path) -> int:
     image = cwd / "pack-format.exe"
     for source, options, stdout, stderr in cases:
         for flags in ((), ("-O2",)):
-            compile_ok(compiler, cwd, source, *options, *flags, "--emit", f"mir={mir}", "--emit", f"exe={image}")
+            timeout = 240 if source == examples / "json.aoo" and flags == ("-O2",) else 60
+            compile_ok(compiler, cwd, source, *options, *flags, "--emit", f"mir={mir}", "--emit", f"exe={image}", timeout=timeout)
             bodies = records("mir", mir.read_bytes())
             incomplete = [row["function"] for row in bodies if not row["complete"]]
             check(bodies and not incomplete, f"{source.name} {flags}: incomplete MIR {incomplete}")

@@ -1,0 +1,133 @@
+module std:json;
+
+import std:{Option, container:{Array, Entry, Map}, text:String, memory:replace, panic};
+import std:json:Json;
+
+public type JsonBuilder {
+public:
+    Json container;
+    bool object, fresh = true;
+    Option<String> key = None;
+
+    JsonBuilder new(bool object) {
+        Json items = if (object) Json:Object(Map<String, Json>:new()) else Json:List(Array<Json>:new());
+        return {container = items, object = object};
+    }
+
+    u8 closing(self) => if (self.object) '}' else ']';
+
+    bool contains(self, u8[] name) {
+        match self.container {
+            Object(fields) { if fields.get(name) { return true; } return false; }
+            else { return false; }
+        };
+    }
+
+    void add(self!, ~Json item) {
+        self.fresh = false;
+        match self.container! {
+            List(items) { items.push(~item); }
+            Object(fields) {
+                String name = replace(&self.key!, None) else panic("JSON parser has no key");
+                fields.insert(~name, ~item);
+            }
+            else { panic("JSON parser has no container"); }
+        };
+    }
+
+    Json take(~self) => self.container;
+}
+
+public enum Visit {
+    BeginList,
+    EndList,
+    BeginObject,
+    EndObject,
+    Key(String*),
+    Value(Json*)
+}
+
+public Visit~>void walk(~Json* value) {
+    Array<Visit>! work = Array<Visit>:new();
+    Array<Entry<String, Json>*>! fields = Array<Entry<String, Json>*>:new();
+    work.push(Visit:Value(value));
+    for work.len() != 0 {
+        Visit next = work.pop();
+        match next {
+            Value(point) {
+                match *point {
+                    List(items) {
+                        yield Visit:BeginList;
+                        work.push(Visit:EndList);
+                        usize! index = items.len();
+                        for index != 0 {
+                            index--;
+                            work.push(Visit:Value(&items[index]));
+                        }
+                    }
+                    Object(object) {
+                        yield Visit:BeginObject;
+                        work.push(Visit:EndObject);
+                        for Entry<String, Json>* entry in (in object) { fields.push(entry); }
+                        for fields.len() != 0 {
+                            Entry<String, Json>* entry = fields.pop();
+                            work.push(Visit:Value(&entry->value));
+                            work.push(Visit:Key(entry->key()));
+                        }
+                    }
+                    else { yield Visit:Value(point); }
+                };
+            }
+            BeginList { yield Visit:BeginList; }
+            EndList { yield Visit:EndList; }
+            BeginObject { yield Visit:BeginObject; }
+            EndObject { yield Visit:EndObject; }
+            Key(text) { yield Visit:Key(text); }
+        };
+    }
+}
+
+Json cloneLeaf(Json value) {
+    match value {
+        Null { return Null; }
+        Boolean(item) { return Boolean(item); }
+        Integer(item) { return Integer(item); }
+        Unsigned(item) { return Unsigned(item); }
+        Float(item) { return Float(item); }
+        Text(item) { return Text(item.clone()); }
+        else { panic("expected a JSON leaf"); }
+    };
+}
+
+Option<Json> attach(Array<JsonBuilder>! branches, ~Json value) {
+    if branches.len() == 0 { return Some(~value); }
+    JsonBuilder!* current = &branches[branches.len() - 1]!;
+    current->add(~value);
+    return None;
+}
+
+public Json cloneValue(Json* value) {
+    Array<JsonBuilder>! branches = Array<JsonBuilder>:new();
+    for Visit event in walk(value) {
+        match event {
+            BeginList { branches.push(JsonBuilder:new(false)); }
+            BeginObject { branches.push(JsonBuilder:new(true)); }
+            Key(text) {
+                JsonBuilder!* current = &branches[branches.len() - 1]!;
+                current->key! = Some(text->clone());
+            }
+            EndList {
+                Json completed = branches.pop().take();
+                if Json complete = attach(branches!, ~completed) { return complete; }
+            }
+            EndObject {
+                Json completed = branches.pop().take();
+                if Json complete = attach(branches!, ~completed) { return complete; }
+            }
+            Value(point) {
+                if Json complete = attach(branches!, cloneLeaf(*point)) { return complete; }
+            }
+        };
+    }
+    panic("empty JSON traversal");
+}

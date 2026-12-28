@@ -1,0 +1,47 @@
+module std:json;
+
+import std:{text:String, format:Display, io:ByteSink};
+
+/// Describes invalid JSON text, including its one-based line and Unicode code-point column.
+export type JsonSyntaxError {
+public:
+    usize line, column;
+    String message;
+
+    trait Display {
+        void format<ByteSink S>(self, S! out) { out.appendFormat(f"line {self.line}, column {self.column}: {self.message}"); }
+    }
+}
+
+/// Describes why an existing JSON value cannot be converted to the requested AOO type.
+export type JsonMismatch {
+public:
+    /// The field and zero-based index path from the root. The root itself has an empty path.
+    /// Non-identifier keys are written in brackets with JSON string quoting.
+    String path;
+    String message;
+
+    trait Display {
+        void format<ByteSink S>(self, S! out) {
+            if self.path.len() != 0 { out.appendFormat(self.path, ": "); }
+            out.appendFormat(self.message);
+        }
+    }
+}
+
+/// Reports either invalid JSON text or an incompatible value during conversion.
+export enum JsonError {
+    /// The input text is invalid or an input number or nesting level is out of range.
+    Syntax(JsonSyntaxError),
+    /// An existing value is not accepted by the destination type.
+    Mismatch(JsonMismatch),
+
+    trait Display {
+        void format<ByteSink S>(self, S! out) {
+            match self {
+                Syntax(error) { Display:format(error, out!); }
+                Mismatch(error) { Display:format(error, out!); }
+            };
+        }
+    }
+}

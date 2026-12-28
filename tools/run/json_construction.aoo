@@ -1,0 +1,77 @@
+import module std:json;
+import std:{Result, Tuple, text:String, json:{FromJson, Json, JsonError, JsonReadOptions}};
+import "C":{captureAllocations, captureReleases, startCountingCaptureAllocations};
+
+u32! history = 0;
+
+type Tracked {
+    dup = void;
+
+public:
+    u32 id;
+
+    trait FromJson {
+        Result<Tracked, JsonError> fromJson(Json value, JsonReadOptions options) {
+            u32 id = options.to<u32>(value) else match { Err(error) { return Err(~error); } };
+            return Ok(Tracked {id = id});
+        }
+    }
+
+    ~self { history = history * 10 + self.id; }
+}
+
+type WithPrivate {
+public:
+    u8 prefix;
+    Tracked first;
+
+private:
+    u64 padding = 0xFFFF0000AABBCCDDu64;
+    u8 hidden = 2;
+
+public:
+    Tracked second, third;
+    u16 aligned;
+    Tracked last;
+
+    bool valid(self) => self.padding == 0xFFFF0000AABBCCDDu64 && self.hidden == 2 && self.first.id == 1 && self.second.id == 2 && self.third.id == 3 && self.last.id == 4;
+
+    ~self { history = history * 10 + 9; }
+}
+
+type OnlyPublic {
+public:
+    Tracked first, second;
+    u8 last;
+
+    ~self { history = history * 10 + 9; }
+}
+
+bool failed<type T>(~Result<T, JsonError> result, u8[] message) {
+    match ~result {
+        Ok(value) { return false; }
+        Err(error) { return String:fromFormat(error) == message; }
+    };
+}
+
+i32 main() {
+    startCountingCaptureAllocations();
+    if !failed<WithPrivate>(json:parse<WithPrivate>("{\"prefix\":4,\"first\":1,\"second\":2,\"third\":3,\"aligned\":\"bad\",\"last\":4}"), "aligned: expected an integer, found text") { return 1; }
+    if history != 321 || captureAllocations() == 0 || captureAllocations() != captureReleases() { return 2; }
+    history = 0;
+    {
+        WithPrivate complete = json:parse<WithPrivate>("{\"prefix\":4,\"first\":1,\"second\":2,\"third\":3,\"aligned\":65000,\"last\":4}") else return 3;
+        if !complete.valid() || complete.prefix != 4 || complete.aligned != 65000 || history != 0 { return 4; }
+    }
+    if history != 94321 || captureAllocations() != captureReleases() { return 5; }
+    history = 0;
+    if !failed<OnlyPublic>(json:parse<OnlyPublic>("{\"first\":1,\"second\":2,\"last\":\"bad\"}"), "last: expected an integer, found text") { return 6; }
+    if history != 21 || captureAllocations() != captureReleases() { return 7; }
+    history = 0;
+    if !failed<Tracked[2]>(json:parse<Tracked[2]>("[1,\"bad\"]"), "[1]: expected an integer, found text") { return 8; }
+    if history != 1 || captureAllocations() != captureReleases() { return 9; }
+    history = 0;
+    if !failed<Tuple<Tracked, Tracked, u8>>(json:parse<Tuple<Tracked, Tracked, u8>>("[1,2,\"bad\"]"), "[2]: expected an integer, found text") { return 10; }
+    if history != 21 || captureAllocations() != captureReleases() { return 11; }
+    return 42;
+}

@@ -1,0 +1,223 @@
+import module std:json;
+import std:{
+    Option,
+    Result,
+    container:{Array, HashMap, Map, SortedMap},
+    text:String,
+    json:{FromJson, Json, JsonError, JsonReadOptions, JsonVariant, JsonWriteOptions, ToJson}
+};
+
+type User {
+    u64 stamp = 52;
+public:
+    u8 age;
+    Option<u8> priority = Some(3);
+    Option<String> note;
+
+    bool healthy(self) => self.stamp == 52;
+}
+
+type Users {
+public:
+    Array<User> users;
+}
+
+type Date {
+    u32 compact;
+public:
+    u32 value(self) => self.compact;
+
+    trait FromJson {
+        Result<Date, JsonError> fromJson(Json input, JsonReadOptions options) {
+            String label = options.to<String>(input) else match { Err(error) { return Err(~error); } };
+            if label == "2025-06-07" { return Ok(Date {compact = 20250607}); }
+            return Err(JsonError:Mismatch({path = String:new(""), message = String:new("invalid date")}));
+        }
+    }
+
+    trait ToJson {
+        Json toJson(self, JsonWriteOptions options) {
+            if options.writeNone { return Json:Text(String:new("2025-06-07")); }
+            return Json:Text(String:new("2025-6-7"));
+        }
+    }
+}
+
+type Event {
+public:
+    Date day;
+    Array<Date> later;
+}
+
+type Square {
+public:
+    u16 side;
+}
+
+enum Colour { Red, Blue }
+
+enum Figure {
+    Empty,
+    Box(Square),
+    Dot(u8),
+
+    trait JsonVariant {
+        Option<Figure:enum:TagType> choose(Json value) {
+            if json:format(value["side"]) != "null" { return Some(Figure:Box:tag); }
+            if json:format(value) == "null" { return Some(Figure:Empty:tag); }
+            return None;
+        }
+    }
+
+    trait ToJson {
+        Json toJson(self, JsonWriteOptions options) {
+            match self {
+                Empty { return Json:Null; }
+                Box(square) { return json:from(square, options.writeNone); }
+                Dot(count) { return json:from(count, options.writeNone); }
+            };
+        }
+    }
+}
+
+type Width {
+public:
+    f32 width;
+}
+
+type Specials {
+public:
+    Option<u32> optional;
+    f64 number;
+
+    trait ToJson {
+        Json toJson(self, JsonWriteOptions options) {
+            Map<String, Json>! items = Map<String, Json>:new();
+            if options.writeNone { items.insert(String:new("optional"), Json:Null); }
+            items.insert(String:new("number"), Json:Float(self.number));
+            return Json:Object(~items);
+        }
+    }
+}
+
+String mismatchText<type T>(~Result<T, JsonError> result) {
+    match ~result {
+        Ok(value) { return String:new(""); }
+        Err(error) {
+            match error {
+                Syntax(details) { return String:new(""); }
+                Mismatch(details) { return String:fromFormat(error); }
+            };
+        }
+    };
+}
+
+i32 records() {
+    Json subject = json:parse("{\"age\":255,\"stamp\":0}") else return 1;
+    User selected = json:to<User>(subject) else return 2;
+    if !selected.healthy() || selected.age != 255 { return 3; }
+    u8 priority = dup selected.priority else return 4;
+    if priority != 3 { return 5; }
+    match selected.note {
+        None {}
+        else { return 5; }
+    };
+    if json:format(json:from(selected)) != "{\"age\":255,\"priority\":3}" { return 6; }
+    if json:format(selected, writeNone := true) != "{\"age\":255,\"priority\":3,\"note\":null}" { return 7; }
+    if mismatchText<User>(json:to<User>(subject, rejectUnknown := true)) != "stamp: unknown field" { return 8; }
+    if mismatchText<User>(json:to<User>(subject, requireAll := true)) != "priority: missing field" { return 9; }
+    User explicitNull = json:parse<User>("{\"age\":0,\"priority\":null}", requireAll := false) else return 10;
+    match explicitNull.priority {
+        None {}
+        else { return 11; }
+    };
+    if mismatchText<User>(json:parse<User>("{\"age\":0,\"priority\":null}", requireAll := true)) != "note: missing field" { return 12; }
+    if mismatchText<User>(json:parse<User>("{\"age\":null}")) != "age: expected an integer, found null" { return 13; }
+    if mismatchText<User>(json:parse<User>("{\"age\":256}")) != "age: 256 doesn't fit in u8" { return 14; }
+    if mismatchText<User>(json:parse<User>("{\"age\":-1}")) != "age: -1 doesn't fit in u8" { return 15; }
+    if mismatchText<Users>(json:parse<Users>("{\"users\":[{\"age\":1},{\"age\":\"old\"}]}")) != "users[1].age: expected an integer, found text" { return 16; }
+    Json outOfRange = json:parse("{\"users\":[{\"age\":1},{\"age\":300}]}") else return 17;
+    if mismatchText<Users>(json:to<Users>(outOfRange)) != "users[1].age: 300 doesn't fit in u8" { return 18; }
+    if mismatchText<Users>(json:parse<Users>("{\"users\":[{\"age\":1},{\"age\":300}]}")) != "users[1].age: 300 doesn't fit in u8" { return 19; }
+    if mismatchText<Map<String, u8>>(json:parse<Map<String, u8>>("{\"a.b\":300}")) != "[\"a.b\"]: 300 doesn't fit in u8" { return 20; }
+    return 0;
+}
+
+i32 values() {
+    i8 min = json:parse<i8>("-128") else return 21;
+    i8 max = json:parse<i8>("127") else return 22;
+    if min != -128 || max != 127 || mismatchText<i8>(json:parse<i8>("-129")) != "-129 doesn't fit in i8" { return 23; }
+    if mismatchText<u8>(json:parse<u8>("1.0")) != "expected an integer, found a floating-point number" { return 24; }
+    f32 integerAsFloat = json:parse<f32>("5") else return 25;
+    Width limit = json:parse<Width>("{\"width\":3.4028234663852886e38}") else return 26;
+    if integerAsFloat != 5.0 || limit.width.toBits() != 0x7F7FFFFF { return 27; }
+    f32 rounded = json:parse<f32>("3.4028235e38") else return 44;
+    f32 negative = json:parse<f32>("-3.4028235e38") else return 45;
+    if rounded.toBits() != 0x7F7FFFFF || negative.toBits() != 0xFF7FFFFF { return 46; }
+    if mismatchText<f32>(json:parse<f32>("-1e300")) != "-1e300 doesn't fit in f32" { return 47; }
+    if mismatchText<Width>(json:parse<Width>("{\"width\":1e300}")) != "width: 1e300 doesn't fit in f32" { return 28; }
+    f32 narrowedNaN = json:to<f32>(Json:Float(f64:fromBits(0x7FF8000000000001u64))) else return 48;
+    u32 nanBits = narrowedNaN.toBits() & 0x7FFFFFFFu32;
+    if nanBits <= 0x7F800000 { return 49; }
+    if mismatchText<f32>(json:to<f32>(Json:Float(f64:fromBits(0x7FF0000000000000u64)))) != "inf doesn't fit in f32" { return 50; }
+    if mismatchText<f32>(json:to<f32>(Json:Float(f64:fromBits(0xFFF0000000000000u64)))) != "-inf doesn't fit in f32" { return 65; }
+    if mismatchText<f64>(json:to<f64>(Json:Float(f64:fromBits(0x7FF8000000000001u64)))) != "nan doesn't fit in f64" { return 66; }
+    f32 zero = json:parse<f32>("1e-100") else return 29;
+    if zero.toBits() != 0 { return 30; }
+    u8[2] array = json:parse<u8[2]>("[4,5]") else return 31;
+    if json:format(array) != "[4,5]" || mismatchText<u8[2]>(json:parse<u8[2]>("[4]")) != "expected 2 elements, found 1" { return 32; }
+    Array<String> dynamic = json:parse<Array<String>>("[\"a\",\"b\"]") else return 33;
+    if dynamic.len() != 2 || dynamic[1] != "b" || json:format(dynamic) != "[\"a\",\"b\"]" { return 34; }
+    Map<String, u32> ordered = json:parse<Map<String, u32>>("{\"b\":1,\"a\":2}") else return 35;
+    if json:format(ordered) != "{\"b\":1,\"a\":2}" { return 36; }
+    SortedMap<String, u32> sorted = json:parse<SortedMap<String, u32>>("{\"b\":1,\"a\":2}") else return 37;
+    if json:format(sorted) != "{\"a\":2,\"b\":1}" { return 38; }
+    HashMap<String, u32> hashed = json:parse<HashMap<String, u32>>("{\"b\":1,\"a\":2}") else return 39;
+    Json copied = json:from(hashed);
+    if json:format(copied["b"]) != "1" || json:format(copied["a"]) != "2" { return 40; }
+    Json low = json:from(42u64);
+    match low {
+        Integer(number) { if number != 42 { return 41; } }
+        else { return 41; }
+    };
+    Json high = json:from(!0u64);
+    match high {
+        Unsigned(number) { if number != !0u64 { return 43; } }
+        else { return 43; }
+    };
+    return 0;
+}
+
+i32 customizing() {
+    Colour color = json:parse<Colour>("\"Blue\"") else return 51;
+    if Colour:enum:tag_of(color) != Colour:Blue:tag || json:format(color) != "\"Blue\"" { return 52; }
+    Figure chosen = json:parse<Figure>("{\"side\":15}") else return 53;
+    match chosen {
+        Box(square) { if square.side != 15 { return 54; } }
+        else { return 54; }
+    };
+    if json:format(chosen) != "{\"side\":15}" { return 55; }
+    if mismatchText<Figure>(json:parse<Figure>("{\"radius\":2}")) != "no enum variant matches" { return 56; }
+    Date direct = json:parse<Date>("\"2025-06-07\"") else return 57;
+    if direct.value() != 20250607 || json:format(direct) != "\"2025-6-7\"" { return 58; }
+    Event event = json:parse<Event>("{\"day\":\"2025-06-07\",\"later\":[\"2025-06-07\"]}") else return 59;
+    if json:format(event, writeNone := true) != "{\"day\":\"2025-06-07\",\"later\":[\"2025-06-07\"]}" { return 60; }
+    if mismatchText<Event>(json:parse<Event>("{\"day\":\"2025-06-07\",\"later\":[7]}")) != "later[0]: expected text, found an integer" { return 61; }
+    if mismatchText<Event>(json:parse<Event>("{\"day\":\"2025-06-07\",\"later\":[\"wrong\"]}")) != "later[0]: invalid date" { return 62; }
+    f64 notNumber = f64:fromBits(0x7FF8000000000000u64);
+    Specials nonfinite = {optional = None, number = notNumber};
+    if json:format(nonfinite, multiline := true, indent := 0, writeNone := true, nanAsNull := true) != "{\n\"optional\": null,\n\"number\": null\n}" { return 63; }
+    f64[3] invalid = [notNumber, f64:fromBits(0x7FF0000000000000u64), f64:fromBits(0xFFF0000000000000u64)];
+    if json:format(invalid, nanAsNull := true) != "[null,null,null]" { return 64; }
+    return 0;
+}
+
+i32 main() {
+    i32 recordStatus = records();
+    if recordStatus != 0 { return recordStatus; }
+    i32 valueStatus = values();
+    if valueStatus != 0 { return valueStatus; }
+    i32 customStatus = customizing();
+    if customStatus != 0 { return customStatus; }
+    return 42;
+}

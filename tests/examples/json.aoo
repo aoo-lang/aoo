@@ -1,34 +1,31 @@
-module std:json;
-import std:primitive:Number;
-import std:text:String;
+import module std:json;
+import std:{text:String, io:{eprintln, println}};
 
-export JSON<T> wrap<type T>(T obj) {
-    if T:type:is_array { // Resolved at compile time, so `obj[i]` is only checked for arrays (specs/compile-time.md#compile-time-if).
-        JSON<T>! jsonArr {kind = JSONType:Array};
-        for auto i in 0..T:type:len {
-            jsonArr.value[i] = wrap(obj[i]);
-        }
-        return jsonArr;
+type Shipment {
+    // Packaging is a local rule. It never appears in the JSON object.
+    u32 packaging = 50;
+
+public:
+    String destination;
+    u32[3] weights;
+
+    u32 total(self) {
+        u32! grams = self.packaging;
+        for u32 weight in self.weights { grams += weight; }
+        return grams;
     }
-    else if Number in T {
-        return JSON<T> {
-            kind = JSONType:Number,
-            value = obj
-        };
-    }
-    else if T == String {
-        return JSON<T> {
-            kind = JSONType:String,
-            value = obj.clone() // `String` has `dup` disabled.
-        };
-    }
-    else if T:type:is_compound {
-        JSON<T>! jsonObj {kind = JSONType:Object};
-        for auto field in T:type:fields {
-            if field:is_public { // Resolved at compile time, so `obj.(field)` is only checked for public fields.
-                jsonObj.value.insert(field:name, wrap(obj.(field)));
-            }
-        }
-        return jsonObj;
-    }
+}
+
+i32 main() {
+    u8[] text = "{\"destination\":\"Oslo\",\"weights\":[120,180,250]}";
+    auto document = json:parse(text) else match {
+        Err(error) { eprintln(error); return 1; }
+    };
+    Shipment shipment = json:to<Shipment>(document) else match {
+        Err(error) { eprintln(error); return 2; }
+    };
+    println(f"{shipment.destination}: {shipment.total()} g");
+    auto payload = json:from(shipment);
+    println(json:format(payload));
+    return 0;
 }

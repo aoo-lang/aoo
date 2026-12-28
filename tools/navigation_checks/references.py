@@ -21,7 +21,7 @@ def repository(compiler: Path) -> None:
     cases = [
         (std / "memory.aoo", "return obj", "obj", "aooConstant", "T!* obj", "T!* obj", std / "memory.aoo"),
         (examples / "helloworld.aoo", 'println("Hello', "println", "function", "void std:io:println<u8[auto]... Pieces, Printable... Ts>(Ts... args)", "void println", output),
-        (examples / "json.aoo", "wrap(obj[i]", "wrap", "function", "wrap<type T>(T obj)", "wrap<type T>", examples / "json.aoo"),
+        (examples / "json.aoo", "shipment.total()", "total", "method", "u32 Shipment:total(self)", "u32 total", examples / "json.aoo"),
         (examples / "parameters_and_pointers.aoo", "self.b", "b", "property", "(field) i32 A:b", "a, b", examples / "parameters_and_pointers.aoo"),
         (examples / "shared_ptr.aoo", "cb??->strongCount", "strongCount", "property", "(field) u64 ControlBlock<T>:strongCount", "u64 strongCount;", examples / "shared_ptr.aoo"),
         (examples / "shared_ptr.aoo", "return {cb =", "cb", "property", "(field) ControlBlock<T>!*? SharedPtr<T>:cb", "cb = void;", examples / "shared_ptr.aoo"),
