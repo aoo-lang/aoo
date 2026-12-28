@@ -1,0 +1,120 @@
+import std:{
+    Option,
+    math:{
+        checkedAdd,
+        checkedSub,
+        checkedMul,
+        checkedDiv,
+        checkedRem,
+        min,
+        max,
+        clamp,
+        abs,
+        floor,
+        ceil,
+        trunc,
+        round,
+        sqrt,
+        exp,
+        log,
+        log2,
+        log10,
+        sin,
+        cos,
+        tan,
+        asin,
+        acos,
+        atan,
+        pow,
+        atan2
+    },
+    primitive:{Float, Integer, SignedInteger, UnsignedInteger}
+};
+
+bool signedMatches(~Option<i8> actual, i32 expected) {
+    if i8 found = actual { return expected >= -128 && expected <= 127 && found as i32 == expected; }
+    return expected < -128 || expected > 127;
+}
+
+bool unsignedMatches(~Option<u8> actual, i32 expected) {
+    if u8 found = actual { return expected >= 0 && expected <= 255 && found as i32 == expected; }
+    return expected < 0 || expected > 255;
+}
+
+bool allBytePairs() {
+    for i32 a in -128..=127 {
+        for i32 b in -128..=127 {
+            i8 left = a as i8, right = b as i8;
+            if !signedMatches(checkedAdd(left, right), a + b) { return false; }
+            if !signedMatches(checkedSub(left, right), a - b) { return false; }
+            if !signedMatches(checkedMul(left, right), a * b) { return false; }
+            if (b == 0 || (a == -128 && b == -1)) {
+                if i8 quotient = checkedDiv(left, right) { return false; }
+                if i8 remainder = checkedRem(left, right) { return false; }
+            }
+            else {
+                if !signedMatches(checkedDiv(left, right), a / b) || !signedMatches(checkedRem(left, right), a % b) { return false; }
+            }
+        }
+    }
+    for i32 a in 0..=255 {
+        for i32 b in 0..=255 {
+            u8 left = a as u8, right = b as u8;
+            if !unsignedMatches(checkedAdd(left, right), a + b) { return false; }
+            if !unsignedMatches(checkedSub(left, right), a - b) { return false; }
+            if !unsignedMatches(checkedMul(left, right), a * b) { return false; }
+            if b == 0 {
+                if u8 quotient = checkedDiv(left, right) { return false; }
+                if u8 remainder = checkedRem(left, right) { return false; }
+            }
+            else {
+                if !unsignedMatches(checkedDiv(left, right), a / b) || !unsignedMatches(checkedRem(left, right), a % b) { return false; }
+            }
+        }
+    }
+    return true;
+}
+
+bool signedEdges<SignedInteger T>(T low, T high) {
+    if T overflow = checkedAdd(high, 1 as T) { return false; }
+    if T underflow = checkedSub(low, 1 as T) { return false; }
+    if T product = checkedMul(low, -1 as T) { return false; }
+    if T quotient = checkedDiv(low, -1 as T) { return false; }
+    if T remainder = checkedRem(low, -1 as T) { return false; }
+    T intact = checkedMul(low, 1 as T) else return false;
+    return intact == low && min(low, high) == low && max(high, low) == high;
+}
+
+bool unsignedEdges<UnsignedInteger T>(T high) {
+    if T overflow = checkedAdd(high, 1 as T) { return false; }
+    if T product = checkedMul(high, 2 as T) { return false; }
+    T intact = checkedMul(high, 1 as T) else return false;
+    return intact == high && abs(high) == high;
+}
+
+bool near<Float T>(T a, T b) {
+    T tolerance = 0.00001;
+    return abs(a - b) < tolerance;
+}
+
+bool floats<Float T>() {
+    T one = 1.0, zero = 0.0, two = 2.0, negative = -1.5, half = 0.5;
+    if floor(negative) != -2.0 || ceil(negative) != -1.0 || trunc(negative) != -1.0 || round(negative) != -2.0 { return false; }
+    if round(half) != 1.0 || sqrt(81.0 as T) != 9.0 || pow(two, 3.0 as T) != 8.0 { return false; }
+    if exp(zero) != one || log(one) != zero || log2(two) != one || !near(log10(100.0 as T), two) { return false; }
+    if sin(zero) != zero || cos(zero) != one || tan(zero) != zero { return false; }
+    if asin(zero) != zero || acos(one) != zero || atan(zero) != zero || !near(atan2(one, zero), 1.5707963267948966 as T) { return false; }
+    T nan = sqrt(-one);
+    if nan == nan || !(log(zero) < -1.0e30) { return false; }
+    return clamp(half, zero, one) == half && clamp(two, zero, one) == one && min(zero, one) == zero && max(zero, one) == one;
+}
+
+i32 main() {
+    if !allBytePairs() { return 1; }
+    if !signedEdges(-128i8, 127i8) || !signedEdges(-32768i16, 32767i16) || !signedEdges(-2147483648i32, 2147483647i32) { return 2; }
+    if !signedEdges(-9223372036854775808i64, 9223372036854775807i64) || !signedEdges(-9223372036854775808isize, 9223372036854775807isize) { return 3; }
+    if !unsignedEdges(!0u8) || !unsignedEdges(!0u16) || !unsignedEdges(!0u32) || !unsignedEdges(!0u64) || !unsignedEdges(!0usize) { return 4; }
+    if !floats<f32>() || !floats<f64>() { return 5; }
+    if abs(f32:fromBits(0x80000000)).toBits() != 0 || abs(f64:fromBits(0xFFF8000000000001)).toBits() != 0x7FF8000000000001 { return 6; }
+    return 42;
+}

@@ -1,0 +1,190 @@
+/// Checked integer arithmetic and operations on the built-in numeric types.
+module std:math;
+
+import std:Option;
+import std:primitive:{Float, Integer, Number, SignedInteger, UnsignedInteger};
+import "C":{
+    floor as floor64,
+    floorf as floor32,
+    ceil as ceil64,
+    ceilf as ceil32,
+    trunc as trunc64,
+    truncf as trunc32,
+    round as round64,
+    roundf as round32,
+    sqrt as sqrt64,
+    sqrtf as sqrt32,
+    exp as exp64,
+    expf as exp32,
+    log as log64,
+    logf as log32,
+    log2 as log264,
+    log2f as log232,
+    log10 as log1064,
+    log10f as log1032,
+    sin as sin64,
+    sinf as sin32,
+    cos as cos64,
+    cosf as cos32,
+    tan as tan64,
+    tanf as tan32,
+    asin as asin64,
+    asinf as asin32,
+    acos as acos64,
+    acosf as acos32,
+    atan as atan64,
+    atanf as atan32,
+    pow as pow64,
+    powf as pow32,
+    atan2 as atan264,
+    atan2f as atan232
+};
+
+T maximum<Integer T> = if (SignedInteger in T) ((1u64 << ((T:type:size * 8 - 1) as u32)) - 1) as T else !(0 as T);
+T minimum<Integer T> = if (SignedInteger in T) -maximum<T> - 1 else 0;
+
+/// Adds two integers and returns None if the mathematical result is outside the type's range.
+///
+/// ```aoo
+/// import std:math:checkedAdd;
+/// u8 sum = checkedAdd(20u8, 22u8) else return 1;
+/// if sum != 42 { return 2; }
+/// if u8 overflow = checkedAdd(255u8, 1u8) { return 3; }
+/// ```
+export Option<T> checkedAdd<Integer T>(T a, T b) {
+    if SignedInteger in T {
+        if ((b > 0 && a > maximum<T> - b) || (b < 0 && a < minimum<T> - b)) { return None; }
+    }
+    else {
+        if a > maximum<T> - b { return None; }
+    }
+    return Some(a + b);
+}
+
+/// Subtracts b from a and returns None if the mathematical result is outside the type's range.
+export Option<T> checkedSub<Integer T>(T a, T b) {
+    if SignedInteger in T {
+        if ((b > 0 && a < minimum<T> + b) || (b < 0 && a > maximum<T> + b)) { return None; }
+    }
+    else {
+        if a < b { return None; }
+    }
+    return Some(a - b);
+}
+
+/// Multiplies two integers and returns None if the mathematical result is outside the type's range.
+export Option<T> checkedMul<Integer T>(T a, T b) {
+    if a == 0 || b == 0 { return Some(0); }
+    if SignedInteger in T {
+        if a > 0 {
+            if ((b > 0 && a > maximum<T> / b) || (b < 0 && b < minimum<T> / a)) { return None; }
+        }
+        else {
+            if ((b > 0 && a < minimum<T> / b) || (b < 0 && a < maximum<T> / b)) { return None; }
+        }
+    }
+    else {
+        if a > maximum<T> / b { return None; }
+    }
+    return Some(a * b);
+}
+
+/// Divides a by b with truncation toward zero.
+/// Returns None for a zero divisor or the smallest signed value divided by minus one.
+export Option<T> checkedDiv<Integer T>(T a, T b) {
+    if b == 0 { return None; }
+    if SignedInteger in T {
+        if a == minimum<T> && b == -1 { return None; }
+    }
+    return Some(a / b);
+}
+
+/// Returns the remainder after division truncated toward zero.
+/// Returns None for a zero divisor or the smallest signed value divided by minus one.
+export Option<T> checkedRem<Integer T>(T a, T b) {
+    if b == 0 { return None; }
+    if SignedInteger in T {
+        if a == minimum<T> && b == -1 { return None; }
+    }
+    return Some(a % b);
+}
+
+/// Returns b if b compares less than a, and a otherwise.
+export T min<Number T>(T a, T b) => if (b < a) b else a;
+
+/// Returns b if a compares less than b, and a otherwise.
+export T max<Number T>(T a, T b) => if (a < b) b else a;
+
+/// Limits x to the interval from low to high using ordinary numeric comparisons.
+/// Supply ordered bounds with low less than or equal to high.
+export T clamp<Number T>(T x, T low, T high) {
+    if x < low { return low; }
+    if high < x { return high; }
+    return x;
+}
+
+/// Returns the absolute value. For a floating-point value, clears its sign bit.
+/// For the smallest signed integer, follows the same overflow or wrapping behavior as unary negation.
+export T abs<Number T>(T x) {
+    if T == f32 { return f32:fromBits(x.toBits() & 0x7FFFFFFF) as T; }
+    else if T == f64 { return f64:fromBits(x.toBits() & 0x7FFFFFFFFFFFFFFFu64) as T; }
+    else if UnsignedInteger in T { return x; }
+    else { return if (x < 0) -x else x; }
+}
+
+/// Rounds down to the nearest integral floating-point value.
+export T floor<Float T>(T x) => if (T == f32) floor32(x as f32) as T else floor64(x as f64) as T;
+
+/// Rounds up to the nearest integral floating-point value.
+export T ceil<Float T>(T x) => if (T == f32) ceil32(x as f32) as T else ceil64(x as f64) as T;
+
+/// Rounds toward zero to an integral floating-point value.
+export T trunc<Float T>(T x) => if (T == f32) trunc32(x as f32) as T else trunc64(x as f64) as T;
+
+/// Rounds to the nearest integral floating-point value, with ties away from zero.
+export T round<Float T>(T x) => if (T == f32) round32(x as f32) as T else round64(x as f64) as T;
+
+/// Computes the square root.
+/// A negative finite argument gives NaN, following the C runtime's floating-point behavior.
+///
+/// ```aoo
+/// import std:math:sqrt;
+/// if sqrt(81.0f32) != 9.0f32 || sqrt(4.0f64) != 2.0f64 { return 1; }
+/// ```
+export T sqrt<Float T>(T x) => if (T == f32) sqrt32(x as f32) as T else sqrt64(x as f64) as T;
+
+/// Computes the natural exponential.
+export T exp<Float T>(T x) => if (T == f32) exp32(x as f32) as T else exp64(x as f64) as T;
+
+/// Computes the natural logarithm.
+export T log<Float T>(T x) => if (T == f32) log32(x as f32) as T else log64(x as f64) as T;
+
+/// Computes the base-two logarithm.
+export T log2<Float T>(T x) => if (T == f32) log232(x as f32) as T else log264(x as f64) as T;
+
+/// Computes the base-ten logarithm.
+export T log10<Float T>(T x) => if (T == f32) log1032(x as f32) as T else log1064(x as f64) as T;
+
+/// Computes the sine of an angle in radians.
+export T sin<Float T>(T x) => if (T == f32) sin32(x as f32) as T else sin64(x as f64) as T;
+
+/// Computes the cosine of an angle in radians.
+export T cos<Float T>(T x) => if (T == f32) cos32(x as f32) as T else cos64(x as f64) as T;
+
+/// Computes the tangent of an angle in radians.
+export T tan<Float T>(T x) => if (T == f32) tan32(x as f32) as T else tan64(x as f64) as T;
+
+/// Computes the inverse sine in radians.
+export T asin<Float T>(T x) => if (T == f32) asin32(x as f32) as T else asin64(x as f64) as T;
+
+/// Computes the inverse cosine in radians.
+export T acos<Float T>(T x) => if (T == f32) acos32(x as f32) as T else acos64(x as f64) as T;
+
+/// Computes the inverse tangent in radians.
+export T atan<Float T>(T x) => if (T == f32) atan32(x as f32) as T else atan64(x as f64) as T;
+
+/// Computes x raised to the power y.
+export T pow<Float T>(T x, T y) => if (T == f32) pow32(x as f32, y as f32) as T else pow64(x as f64, y as f64) as T;
+
+/// Computes the angle in radians from the positive x-axis to the point (x, y).
+export T atan2<Float T>(T y, T x) => if (T == f32) atan232(y as f32, x as f32) as T else atan264(y as f64, x as f64) as T;

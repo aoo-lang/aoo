@@ -1,0 +1,36 @@
+#pragma once
+
+double floor(double value);
+float floorf(float value);
+double ceil(double value);
+float ceilf(float value);
+double trunc(double value);
+float truncf(float value);
+double round(double value);
+float roundf(float value);
+double sqrt(double value);
+float sqrtf(float value);
+double exp(double value);
+float expf(float value);
+double log(double value);
+float logf(float value);
+double log2(double value);
+float log2f(float value);
+double log10(double value);
+float log10f(float value);
+double sin(double value);
+float sinf(float value);
+double cos(double value);
+float cosf(float value);
+double tan(double value);
+float tanf(float value);
+double asin(double value);
+float asinf(float value);
+double acos(double value);
+float acosf(float value);
+double atan(double value);
+float atanf(float value);
+double pow(double x, double y);
+float powf(float x, float y);
+double atan2(double y, double x);
+float atan2f(float y, float x);
