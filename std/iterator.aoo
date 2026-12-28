@@ -1,7 +1,182 @@
+/// Adapters and result types for resuming iterators.
 module std:iterator;
 
+import std:{Tuple, container:Array, primitive:Number};
+
+/// The result of resuming an iterator that can finish, or an iterator whose
+/// return type is known through a compile-time parameter.
+/// `Y` is the yielded type and `R` is the return type. When `R` is `^`,
+/// the iterator never constructs `Returned`.
+///
+/// ```aoo
+/// // standalone
+/// import std:iterator:Step;
+/// i32~>i32 sample() { yield 7; return 9; }
+/// i32 main() {
+///     auto! next = sample();
+///     Step<i32, i32> first = next();
+///     i32 yielded = first else return 1;
+///     if yielded != 7 { return 2; }
+///     match next() {
+///         Step:Yielded(item) { if item == 7 { return 3; } return 4; }
+///         Step:Returned(last) { if last != 9 { return 4; } }
+///     };
+///     return 0;
+/// }
+/// ```
 export enum Step<type Y, type R> {
+    /// An item was yielded and the iterator can be resumed again.
     Yielded(Y),
 else:
+    /// The iterator finished and returned its final result. This variant never occurs for `^`.
     Returned(R),
+}
+
+/// Adapts an owned iterator or consumes it to produce a result.
+/// Each lazy adapter takes ownership of its sources when it is created.
+///
+/// ```aoo
+/// // standalone
+/// import std:iterator:Iterator;
+/// u32~>void numbers() { yield 3; yield 7; }
+/// u32 twice(u32 n) => n * 2;
+/// i32 main() {
+///     if numbers().map(twice).take(1).sum() != 6 { return 1; }
+///     return 0;
+/// }
+/// ```
+export trait Iterator<type Y, type R> {
+    /// Calls the supplied function for each item and yields its result.
+    /// Owns the original callable without converting it to a function value.
+    /// An owning callable takes each yielded value. The source's final result is returned unchanged.
+    F:type:ReturnType~>R map<type F>(~self, ~F! f) if (F:type:ReturnType(Y) in F) || (F:type:ReturnType(~Y) in F);
+
+    /// Yields the items for which the predicate returns true.
+    /// Takes the predicate and returns the source's final result when exhausted.
+    Y~>R filter<type F>(~self, ~F! f) if (bool(Y) in F);
+
+    /// Yields at most the given number of items and returns void.
+    /// A zero count consumes no items. Any final result received from the source is destroyed.
+    Y~>void take(~self, ~usize count);
+
+    /// Discards up to the given number of items, then yields the remaining items.
+    /// Returns the source's final result even when it ends while skipping.
+    Y~>R skip(~self, ~usize count);
+
+    /// Yields a tuple of the index and each item, starting at index zero.
+    /// Returns the source's final result when exhausted.
+    Tuple<usize, Y>~>R enumerate(~self);
+
+    /// Takes the other iterator and yields its items after this iterator ends.
+    /// Destroys both source results and returns void.
+    Y~>void chain<type S>(~self, ~(Y~>S) other);
+
+    /// Takes the other iterators and yields one tuple per round, from left to right.
+    /// Stops immediately at the first ending source. Earlier items in an incomplete round and the final source result are destroyed.
+    Tuple<Y, ...'i(I'i:type:YieldType)>~>void zip<type... I>(~self, ~I... others) if ...&&'i(I'i:type:is_iterator);
+
+    /// Consumes items until the predicate is true and returns whether a match was found.
+    /// Returns false for an empty iterator.
+    bool any<type F>(~self, ~F! f) if (bool(Y) in F);
+
+    /// Consumes items until the predicate is false and returns whether every item passed.
+    /// Returns true for an empty iterator.
+    bool all<type F>(~self, ~F! f) if (bool(Y) in F);
+
+    /// Adds all items in source order and returns zero for an empty iterator.
+    Y sum(~self) if Number in Y;
+
+    /// Returns the number of items actually produced.
+    usize count(~self);
+
+    /// Moves all items into an array in source order.
+    /// Requires a yield type with nonzero size, as required by Array.
+    Array<Y> toArray(~self) if Y:type:size != 0;
+}
+
+trait Iterator<Y, R> in type Y~>type R {
+    F:type:ReturnType~>R map<type F>(~self, ~F! f) {
+        for {
+            Y item = self() else match { Returned(last) { return last; } };
+            if (F:type:ReturnType(Y) in F) { yield f(item); }
+            else if Y == void { yield f(void); }
+            else { yield f(~item); }
+        }
+    }
+
+    Y~>R filter<type F>(~self, ~F! f) {
+        for {
+            Y item = self() else match { Returned(last) { return last; } };
+            if !f(item) { continue; }
+            yield item;
+        }
+    }
+
+    Y~>void take(~self, ~usize count) {
+        for void in 0..count {
+            Y item = self() else return;
+            yield item;
+        }
+    }
+
+    Y~>R skip(~self, ~usize count) {
+        usize! left = count;
+        for {
+            Y item = self() else match { Returned(last) { return last; } };
+            if left != 0 {
+                left--;
+                continue;
+            }
+            yield item;
+        }
+    }
+
+    Tuple<usize, Y>~>R enumerate(~self) {
+        usize! index = 0;
+        for {
+            Y item = self() else match { Returned(last) { return last; } };
+            yield [index, item];
+            index++;
+        }
+    }
+
+    Y~>void chain<type S>(~self, ~(Y~>S) other) {
+        for Y item in self { yield item; }
+        for Y item in other { yield item; }
+    }
+
+    Tuple<Y, ...'i(I'i:type:YieldType)>~>void zip<type... I>(~self, ~I... others) {
+        for {
+            Y first = self() else return;
+            yield [first, ...(match others() { Yielded(item) => item; Returned(last) { return; } })];
+        }
+    }
+
+    bool any<type F>(~self, ~F! f) {
+        for Y item in self { if f(item) { return true; } }
+        return false;
+    }
+
+    bool all<type F>(~self, ~F! f) {
+        for Y item in self { if !f(item) { return false; } }
+        return true;
+    }
+
+    Y sum(~self) {
+        Y! total = 0;
+        for Y item in self { total += item; }
+        return total;
+    }
+
+    usize count(~self) {
+        usize! total = 0;
+        for void in self { total++; }
+        return total;
+    }
+
+    Array<Y> toArray(~self) {
+        Array<Y>! items = Array<Y>:new();
+        for Y item in self { items.push(~item); }
+        return items;
+    }
 }

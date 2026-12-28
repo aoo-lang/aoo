@@ -1,4 +1,4 @@
-import std:{io:print, mem:swap};
+import std:{io:print, memory:swap};
 
 enum Shape as u8 {
     Empty,

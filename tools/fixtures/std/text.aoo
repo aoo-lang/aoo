@@ -1,0 +1,14 @@
+module std:text;
+
+export type String {
+    dup = void;
+    usize length = 0;
+
+public:
+    String new(u8[] text) => String {length = text.len()};
+    String fromFormat<u8[auto]... Pieces, type... Ts>(Ts... args) => String {};
+    String clone(self) => String {length = self.length};
+    usize len(self) => self.length;
+    void toLowerCase(self!) {}
+    void clear(self!) { self.length = 0; }
+}

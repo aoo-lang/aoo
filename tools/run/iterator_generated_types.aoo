@@ -1,0 +1,29 @@
+type Indexed<type Y> {
+    public Y item;
+}
+
+trait Transform<type Y, type R> {
+    Indexed<Y>~>R widen(~self);
+}
+
+trait Transform<Y, R> in type Y~>type R {
+    Indexed<Y>~>R widen(~self) {
+        for {
+            Y item = self() else match { Returned(final) { return final; } };
+            yield {item = item};
+        }
+    }
+}
+
+u8~>u16 source() { yield 42; return 73; }
+
+i32 main() {
+    auto widened = source().widen().widen();
+    auto value = widened() else return 1;
+    if value.item.item != 42 { return 2; }
+    match widened() {
+        Yielded(extra) { return 3; }
+        Returned(final) { if final != 73 { return 4; } }
+    };
+    return 42;
+}

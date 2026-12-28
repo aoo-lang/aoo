@@ -1,0 +1,18 @@
+import std:{text:String, format:{alignRight, character}, io:println};
+import format_width_fixture:checks;
+
+i32 main() {
+    u32[] cases = checks[..];
+    for usize index in 0..cases.len() / 2 {
+        u32 codePoint = cases[index * 2];
+        usize width = cases[index * 2 + 1] as usize;
+        String raw = String:fromFormat(character(codePoint));
+        String aligned = String:fromFormat(alignRight(raw, 3));
+        if aligned.len() != raw.len() + 3 - width {
+            println("Wrong width for ", codePoint, ": expected ", width);
+            return 1;
+        }
+    }
+    println(cases.len() / 2);
+    return 0;
+}

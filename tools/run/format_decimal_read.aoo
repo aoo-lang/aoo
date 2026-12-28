@@ -1,0 +1,89 @@
+import std:{Option, text:{String, parse}};
+import std:primitive:Number;
+import "C":{aoo_test_numeric_locale_category, localeconv, setlocale};
+
+bool hasNumber<Number T>(~Option<T> result) {
+    T value = result else return false;
+    return true;
+}
+
+i32 checkMidpoints() {
+    f32 singleEven = parse<f32>("1.000000059604644775390625") else return 1;
+    f32 singleUp = parse<f32>("1.000000059604644775390626") else return 2;
+    if singleEven.toBits() != 0x3F800000 || singleUp.toBits() != 0x3F800001 { return 3; }
+
+    f64 doubleEven = parse<f64>("1.00000000000000011102230246251565404236316680908203125") else return 4;
+    f64 doubleUp = parse<f64>("1.00000000000000011102230246251565404236316680908203126") else return 5;
+    if doubleEven.toBits() != 0x3FF0000000000000 || doubleUp.toBits() != 0x3FF0000000000001 { return 6; }
+
+    String! sticky = String:new("1.00000000000000011102230246251565404236316680908203125");
+    for void in 0..800 { sticky.append("0"); }
+    sticky.append("1");
+    f64 roundUp = parse<f64>(sticky[..]) else return 7;
+    if roundUp.toBits() != 0x3FF0000000000001 { return 8; }
+    return 0;
+}
+
+i32 checkFinite() {
+    f64 negativeZero = parse<f64>("-1e-400") else return 1;
+    f64 explicitZero = parse<f64>("-0") else return 2;
+    if negativeZero.toBits() != 0x8000000000000000 || explicitZero.toBits() != 0x8000000000000000 { return 2; }
+    if hasNumber(parse<f32>("1e300")) || hasNumber(parse<f64>("1e400")) { return 3; }
+    f32 smallestSingle = parse<f32>("1e-45") else return 4;
+    f64 smallestDouble = parse<f64>("5e-324") else return 5;
+    if smallestSingle.toBits() != 1 || smallestDouble.toBits() != 1 { return 6; }
+    f32 largestSingle = parse<f32>("3.4028235e38") else return 7;
+    f64 largestDouble = parse<f64>("1.7976931348623157e308") else return 8;
+    if largestSingle.toBits() != 0x7F7FFFFF || largestDouble.toBits() != 0x7FEFFFFFFFFFFFFF { return 9; }
+    f64 hugeZero = parse<f64>("-000e999999999999999999999999999999999") else return 10;
+    f64 tiny = parse<f64>("-1e-999999999999999999999999999999999") else return 11;
+    if hugeZero.toBits() != 0x8000000000000000 || tiny.toBits() != 0x8000000000000000 { return 12; }
+    return 0;
+}
+
+i32 checkIntegers() {
+    i64 low = parse<i64>("-9223372036854775808") else return 1;
+    u64 high = parse<u64>("+18446744073709551615") else return 2;
+    i8 small = parse<i8>("-128") else return 3;
+    u16 withZeros = parse<u16>("007") else return 4;
+    i32 positive = parse<i32>("+42") else return 5;
+    if low != -9223372036854775807i64 - 1 || high != !0u64 || small != -127i8 - 1 || withZeros != 7 || positive != 42 { return 5; }
+    if hasNumber(parse<i64>("-9223372036854775809")) || hasNumber(parse<u64>("18446744073709551616")) { return 6; }
+    if hasNumber(parse<i8>("128")) || hasNumber(parse<i8>("-129")) || hasNumber(parse<u8>("256")) { return 7; }
+    if hasNumber(parse<u64>("-0")) || hasNumber(parse<i32>("12x")) || hasNumber(parse<i32>("42 ")) { return 8; }
+    if hasNumber(parse<i32>("1e2")) || hasNumber(parse<i32>("1.0")) || hasNumber(parse<i32>(" 1")) { return 9; }
+    return 0;
+}
+
+i32 checkSyntax() {
+    if hasNumber(parse<f64>("1,5")) || hasNumber(parse<f64>("1.2.3")) || hasNumber(parse<f64>("1\0")) || hasNumber(parse<f64>("+")) || hasNumber(parse<f64>(".")) || hasNumber(parse<f64>("-.")) || hasNumber(parse<f64>("1e")) || hasNumber(parse<f64>("1e+")) { return 1; }
+    if hasNumber(parse<f64>("nan")) || hasNumber(parse<f64>("inf")) || hasNumber(parse<f64>("1.0 ")) || hasNumber(parse<f64>("\t1")) || hasNumber(parse<f64>("1\n")) { return 2; }
+    f64 half = parse<f64>("+.5") else return 3;
+    f64 whole = parse<f64>("1.") else return 4;
+    f64 normal = parse<f64>("1.5") else return 5;
+    f64 exponent = parse<f64>("1.e2") else return 6;
+    if half != 0.5 || whole != 1.0 || normal != 1.5 || exponent != 100.0 { return 6; }
+
+    String! longNumber = String:new("1");
+    for void in 0..600 { longNumber.append("0"); }
+    longNumber.append("1e-601");
+    f64 value = parse<f64>(longNumber[..]) else return 7;
+    if value.toBits() != 0x3FF0000000000000 { return 8; }
+    return 0;
+}
+
+i32 main() {
+    if setlocale(aoo_test_numeric_locale_category(), c"de-DE") == void { return 1; }
+    auto info = localeconv() else return 2;
+    auto radix = info->decimal_point else return 3;
+    if *radix != ',' { return 4; }
+    i32 midpoint = checkMidpoints();
+    if midpoint != 0 { return 10 + midpoint; }
+    i32 finite = checkFinite();
+    if finite != 0 { return 20 + finite; }
+    i32 integer = checkIntegers();
+    if integer != 0 { return 40 + integer; }
+    i32 syntax = checkSyntax();
+    if syntax != 0 { return 60 + syntax; }
+    return 0;
+}

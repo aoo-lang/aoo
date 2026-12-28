@@ -1,5 +1,5 @@
 import "C":{startCountingCaptureAllocations, captureAllocations, captureReleases};
-import std:container:{Array, String};
+import std:{container:Array, text:String};
 
 u32~>void sequence(~u32 seed) {
     yield seed;

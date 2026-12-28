@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Iterator
+from itertools import product
 import os
 from pathlib import Path
 import re
@@ -59,8 +60,9 @@ PANICS = {
 }
 
 
-def invoke(exe: Path, *args: str | Path, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
-    return check_process.run([exe, *args], capture_output=True, cwd=cwd, env=env, timeout=60, check=False)
+def invoke(exe: Path, *args: str | Path, cwd: Path, env: dict[str, str] | None = None,
+           timeout: float = 60) -> subprocess.CompletedProcess[bytes]:
+    return check_process.run([exe, *args], capture_output=True, cwd=cwd, env=env, timeout=timeout, check=False)
 
 
 # Some run cases intentionally test compile-time assertions and discarded code.
@@ -89,8 +91,8 @@ UNREACHABLE = {
 }
 
 
-def compile_ok(compiler: Path, cwd: Path, *args: str | Path, unreachable: tuple[int, ...] = ()) -> bytes:
-    result = invoke(compiler, *args, cwd=cwd)
+def compile_ok(compiler: Path, cwd: Path, *args: str | Path, unreachable: tuple[int, ...] = (), timeout: float = 60) -> bytes:
+    result = invoke(compiler, *args, cwd=cwd, timeout=timeout)
     source = str(args[0]) if isinstance(args[0], Path) else "<literal-code>"
     expected = [(source, line, "warning", "flow.unreachable") for line in unreachable]
     actual = [(m[1], int(m[2]), m[6], m[7]) for m, _ in diagnostic_messages(result)]
@@ -381,7 +383,7 @@ i32 main() {
 
     for source in ("format_streams", "container_array", "wrapping"):
         for flags in ((), ("-O2",)):
-            outcomes = []
+            outcomes: list[tuple[int, bytes, bytes]] = []
             for mode in ("static", "dynamic"):
                 compile_ok(compiler, cwd, CASES / f"{source}.aoo", *flags, "--crt", mode, "-o", image,
                            unreachable=UNREACHABLE.get(source, ()))
@@ -830,16 +832,14 @@ def container_panics(compiler: Path, cwd: Path) -> int:
         "byteOverflow": "array capacity overflow",
         "allocation": "allocation failed",
     }
-    # Fail deterministically instead of depending on the machine's available memory.
-    allocator = cwd / "no_memory.aoo"
-    allocator.write_text("module std:mem; export void*? allocRaw(usize size) => void; "
-                         "export void free<type T>(T!* p) {}", encoding="utf-8")
     image = cwd / "container.exe"
     for name, reason in cases.items():
         inputs: list[str | Path] = [CASES / "container_panics.aoo"]
-        if name == "allocation":
-            inputs.extend(["--no-std-module", "std:mem", allocator])
         code = f"import container_panics:{name}; i32 main() {{ {name}(); return 0; }}"
+        if name == "allocation":
+            inputs.extend(allocation_shim(cwd))
+            code = ('import "C":failCaptureAllocation; import container_panics:allocation; '
+                    'i32 main() { failCaptureAllocation(); allocation(); return 0; }')
         for flags in ((), ("--no-wrappable-checks", "-O2")):
             compile_ok(compiler, cwd, *inputs, *flags, "--literal-code", code, "-o", image)
             program = invoke(image, cwd=cwd)
@@ -864,11 +864,19 @@ def allocation_shim(cwd: Path) -> tuple[Path, Path]:
 
 def callable_runs(compiler: Path, cwd: Path, allocator: tuple[Path, Path]) -> int:
     header, obj = allocator
-    cases: list[tuple[str, list[Path]]] = [
+    cases: list[tuple[str, list[str | Path]]] = [
         ("callable_values", []),
         ("callable_sharing", []),
         ("callable_evaluation", []),
-        ("callable_shared_ptr", [CASES.parents[1] / "tests/examples/shared_ptr.aoo"]),
+        ("callable_shared_ptr", []),
+        ("callable_shared_ptr", [
+            "--no-std-module", "std:memory",
+            CASES.parents[1] / "std/targets/x86_64-windows-msvc/runtime.h",
+            CASES.parents[1] / "std/memory.aoo",
+            CASES.parents[1] / "std/memory/box.aoo",
+            CASES.parents[1] / "std/memory/dyn.aoo",
+            CASES.parents[1] / "tests/examples/shared_ptr.aoo",
+        ]),
         ("callable_runtime_c", [header, obj]),
     ]
     mir = cwd / "callable.jsonl"
@@ -974,6 +982,10 @@ def pack_and_format_errors(compiler: Path, cwd: Path) -> None:
          "bool fold<i32... Ns>() => result<...&&(10 / Ns > 5)>(); void exercise() { fold<1, 0>(); }"),
         ("type.condition", "bool fold<type... Ts>(Ts... values) => ...&&(values); "
          "void exercise() { fold(false, 0u8); }"),
+        ("type.pack-fold", "i32 sum(i32... values) => ...+(values); i32 exercise() => 7 + sum();"),
+        ("type.pack-fold", "u32 flags(u32... values) => ...|(values); u32 exercise() => flags();"),
+        ("type.pack-fold", "trait Union<type... Ts> = ...|(Ts); bool exercise() => Union<> in u8;"),
+        ("resolve.pack-expansion", "bool exercise() => ...&&(true);"),
         ("type.pack-length", "type Sep {} bool fold(bool... flags, Sep sep, u8... values) => ...&&(flags && values == 0); "
          "void exercise() { fold(false, Sep {}, 0u8, 1u8); }"),
         ("own.parameter-address", "void take(i32*... xs) {} "
@@ -989,10 +1001,85 @@ def pack_and_format_errors(compiler: Path, cwd: Path) -> None:
         check(result.returncode == 1 and diagnostic.encode() in result.stderr, f"{source}: {result.stderr!r}")
 
     printing = "import std:io:print; void exercise() { "
-    for source, expected in ((printing + "print(1f32); }", (b"type.constraint", b"Printable")),
+    unprintable = 'import std:io:print; type Item {} void exercise() { print(Item {}); }'
+    for source, expected in ((unprintable, (b"type.constraint", b"Printable")),
                              (printing + 'print<"prefix">(1u8); }', (b"type.declaration-condition",))):
         result = invoke(compiler, "--emit", "mir", "--literal-code", source, cwd=cwd)
         check(result.returncode == 1 and all(part in result.stderr for part in expected), f"{source}: {result.stderr!r}")
+
+
+def standard_stream_modes(compiler: Path, cwd: Path) -> int:
+    image = cwd / "stream.exe"
+    regular = r'''import std:io:{print, eprint};
+i32 main() {
+    print(1f32, "|出😀\0\n");
+    print(u8[3] [0xff, 0, 0xe4]);
+    eprint("错😀\0\n");
+    return 0;
+}'''
+    user = '''import std:{panic, io:print};
+i32 main() { print("before:中文😀"); panic("user:中文😀"); }'''
+    builtin = '''import std:io:print;
+i32 divide(i32 divisor) => 1 / divisor;
+i32 main() { print("before:中文😀"); return divide(0); }'''
+    without_std = '''i32 divide(i32 divisor) => 1 / divisor;
+i32 main() => divide(0);'''
+    runs = 0
+    for link_mode, subsystem, optimization in product(("static", "dynamic"), ("console", "windows"), ((), ("-O2",))):
+        flags = ("--crt", link_mode, "--windows-subsystem", subsystem, *optimization)
+        for name, source in (("printed", regular), ("user", user), ("内建", builtin), ("独立", without_std)):
+            file = cwd / f"{name}.aoo"
+            file.write_text(source, encoding="utf-8")
+            std_options: tuple[str, ...] = ("--no-std",) if source == without_std else ()
+            compile_ok(compiler, cwd, file, *flags, *std_options, "-o", image, timeout=120)
+            split = invoke(image, cwd=cwd)
+            if source == regular:
+                check(split.returncode == 0 and split.stdout == "1.0|出😀\0\r\n".encode() + b"\xff\0\xe4"
+                      and split.stderr == "错😀\0\r\n".encode(), repr(split))
+                runs += 1
+                continue
+            if source == user:
+                expected = "panic: user:中文😀\r\n".encode()
+            else:
+                failed_line = 1 if source == without_std else 2
+                expected = f"panic: division by zero\r\nat {file}:{failed_line}:28\r\n".encode()
+            prefix = b"" if source == without_std else "before:中文😀".encode()
+            joined = check_process.run([image], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, check=False)
+            check(split.returncode == joined.returncode == 3 and split.stdout == prefix
+                  and split.stderr == expected and joined.stdout == prefix + expected,
+                  f"{link_mode} {subsystem} {name}: {split!r}, {joined!r}")
+            runs += 2
+    c_export = 'module panic_export; export "C" i32 checked(~i32 divisor) => 1 / divisor;'
+    for mode in ("static", "dynamic"):
+        for options in ((), ("--no-std",)):
+            ir = compile_ok(compiler, cwd, *options, "--crt", mode, "--literal-code", c_export, "--emit", "ir")
+            check(re.search(rb"^define (?!internal)[^\n]* @checked\(", ir, re.MULTILINE) is not None, "C export lost")
+            hook = b"flushPendingConsoleOutput"
+            panic_body = ir.split(b"define internal void @aoo.panic(", 1)[1].split(b"\n}", 1)[0]
+            check(b"@fwrite(" in panic_body and b"@WriteConsoleW(" in panic_body, "missing panic output branch")
+            check((hook in panic_body) == (not options), "unexpected pending-console flush dependency")
+            definitions = [line for line in ir.splitlines() if line.startswith(b"define ") and hook in line]
+            check(all(line.startswith(b"define internal ") for line in definitions), "the internal panic hook was exported")
+    return runs
+
+
+def exported_field_pack(compiler: Path, cwd: Path) -> int:
+    library = cwd / "library.aoo"
+    library.write_text("module library; export type Tuple<type... Ts> [ public Ts... items; ]", encoding="utf-8")
+    source = '''import library:Tuple;
+i32 main() {
+    Tuple<u8, u16> pair = [7, 35];
+    auto [x, y] = pair;
+    return x as i32 + y as i32;
+}'''
+    image = cwd / "tuple.exe"
+    runs = 0
+    for flags in ((), ("-O2",)):
+        compile_ok(compiler, cwd, "--no-std", "--literal-code", source, library, *flags, "-o", image)
+        result = invoke(image, cwd=cwd)
+        check(result.returncode == 42 and not result.stdout and not result.stderr, repr(result))
+        runs += 1
+    return runs
 
 
 def iterator_runs(compiler: Path, cwd: Path, allocator: tuple[Path, Path]) -> int:
@@ -1003,6 +1090,7 @@ def iterator_runs(compiler: Path, cwd: Path, allocator: tuple[Path, Path]) -> in
         ("builtin_iterators", ()),
         ("condition_loop_heads", ()),
         ("iterator_allocations", allocator),
+        ("iterator_adapter_allocations", allocator),
         ("iterator_without_step", ("--no-std",)),
     )
     panics: tuple[tuple[str, tuple[str | Path, ...], str, str], ...] = (
@@ -1019,6 +1107,10 @@ def iterator_runs(compiler: Path, cwd: Path, allocator: tuple[Path, Path]) -> in
             compile_ok(compiler, cwd, source, *inputs, *flags, "--emit", f"mir={dump}", "--emit", f"exe={image}")
             bodies = mir_functions(dump.read_bytes())
             check(bodies and all(row["complete"] for row in bodies), f"{name}: incomplete MIR")
+            if name == "iterator_adapter_allocations":
+                captured = {local["type"] for row in bodies if row["function"] == "map" and "generatorReturn" in row
+                            for local in row["locals"] if local["name"] == "f"}
+                check(captured == {"[u32!]u32(u32)!", "u32(u32)!", "[]u32(u32)!"}, f"map changed callable representations: {captured}")
             for row in bodies:
                 if "generatorReturn" not in row:
                     continue
@@ -1053,7 +1145,7 @@ def visibility_runs(compiler: Path, cwd: Path) -> int:
     left = cwd / "visibility_left.aoo"
     right = cwd / "visibility_right.aoo"
     implementation = """import execute:{{run, Score}};
-import std:{{fmt:Display, io:{{ByteSink, println}}}};
+import std:{{format:Display, io:{{ByteSink, println}}}};
 u8 global = {value};
 u8 helper() => global;
 trait Local {{ u8 score(self); }}
@@ -1458,10 +1550,10 @@ i32 main() {
     shorthand = code
     for original, replacement in equivalent:
         shorthand = shorthand.replace(original, replacement)
-    def normal(value):
-        if isinstance(value, list):
+    def normal(value: object) -> object:
+        if is_array(value):
             return [normal(item) for item in value]
-        if isinstance(value, dict):
+        if is_object(value):
             return {key: normal(item) for key, item in value.items() if key not in {"begin", "end"}}
         return value
     texts = [compile_ok(compiler, cwd, "--no-std", "--literal-code", text, "--emit", "mir") for text in (code, shorthand)]
@@ -1533,7 +1625,7 @@ def constraint_and_forwarding_diagnostics(compiler: Path, cwd: Path) -> int:
         issue, = diagnostic_messages(result)
         check(issue[0][7] == "type.constraint" and int(issue[0][3]) == code.index("input", len(prefix)) + 1
               and "`Printable`" in issue[1] and b"Parameter declared here" in result.stderr, result.stderr.decode())
-    nested = ("import std:fmt:Printable; void show<Printable T>(T[] values) {} "
+    nested = ("import std:format:Printable; void show<Printable T>(T[] values) {} "
               "void test((u32~>^)[] values) { show(values); }")
     result = invoke(compiler, "--literal-code", nested, "--emit", "types", cwd=cwd)
     issue, = diagnostic_messages(result)
@@ -1559,7 +1651,7 @@ def constraint_and_forwarding_diagnostics(compiler: Path, cwd: Path) -> int:
                      encoding="utf8")
     override.write_text("module app; import shapes:Shape; type Square { trait Shape { u32 n<type T>(self, T x) => 2; } }",
                         encoding="utf8")
-    messages = []
+    messages: list[bytes] = []
     for inputs in ((trait, override), (override, trait)):
         result = invoke(compiler, "--no-std", *inputs, "--emit", "types", cwd=cwd)
         issue, = diagnostic_messages(result)
@@ -1689,7 +1781,7 @@ def third_round_spec_diagnostics(compiler: Path, cwd: Path) -> int:
     pack = "void one(u8 x) {} void f<type... Ts>(Ts... xs) { one(...xs); }"
     loop = "u8 g(u8 a) => a; void f(u8 a) { for u8! i = g (a); i < g (3); i++ {} }"
     loop_positions = [loop.index(token) + 2 for token in ("g (a)", "g (3)")]
-    cases = [
+    cases: list[tuple[str, list[tuple[int, int, str]]]] = [
         (conditional, []),
         (pack + " void use() { f(1u8); }", []),
         (loop, [(1, col, "parse.postfix-adjacency") for col in loop_positions]),
@@ -1823,6 +1915,8 @@ def main() -> int:
         yield isolated(allocator_runs, compiler)
         yield isolated(container_panics, compiler)
         yield isolated(pack_and_format_errors, compiler)
+        yield isolated(standard_stream_modes, compiler)
+        yield isolated(exported_field_pack, compiler)
         yield isolated(pack_and_format_runs, compiler)
         yield isolated(visibility_runs, compiler)
         yield isolated(reexport_runs, compiler)

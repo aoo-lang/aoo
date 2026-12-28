@@ -1,6 +1,6 @@
 module app:stats;
 
-import std:container:String;
+import std:text:String;
 
 u64! requests = 0; // OK
 export u64 limit = 1000; // OK: Other modules can import `limit`.

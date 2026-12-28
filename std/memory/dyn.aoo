@@ -1,0 +1,50 @@
+module std:memory;
+
+import std:{panic, memory:{alloc, free}};
+
+void destroyDyn<type T>(void* address) {
+    T!* pointer = address as T!*;
+    if T != void { ~*pointer; }
+    free(pointer);
+}
+
+/// Owns a heap value and provides access through the trait `Tr`.
+/// Dropping the owner destroys the concrete value and releases the allocation.
+///
+/// ```aoo
+/// // standalone
+/// import std:memory:Dyn;
+/// trait ExampleValue { u32 read(self); }
+/// type ExampleNumber {
+/// public:
+///     u32 value;
+///
+///     trait ExampleValue { u32 read(self) => self.value; }
+/// }
+/// i32 main() {
+///     Dyn<ExampleValue> number = Dyn<ExampleValue>:adopt(ExampleNumber {value = 42});
+///     if number.get()->read() != 42 { return 1; }
+///     return 0;
+/// }
+/// ```
+export type Dyn<trait Tr> {
+    dup = void;
+    Tr!* view;
+    void* address;
+    []void(void*) dispose;
+
+public:
+    /// Moves a value satisfying the trait into a heap allocation. Panics if allocation fails.
+    Dyn<Tr> adopt<Tr T>(~T value) {
+        T!* pointer = alloc<T>(~value) else panic("allocation failed");
+        return {view = pointer as Tr!*, address = pointer as void*, dispose = destroyDyn<T>};
+    }
+
+    /// Borrows an erased read-only view of the stored value.
+    Tr* get(self) => self.view;
+
+    /// Borrows an erased mutable view of the stored value.
+    Tr!* getMut(self!) => self.view;
+
+    ~self! { self.dispose(self.address); }
+}

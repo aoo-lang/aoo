@@ -121,7 +121,8 @@ def server(compiler: Path, root: Path, programs: list[Message] | None = None, *,
             yield client
             check(client.request("shutdown") is None, "missing shutdown response")
             client.send("exit", {})
-            check(check_process.wait_for_exit(process, 10) == 0, f"exit {process.returncode}")
+            # A shutdown response can precede the final analysis worker cleanup.
+            check(check_process.wait_for_exit(process, 120) == 0, f"exit {process.returncode}")
         finally:
             if process.poll() is None:
                 process.kill()

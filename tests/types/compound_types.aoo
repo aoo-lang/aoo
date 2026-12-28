@@ -1,6 +1,6 @@
 import module std;
 
-type Person { u8 age; std:container:String name; }
+type Person { u8 age; std:text:String name; }
 
 type Person { u8 getAge(self) => self.age; }
 

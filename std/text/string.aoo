@@ -1,0 +1,205 @@
+module std:text;
+
+import std:format:Printable;
+import std:internal:utf8:Decoder;
+import std:{Clone, Hash, Option, Ordered, container:Array, format:Display, io:ByteSink};
+import std:internal:text:{
+    startsWith,
+    endsWith,
+    find,
+    contains,
+    trim,
+    split,
+    words,
+    lines
+};
+
+bool is_bytes<type U> = if (U:type:is_array) U:type:ElementType == u8 else U == u8[] || U == u8![];
+
+/// An owned byte string. Text need not be valid UTF-8 and has no trailing terminator.
+/// The length, indexes and ranges count bytes. Use [`String:codePoints`] to decode Unicode code points.
+/// Growth invalidates pointers and slices. Operations that grow the string panic on capacity overflow or allocation failure.
+///
+/// ```aoo
+/// import std:text:String;
+/// String! text = String:new("oak");
+/// text.append(" tree");
+/// if text.len() != 8 || text != "oak tree" { return 1; }
+/// ```
+export type String {
+    Array<u8> bytes;
+
+    i32 compareBytes(self, u8[] other) {
+        usize selfLen = self.len(), otherLen = other.len();
+        usize shared = if (selfLen < otherLen) selfLen else otherLen;
+        for usize i in 0..shared {
+            u8 left = self.bytes[i], right = other[i];
+            if left < right { return -1; }
+            if left > right { return 1; }
+        }
+        if selfLen < otherLen { return -1; }
+        if selfLen > otherLen { return 1; }
+        return 0;
+    }
+
+public:
+    /// Copies text, including any embedded zero bytes.
+    String new(u8[] text) {
+        Array<u8>! data = Array<u8>:new();
+        data.append(text);
+        return {bytes = data};
+    }
+
+    /// Returns the number of bytes, including embedded zero bytes.
+    usize len(self) => self.bytes.len();
+
+    /// Appends bytes, including embedded zero bytes. The source may be a slice into this string.
+    /// Growth invalidates pointers and slices into the string.
+    void append(self!, u8[] text) { self.bytes.append(text); }
+
+    /// Creates a string by formatting arguments as in [`std:io:ByteSink:appendFormat`].
+    ///
+    /// ```aoo
+    /// import std:text:String;
+    /// String text = String:fromFormat(f"{2u8} apples");
+    /// if text != "2 apples" { return 1; }
+    /// ```
+    String fromFormat<u8[auto]... Pieces, Printable... Ts>(Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
+        String! text = {bytes = Array<u8>:new()};
+        text.appendFormat<...Pieces>(...args);
+        return text;
+    }
+
+    /// Appends formatted arguments as in [`std:io:ByteSink:appendFormat`].
+    /// Growth invalidates pointers and slices into the string.
+    void appendFormat<u8[auto]... Pieces, Printable... Ts>(self!, Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
+        ByteSink:appendFormat<...Pieces>(self!, ...args);
+    }
+
+    /// Copies the bytes into independent storage.
+    String clone(self) => {bytes = self.bytes.clone()};
+    /// Removes all bytes and keeps the allocated storage.
+    void clear(self!) { self.bytes.clear(); }
+
+    trait Clone {
+        /// Copies the bytes into independent storage.
+        String clone(self) => self.clone();
+    }
+
+    trait ByteSink {
+        void append(self!, u8[] bytes) => self.append(bytes);
+    }
+
+    trait Display {
+        void format<ByteSink S>(self, S! out) => (ByteSink in out).append(self[..]);
+    }
+
+    /// Borrows a byte at a zero-based index. Panics on an index outside the byte length.
+    u8* op[](self, usize index) => &self.bytes[index];
+    /// Borrows a byte mutably at a zero-based index. Panics on an index outside the byte length.
+    u8!* op[]!(self!, usize index) => &self.bytes[index]!;
+    /// Borrows a byte slice. Panics on a range outside the byte length.
+    u8[] op[..](self, usize..usize range) => self.bytes[range];
+    /// Borrows a mutable byte slice. Panics on a range outside the byte length.
+    u8![] op[..]!(self!, usize..usize range) => self.bytes[range];
+
+    /// Yields pointers to bytes in order.
+    u8*~>void op in(self) {
+        for usize i in 0..self.len() { yield &self.bytes[i]; }
+    }
+
+    /// Yields mutable pointers to bytes in order.
+    u8!*~>void op in!(self!) {
+        for usize i in 0..self.len() { yield &self.bytes[i]!; }
+    }
+
+    /// Decodes UTF-8, replacing each maximal invalid part with U+FFFD.
+    ///
+    /// ```aoo
+    /// import std:text:String;
+    /// String text = String:new("é");
+    /// u32! total = 0;
+    /// for u32 codePoint in text.codePoints() { total += codePoint; }
+    /// if total != 0xE9u32 { return 1; }
+    /// ```
+    u32~>void codePoints(self) {
+        u8[] text = self[..];
+        Decoder! decoder = {};
+        usize! offset = 0;
+        for offset < text.len() {
+            match decoder.feed(text[offset]) {
+                Scalar(value) { offset++; yield value; }
+                Waiting { offset++; }
+                RejectedPrefix { yield 0xFFFD; }
+            };
+        }
+        if decoder.finish() { yield 0xFFFD; }
+    }
+
+    /// Tests whether the string begins with these bytes.
+    bool startsWith(self, u8[] prefix) => startsWith(self[..], prefix);
+    /// Tests whether the string ends with these bytes.
+    bool endsWith(self, u8[] suffix) => endsWith(self[..], suffix);
+    /// Returns the first matching byte offset or None. An empty part matches at zero.
+    /// Each candidate offset can require a comparison of the whole part.
+    Option<usize> find(self, u8[] part) => find(self[..], part);
+    /// Tests whether the string contains these bytes.
+    bool contains(self, u8[] part) => contains(self[..], part);
+    /// Borrows the bytes between leading and trailing ASCII whitespace.
+    /// The returned slice expires when the string is destroyed or grows.
+    u8[] trim(self) => trim(self[..]);
+    /// Yields borrowed segments at each separator, including empty segments.
+    /// Takes the separator descriptor. Keep its bytes and the string's bytes valid while using the iterator or its results.
+    /// Panics for an empty separator.
+    ///
+    /// ```aoo
+    /// import std:text:String;
+    /// String text = String:new("a,,b,");
+    /// usize! count = 0;
+    /// for u8[] part in text.split(",") {
+    ///     if part.len() != (if (count == 0 || count == 2) 1usize else 0usize) { return 1; }
+    ///     count++;
+    /// }
+    /// if count != 4 || text.len() != 5 { return 2; }
+    /// ```
+    u8[]~>void split(self, ~u8[] separator) => split(self[..], ~separator);
+    /// Yields borrowed nonempty words separated by ASCII whitespace.
+    /// Keep the string's bytes valid while using the iterator or its results.
+    u8[]~>void words(self) => words(self[..]);
+    /// Yields borrowed lines and strips LF or CRLF, keeping lone CR and true empty lines.
+    /// Keep the string's bytes valid while using the iterator or its results.
+    u8[]~>void lines(self) => lines(self[..]);
+    /// Changes ASCII uppercase letters to lowercase in place.
+    void toLowerCase(self!) {
+        for auto! byte in self.bytes! {
+            if byte >= 65 && byte <= 90 { byte += 32; }
+        }
+    }
+
+    /// Hashes all bytes, including any embedded zeros, with the supplied seed.
+    /// Equal bytes in a string, byte slice or byte array give the same hash.
+    trait Hash {
+        u64 hash(self, u64 seed) => Hash:hash(self[..], seed);
+    }
+
+    /// Orders strings lexicographically by unsigned byte value.
+    trait Ordered {}
+
+    /// Tests whether this string sorts before another string, byte slice or byte array.
+    /// The first differing byte decides the order. A shorter prefix sorts first.
+    /// Compares raw bytes in either operand order, including zeros and invalid UTF-8.
+    bool op<<type U>(self, U other) if U == String || is_bytes<U> { return self.compareBytes(other[..] as u8[]) < 0; }
+
+    /// Tests whether this string sorts after a byte slice or byte array.
+    bool op><type U>(self, U other) if is_bytes<U> { return self.compareBytes(other[..] as u8[]) > 0; }
+
+    /// Compares bytes with a string, a byte slice or a byte array.
+    bool op==<type U>(self, U other) if U == String || is_bytes<U> {
+        u8[] text = other[..] as u8[];
+        if self.len() != text.len() { return false; }
+        for usize i in 0..text.len() {
+            if self.bytes[i] != text[i] { return false; }
+        }
+        return true;
+    }
+}

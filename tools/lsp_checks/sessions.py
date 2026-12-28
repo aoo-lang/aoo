@@ -1,4 +1,6 @@
 from __future__ import annotations
+
+from collections import Counter
 from pathlib import Path
 
 import check_process
@@ -73,7 +75,12 @@ def single_file(compiler: Path, root: Path) -> None:
 
 
 def standard_library(compiler: Path) -> None:
-    for name, module in (("io/print.aoo", "std:io"), ("mem.aoo", "std:mem"), ("std.aoo", "std")):
+    cases = (
+        ("io/print.aoo", "std:io", (), ("format", "internal")),
+        ("memory.aoo", "std:memory", ("malloc", "free"), ()),
+        ("std.aoo", "std", ("_set_abort_behavior", "abort", "aoo_stderr", "aoo_stdout", "fflush"), ("io", "io", "internal")),
+    )
+    for name, module, c_declarations, disabled_imports in cases:
         relative = Path("std") / name
         path = ROOT / relative
         result = check_process.run([compiler, "--emit", "types", relative], cwd=ROOT, capture_output=True, timeout=20)
@@ -86,7 +93,16 @@ def standard_library(compiler: Path) -> None:
                 program: Message = {"name": "without-std", "arguments": [str(relative), *flags]}
                 client.send("workspace/didChangeConfiguration", {"settings": {"programs": [program]}})
                 items = client.diagnostics(path)
-                check(any(d["code"] == "resolve.c-declaration" for d in items), f"{path} {flags}: {items}")
+                expected = Counter(
+                    ("resolve.c-declaration", f"The C headers provide no importable declaration named `{symbol}`.")
+                    for symbol in c_declarations
+                )
+                if name == "io/print.aoo":
+                    expected[("resolve.missing-export", "Module `std:io` does not export `ByteSink`.")] += 1
+                if flags == ["--no-std"]:
+                    expected.update(("resolve.unknown-module", f"No such module `{name}`.") for name in disabled_imports)
+                actual = Counter((d["code"], d["message"]) for d in items if d["severity"] == 1 and d["code"].startswith("resolve."))
+                check(actual == expected, f"{path} {flags}: {actual} != {expected}")
                 compare(compiler, path, items, *flags, allow_other_files=True)
 
 

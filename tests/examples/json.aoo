@@ -1,6 +1,6 @@
 module std:json;
-import std:prim:Number;
-import std:container:String;
+import std:primitive:Number;
+import std:text:String;
 
 export JSON<T> wrap<type T>(T obj) {
     if T:type:is_array { // Resolved at compile time, so `obj[i]` is only checked for arrays (specs/compile-time.md#compile-time-if).

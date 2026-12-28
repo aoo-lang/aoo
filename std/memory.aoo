@@ -1,0 +1,73 @@
+/// Heap allocation and explicit lifetime management.
+module std:memory;
+
+import "C":{malloc, free as release};
+
+/// Allocates `size` uninitialized bytes using the C allocator.
+/// Returns null if allocation fails. A zero-byte request follows the C allocator's behavior.
+/// Release the allocation with [`std:memory:free`] after destroying any values stored there.
+///
+/// ```aoo
+/// import std:memory:{allocRaw, free};
+/// u8!* byte = allocRaw(1) as u8!*? else return 1;
+/// *byte := 7;
+/// u8 value = *byte;
+/// free(byte);
+/// if value != 7 { return 2; }
+/// ```
+export void*? allocRaw(usize size) => malloc(size);
+
+/// Allocates storage for a value and moves `value` into it.
+/// Returns null if allocation fails and destroys the supplied value in that case.
+/// Destroy the stored value before releasing the allocation with [`std:memory:free`].
+///
+/// ```aoo
+/// import std:memory:{alloc, free};
+/// i32!* cell = alloc(42i32) else return 1;
+/// i32 value = *cell;
+/// free(cell);
+/// if value != 42 { return 2; }
+/// ```
+export T!*? alloc<type T>(~T value) {
+    T!* obj = allocRaw(T:type:size) as T!*? else return auto;
+    *obj := value;
+    return obj;
+}
+
+/// Moves `value` into an initialized location and returns the previous value.
+/// The caller takes ownership of the returned value. The location stays initialized.
+///
+/// ```aoo
+/// import std:memory:replace;
+/// i32! count = 2;
+/// i32 previous = replace(&count!, 3);
+/// if previous != 2 || count != 3 { return 1; }
+/// ```
+export T replace<type T>(T!* place, ~T value) {
+    T old := *place;
+    *place := value;
+    return old;
+}
+
+/// Releases a live heap allocation at its original address.
+/// Destroy any values in the allocation first. All pointers and slices into the allocation become invalid.
+/// See the example for [`std:memory:alloc`].
+export void free<type T>(T!* p) { release(p as void*); }
+
+/// Exchanges the values at two initialized locations without copying or destroying them.
+/// If both pointers address the same location, the value stays in place.
+///
+/// ```aoo
+/// import std:memory:swap;
+/// u32! left = 1, right = 2;
+/// swap(&left!, &right!);
+/// if left != 2 || right != 1 { return 1; }
+/// ```
+export void swap<type T>(T!* left, T!* right) {
+    if T != void {
+        if left == right { return; }
+        T old := *left;
+        *left := *right;
+        *right := old;
+    }
+}

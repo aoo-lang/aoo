@@ -374,7 +374,7 @@ u32!*~>void rangeIt() => in (0u32..10);
 
 
 def check_containers(executable: Path) -> None:
-    source = """import std:container:{Array, String};
+    source = """import std:{container:Array, text:String};
 type Unique { public u8 n; dup = void; }
 void check(Array<Unique>! a, Unique[] items, String text, Array<u8> bytes) {
     a.clone();
@@ -395,7 +395,7 @@ void frozen(Array<Unique> values) { values[0].n = 1; }"""
     result = run(executable, "--emit", "types", "--literal-code", empty, shipped_std=True)
     check({row[-1] for row in diagnostics(result)} == {"type.pointer-size"}, result.stderr.decode())
 
-    frozen = """import std:container:{Array, String};
+    frozen = """import std:{container:Array, text:String};
 type Entry { public i32 n; }
 trait Up { i32 n; void up(self!); i32 read(self); }
 trait Up in Entry {
@@ -647,7 +647,7 @@ void test(u16 n, i32 signed, u8[3] bytes, void* ptr, Cell<u16> c, Concrete d, vo
               if match[6] == "warning" and match[7] == "type.redundant-cast"]
     check(sorted(actual) == expected, f"Expected redundant casts on {expected!r}, got {actual!r}: {result.stderr.decode()}")
 
-    calls = "import std:mem:free; void check(void* p, u16!* q) { free<void>(p); free<u16>(q); }"
+    calls = "import std:memory:free; void check(void* p, u16!* q) { free<void>(p); free<u16>(q); }"
     result = run(executable, "--literal-code", calls, "--emit", "types", shipped_std=True)
     check(result.returncode == 0 and "type.redundant-cast" not in result.stderr.decode(), result.stderr.decode())
 

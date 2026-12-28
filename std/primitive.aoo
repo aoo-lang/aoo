@@ -1,0 +1,17 @@
+/// Built-in numeric types grouped by their arithmetic representation.
+module std:primitive;
+
+/// Signed integers, including the pointer-sized signed integer.
+export trait SignedInteger = i8 | i16 | i32 | i64 | isize;
+
+/// Unsigned integers, including the pointer-sized unsigned integer.
+export trait UnsignedInteger = u8 | u16 | u32 | u64 | usize;
+
+/// Signed and unsigned integers.
+export trait Integer = SignedInteger | UnsignedInteger;
+
+/// Single- and double-precision floating-point types.
+export trait Float = f32 | f64;
+
+/// Integers and floating-point types.
+export trait Number = Integer | Float;

@@ -1,0 +1,180 @@
+import std:{Clone, Hash, Option, Ordered, Pair, Result, Tuple, checkHashVectors, text:String};
+import std:primitive:{Float, Integer, Number, SignedInteger, UnsignedInteger};
+
+#error_if(!(SignedInteger in i8 && SignedInteger in i16 && SignedInteger in i32 && SignedInteger in i64 && SignedInteger in isize));
+#error_if(!(UnsignedInteger in u8 && UnsignedInteger in u16 && UnsignedInteger in u32 && UnsignedInteger in u64 && UnsignedInteger in usize));
+#error_if(!(Integer in isize && Integer in usize && Float in f32 && Float in f64 && Number in u64 && Number in f64));
+#error_if(Integer in f32 || Float in i32 || Number in bool || Ordered in f64 || Hash in f64);
+#error_if(!(Ordered in isize && Ordered in usize && Ordered in String));
+
+u32! destroyed = 0;
+type Owned {
+    public u32 value;
+    ~self { destroyed = destroyed * 10 + self.value; }
+}
+
+Result<u8, Owned> increment(~Result<u8, Owned> input) {
+    u8 value = input else return auto;
+    return Result<u8, Owned>:Ok(value + 1);
+}
+
+u8 answer() => 42;
+i32 checkValues() {
+    Option<void> nothing = Option<void>:Some;
+    if void read = nothing {}
+    else { return 1; }
+    Result<void, u8> done = Result<void, u8>:Ok;
+    if void read = done {}
+    else { return 2; }
+    Result<u8, void> failed = Result<u8, void>:Err;
+    if u8 value = failed { if value == 0 { return 3; } return 4; }
+    Option<u8> absent = Option<u8>:None;
+    u8 fallback = absent else 7u8;
+    if fallback != 7 { return 5; }
+    u8! failure = 0;
+    Result<u8, u8> outcome = Result<u8, u8>:Err(9);
+    u8 recovered = outcome else match { Result<u8, u8>:Err(error) { failure = error; break 3u8; } };
+    if failure != 9 || recovered != 3 { return 6; }
+
+    Pair<[]u8(), u16> pair = {first = answer, second = 55};
+    auto get = pair.first;
+    if get() != 42 || pair.second != 55 { return 7; }
+    Tuple<> empty = [];
+    #error_if(type(empty):type:fields:len != 0);
+    Tuple<u8, bool, u32> triple = [7, true, 42];
+    auto [count, ready, code] = triple;
+    if count != 7 || !ready || code != 42 { return 9; }
+
+    {
+        Option<Owned> selected = Option<Owned>:Some(Owned {value = 1});
+        match ~selected {
+            Option<Owned>:Some(item) { if item.value != 1 || destroyed != 0 { return 10; } }
+            Option<Owned>:None { return 11; }
+        };
+        Result<Owned, Owned> item = Result<Owned, Owned>:Ok(Owned {value = 2});
+        Owned owned = item else return 12;
+        if owned.value != 2 || destroyed != 1 { return 13; }
+        Tuple<Owned, u8, Owned> tuple = [Owned {value = 3}, 8, Owned {value = 4}];
+        auto [head, middle, void] = tuple;
+        if head.value != 3 || middle != 8 || destroyed != 1 { return 14; }
+    }
+    if destroyed != 1342 { return 15; }
+
+    u8 raised = increment(Result<u8, Owned>:Ok(41)) else return 16;
+    if raised != 42 { return 17; }
+    Result<u8, Owned> forwarded = increment(Result<u8, Owned>:Err(Owned {value = 5}));
+    match ~forwarded {
+        Result<u8, Owned>:Ok(value) { if value == 0 { return 18; } return 19; }
+        Result<u8, Owned>:Err(error) { if error.value != 5 || destroyed != 1342 { return 20; } }
+    };
+    if destroyed != 13425 { return 29; }
+    return 0;
+}
+
+i32 checkCloning() {
+    #error_if(Clone in Option<Owned> || Clone in Result<u8, Owned> || Clone in Pair<Owned, u8> || Clone in Tuple<u8, Owned>);
+    #error_if(!(Clone in Option<void> && Clone in Result<void, void> && Clone in Tuple<>));
+    Option<String>! maybe = Option<String>:Some(String:new("first"));
+    Option<String> kept = Clone:clone(maybe);
+    match maybe! {
+        Option<String>:Some(text) { text[0]! = 'F'; }
+        Option<String>:None { return 61; }
+    };
+    String prior = kept else return 62;
+    if prior != "first" { return 63; }
+
+    Result<void, String> reply = Result<void, String>:Err(String:new("reason"));
+    Result<void, String> saved = Clone:clone(reply);
+    match ~saved {
+        Result<void, String>:Ok { return 64; }
+        Result<void, String>:Err(error) { if error != "reason" { return 65; } }
+    };
+    Result<void, void> ok = Result<void, void>:Ok;
+    Result<void, void> okCopy = Clone:clone(ok);
+    if void payload = okCopy {}
+    else { return 66; }
+    Option<void> present = Option<void>:Some;
+    Option<void> presentCopy = Clone:clone(present);
+    if void payload = presentCopy {}
+    else { return 67; }
+
+    Pair<void, String>! pair = {second = String:new("pair")};
+    Pair<void, String> pairCopy = Clone:clone(pair);
+    pair.second[0]! = 'P';
+    if pairCopy.second != "pair" { return 68; }
+
+    Tuple<> empty = [];
+    Tuple<> emptyCopy = Clone:clone(empty);
+    #error_if(type(emptyCopy):type:fields:len != 0);
+    Tuple<String, usize, void>! tuple = [String:new("tuple"), 9, void];
+    Tuple<String, usize, void> tupleCopy = Clone:clone(tuple);
+    tuple.items[0][0]! = 'T';
+    auto [text, number, void] = tupleCopy;
+    if text != "tuple" || number != 9 { return 69; }
+
+    Tuple<Tuple<>, Tuple<String, Tuple<>>>! nested = [[], [String:new("nested"), []]];
+    Tuple<Tuple<>, Tuple<String, Tuple<>>> nestedCopy = Clone:clone(nested);
+    nested.items[1].items[0][0]! = 'N';
+    auto [outerEmpty, description] = nestedCopy;
+    auto [name, innerEmpty] = description;
+    #error_if(type(outerEmpty):type:fields:len != 0 || type(innerEmpty):type:fields:len != 0);
+    if name != "nested" || nested.items[1].items[0] != "Nested" { return 70; }
+    return 0;
+}
+
+bool hashMatches<type... Ts>(u64 seed, u64 expected, Ts... values) {
+    for auto value in values {
+        if Hash:hash(value, seed) != expected { return false; }
+    }
+    return true;
+}
+
+type CityKey {
+    public u8[] city, country;
+    trait Hash {
+        u64 hash(self, u64 seed) => Hash:hash(self.country, Hash:hash(self.city, seed));
+    }
+}
+
+i32 checkHash(u64 seed) {
+    u8[8] small = [42, 0, 0, 0, 0, 0, 0, 0];
+    u64 expected = Hash:hash(small, seed);
+    if !hashMatches(seed, expected, 42i8, 42i16, 42i32, 42i64, 42isize, 42u8, 42u16, 42u32, 42u64, 42usize) {
+        return 21;
+    }
+    u8[8] negative = [255; 8];
+    if !hashMatches(seed, Hash:hash(negative, seed), -1i8, -1i16, -1i32, -1i64, -1isize, !0u64, !0usize) {
+        return 22;
+    }
+    if !hashMatches(seed, Hash:hash(u8[8] [0; 8], seed), 0i8, 0i64, 0isize, 0u64, 0usize) { return 23; }
+    u8[8] min = [0, 0, 0, 0, 0, 0, 0, 128];
+    u8[8] max = [255, 255, 255, 255, 255, 255, 255, 127];
+    if !hashMatches(seed, Hash:hash(min, seed), -9223372036854775808i64, -9223372036854775808isize) || !hashMatches(seed, Hash:hash(max, seed), 9223372036854775807i64, 9223372036854775807isize) { return 24; }
+
+    u8[3]! bytes = [97, 0, 98];
+    String text = String:new(bytes[..]);
+    u8[] slice = bytes[..];
+    u8![] mutable = bytes[..];
+    u64 textHash = Hash:hash(text, seed);
+    if !hashMatches(seed, textHash, bytes, slice) || Hash:hash(mutable, seed) != textHash { return 25; }
+    if text != bytes || text < slice || slice < text || !(text < "a\0c") || !("a" < text) { return 26; }
+    u8[1] highByte = [255];
+    String high = String:new(highByte[..]);
+    if !(text < high) || high < text || high < high { return 27; }
+
+    CityKey city = {city = "Xi'an", country = "CN"};
+    if Hash:hash(city, seed) != Hash:hash("CN", Hash:hash("Xi'an", seed)) { return 28; }
+    return 0;
+}
+
+i32 main() {
+    i32 cloning = checkCloning();
+    if cloning != 0 { return cloning; }
+    i32 values = checkValues();
+    if values != 0 { return values; }
+    for u64 seed in (u64[3] [0, 17, !0u64]) {
+        i32 hashes = checkHash(seed);
+        if hashes != 0 { return hashes; }
+    }
+    return checkHashVectors();
+}

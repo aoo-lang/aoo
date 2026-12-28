@@ -110,9 +110,9 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
         def query(position: Message) -> Any:
             return client.request("textDocument/documentHighlight", textDocument={"uri": path.as_uri()}, position=position)
         client.open(path, text)
-        legend = client.capabilities["semanticTokensProvider"]["legend"]["tokenTypes"]
-        data = client.request("textDocument/semanticTokens/full", textDocument={"uri": path.as_uri()})["data"]
-        type_positions = set()
+        legend: list[str] = client.capabilities["semanticTokensProvider"]["legend"]["tokenTypes"]
+        data: list[int] = client.request("textDocument/semanticTokens/full", textDocument={"uri": path.as_uri()})["data"]
+        type_positions: set[tuple[int, int]] = set()
         line = column = 0
         for delta_line, delta_column, length, kind, _ in zip(*[iter(data)] * 5):
             line += delta_line
@@ -129,8 +129,8 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
                     result = query({**start, "character": start["character"] + shift})
                     if spelling in excluded:
                         # A caret directly after an identifier still belongs to it.
-                        expected = [] if site is sites[0] else query({**start, "character": start["character"] - 1})
-                        check(result == expected, f"Excluded punctuation {spelling!r}: {result!r}")
+                        expected_punctuation: list[Message] = [] if site is sites[0] else query({**start, "character": start["character"] - 1})
+                        check(result == expected_punctuation, f"Excluded punctuation {spelling!r}: {result!r}")
                     elif spelling[shift] in "<>" and (start["line"], start["character"] + shift) in type_positions:
                         check(result == [], f"Generic angle {spelling!r} at {start} + {shift}: {result!r}")
                     else:
@@ -219,11 +219,11 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
                   for item in result), f"member name at shared caret boundary: {result!r}")
 
         for name, declaration, member in (
-            ("array.aoo", "export type Array<", "    Array<T> new("),
-            ("string.aoo", "export type String {", "    String fromFormat<"),
+            ("container/array.aoo", "export type Array<", "    Array<T> new("),
+            ("text/string.aoo", "export type String {", "    String fromFormat<"),
         ):
-            container = ROOT / "std/container" / name
-            original = container.read_bytes()
+            source_path = ROOT / "std" / name
+            original = source_path.read_bytes()
             source = original.decode()
             lines = source.splitlines()
             begin = next(i for i, line in enumerate(lines) if line.startswith(declaration))
@@ -231,28 +231,36 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
             public = lines.index("public:", begin, end)
             method = next(i for i in range(public, end) if lines[i].startswith(member))
             folds = ((begin, end), (public, end), (method, lines.index("    }", method, end) - 1))
-            client.open(container, source)
-            document = {"uri": container.as_uri()}
+            client.open(source_path, source)
+            document = {"uri": source_path.as_uri()}
             ranges = client.request("textDocument/foldingRange", textDocument=document)
             check(all({"startLine": begin, "endLine": end} in ranges for begin, end in folds), repr(ranges))
-            emitted = check_process.run([compiler, "--no-std", "--emit", "token", container],
+            emitted = check_process.run([compiler, "--no-std", "--emit", "token", source_path],
                                      capture_output=True, check=True, timeout=20)
             lexed = from_lexer(emitted.stdout, original)
             opens = [item["range"]["start"] for item in lexed["["]]
             expected: dict[str, list[Message]] = {}
+            lambda_arrows: list[Message] = []
             for match in re.finditer(rb"(?<!op)\[([^\]\r\n]*)\]", original):
                 if position(match.start(), original) not in opens:
                     continue
                 contents = match[1]
-                label = ("slice type" if not contents else "array type" if contents == b"auto" else
-                         "slice" if contents.startswith(b"..") or contents == b"range" else "index")
+                closure = re.match(rb"[ \t]+\w+[ \t]+\([^\r\n)]*\)[ \t]*(=>)", original[match.end():]) if not contents else None
+                if closure:
+                    lambda_arrows.append(position(match.end() + closure.start(1), original))
+                    label = "lambda capture"
+                else:
+                    label = ("slice type" if not contents else "array type" if contents == b"auto" else
+                             "slice" if contents.startswith(b"..") or contents == b"range" else "index")
                 spans = [(match.start(), match.end())] if not contents else [
                     (match.start(), match.start() + 1), (match.end() - 1, match.end())
                 ]
                 expected.setdefault(label, []).extend({"kind": 1, "range": {
                     "start": position(first, original), "end": position(last, original),
                 }} for first, last in spans)
-            expected["expression body"] = lexed["=>"]
+            for item in lexed["=>"]:
+                role = "lambda body" if item["range"]["start"] in lambda_arrows else "expression body"
+                expected.setdefault(role, []).append(item)
             for item in lexed.get(":=", []):
                 line, column = (cast(int, item["range"]["start"][part]) for part in ("line", "character"))
                 role = "transfer assignment" if lines[line][:column].rstrip().endswith("]") else "transfer initializer"
@@ -274,9 +282,9 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
             for label, sites in expected.items():
                 for item in sites:
                     result = client.request("textDocument/documentHighlight", textDocument=document, position=item["range"]["start"])
-                    matches = [] if label in ("slice", "index") else sites
+                    matches = [] if label in ("slice", "index") else [item] if label == "lambda capture" else sites
                     check(result == matches, f"{name} {label} at {item}: {result!r} != {matches!r}")
-            client.close(container)
+            client.close(source_path)
 
 
 def highlight_roles(compiler: Path, root: Path) -> None:

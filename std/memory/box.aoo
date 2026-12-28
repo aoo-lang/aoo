@@ -1,0 +1,64 @@
+module std:memory;
+
+import std:{Clone, panic, memory:{allocRaw, alloc, free}};
+import std:internal:copy:{canCopy, copyValue};
+
+/// Owns a value in a heap allocation. Moving the box retains the address of the value.
+///
+/// ```aoo
+/// import std:memory:Box;
+/// Box<u32>! box = Box:adopt(20u32);
+/// *box.getMut() = 42;
+/// if box.into() != 42 { return 1; }
+/// ```
+export type Box<type T> {
+    dup = void;
+    T!*? cell;
+
+public:
+    /// Moves a value into a new allocation. Panics if allocation fails.
+    Box<T> adopt(~T value) {
+        if T == void {
+            T!* pointer = allocRaw(1) as T!*? else panic("allocation failed");
+            return {cell = pointer};
+        }
+        else {
+            T!* pointer = alloc<T>(~value) else panic("allocation failed");
+            return {cell = pointer};
+        }
+    }
+
+    /// Borrows the stored value.
+    T* get(self) => self.cell??;
+
+    /// Borrows the stored value mutably.
+    T!* getMut(self!) => self.cell??;
+
+    /// Releases the allocation and returns ownership of the stored value.
+    T into(~self!) {
+        T!* pointer = self.cell??;
+        self.cell = void;
+        if T != void {
+            T value := *pointer;
+            free(pointer);
+            return value;
+        }
+        else { free(pointer); }
+    }
+
+    /// Allocates independent storage and copies the value with [`std:Clone`] or `dup`.
+    Box<T> clone(self) if canCopy<T> {
+        if T == void { return self:adopt(void); }
+        else { return self:adopt(copyValue<T>(*self.get())); }
+    }
+
+    trait Clone if canCopy<T> {
+        Box<T> clone(self) => self.clone();
+    }
+
+    ~self! {
+        T!* pointer = self.cell else return;
+        if T != void { ~*pointer; }
+        free(pointer);
+    }
+}

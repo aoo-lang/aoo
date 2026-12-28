@@ -1,0 +1,14 @@
+type Group<type... Ts> [public: Ts... values;]
+
+Group<u16, ...'f(F'f:type:ReturnType), u64> collect<type... F>(F... functions) => [12u16, ...(functions()), 30u64];
+
+bool ready() => true;
+u32 amount() => 42;
+
+i32 main() {
+    auto [prefix, suffix] = collect();
+    if prefix != 12u16 || suffix != 30u64 { return 1; }
+    auto [first, flag, number, last] = collect(ready, amount);
+    if first != 12u16 || !flag || number != 42u32 || last != 30u64 { return 2; }
+    return 42;
+}

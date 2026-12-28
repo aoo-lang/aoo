@@ -1,4 +1,4 @@
-import std:{io:print, container:String, mem:{alloc, free}};
+import std:{io:print, text:String, memory:{alloc, free}};
 
 type Logger {
     public String name;

@@ -1,0 +1,137 @@
+module std:internal:decimal;
+
+import std:Option;
+import std:primitive:{Float, Integer, Number, SignedInteger};
+
+bool isDigit(u8 byte) => byte >= '0' && byte <= '9';
+
+Option<T> parseInteger<Integer T>(u8[] text, usize start, bool negative) {
+    if negative && !(SignedInteger in T) { return None; }
+    usize width = T:type:size * 8;
+    u64! limit = !0u64 >> (64 - width);
+    if SignedInteger in T {
+        limit >>= 1;
+        if negative { limit++; }
+    }
+    u64! magnitude = 0;
+    for usize index in start..text.len() {
+        u8 byte = text[index];
+        if !isDigit(byte) { return None; }
+        u64 digit = (byte - '0') as u64;
+        if magnitude > (limit - digit) / 10 { return None; }
+        magnitude = magnitude * 10 + digit;
+    }
+    if negative && magnitude != 0 { return Some((!(magnitude - 1)) as T); }
+    return Some(magnitude as T);
+}
+
+type Magnitude {
+public:
+    // With base 10^9, two limbs also cover exponents slightly above usize's range.
+    u64 high;
+    u64 low;
+}
+
+u64 limited(Magnitude value) {
+    if value.high != 0 || value.low > 400 { return 400; }
+    return value.low;
+}
+
+u64 distance(Magnitude bigger, Magnitude smaller) {
+    u64! difference = 400;
+    if bigger.high == smaller.high { difference = bigger.low - smaller.low; }
+    else if bigger.high == smaller.high + 1 { difference = (1000000000 - smaller.low) + bigger.low; }
+    if difference > 400 { return 400; }
+    return difference;
+}
+
+i32 adjustedPoint(usize whole, usize leadingZeros, Magnitude exponent, bool negativeExponent) {
+    bool negativePoint = whole < leadingZeros;
+    usize! places = 0;
+    if negativePoint { places = leadingZeros - whole; }
+    else { places = whole - leadingZeros; }
+    Magnitude point = {high = (places / 1000000000) as u64, low = (places % 1000000000) as u64};
+    if negativePoint == negativeExponent {
+        u64! sum = limited(point) + limited(exponent);
+        if sum > 400 { sum = 400; }
+        if negativePoint { return -(sum as i32); }
+        return sum as i32;
+    }
+    if point.high > exponent.high || (point.high == exponent.high && point.low >= exponent.low) {
+        i32 difference = distance(point, exponent) as i32;
+        if negativePoint { return -difference; }
+        return difference;
+    }
+    i32 difference = distance(exponent, point) as i32;
+    if negativeExponent { return -difference; }
+    return difference;
+}
+
+Option<T> parseFloat<Float T>(u8[] text, usize start, bool negative) {
+    module:Decimal! decimal = {digits = [0; 768], length = 0, point = 0, sticky = false};
+    usize! index = start, leadingZeros = 0, whole = 0;
+    bool! seenDigit = false, seenPoint = false;
+    for index < text.len() {
+        u8 byte = text[index];
+        if byte == '.' && !seenPoint {
+            seenPoint = true;
+            index++;
+            continue;
+        }
+        if !isDigit(byte) { break; }
+        seenDigit = true;
+        if !seenPoint { whole++; }
+        if decimal.length == 0 && byte == '0' {
+            leadingZeros++;
+        }
+        else if decimal.length < 768 {
+            decimal.digits[decimal.length] = byte;
+            decimal.length++;
+        }
+        else if byte != '0' {
+            decimal.sticky = true;
+        }
+        index++;
+    }
+    if !seenDigit { return None; }
+
+    Magnitude! exponent = {high = 0, low = 0};
+    bool! negativeExponent = false;
+    if index < text.len() {
+        if text[index] != 'e' && text[index] != 'E' { return None; }
+        index++;
+        if index == text.len() { return None; }
+        if text[index] == '+' || text[index] == '-' {
+            negativeExponent = text[index] == '-';
+            index++;
+            if index == text.len() { return None; }
+        }
+        for index < text.len() {
+            u8 byte = text[index];
+            if !isDigit(byte) { return None; }
+            // The bound exceeds every possible byte count in a usize.
+            // Beyond it, cancellation cannot bring the point into either float's range.
+            if exponent.high < 100000000000 {
+                u64 low = exponent.low * 10 + (byte - '0') as u64;
+                exponent.high = exponent.high * 10 + low / 1000000000;
+                exponent.low = low % 1000000000;
+            }
+            index++;
+        }
+    }
+
+    decimal.point = adjustedPoint(whole, leadingZeros, exponent, negativeExponent);
+    return module:roundingValue<T>(decimal, negative);
+}
+
+/// Parses decimal text using the standard library's shared rounding rules.
+export Option<T> parseNumber<Number T>(u8[] text) {
+    if text.len() == 0 { return None; }
+    bool negative = text[0] == '-';
+    usize! start = 0;
+    if negative || text[0] == '+' { start = 1; }
+    if start == text.len() { return None; }
+
+    if Float in T { return parseFloat<T>(text, start, negative); }
+    else { return parseInteger<T>(text, start, negative); }
+}

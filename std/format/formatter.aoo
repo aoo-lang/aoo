@@ -1,0 +1,28 @@
+module std:format;
+
+import std:format:Display;
+import std:io:ByteSink;
+
+/// A byte destination for formatting through a [`Display`] trait pointer.
+///
+/// ```aoo
+/// import std:{text:String, format:{Display, Formatter}, io:ByteSink};
+/// i32 number = 12;
+/// Display* value = &number as Display*;
+/// String! text = String:new("");
+/// Formatter! out = Formatter:new(&text! as ByteSink!*);
+/// value->format_dyn(out!);
+/// if text != "12" { return 1; }
+/// ```
+export type Formatter {
+    ByteSink!* sink;
+
+public:
+    /// Borrows a sink that must stay alive while the formatter is in use.
+    Formatter new(ByteSink!* sink) => {sink = sink};
+
+    /// Forwards appended bytes to the borrowed sink.
+    trait ByteSink {
+        void append(self!, u8[] bytes) => self.sink->append(bytes);
+    }
+}

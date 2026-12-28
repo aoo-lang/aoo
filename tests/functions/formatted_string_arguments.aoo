@@ -1,4 +1,4 @@
-import std:container:String;
+import std:text:String;
 
 void print<u8[auto]... Pieces, type... Ts>(Ts... args) {}
 void printWide<u16[auto]... Pieces, type... Ts>(Ts... args) {}

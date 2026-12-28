@@ -83,7 +83,7 @@ The comptime arguments of the trait can't be less visible than both the declarat
 ```aoo
 module app;
 
-import std:fmt:Display;
+import std:format:Display;
 
 type Point {...} // Private to this file.
 trait Display in Point {...} // OK: `print` in `std:io` uses it for a `Point`, although `std:io` can't name `Point`.

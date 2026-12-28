@@ -1,0 +1,26 @@
+module std:internal:hash;
+
+import std:Option;
+
+export i32 checkSeedEntropy() {
+    for u32 failure in 0..2 {
+        u32! calls = 0;
+        auto draw = [u32!* counter = &calls!, u32 failedAt = failure] Option<u32> () {
+            u32 current = *counter;
+            (*counter)++;
+            if current == failedAt { return Option<u32>:None; }
+            return Option<u32>:Some(0xA0B0C0D0u32 + current);
+        };
+        if (auto unexpected = module:readHashSeed(draw)) { return 51; }
+        if calls != failure + 1 { return 52; }
+    }
+    u32! calls = 0;
+    auto draw = [u32!* counter = &calls!] Option<u32> () {
+        u32 current = *counter;
+        (*counter)++;
+        return Option<u32>:Some(0xA0B0C0D0u32 + current);
+    };
+    u64 seed = module:readHashSeed(draw) else return 53;
+    if calls != 2 || seed != 0xA0B0C0D1A0B0C0D0u64 { return 54; }
+    return 0;
+}

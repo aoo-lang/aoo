@@ -1,4 +1,4 @@
-import std:{io:print, container:String};
+import std:{io:print, text:String};
 
 enum Grade { A, B, C, D, E, F }
 

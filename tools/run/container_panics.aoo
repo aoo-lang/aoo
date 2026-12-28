@@ -1,6 +1,6 @@
 module container_panics;
 
-import std:container:{Array, String};
+import std:{container:Array, text:String};
 
 export void emptyPop() {
     Array<u8>! a = Array<u8>:new();

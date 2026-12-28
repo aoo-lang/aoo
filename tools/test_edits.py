@@ -35,9 +35,11 @@ def check_file(compiler: Path, path: Path) -> int:
         for edit, code in mutations(path):
             scratch.write_bytes(code.encode("utf-8"))
             description = f"{path.relative_to(ROOT)} {edit}"
+            # MIR includes the standard library and can exceed 11 MB per edit.
+            # Allow for parallel compilation and serialization before treating a check as hung.
             try:
                 result = check_process.run(
-                    [compiler, "--emit", "mir", scratch], cwd=directory, timeout=20,
+                    [compiler, "--emit", "mir", scratch], cwd=Path(directory), timeout=120,
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False,
                 )
             except subprocess.TimeoutExpired as error:

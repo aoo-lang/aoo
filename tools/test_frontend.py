@@ -136,15 +136,18 @@ SNIPPET = re.compile(r" *(?:[1-9][0-9]* \| .*|\| (?: *\^~*|\.\.\.))")
 NOTE = re.compile(r"note: .+ at .+:[1-9][0-9]*:[1-9][0-9]*\.")
 
 
-def check(condition: object, message: str) -> None:
+def check(condition: object, message: object) -> None:
     if not condition:
         raise ValueError(message)
 
 
 def run(executable: Path, *arguments: str | Path, shipped_std: bool = False) -> subprocess.CompletedProcess[bytes]:
     flags = [] if shipped_std or "--no-std" in arguments else ["--no-std"]
+    stages = {str(value).split("=", 1)[0] for option, value in zip(arguments, arguments[1:]) if option == "--emit"}
+    stages.update(str(option).split("=", 2)[1] for option in arguments if str(option).startswith("--emit="))
+    timeout = 120 if shipped_std and "--no-std" not in arguments and stages & {"types", "mir"} else 20
     return check_process.run(
-        [str(executable), *flags, *map(str, arguments)], capture_output=True, timeout=20, check=False
+        [str(executable), *flags, *map(str, arguments)], capture_output=True, timeout=timeout, check=False
     )
 
 

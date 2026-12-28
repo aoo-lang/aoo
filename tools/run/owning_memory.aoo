@@ -1,0 +1,137 @@
+import std:{Clone, memory:{Box, Dyn, SharedPtr, swap}};
+import std:text:{CString, toCString};
+import "C":{startCountingCaptureAllocations, captureAllocations, captureReleases};
+
+type Tracked {
+    dup = void;
+
+public:
+    u32 value;
+    u32!* drops;
+
+    u32 clone(self) => self.value;
+
+    ~self! { (*self.drops)++; }
+
+    trait Clone {
+        Tracked clone(self) => {value = self.value, drops = self.drops};
+    }
+}
+
+trait Counter {
+    u32 read(self);
+    void advance(self!);
+}
+
+trait Counter in Tracked {
+    u32 read(self) => self.value;
+    void advance(self!) { self.value++; }
+}
+
+type Doubled {
+public:
+    Tracked inner;
+
+    trait Counter {
+        u32 read(self) => self.inner.value * 2;
+        void advance(self!) { self.inner.value += 3; }
+    }
+}
+
+bool boxes(u32!* drops) {
+    Box<Tracked>! original = Box:adopt(Tracked {value = 5, drops = drops});
+    Tracked* before = original.get();
+    Box<Tracked>! moved = original;
+    if before != moved.get() { return false; }
+    moved.getMut()->value! = 6;
+    Box<Tracked> copy = moved.clone();
+    if copy.get() == before || copy.get()->value != 6 { return false; }
+    Tracked value = moved.into();
+    return *drops == 0 && value.value == 6 && copy.get()->value == 6;
+}
+
+bool dynamics(u32!* drops) {
+    Dyn<Counter>! a = Dyn<Counter>:adopt(Tracked {value = 8, drops = drops});
+    Dyn<Counter>! b = Dyn<Counter>:adopt(Doubled {inner = Tracked {value = 7, drops = drops}});
+    a.getMut()->advance();
+    b.getMut()->advance();
+    Dyn<Counter> moved = b;
+    return a.get()->read() == 9 && moved.get()->read() == 20 && *drops == 2;
+}
+
+bool sharing(u32!* drops) {
+    SharedPtr<Tracked> empty = {};
+    if empty || empty.get() != void || empty.getMut() != void || empty.strongCount() != 0 || empty.share() { return false; }
+    SharedPtr<Tracked> first = SharedPtr:adopt(Tracked {value = 10, drops = drops});
+    if !first || first.strongCount() != 1 { return false; }
+    {
+        SharedPtr<Tracked> second = first.share();
+        if second.strongCount() != 2 { return false; }
+        (second.getMut()??)->value! = 11;
+        if ((first.get()??)->value != 11) { return false; }
+        SharedPtr<Tracked> independent = first.clone();
+        if independent.strongCount() != 1 || independent.get() == first.get() { return false; }
+        (independent.getMut()??)->value! = 23;
+        if ((first.get()??)->value != 11 || *drops != 4) { return false; }
+    }
+    return first.strongCount() == 1 && *drops == 5;
+}
+
+Tracked!* sameAddress(Tracked!* address) => address;
+
+bool swapping(u32!* drops) {
+    Tracked! left = {value = 1, drops = drops}, right = {value = 2, drops = drops};
+    Tracked!* address = &left!;
+    Tracked!* alias = sameAddress(address);
+    swap(address, alias);
+    if left.value != 1 || *drops != 6 { return false; }
+    swap(address, &right!);
+    return left.value == 2 && right.value == 1 && *drops == 6;
+}
+
+type Empty {}
+
+bool emptyStorage() {
+    Box<void> zero = Box<void>:adopt(void);
+    Box<void> clone = zero.clone();
+    if zero.get() == clone.get() { return false; }
+    clone.into();
+    zero.into();
+    Box<Empty> item = Box:adopt(Empty {});
+   item.into();
+    return true;
+}
+
+bool counts(i32 expected) => captureAllocations() == expected && captureReleases() == expected;
+
+bool primitives() {
+    Box<u32> primitive = Box:adopt(42u32);
+    Box<u32> cloned = primitive.clone();
+    if primitive.get() == cloned.get() { return false; }
+    return cloned.into() == 42;
+}
+
+bool cStrings() {
+    if CString invalid = toCString("a\0b") { return false; }
+    if !counts(11) { return false; }
+    u8*?! borrowed = void;
+    {
+        CString owned = toCString("oak") else return false;
+        borrowed = owned.ptr();
+        if captureAllocations() != 12 || captureReleases() != 11 || (borrowed??)[3usize] != 0 { return false; }
+    }
+    return counts(12);
+}
+
+i32 main() {
+    startCountingCaptureAllocations();
+    u32! drops = 0;
+    if !boxes(&drops!) || drops != 2 || !counts(2) { return 1; }
+    if !dynamics(&drops!) || drops != 4 || !counts(4) { return 2; }
+    if !sharing(&drops!) || drops != 6 || !counts(6) { return 3; }
+    if !swapping(&drops!) || drops != 8 || !counts(6) { return 4; }
+    if !emptyStorage() || !counts(9) { return 5; }
+    if !primitives() || !counts(11) { return 6; }
+    if !cStrings() { return 7; }
+    return 42;
+}

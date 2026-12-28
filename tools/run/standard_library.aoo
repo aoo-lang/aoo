@@ -1,9 +1,10 @@
 import std:io:{print, println, eprint, eprintln};
-import std:mem:{alloc, allocRaw, free};
+import std:memory:{alloc, allocRaw, free};
 
 type Pair {
-    public u8 first;
-    public i32 second;
+public:
+    u8 first;
+    i32 second;
 }
 
 i32 main() {

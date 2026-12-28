@@ -176,7 +176,17 @@ def standard_forwarded_packs(compiler: Path, root: Path) -> None:
     program: Message = {"name": "app", "arguments": [app.name, str(ROOT / "std")]}
     signature = ("void ByteSink:appendFormat<u8[auto]... Pieces, Printable... Ts>(self!, Ts... args) "
                  "if Pieces:len == 0 || Pieces:len == Ts:len + 1")
-    docs = "Appends the bytes of its arguments and any formatted text pieces."
+    docs = (
+        "Writes argument displays in order with no implicit separator.\n"
+        "A formatted string interleaves its literal pieces with the argument displays.\n"
+        "\n"
+        "```aoo\n"
+        "import std:text:String;\n"
+        "String! text = String:new(\"count=\");\n"
+        "text.appendFormat(f\"{2u8}/{3u8}\");\n"
+        "if text != \"count=2/3\" { return 1; }\n"
+        "```"
+    )
     with server(compiler, root, [program], capabilities=MARKDOWN, stdio=True) as client:
         client.open(output, code)
         for version, calls in enumerate(("", one, one + two, ""), 1):
@@ -233,8 +243,9 @@ void offset<type T>(T x) { auto next = x + 1; }
     empty = "void two() { inner<true>(); innerTypes<true>(); outer<true>(); offset<u8>(4); }\n"
     inactive = "void three() { inner<false>(); innerTypes<false>(); outer<false>(); }\n"
     uri = path.as_uri()
+    edits = ("", nonempty, empty, empty + inactive + nonempty, nonempty + inactive + empty, "")
     with server(compiler, root, stdio=True) as client:
-        for version, extra in enumerate(("", nonempty, empty, empty + inactive + nonempty, nonempty + inactive + empty, ""), 1):
+        for version, extra in enumerate(edits, 1):
             code = base + extra
             if version == 1:
                 client.open(path, code)
@@ -280,7 +291,7 @@ void offset<type T>(T x) { auto next = x + 1; }
         counts = (HOVER_LIMITS["pack"] + 1, HOVER_LIMITS["pack"] + 2)
         large = ["outer<true>(" + ", ".join("1u8" for _ in range(count)) + ");" for count in counts]
         code = base + "void big() { outer<true>(1u8, 2u8); " + " ".join(large) + " }\n"
-        version += 1
+        version = len(edits) + 1
         client.edit(path, version, code)
         check(not [issue for issue in client.diagnostics(path, version) if issue["severity"] == 1], code)
         at = code.index("inputs:len") + len("inputs:")

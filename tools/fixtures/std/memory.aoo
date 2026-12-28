@@ -1,4 +1,4 @@
-module std:mem;
+module std:memory;
 
 export T!*? alloc<type T>(~T value) => void;
 export void free<type T>(T!* p) {}

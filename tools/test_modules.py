@@ -141,10 +141,14 @@ def check_split_standard_library(executable: Path, root: Path) -> None:
     installed = install_compiler(executable, root)
     library = root / "lib/aoo/std"
     shutil.copytree(development, library)
-    code = ('import std:{container:{String, Array}, fmt:Display, io:println}; '
+    code = ('import std:{Hash, Option, Ordered, Tuple, container:Array, text:String, format:Display, io:println}; '
             'i32 main() { Array<u8> values = Array<u8>:new(); '
             'usize count = values.len(); Display* item = &count as Display*; '
-            'String text = String:fromFormat(f"len={item}"); println(text); return 0; }')
+            'String text = String:fromFormat(f"len={item}"); println(text); '
+            'Tuple<u64, bool> tuple = [Hash:hash(text, 0), Ordered in String]; '
+            'Option<Tuple<u64, bool>> some = Option<Tuple<u64, bool>>:Some(~tuple); '
+            'auto result = some else return 1; auto [hash, valid] = result; '
+            'return if (valid && hash == Hash:hash(text[..], 0)) 0 else 2; }')
     arguments = ("--emit", "mir", "--literal-code", code)
 
     for compiler, standard_library in ((executable, development), (installed, library)):
@@ -161,20 +165,26 @@ def check_split_standard_library(executable: Path, root: Path) -> None:
             check(bodies and all(row["complete"] for row in bodies), "split standard library has incomplete MIR")
             check(any(row["function"] == "format_dyn" for row in bodies), "Display lost its default dynamic method")
             files = {Path(str(row["file"])) for row in bodies}
-            check({standard_library / path for path in ("container/array.aoo", "container/string.aoo",
-                                                         "fmt/primitives.aoo", "io/print.aoo")} <= files,
+            check({standard_library / path for path in ("container/array.aoo", "text/string.aoo",
+                                                         "format/primitives.aoo", "io/print.aoo")} <= files,
                   "standard library did not load the expected split sources")
 
-    replacement = write(root, "replacements.aoo", "module std:container; export type Array<type T> { public T item; } "
-                        "export type String { public u8 item; }")
-    use_replacement = ('import std:container:{Array, String}; i32 main() { Array<u8> a = {item = 21}; '
-                       'String b = {item = 21}; return (a.item + b.item) as i32; }')
-    result = run(installed, "--no-std-module", "std:container", replacement, "--emit", "mir", "--literal-code",
-                 use_replacement, shipped_std=True)
+    replacement = root / "container-replacement"
+    shutil.copytree(development / "container", replacement)
+    marker = write(replacement, "marker.aoo", "module std:container; export u8 replacementMarker() => 21;")
+    use_replacement = ('import std:{Hash, container:{Array, replacementMarker}, text:String}; '
+                       'i32 main() { Array<u8>! a = Array<u8>:new(); a.push(replacementMarker()); '
+                       'u8 item = a[0]; '
+                       'u64 left = Hash:hash(item, 1); if left != Hash:hash(21u64, 1) { return 1; } '
+                       'String b = String:new("b"); if b.len() != 1 { return 3; } return (item + replacementMarker()) as i32; }')
+    result = run(installed, "--no-std-module", "std:container", *sorted(replacement.glob("*.aoo")), "--emit", "mir",
+                 "--literal-code", use_replacement, shipped_std=True)
     check(result.returncode == 0 and not result.stderr, result.stderr.decode(errors="replace"))
     bodies = records("mir", result.stdout)
     check(bodies and all(row["complete"] and Path(str(row["file"])).parent != library / "container" for row in bodies),
           "excluding std:container kept part of the original module")
+    check(any(row["function"] == "replacementMarker" and Path(str(row["file"])) == marker for row in bodies),
+          "excluding std:container did not select the marked replacement")
 
 
 def check_imports(executable: Path, root: Path) -> None:
@@ -314,7 +324,7 @@ import sample:b;
         ("import std:io:print as void;", "resolve.void-alias"),
         ("export std:io:print as print;", "resolve.reexport-same-name"),
         ("import std:{io:print as say, *};", "resolve.wildcard-branch"),
-        ("import std:io:{print as say, *, read as get};", "resolve.wildcard-group"),
+        ("import std:io:{print as say, *, readLine as get};", "resolve.wildcard-group"),
         ("import std:io:{missing as void, *};", "resolve.missing-export"),
     ):
         expect(executable, ["--literal-code", source], ("<literal-code>", 1, code), shipped_std=True)

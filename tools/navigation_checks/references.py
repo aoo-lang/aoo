@@ -5,7 +5,7 @@ from pathlib import Path
 from test_frontend import ROOT, check
 from lsp_checks.client import Message, server
 
-from .support import Token, point, span, token_map, tokens, definition, hover_text, hover, check_use, exact, MARKDOWN
+from .support import Token, point, span, token_map, tokens, definition, hover_text, hover, check_use, exact, MARKDOWN, memory_without_shared_ptr, shared_ptr_program
 
 
 def repository(compiler: Path) -> None:
@@ -16,9 +16,10 @@ def repository(compiler: Path) -> None:
     trait = run / "trait_parameters.aoo"
     operators = run / "operator_paths.aoo"
     runtime = std / "targets" / "x86_64-windows-msvc" / "runtime.h"
+    console = runtime.with_name("console.aoo")
     output = std / "io" / "print.aoo"
     cases = [
-        (std / "mem.aoo", "return obj", "obj", "aooConstant", "T!* obj", "T!* obj", std / "mem.aoo"),
+        (std / "memory.aoo", "return obj", "obj", "aooConstant", "T!* obj", "T!* obj", std / "memory.aoo"),
         (examples / "helloworld.aoo", 'println("Hello', "println", "function", "void std:io:println<u8[auto]... Pieces, Printable... Ts>(Ts... args)", "void println", output),
         (examples / "json.aoo", "wrap(obj[i]", "wrap", "function", "wrap<type T>(T obj)", "wrap<type T>", examples / "json.aoo"),
         (examples / "parameters_and_pointers.aoo", "self.b", "b", "property", "(field) i32 A:b", "a, b", examples / "parameters_and_pointers.aoo"),
@@ -27,11 +28,11 @@ def repository(compiler: Path) -> None:
         (examples / "trait_pointer.aoo", "->move", "move", "method", "void Move:move(self, u32 hours)", "void move(self, u32 hours);", examples / "trait_pointer.aoo"),
         (examples / "trait_pointer.aoo", "speed = 900", "speed", "property", "(field) u32 Plane:speed", "type Plane {\n    public u32 speed", examples / "trait_pointer.aoo"),
         (examples / "trait_pointer.aoo", "speed * hours", "speed", "property", "(field) u32 Car:speed", "type Car {\n    public u32 speed", examples / "trait_pointer.aoo"),
-        (output, "aoo_stdout()", "aoo_stdout", "function", "aoo_stdout(void)", "aoo_stdout(void)", runtime),
+        (console, "WriteConsoleW(handle", "WriteConsoleW", "function", "WriteConsoleW(", "int __stdcall WriteConsoleW(", runtime),
         (std / "iterator.aoo", "Yielded(Y)", "Y", "typeParameter", "type Y", "type Y", std / "iterator.aoo"),
-        (std / "mem.aoo", "allocRaw(T", "allocRaw", "function", "allocRaw(usize size)", "void*? allocRaw", std / "mem.aoo"),
+        (std / "memory.aoo", "allocRaw(T", "allocRaw", "function", "allocRaw(usize size)", "void*? allocRaw", std / "memory.aoo"),
         (std / "std.aoo", "eprintln(message)", "eprintln", "function", "void std:io:eprintln", "void eprintln", output),
-        (std / "container/string.aoo", "Array<u8> bytes;", "Array", "struct", "import type std:container:Array<type T>", "type Array<", std / "container/array.aoo"),
+        (std / "text/string.aoo", "Array<u8> bytes;", "Array", "struct", "import type std:container:Array<type T>", "type Array<", std / "container/array.aoo"),
         (run / "unwrap_blocks.aoo", "Failed(d)", "Failed", "enumMember", "Failed(Digit)", "Failed(Digit)", run / "unwrap_blocks.aoo"),
         (trait, "base.add<N := 21>", "N", "aooConstant", "i32 N := 2", "add<i32 N", trait),
         (trait, "value.scaled(factor", "factor", "aooConstant", "i32 factor := 2", "scaled(self, i32 factor", trait),
@@ -39,32 +40,36 @@ def repository(compiler: Path) -> None:
         (operators, "op+<V :=", "V", "typeParameter", "type V", "op+<type V>(self", operators),
         (operators, "op+<U :=", "U", "typeParameter", "type U", "op+<type U>", operators),
     ]
-    with server(compiler, ROOT) as client:
-        check(client.capabilities["definitionProvider"] and client.capabilities["hoverProvider"], repr(client.capabilities))
-        for path in sorted({row[0] for row in cases}):
-            code = path.read_text("utf-8-sig")
-            uri = path.as_uri()
-            client.open(path, code)
-            marked = token_map(client, uri, code)
-            items = list(marked.values())
-            for source, use, word, kind, signature, site, dest in cases:
-                if source != path:
-                    continue
-                offset = code.index(use) + use.rindex(word)
-                target = dest.read_text("utf-8-sig")
-                start = target.index(site) + site.rindex(word)
-                actual = definition(client, uri, code, offset)
-                check(actual == {"uri": dest.as_uri(), "range": span(target, start, word)}, f"{path} {word}: {actual}")
-                hover(client, uri, code, offset, word, signature)
-                pos = point(code, offset)
-                check(marked.get((pos["line"], pos["character"])) == Token(word, kind, False), f"{path} {word}: {pos}")
-            if path.name == "iterator.aoo":
-                check(Token("Step", "enum", True) in items and Token("Returned", "enumMember", True) in items, repr(items))
-            if path.name == "helloworld.aoo":
-                check(Token("i", "aooConstant", True) in items and Token("i", "aooConstant", False) in items, repr(items))
-                check(Token("io", "namespace", False) in items, repr(items))
-            client.close(path)
-            check(definition(client, uri, code, 0) is None, "closed document retained its index")
+    shared = examples / "shared_ptr.aoo"
+    separate = [row for row in cases if row[0] == shared]
+    ordinary = [row for row in cases if row[0] != shared]
+    for group, programs in ((ordinary, None), (separate, [shared_ptr_program(ROOT)])):
+        with server(compiler, ROOT, programs) as client:
+            check(client.capabilities["definitionProvider"] and client.capabilities["hoverProvider"], repr(client.capabilities))
+            for path in sorted({row[0] for row in group}):
+                code = path.read_text("utf-8-sig")
+                uri = path.as_uri()
+                client.open(path, code)
+                marked = token_map(client, uri, code)
+                items = list(marked.values())
+                for source, use, word, kind, signature, site, dest in group:
+                    if source != path:
+                        continue
+                    offset = code.index(use) + use.rindex(word)
+                    target = dest.read_text("utf-8-sig")
+                    start = target.index(site) + site.rindex(word)
+                    actual = definition(client, uri, code, offset)
+                    check(actual == {"uri": dest.as_uri(), "range": span(target, start, word)}, f"{path} {word}: {actual}")
+                    hover(client, uri, code, offset, word, signature)
+                    pos = point(code, offset)
+                    check(marked.get((pos["line"], pos["character"])) == Token(word, kind, False), f"{path} {word}: {pos}")
+                if path.name == "iterator.aoo":
+                    check(Token("Step", "enum", True) in items and Token("Returned", "enumMember", True) in items, repr(items))
+                if path.name == "helloworld.aoo":
+                    check(Token("i", "aooConstant", True) in items and Token("i", "aooConstant", False) in items, repr(items))
+                    check(Token("io", "namespace", False) in items, repr(items))
+                client.close(path)
+                check(definition(client, uri, code, 0) is None, "closed document retained its index")
 
 
 def edits(compiler: Path, root: Path) -> None:
@@ -414,6 +419,59 @@ def reflection(compiler: Path, root: Path) -> None:
 
     reflection_edits(compiler, root)
     reflection_value_path_edits(compiler, root)
+    reflected_field_default_edits(compiler, root)
+
+
+
+def reflected_field_default_edits(compiler: Path, root: Path) -> None:
+    path = root / "reflected-field-defaults.aoo"
+    uri = path.as_uri()
+    source = (
+        "type Settings { public u16 port = 8080; }\n"
+        "bool optional = Settings:port:has_default;\n"
+        "u16 port() => Settings:port:default_value;\n"
+        "#error_if(!Settings:port:has_default);\n"
+        "#error_if(Settings:port:default_value != 8080);\n"
+    )
+    missing = source.split("#error_if", 1)[0].replace(" = 8080", "") + "#error_if(Settings:port:has_default);\n"
+    updated = source.replace("u16", "u32").replace("8080", "4040")
+    with server(compiler, root) as client:
+        client.open(path, source)
+        for version, code, field_type in ((1, source, "u16"), (2, missing, "u16"), (3, updated, "u32")):
+            if version > 1:
+                client.edit(path, version, code)
+            issues = client.diagnostics(path, version)
+            if version == 2:
+                check(len(issues) == 1 and issues[0]["severity"] == 1 and
+                      issues[0]["code"] == "type.field-default" and
+                      issues[0]["range"] == span(code, code.index("default_value"), "default_value"), repr(issues))
+            else:
+                check(not issues, repr(issues))
+            marked = token_map(client, uri, code)
+            site = code.index(f"{field_type} port") + len(field_type) + 1
+            uses: list[int] = []
+            for item, result, meaning in (
+                ("has_default", "bool", "Whether a value construction may omit this field."),
+                ("default_value", "field type", "Creates a new value from the field's declared default."),
+            ):
+                use = f"Settings:port:{item}"
+                field = code.index(use) + len("Settings:")
+                uses.append(field)
+                check_use(client, path, code, marked, use, "port", f"{field_type} port",
+                          "property", f"(field) {field_type} Settings:port")
+                start = field + len("port:")
+                if item == "default_value" and version == 2:
+                    continue
+                hover(client, uri, code, start, item, f"(reflection item) {item}\nProduces {result}\n\n{meaning}")
+                check(definition(client, uri, code, start) is None, f"unexpected declaration for {item}")
+            position = point(code, uses[0])
+            references = client.request("textDocument/references", textDocument={"uri": uri}, position=position,
+                                        context={"includeDeclaration": True})
+            highlights = client.request("textDocument/documentHighlight", textDocument={"uri": uri}, position=position)
+            for at in (site, *uses):
+                location = span(code, at, "port")
+                check({"uri": uri, "range": location} in references, repr(references))
+                check({"range": location, "kind": 1} in highlights, repr(highlights))
 
 
 def reflection_value_path_edits(compiler: Path, root: Path) -> None:
@@ -629,6 +687,11 @@ def incomplete_types(compiler: Path, root: Path) -> None:
         pos = point(updated, updated.index("missing"))
         check(client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=pos) is None, "outer closure hover")
         client.close(path)
+    program: Message = {
+        "name": "Incomplete SharedPtr type",
+        "arguments": memory_without_shared_ptr(ROOT, callable_types),
+    }
+    with server(compiler, ROOT, [program]) as client:
         text = callable_types.read_text("utf-8-sig")
         client.open(callable_types, text)
         start = text.index("get()??->value + b + c")

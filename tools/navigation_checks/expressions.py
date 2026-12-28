@@ -252,10 +252,10 @@ def literal_contexts(compiler: Path, root: Path) -> None:
     inferred = "Type inferred from context."
     with server(compiler, ROOT, capabilities=MARKDOWN) as client:
         for name, cases in (
-            ("array.aoo", (("self.reserve(1)", "1"), ("self.count == 0", "0"), ("self.storage[i - 1]", "1"))),
-            ("string.aoo", (("0..text.len()", "0"),)),
+            ("container/array.aoo", (("self.reserve(1)", "1"), ("self.count == 0", "0"), ("self.storage[i - 1]", "1"))),
+            ("text/string.aoo", (("0..text.len()", "0"),)),
         ):
-            path = ROOT / "std/container" / name
+            path = ROOT / "std" / name
             code = path.read_text("utf-8")
             client.open(path, code)
             issues = client.diagnostics(path)

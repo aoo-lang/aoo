@@ -1,0 +1,32 @@
+import std:{text:String, format:{Aligned, alignLeft, alignRight, alignCenter, fixed, hex, character}, io:println};
+
+Aligned storedAlignment() {
+    String owned = String:new("中");
+    return alignRight(owned, 4);
+}
+
+i32 main() {
+    println(0.1f32, "/", 0.1f64, "/", 1.0f64, "/", 1e16f64, "/", f32:fromBits(0x80000000), "/", f64:fromBits(0x8000000000000000));
+    println(1e-5f64, "/", 0.0001f64, "/", 1000000000000000.0f64, "/", 1e16f64);
+    println(f32:fromBits(0x00000001), "/", f32:fromBits(0x007FFFFF), "/", f32:fromBits(0x00800000), "/", f32:fromBits(0x7F7FFFFF));
+    println(f64:fromBits(0x0000000000000001), "/", f64:fromBits(0x000FFFFFFFFFFFFF), "/", f64:fromBits(0x0010000000000000), "/", f64:fromBits(0x7FEFFFFFFFFFFFFF));
+    println(f32:fromBits(0x3F7FFFFF), "/", f32:fromBits(0x3F800000), "/", f32:fromBits(0x3F800001));
+    println(f64:fromBits(0x3FEFFFFFFFFFFFFF), "/", f64:fromBits(0x3FF0000000000000), "/", f64:fromBits(0x3FF0000000000001));
+    println(f64:fromBits(0x4350000000000000), "/", f64:fromBits(0x434FFFFFFFFFFFFF));
+    // The nearest 16-digit decimal does not round trip for this power of two.
+    println(f64:fromBits(0x5940000000000000));
+    println(f32:fromBits(0x7F800000), "/", f32:fromBits(0xFF800000), "/", f32:fromBits(0x7FC00000), "/", f64:fromBits(0x7FF0000000000000), "/", f64:fromBits(0xFFF0000000000000), "/", f64:fromBits(0xFFF8000000000000));
+    println(fixed(1.25f64, 1), "/", fixed(1.35f64, 1), "/", fixed(1.375f32, 2), "/", fixed(0.125f64, 2), "/", fixed(0.005f64, 2));
+    println(fixed(1.125f64, 2), "/", fixed(-1.375f64, 2), "/", fixed(2.5f64, 0), "/", fixed(3.5f64, 0), "/", fixed(9.999f64, 2));
+    println(fixed(0.0625f64, 1), "/", fixed(0.0625f64, 2), "/", fixed(-0.00001f64, 4), "/", fixed(f64:fromBits(0x8000000000000000), 3));
+    println(fixed(f32:fromBits(0x7F800000), 4), "/", fixed(f64:fromBits(0xFFF0000000000000), 2000), "/", fixed(f32:fromBits(0x7FA00000), 2));
+    i32 negative = -1;
+    println(hex(42u32), "/", hex(42u32, 0), "/", hex(42u32, 1), "/", hex(42u32, width := 8), "/", hex(0u8), "/", hex(!0u64), "/", hex(negative as u32));
+    println(character('A'), character('中'), character(0x1F642), character(0), character(0x10FFFF), character(0xD800), character(0xDFFF), character(0x110000), "/", 65u32);
+    println("[", alignRight("中", 4), "][", alignLeft("中", 4), "][", alignCenter("中", 4), "][", alignCenter("e\u{0301}", 3), "][", alignCenter("👩‍💻", 6), "][", alignCenter("abc", 4), "][", alignRight("abcd", 0), "][", alignRight("abcd", 1), "][", storedAlignment(), "]");
+    String extended = String:fromFormat(fixed(0.5f64, 1076));
+    if extended.len() != 1078 || extended[0] != '0' || extended[1] != '.' || extended[2] != '5' || extended[1077] != '0' { return 1; }
+    String wide = String:fromFormat(hex(0u8, 129));
+    if wide.len() != 129 || wide[0] != '0' || wide[128] != '0' { return 2; }
+    return 0;
+}

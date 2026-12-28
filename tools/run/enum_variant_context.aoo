@@ -1,12 +1,13 @@
-import std:{container:Array, mem:{alloc, free}};
+import std:{container:Array, memory:{alloc, free}};
 
 enum Tok { value(i32), last, removed }
 enum Maybe<type T> { Some(T), None }
 type Cell<type T> {
-    public T item;
-    public Cell<T> new(~T value) => {item = value};
-    public void set(self!, ~T last) { self.item = last; }
-    public T get(self) => dup self.item;
+public:
+    T item;
+    Cell<T> new(~T value) => {item = value};
+    void set(self!, ~T last) { self.item = last; }
+    T get(self) => dup self.item;
 }
 
 trait Keep<type T> {
@@ -39,7 +40,8 @@ void matched<type T>(Maybe<T>! m, ~T last) {
 }
 
 void head<type T>(T!*? p, ~T last) {
-    if (auto q = p) { *q = last; } else { ~last; }
+    if (auto q = p) { *q = last; }
+    else { ~last; }
 }
 
 void unwrapped<type T>(T!*? p, ~T last) {

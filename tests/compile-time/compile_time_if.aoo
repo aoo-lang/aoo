@@ -1,5 +1,5 @@
-import std:{io:print, container:String};
-import std:prim:Number;
+import std:{io:print, text:String};
+import std:primitive:Number;
 
 usize count<type T>(T value) {
     if T:type:is_array {

@@ -1,4 +1,4 @@
-import std:{container:String, fmt:{Display, Formatter}, io:{ByteSink, println}};
+import std:{text:String, format:{Display, Formatter}, io:{ByteSink, println}};
 
 type Point {
     public i32 x, y;

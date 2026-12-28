@@ -1,0 +1,52 @@
+import std:{
+    text:String,
+    io:{
+        eprint,
+        eprintln,
+        print,
+        println
+    },
+    panic
+};
+
+i32 divide(i32 divisor) => 1 / divisor;
+
+if #build:flag("builtin") {
+    i32 execute() {
+        print("before:", u8[1] [0xE4]);
+        return divide(0);
+    }
+}
+else if #build:flag("user") {
+    ^ execute() {
+        print("before:", u8[1] [0xE4]);
+        panic("错误😀");
+    }
+}
+else {
+    i32 execute() {
+        u8[9] raw = [0xE0, 0x80, 'x', 0xF0, 0x9F, 0x98, 0x80, 0xE4, 0xB8];
+        String malformed = String:new(raw[..]);
+        u32[5] expected = [0xFFFD, 0xFFFD, 'x', 0x1F600, 0xFFFD];
+        usize! index = 0;
+        for u32 value in malformed.codePoints() {
+            if index >= expected[..].len() || value != expected[index] { return 1; }
+            index++;
+        }
+        if index != expected[..].len() { return 2; }
+
+        print("");
+        eprint("");
+        print(u8[1] [0xE4]);
+        eprint(u8[1] [0xE6]);
+        print(u8[2] [0xB8, 0xAD]);
+        eprintln(u8[2] [0x96, 0x87]);
+        println("out1\nout2");
+        eprintln("err1\nerr2");
+        print(u8[2] [0xF0, 0x9F]);
+        print(u8[5] [0x98, 0x80, 0xFF, 0, 0xE4]);
+        return 0;
+    }
+}
+
+i32 main() => execute();

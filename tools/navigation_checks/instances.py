@@ -68,7 +68,7 @@ def generic_reexport_hover(compiler: Path, root: Path) -> None:
 
 
 def sticky_hover_bindings(compiler: Path, root: Path) -> None:
-    container, memory, client_file = (ROOT / "std/container/array.aoo", ROOT / "std/mem.aoo", root / "bindings.aoo")
+    container, memory, client_file = (ROOT / "std/container/array.aoo", ROOT / "std/memory.aoo", root / "bindings.aoo")
     imported = ("import std:container:Array as Arr;\r\n"
                 "import std:container:Array as Buffer;\r\n"
                 "import module std:io as io2;\r\n"
@@ -76,17 +76,53 @@ def sticky_hover_bindings(compiler: Path, root: Path) -> None:
                 "void use(Arr<u8> entries, Buffer<u8> spare, Array same) { io2:println(\"ok\"); }")
     container_text = container.read_bytes().decode()
     memory_text = memory.read_bytes().decode()
-    array_docs = "An owned sequence of elements. Growth invalidates pointers and slices into it."
-    clone_docs = "A value that can make an independent copy of itself."
+    array_docs = (
+        "An owned sequence of elements. Growth invalidates pointers and slices into it.\n"
+        "Removing elements destroys or transfers them. Insertion and removal may move later elements without growing the array.\n"
+        "\n"
+        "```aoo\n"
+        "import std:container:Array;\n"
+        "Array<i32>! scores = Array<i32>:new();\n"
+        "scores.push(5);\n"
+        "scores.insert(0, 3);\n"
+        "if scores.len() != 2 || scores[0] != 3 || scores.pop() != 5 { return 1; }\n"
+        "```"
+    )
+    clone_docs = (
+        "A value that can make an independent copy of itself.\n"
+        "\n"
+        "```aoo\n"
+        "import std:{Clone, text:String};\n"
+        "String! original = String:new(\"oak\");\n"
+        "String copy = Clone:clone(original);\n"
+        "original[0]! = 'O';\n"
+        "if copy != \"oak\" { return 1; }\n"
+        "```"
+    )
+    alloc_docs = (
+        "Allocates `size` uninitialized bytes using the C allocator.\n"
+        "Returns null if allocation fails. A zero-byte request follows the C allocator's behavior.\n"
+        "Release the allocation with std:memory:free after destroying any values stored there.\n"
+        "\n"
+        "```aoo\n"
+        "import std:memory:{allocRaw, free};\n"
+        "u8!* byte = allocRaw(1) as u8!*? else return 1;\n"
+        "*byte := 7;\n"
+        "u8 value = *byte;\n"
+        "free(byte);\n"
+        "if value != 7 { return 2; }\n"
+        "```"
+    )
+    io_docs = "Buffered byte input and output, standard streams, and byte sources and destinations."
     with server(compiler, root) as client:
         for path, text in ((container, container_text), (memory, memory_text), (client_file, imported)):
             client.open(path, text)
         for snippet in ("type Array<", "Array<T> new"):
             exact(client, container, container_text, snippet, "Array", "export type Array<type T>", array_docs, plaintext=True)
-        for snippet in ("std:{Clone", "if Clone in T"):
+        for snippet in ("std:{Clone", "trait Clone if canCopy<T>"):
             exact(client, container, container_text, snippet, "Clone", "import trait std:Clone", clone_docs, plaintext=True)
-        exact(client, container, container_text, "mem:{allocRaw", "allocRaw",
-              "import void*? std:mem:allocRaw(usize size)", plaintext=True)
+        exact(client, container, container_text, "memory:{allocRaw", "allocRaw",
+              "import void*? std:memory:allocRaw(usize size)", alloc_docs, plaintext=True)
         exact(client, client_file, imported, ":Array as Arr", "Array",
               "import type std:container:Array<type T>", array_docs, plaintext=True)
         for name, snippets in (("Arr", ("as Arr", "Arr<u8>")), ("Buffer", ("as Buffer", "Buffer<u8>"))):
@@ -95,12 +131,15 @@ def sticky_hover_bindings(compiler: Path, root: Path) -> None:
                 exact(client, client_file, imported, snippet, name, expected, array_docs, plaintext=True)
         exact(client, client_file, imported, "Array same", "Array", "type Array", plaintext=True)
         for snippet in ("as io2", "io2:println"):
-            exact(client, client_file, imported, snippet, "io2", "(alias = std:io) module io2", plaintext=True)
+            exact(client, client_file, imported, snippet, "io2", "(alias = std:io) module io2", io_docs, plaintext=True)
         exact(client, memory, memory_text, "free as", "free", "import void free(~void*? _Block)", plaintext=True, prototype="(C) void free(void *_Block)")
         for snippet in ("as release", "release(p as"):
             exact(client, memory, memory_text, snippet, "release",
                   "(alias = free) void release(~void*? _Block)", plaintext=True, prototype="(C) void free(void *_Block)")
-        exact(client, memory, memory_text, "free<", "free", "export void free<type T>(T!* p)", plaintext=True)
+        exact(client, memory, memory_text, "free<", "free", "export void free<type T>(T!* p)",
+              "Releases a live heap allocation at its original address.\n"
+              "Destroy any values in the allocation first. All pointers and slices into the allocation become invalid.\n"
+              "See the example for std:memory:alloc.", plaintext=True)
 
 
 def comptime_value_hovers(compiler: Path, root: Path) -> None:
@@ -288,6 +327,7 @@ def observed_member_targets(compiler: Path, root: Path) -> None:
                     check(display == previous, repr((display, previous)))
                 previous = display
             related = client.request("textDocument/documentHighlight", textDocument={"uri": uri}, position=pos)
+            assert location is not None  # The definition checks above require a declaration.
             definitions = location if isinstance(location, list) else [location]
             check(related == [{"range": match, "kind": 1} for match in
                               [*(item["range"] for item in definitions), span(code, at, "work")]], repr(related))
@@ -328,7 +368,7 @@ bool shape<type T>() => Shape in T;
             check(not [issue for issue in client.diagnostics(path, version) if issue["severity"] == 1], code)
             if version not in (4, 5):
                 continue
-            views = []
+            views: list[str] = []
             for context, word in (("x + x", "+"), ("x == x", "=="), ("x as i64", "as"), ("if x", "if"), ("x[0]", "["), ("x.len()", "len"), ("Shape in T", "in")):
                 at = code.index(context) + context.index(word)
                 answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, at))
@@ -361,7 +401,7 @@ def instance_hover_budget(compiler: Path, root: Path) -> None:
             code = base + "".join(calls)
             client.open(path, code)
             check(not [issue for issue in client.diagnostics(path) if issue["severity"] == 1], code)
-            results = []
+            results: list[str] = []
             for at in (code.index("auto sum"), code.index("as u64")):
                 answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(code, at))
                 assert answer
@@ -457,7 +497,7 @@ u32 custom<type T>(T val) => val.toBits();
                 at = code.index("val.toBits") + len("val.")
                 hover(client, uri, code, at, "toBits", "u32 Custom:toBits(self) if (T = Custom)")
                 check(definition(client, uri, code, at) == {"uri": uri, "range": span(code, code.index("toBits(self)"), "toBits")}, "custom member")
-            got = []
+            got: list[str] = []
             for text, word in (("via.toBits", "toBits"), ("T:fromBits", "fromBits"), ("T:inf", "inf"), ("T:nan", "nan")):
                 at = code.index(text) + text.index(word)
                 answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, at))

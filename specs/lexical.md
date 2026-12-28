@@ -33,7 +33,7 @@ A declaration that declares several names, as in `u64 x, y;`, gives each of them
 
 A documentation comment anywhere else documents nothing, such as one in a function body, before an import or after a token on the same line, and the compiler emits a warning.
 
-The text is Markdown, as defined by CommonMark. A code block without a language name contains AOO code. A path in a code span in square brackets, as in ``[`Array:push`]``, is a link to the declaration that the path reaches ([Paths](program.md#paths)). The path is resolved as if it were written in the documented declaration. If its first name isn't in scope there, the path is read as a full module path like in an import ([Imports](program.md#imports)), as in ``[`std:mem:free`]``, so a declaration doesn't have to be imported only to be linked to. The compiler emits a warning for a path that reaches nothing.
+The text is Markdown, as defined by CommonMark. A code block without a language name contains AOO code. A path in a code span in square brackets, as in ``[`Array:push`]``, is a link to the declaration that the path reaches ([Paths](program.md#paths)). The path is resolved as if it were written in the documented declaration. If its first name isn't in scope there, the path is read as a full module path like in an import ([Imports](program.md#imports)), as in ``[`std:memory:free`]``, so a declaration doesn't have to be imported only to be linked to. The compiler emits a warning for a path that reaches nothing.
 
 ```aoo
 /// Shapes and their measurements.

@@ -1,6 +1,8 @@
+/// Owned sequences.
 module std:container;
 
-import std:{Clone, panic, mem:{allocRaw, free}};
+import std:{Clone, panic, memory:{allocRaw, free}};
+import std:internal:copy:{canCopy, copyValue};
 
 usize growth(usize current, usize count, usize extra, usize elementSize) {
     // Limit the sum before forming either the new count or the byte size.
@@ -12,6 +14,15 @@ usize growth(usize current, usize count, usize extra, usize elementSize) {
 }
 
 /// An owned sequence of elements. Growth invalidates pointers and slices into it.
+/// Removing elements destroys or transfers them. Insertion and removal may move later elements without growing the array.
+///
+/// ```aoo
+/// import std:container:Array;
+/// Array<i32>! scores = Array<i32>:new();
+/// scores.push(5);
+/// scores.insert(0, 3);
+/// if scores.len() != 2 || scores[0] != 3 || scores.pop() != 5 { return 1; }
+/// ```
 export type Array<type T> {
     T![] storage;
     usize count = 0;
@@ -41,35 +52,46 @@ public:
     }
 
     usize len(self) => self.count;
+    /// Returns the number of elements that fit in the allocated storage.
     usize capacity(self) => self.storage.len();
 
     /// Leaves room for at least `extra` more elements without changing the length.
+    /// When storage grows, moves existing elements and invalidates pointers and slices.
+    /// Panics on capacity overflow or allocation failure.
     void reserve(self!, usize extra) {
         T![] next = self.space(extra);
         self.adopt(next);
     }
 
+    /// Borrows an element at a zero-based index. Panics on an index outside the current length.
     T* op[](self, usize index) => &self.storage[..self.count][index];
+    /// Borrows an element mutably at a zero-based index. Panics on an index outside the current length.
     T!* op[]!(self!, usize index) => &self.storage[..self.count][index]!;
+    /// Borrows a slice within the current length. Panics on an invalid range.
     T[] op[..](self, usize..usize range) => self.storage[..self.count][range];
+    /// Borrows a mutable slice within the current length. Panics on an invalid range.
     T![] op[..]!(self!, usize..usize range) => self.storage[..self.count][range];
 
+    /// Yields pointers to the elements in index order.
     T*~>void op in(self) {
         for usize i in 0..self.count { yield &self.storage[i]; }
     }
 
+    /// Yields mutable pointers to the elements in index order.
     T!*~>void op in!(self!) {
         for usize i in 0..self.count { yield self.storage.ptr() + i; }
     }
 
-    /// Takes ownership of one more element.
+    /// Takes ownership of a value and adds it at the end.
+    /// Insertion takes amortized constant time, including occasional growth.
+    /// Growth invalidates pointers and slices. Panics on capacity overflow or allocation failure.
     void push(self!, ~T value) {
         self.reserve(1);
         self.storage[self.count] := value;
         self.count++;
     }
 
-    /// Removes and returns the last element. Panics if the array is empty.
+    /// Removes and returns the last element in constant time. Panics if the array is empty.
     T pop(self!) {
         if self.count == 0 { panic("pop from empty array"); }
         self.count--;
@@ -77,7 +99,9 @@ public:
         return last;
     }
 
-    /// Inserts before index, or at the end when index equals the length.
+    /// Takes ownership of a value and inserts it before `index`, or at the end when the index equals the length.
+    /// Shifts later elements one position to the right in linear time.
+    /// Panics if `index` exceeds the length, capacity overflows, or allocation fails.
     void insert(self!, usize index, ~T value) {
         if index > self.count { panic("index out of bounds"); }
         self.reserve(1);
@@ -86,7 +110,8 @@ public:
         self.count++;
     }
 
-    /// Removes and returns the element at index, keeping the remaining order.
+    /// Removes and returns the element at `index`, keeping the remaining order.
+    /// Shifts later elements one position to the left in linear time. Panics if `index` is outside the current length.
     T remove(self!, usize index) {
         if index >= self.count { panic("index out of bounds"); }
         T removed := self.storage[index];
@@ -95,27 +120,114 @@ public:
         return removed;
     }
 
+    /// Stably sorts the elements from least to greatest using `op<`.
+    /// Equal elements keep their original order. The order of NaNs is unspecified.
+    /// Uses O(n log n) comparisons and O(n) temporary space without changing capacity.
+    /// Pointers and slices still refer to the same positions, whose elements may change.
+    /// Panics on allocation failure.
+    ///
+    /// ```aoo
+    /// import std:container:Array;
+    /// Array<i32>! scores = Array<i32>:new();
+    /// scores.push(8);
+    /// scores.push(3);
+    /// scores.sort();
+    /// if scores[0] != 3 || scores[1] != 8 { return 1; }
+    /// ```
+    void sort(self!) {
+        self.sortBy([] bool (T left, T right) => left < right);
+    }
+
+    /// Stably sorts the elements using a comparator that says whether its first argument goes first.
+    /// Takes ownership of the comparator, which must define a strict weak ordering.
+    /// Equivalent elements keep their original order. The elements are moved without copying.
+    /// Uses O(n log n) comparisons and O(n) temporary space without changing capacity.
+    /// Pointers and slices still refer to the same positions, whose elements may change.
+    /// Panics on allocation failure.
+    ///
+    /// ```aoo
+    /// import std:container:Array;
+    /// Array<i32>! scores = Array<i32>:new();
+    /// scores.push(3);
+    /// scores.push(8);
+    /// scores.sortBy([] bool (i32 a, i32 b) => a > b);
+    /// if scores[0] != 8 || scores[1] != 3 { return 1; }
+    /// ```
+    void sortBy<type F>(self!, ~F! before) if (bool(T, T) in F) {
+        usize count = self.count;
+        if count <= 1 { return; }
+
+        // The capacity was checked against the element size when storage grew.
+        T!* buffer = allocRaw(count * T:type:size) as T!*? else panic("allocation failed");
+        T![]! source = self.storage[..count];
+        T![]! destination = buffer[..count];
+        usize! width = 1;
+        for {
+            usize! start = 0;
+            for start < count {
+                usize! firstSize = count - start;
+                if firstSize > width { firstSize = width; }
+                usize middle = start + firstSize;
+                usize! secondSize = count - middle;
+                if secondSize > width { secondSize = width; }
+                usize end = middle + secondSize;
+                usize! left = start, right = middle;
+                for usize i in start..end {
+                    if right == end || (left < middle && !before(source[right], source[left])) {
+                        destination[i] := source[left];
+                        left++;
+                    }
+                    else {
+                        destination[i] := source[right];
+                        right++;
+                    }
+                }
+                start = end;
+            }
+
+            T![] finished = destination;
+            destination = source;
+            source = finished;
+            if width >= count - width { break; }
+            width *= 2;
+        }
+
+        if source.ptr() == buffer {
+            for usize i in 0..count { self.storage[i] := source[i]; }
+        }
+        free(buffer);
+    }
+
     /// Copies the elements of `items`, using [`std:Clone`] in preference to `dup`.
-    void append(self!, T[] items) if Clone in T || !T:type:dup_void {
+    /// The source may be a slice into this array. Growth invalidates pointers and slices.
+    /// Panics on capacity overflow or allocation failure.
+    ///
+    /// ```aoo
+    /// import std:container:Array;
+    /// Array<u8>! bytes = Array<u8>:new();
+    /// bytes.append("ab");
+    /// bytes.append("cd");
+    /// if bytes.len() != 4 || bytes[3] != 'd' { return 1; }
+    /// ```
+    void append(self!, T[] items) if canCopy<T> {
         usize extra = items.len();
         T![] next = self.space(extra);
         // The source may be a slice into the old storage. Copy it before moving anything.
         for usize i in 0..extra {
-            if Clone in T { next[self.count + i] := Clone:clone(items[i]); }
-            else { next[self.count + i] := dup items[i]; }
+            next[self.count + i] := copyValue<T>(items[i]);
         }
         self.adopt(next);
         self.count += extra;
     }
 
-    /// Copies every element into independent storage.
-    Array<T> clone(self) if Clone in T || !T:type:dup_void {
+    /// Copies every element into independent storage using the same element-copy rules as [`Array:append`].
+    Array<T> clone(self) if canCopy<T> {
         auto! result = Array<T>:new();
         result.append(self[..]);
         return result;
     }
 
-    trait Clone if Clone in T || !T:type:dup_void {
+    trait Clone if canCopy<T> {
         Array<T> clone(self) => self.clone();
     }
 
@@ -133,4 +245,5 @@ public:
     }
 }
 
+/// An alternative name for [`Array`].
 export type Vector = Array;

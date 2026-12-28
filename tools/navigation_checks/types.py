@@ -5,7 +5,7 @@ from pathlib import Path
 from test_frontend import ROOT, check
 from lsp_checks.client import server
 
-from .support import point, span, token_map, definition, hover_text, hover, MARKDOWN, exact
+from .support import point, span, token_map, definition, hover_text, hover, MARKDOWN, exact, shared_ptr_program
 
 
 def field_defaults(compiler: Path, root: Path) -> None:
@@ -290,7 +290,7 @@ void sample(~i64 fe, i64 size) {
             check(site in marked and marked[site].kind == kind, f"{snippet}: {marked.get(site)}")
             exact(client, path, code, snippet, word, signature, docs)
 
-        role("dup = void", "void", "keyword", "dup = void", "Disables duplication of this type.")
+        role("dup = void", "void", "aooLiteral", "dup = void", "Disables duplication of this type.")
         role("T == void", "void", "type", "void", "A 0-byte type with no values.")
         for snippet in ("i32*? p = void", "p == void"):
             role(snippet, "void", "aooLiteral", "(literal) i32*? = void",
@@ -298,7 +298,7 @@ void sample(~i64 fe, i64 size) {
         for snippet in ("f = void", "f == void"):
             role(snippet, "void", "aooLiteral", "(literal) []i32()? = void",
                  "The null value of a nullable closure. No function is bound.")
-        role("[a, void]", "void", "keyword", "(skip) void", "Skips this field or element without binding, moving or duplicating it.")
+        role("[a, void]", "void", "aooLiteral", "(skip) void", "Skips this field or element without binding, moving or duplicating it.")
         role("[auto, 2]", "auto", "aooLiteral", "(default) auto = 1", "Uses the default value of field `a`.")
         role("[auto; 2]", "auto", "aooLiteral", "(default) auto\n\na = 1\nb = 2", "Uses the default value of each corresponding field.")
         for snippet, name, value in (("<auto>", "N", "1"), ("(auto)", "value", "N"),
@@ -427,21 +427,31 @@ def container_contexts(compiler: Path) -> None:
         client.open(path, code)
         issues = client.diagnostics(path)
         check(not issues, repr(issues))
-        doc = {"uri": path.as_uri()}
         exact(client, path, code, "auto! result = Array<T>:new()", "auto", "auto = Array<T>")
         std = ROOT / "std/std.aoo"
         clone = next(i for i, line in enumerate(std.read_text("utf-8").splitlines(), 1) if "trait Clone" in line)
         exact(client, path, code, "result.append(self[..])", "append",
-              "void Array<T>:append(self!, T[] items) if Clone in T || !T:type:dup_void",
-              f"Copies the elements of `items`, using [`std:Clone`]({std.as_uri()}#L{clone}) in preference to `dup`.")
-        exact(client, path, code, "result.append(self[..])", "[", "T[] Array<T>:op[..](self, usize..usize range)")
-        for offset in range(code.index("export type Array"), len(code)):
-            if code[offset].isspace():
-                continue
-            answer = client.request("textDocument/hover", textDocument=doc, position=point(code, offset))
-            if answer and "T = u8" in hover_text(answer):
-                content = hover_text(answer)
-                check("Clone in T = false if (T = u8)" in content, f"{offset}: {answer}")
+              "void Array<T>:append(self!, T[] items) if canCopy<T>",
+              f"Copies the elements of `items`, using [`std:Clone`]({std.as_uri()}#L{clone}) in preference to `dup`.\n"
+              "The source may be a slice into this array. Growth invalidates pointers and slices.\n"
+              "Panics on capacity overflow or allocation failure.\n\n"
+              "```aoo\n"
+              "import std:container:Array;\n"
+              "Array<u8>! bytes = Array<u8>:new();\n"
+              'bytes.append("ab");\n'
+              'bytes.append("cd");\n'
+              "if bytes.len() != 4 || bytes[3] != 'd' { return 1; }\n"
+              "```")
+        exact(client, path, code, "result.append(self[..])", "[", "T[] Array<T>:op[..](self, usize..usize range)",
+              "Borrows a slice within the current length. Panics on an invalid range.")
+        copy = ROOT / "std/internal/copy.aoo"
+        copy_code = copy.read_text("utf-8")
+        client.open(copy, copy_code)
+        check(not client.diagnostics(copy), "copy helpers have diagnostics")
+        exact(client, copy, copy_code, "else if Clone in T", "in", "Clone in T = false if (T = u8)")
+        client.close(copy)
+        exact(client, path, code, "yield self.storage.ptr() + i", "+",
+              "u8!* u8!*:op+(self, usize other) if (T = u8)", "Built-in operator.")
         exact(client, path, code, 'panic("allocation failed")', '"allocation failed"', "(literal) u8[]",
               "Type inferred from context, otherwise `u8[17]`.\nLength: 17")
         exact(client, path, code, "usize count = 0", "count", "(field) usize Array<T>:count = 0")
@@ -453,7 +463,7 @@ def container_contexts(compiler: Path) -> None:
         exact(client, path, code, "self.storage[..self.count][index]", "[",
               "T![] T![]:op[..](self, usize..usize range)", "Built-in operator.")
         client.close(path)
-        path = ROOT / "std/container/string.aoo"
+        path = ROOT / "std/text/string.aoo"
         code = path.read_text("utf-8")
         client.open(path, code)
         issues = client.diagnostics(path)
@@ -470,6 +480,7 @@ def container_contexts(compiler: Path) -> None:
         exact(client, path, code, "self.bytes.clear()", "clear", ("void Array<T>:clear(self!)", "T = u8"),
               "Destroys the elements in reverse order and keeps the capacity.")
         client.close(path)
+    with server(compiler, ROOT, [shared_ptr_program(ROOT)], capabilities=MARKDOWN) as client:
         path = ROOT / "tests/examples/shared_ptr.aoo"
         code = path.read_text("utf-8")
         client.open(path, code)

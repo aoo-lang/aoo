@@ -1,0 +1,215 @@
+module std:format;
+
+import std:text:String;
+import std:format:{Display, Printable};
+import std:internal:decimal:writeFixedFloat;
+import std:io:ByteSink;
+import std:primitive:{Float, UnsignedInteger};
+
+void writePadding<ByteSink S>(S! out, u8 byte, usize count) {
+    if count == 0 { return; }
+    u8[64]! block = [0; 64];
+    for usize i in 0..64 { block[i] = byte; }
+    usize! remaining = count;
+    for remaining >= 64 {
+        (ByteSink in out).append(block[..]);
+        remaining -= 64;
+    }
+    if remaining != 0 { (ByteSink in out).append(block[..remaining]); }
+}
+
+/// A floating-point value formatted with a fixed number of fractional digits.
+/// Use [`fixed`] to create one.
+export type Fixed<Float T> {
+    T value;
+    usize digits;
+
+public:
+    /// Stores the value and precision used by [`fixed`].
+    Fixed<T> new(T value, usize digits) => {value = value, digits = digits};
+
+    /// Writes fixed-point text, rounding midpoint values to the even digit.
+    trait Display {
+        void format<ByteSink S>(self, S! out) => writeFixedFloat(self.value, self.digits, out!);
+    }
+}
+
+/// Formats a floating-point value with exactly `digits` digits after the point.
+/// Zero digits omit the decimal point. Midpoints round to even.
+/// Infinities and NaNs use the ordinary spelling and have no fractional digits.
+/// Untyped numeric literals use `f64`. A typed value keeps its original precision.
+/// Writing takes time proportional to the digits written.
+///
+/// ```aoo
+/// import std:{text:String, format:fixed};
+/// String text = String:fromFormat(fixed(1.25, 1), "/", fixed(1.5f32, 0));
+/// if text != "1.2/2" { return 1; }
+/// ```
+export Fixed<T> fixed<Float T := f64>(T x, usize digits) => Fixed<T>:new(x, digits);
+
+/// An unsigned integer formatted in lower-case hexadecimal.
+/// Use [`hex`] to create one.
+export type Hex<UnsignedInteger T> {
+    T value;
+    usize width;
+
+public:
+    /// Stores the value and minimum width used by [`hex`].
+    Hex<T> new(T value, usize width) => {value = value, width = width};
+
+    /// Writes the hexadecimal digits, left-padded with zeros when needed.
+    trait Display {
+        void format<ByteSink S>(self, S! out) {
+            u8[16]! digits = [0; 16];
+            usize! start = 16;
+            u64! remaining = self.value as u64;
+            for {
+                u8 digit = (remaining % 16) as u8;
+                start--;
+                digits[start] = if (digit < 10) digit + '0' else (digit - 10) + 'a';
+                remaining /= 16;
+                if remaining == 0 { break; }
+            }
+            usize used = 16 - start;
+            if self.width > used { writePadding(out!, '0', self.width - used); }
+            (ByteSink in out).append(digits[start..]);
+        }
+    }
+}
+
+/// Formats an unsigned integer in lower-case hexadecimal, without a prefix.
+/// `width` is the minimum number of digits, padded with zeros on the left.
+/// Width zero adds no padding, and narrow widths keep all digits.
+/// Writing takes time proportional to the digits written.
+///
+/// ```aoo
+/// import std:{text:String, format:hex};
+/// String text = String:fromFormat(hex(42u32), "/", hex(42u32, width := 8));
+/// if text != "2a/0000002a" { return 1; }
+/// ```
+export Hex<T> hex<UnsignedInteger T>(T x, usize width := 0) => Hex<T>:new(x, width);
+
+/// A Unicode scalar displayed as its UTF-8 bytes.
+/// Use [`character`] to create one.
+export type Character {
+    u32 codePoint;
+
+public:
+    /// Stores the scalar, replacing surrogates and out-of-range values with U+FFFD.
+    Character new(u32 codePoint) {
+        u32 scalar = if (codePoint > 0x10FFFF || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) 0xFFFD else codePoint;
+        return {codePoint = scalar};
+    }
+
+    /// Writes the UTF-8 bytes of the scalar, including a zero byte for U+0000.
+    trait Display {
+        void format<ByteSink S>(self, S! out) {
+            u32 codePoint = self.codePoint;
+            u8[4]! bytes = [0; 4];
+            usize! length = 1;
+            if codePoint < 0x80 {
+                bytes[0] = codePoint as u8;
+            }
+            else if codePoint < 0x800 {
+                length = 2;
+                bytes[0] = 0xC0 | (codePoint >> 6) as u8;
+            }
+            else if codePoint < 0x10000 {
+                length = 3;
+                bytes[0] = 0xE0 | (codePoint >> 12) as u8;
+            }
+            else {
+                length = 4;
+                bytes[0] = 0xF0 | (codePoint >> 18) as u8;
+            }
+            for usize i in 1..length {
+                usize shift = (length - i - 1) * 6;
+                bytes[i] = 0x80 | ((codePoint >> shift) & 0x3F) as u8;
+            }
+            (ByteSink in out).append(bytes[..length]);
+        }
+    }
+}
+
+/// Displays a Unicode scalar in UTF-8 instead of displaying its numeric value.
+/// Surrogates and values above U+10FFFF become U+FFFD.
+///
+/// ```aoo
+/// import std:{text:String, format:character};
+/// String text = String:fromFormat(character('中'), character(0), character(0xD800));
+/// if text != "中\0�" { return 1; }
+/// ```
+export Character character(u32 codePoint) => Character:new(codePoint);
+
+/// An owned copy of a display with optional spaces around it.
+/// The column width is the sum of the decoded code points' widths.
+/// Combining marks and U+200D take zero columns and Unicode wide and fullwidth characters take two.
+/// Alignment measures the rendered bytes in a single pass. Preparing the copy panics if allocation fails.
+/// Use [`alignLeft`], [`alignRight`] or [`alignCenter`] to create one.
+export type Aligned {
+    String text;
+    usize left;
+    usize right;
+
+public:
+    /// Takes ownership of the display bytes and stores the number of spaces on each side.
+    Aligned new(~String text, usize left, usize right) => {text = text, left = left, right = right};
+
+    /// Writes the stored display bytes with their left and right padding.
+    trait Display {
+        void format<ByteSink S>(self, S! out) {
+            writePadding(out!, ' ', self.left);
+            (ByteSink in out).append(self.text[..]);
+            writePadding(out!, ' ', self.right);
+        }
+    }
+}
+
+usize alignmentPadding(String text, usize width) {
+    if width == 0 { return 0; }
+    usize! columns = 0;
+    for u32 codePoint in text.codePoints() { columns += module:codePointWidth(codePoint); }
+    return if (width > columns) width - columns else 0;
+}
+
+/// Renders the input now and pads on the right to at least `width` terminal columns.
+/// The returned value keeps the rendered bytes. Width zero keeps the whole display.
+///
+/// ```aoo
+/// import std:{text:String, format:alignLeft};
+/// String text = String:fromFormat(alignLeft("中", 4));
+/// if text != "中  " { return 1; }
+/// ```
+export Aligned alignLeft<Printable T>(T value, usize width) {
+    String text = String:fromFormat(value);
+    usize padding = alignmentPadding(text, width);
+    return Aligned:new(~text, 0, padding);
+}
+
+/// Renders the input now and pads on the left to at least `width` terminal columns.
+/// The returned value keeps the rendered bytes. Width zero keeps the whole display.
+///
+/// ```aoo
+/// import std:{text:String, format:alignRight};
+/// String text = String:fromFormat(alignRight("中", 4));
+/// if text != "  中" { return 1; }
+/// ```
+export Aligned alignRight<Printable T>(T value, usize width) {
+    String text = String:fromFormat(value);
+    usize padding = alignmentPadding(text, width);
+    return Aligned:new(~text, padding, 0);
+}
+
+/// Renders the input now and divides the padding between both sides.
+/// An odd spare space goes on the right. Width zero keeps the whole display.
+///
+/// ```aoo
+/// import std:{text:String, format:alignCenter};
+/// String text = String:fromFormat(alignCenter("👩‍💻", 6));
+/// if text != " 👩‍💻 " { return 1; }
+/// ```
+export Aligned alignCenter<Printable T>(T value, usize width) {
+    String text = String:fromFormat(value);
+    usize padding = alignmentPadding(text, width);
+    return Aligned:new(~text, padding / 2, padding - padding / 2);
+}

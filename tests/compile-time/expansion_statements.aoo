@@ -1,4 +1,4 @@
-import std:container:String;
+import std:text:String;
 
 type Tuple<type... Ts> [
 public:

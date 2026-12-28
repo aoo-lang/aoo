@@ -1,4 +1,4 @@
-import std:mem:SharedPtr;
+import std:memory:SharedPtr;
 
 u8 a = 1;
 type(a) b = 2;          // b : u8

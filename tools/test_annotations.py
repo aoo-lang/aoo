@@ -308,7 +308,7 @@ def check_annotations(executable: Path, root: Path, file: Path) -> tuple[list[st
     imported: dict[int, set[str]] = {}
     if key == "statements/destructuring.aoo":
         with_import = fixtures.parent / file.name
-        with_import.write_text(file.read_text(encoding="utf-8") + "\nimport std:container:String;", encoding="utf-8")
+        with_import.write_text(file.read_text(encoding="utf-8") + "\nimport std:text:String;", encoding="utf-8")
         imported = line_codes(executable, with_import, fixtures)
     typed_call: dict[int, set[str]] = {}
     if key == "compile-time/compile_time_if.aoo":
@@ -427,8 +427,9 @@ def check_family_keys() -> None:
         node.value for node in tree.body
         if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "FAMILIES"
     )
+    assert families is not None
     for mapping in (node for node in ast.walk(families) if isinstance(node, ast.Dict)):
-        seen = set()
+        seen: set[str] = set()
         for key in mapping.keys:
             if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
                 raise SystemExit(f"{path}:{mapping.lineno}: diagnostic family keys must be string literals")

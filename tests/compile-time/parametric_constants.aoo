@@ -1,4 +1,4 @@
-import std:container:String;
+import std:text:String;
 
 bool isSmall<type T> = T:type:size <= 16; // OK
 usize larger<usize A, usize B> = if (A > B) A else B; // OK

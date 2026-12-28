@@ -1,0 +1,149 @@
+/// This module is for internal use by the standard library only and may change at any time.
+module std:internal:console;
+
+import std:internal:utf8:Decoder;
+import "C":{
+    _fileno,
+    _get_osfhandle,
+    _lock_file,
+    _unlock_file,
+    aoo_stderr,
+    aoo_stdout,
+    atexit,
+    fflush,
+    fwrite,
+    GetConsoleMode,
+    WriteConsoleW
+};
+
+type StreamFile = type(aoo_stdout());
+
+type ConsoleDecoder {
+public:
+    void*? handle = void;
+    Decoder decoder = {};
+    bool registered = false;
+}
+
+ConsoleDecoder! stdoutDecoder = {}, stderrDecoder = {};
+
+StreamFile standardFile(bool error) => if (error) aoo_stderr() else aoo_stdout();
+
+ConsoleDecoder!* consoleDecoder(bool error) => if (error) &stderrDecoder! else &stdoutDecoder!;
+
+void*? consoleHandle(StreamFile file) {
+    i32 descriptor = _fileno(file);
+    if descriptor < 0 { return void; }
+    isize handle = _get_osfhandle(descriptor);
+    if handle == -1 { return void; }
+    void*? pointer = handle as usize as void*?;
+    u32! mode = 0;
+    if GetConsoleMode(pointer, &mode!) == 0 { return void; }
+    return pointer;
+}
+
+bool writeWide(void* handle, u16[] text) {
+    usize! offset = 0;
+    for offset < text.len() {
+        u32! written = 0;
+        u16[] tail = text[offset..];
+        if WriteConsoleW(handle, tail.ptr() as void*, tail.len() as u32, &written!, void) == 0 || written == 0 { return false; }
+        offset += written as usize;
+    }
+    return true;
+}
+
+/// Replaces a pending incomplete sequence before a console stream ends. Pass true for stderr and false for stdout.
+export void flushPendingConsoleOutput(bool error) {
+    StreamFile file = standardFile(error);
+    ConsoleDecoder!* output = consoleDecoder(error);
+    _lock_file(file);
+    if output->decoder.finish() {
+        void*? handle = consoleHandle(file);
+        if handle != void && handle == output->handle {
+            u16[1] replacement = [0xFFFD];
+            writeWide(handle??, replacement[..]);
+        }
+    }
+    _unlock_file(file);
+}
+
+void finishStdout() { flushPendingConsoleOutput(false); }
+void finishStderr() { flushPendingConsoleOutput(true); }
+
+usize appendWide(u16![] text, usize index, u32 scalar) {
+    if scalar > 0xFFFFu32 {
+        u32 payload = scalar - 0x10000u32;
+        text[index] = 0xD800u16 | ((payload >> 10u32) as u16);
+        text[index + 1] = 0xDC00u16 | ((payload & 0x3FFu32) as u16);
+        return 2;
+    }
+    if scalar == '\n' {
+        text[index] = '\r';
+        text[index + 1] = '\n';
+        return 2;
+    }
+    text[index] = scalar as u16;
+    return 1;
+}
+
+void writeBytes(StreamFile file, u8[] bytes) {
+    usize! offset = 0;
+    for offset < bytes.len() {
+        u8[] tail = bytes[offset..];
+        usize written = fwrite(tail.ptr() as void*, 1, tail.len(), file);
+        if written == 0 { return; }
+        offset += written;
+    }
+}
+
+void writeConsole(void* handle, Decoder! decoder, u8[] bytes) {
+    u16[256]! text = [0; 256];
+    usize! used = 0, offset = 0;
+    for offset < bytes.len() {
+        match decoder.feed(bytes[offset]) {
+            Scalar(value) { offset++; used += appendWide(text[..], used, value); }
+            Waiting { offset++; }
+            RejectedPrefix { used += appendWide(text[..], used, 0xFFFD); }
+        };
+        if used >= 255 {
+            if !writeWide(handle, text[..used]) { return; }
+            used = 0;
+        }
+    }
+    if used != 0 { writeWide(handle, text[..used]); }
+}
+
+/// Sends UTF-8 to a Windows console or bytes to a redirected standard stream.
+/// Pass true for stderr and false for stdout. Stops on a write failure without reporting it to the caller.
+///
+/// ```aoo
+/// import std:internal:console:{flushPendingConsoleOutput, writeStandardStream};
+/// writeStandardStream(false, "work complete\n");
+/// flushPendingConsoleOutput(false);
+/// // stdout: work complete
+/// ```
+export void writeStandardStream(bool error, u8[] bytes) {
+    if bytes.len() == 0 { return; }
+    StreamFile file = standardFile(error);
+    ConsoleDecoder!* output = consoleDecoder(error);
+    _lock_file(file);
+    void*? handle = consoleHandle(file);
+    if handle != output->handle {
+        output->handle = handle;
+        output->decoder.finish();
+    }
+    if auto console = handle {
+        if !output->registered {
+            []void() callback = if (error) finishStderr else finishStdout;
+            output->registered = atexit(callback) == 0;
+        }
+        fflush(file);
+        writeConsole(console, output->decoder!, bytes);
+        _unlock_file(file);
+    }
+    else {
+        _unlock_file(file);
+        writeBytes(file, bytes);
+    }
+}

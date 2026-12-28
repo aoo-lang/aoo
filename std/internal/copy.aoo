@@ -1,0 +1,14 @@
+/// This module is for internal use by the standard library only and may change at any time.
+module std:internal:copy;
+
+import std:Clone;
+
+/// Whether a type provides Clone or permits dup.
+export bool canCopy<type T> = Clone in T || !T:type:dup_void;
+
+/// Copies a value, preferring Clone when available.
+export T copyValue<type T>(T value) if canCopy<T> {
+    if T == void { return; }
+    else if Clone in T { return Clone:clone(value); }
+    else { return dup value; }
+}

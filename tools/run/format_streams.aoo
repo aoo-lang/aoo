@@ -1,4 +1,4 @@
-import std:{container:String, io:{print, println, eprint, eprintln}};
+import std:{text:String, io:{print, println, eprint, eprintln}};
 
 i32 main() {
     print();

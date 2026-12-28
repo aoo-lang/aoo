@@ -1,0 +1,45 @@
+module std:text;
+
+import std:{Option, panic, memory:{allocRaw, free}};
+import std:internal:text:contains;
+
+trait CStringStorage {
+    CString copy(u8[] text);
+}
+
+/// Owns a byte string terminated by a zero byte for C APIs.
+/// Use [`toCString`] to allocate a copy and [`CString:ptr`] to borrow it.
+export type CString {
+    u8!* bytes;
+
+public:
+    /// Borrows the first byte, which is the terminator for an empty string.
+    /// Keep this CString alive for as long as the pointer is used.
+    u8* ptr(self) => self.bytes;
+
+    trait CStringStorage {
+        CString copy(u8[] text) {
+            usize length = text.len();
+            if length == !0usize { panic("C string length overflow"); }
+            u8!* data = allocRaw(length + 1) as u8!*? else panic("allocation failed");
+            for usize i in 0..length { data[i] := text[i]; }
+            data[length] := 0;
+            return {bytes = data};
+        }
+    }
+
+    ~self { free(self.bytes); }
+}
+
+/// Copies text and appends a trailing zero. Returns None if a zero already occurs in the input.
+/// Panics on length overflow or allocation failure. Uses one allocation and time linear in the input length.
+///
+/// ```aoo
+/// import std:text:{CString, toCString};
+/// CString name = toCString("oak") else return 1;
+/// if name.ptr()[0usize] != 'o' || name.ptr()[3usize] != 0 { return 2; }
+/// ```
+export Option<CString> toCString(u8[] text) {
+    if contains(text, "\0") { return None; }
+    return Some((CStringStorage in CString):copy(text));
+}

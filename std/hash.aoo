@@ -1,0 +1,195 @@
+/// Hashes values in a form suitable for lookup during the current run.
+module std;
+
+import std:Option;
+import std:internal:hash:randomWord;
+
+/// Computes a lookup hash using a caller-supplied seed.
+/// Values that compare equal must produce the same hash for the same seed.
+/// Implementations for composite values can pass the hash of one field as the
+/// seed for the next. Hashes can change between runs.
+/// The standard implementations panic if process entropy is unavailable.
+///
+/// ```aoo
+/// import std:Hash;
+/// u64 seed = 17;
+/// if Hash:hash(42u32, seed) != Hash:hash(42u64, seed) { return 1; }
+/// ```
+export trait Hash {
+    /// Returns the hash for this value and seed.
+    u64 hash(self, u64 seed);
+}
+
+/// Marks a type whose less-than operator defines a total order consistent with equality.
+///
+/// ```aoo
+/// import std:{Ordered, text:String};
+/// String name = String:new("oak");
+/// if !(Ordered in String) || !("fir" < name) || !(name < "pine") { return 1; }
+/// ```
+export trait Ordered {}
+
+u64 rotateHashWord(u64 value, u32 amount) => (value << amount) | (value >> (64u32 - amount));
+
+/// Internal SipHash-2-4 state. See the [reference implementation](https://github.com/veorq/SipHash).
+public type SipHash {
+    u64 a, b, c, d;
+
+    void round(self!) {
+        self.a = #arith:wrapping(self.a + self.b);
+        self.b = rotateHashWord(self.b, 13) ^ self.a;
+        self.a = rotateHashWord(self.a, 32);
+        self.c = #arith:wrapping(self.c + self.d);
+        self.d = rotateHashWord(self.d, 16) ^ self.c;
+        self.a = #arith:wrapping(self.a + self.d);
+        self.d = rotateHashWord(self.d, 21) ^ self.a;
+        self.c = #arith:wrapping(self.c + self.b);
+        self.b = rotateHashWord(self.b, 17) ^ self.c;
+        self.c = rotateHashWord(self.c, 32);
+    }
+
+public:
+    /// Initializes the state with both words of the SipHash key.
+    SipHash new(u64 low, u64 high) => {
+        a = 0x736F6D6570736575u64 ^ low,
+        b = 0x646F72616E646F6Du64 ^ high,
+        c = 0x6C7967656E657261u64 ^ low,
+        d = 0x7465646279746573u64 ^ high
+    };
+
+    /// Starts hashing a message prefixed with the seed as an eight-byte little-endian word.
+    SipHash seeded(u64 low, u64 high, u64 seed) {
+        SipHash! state = SipHash:new(low, high);
+        state.block(seed);
+        return state;
+    }
+
+    /// Mixes one complete message word, interpreted in little-endian order.
+    void block(self!, u64 word) {
+        self.d ^= word;
+        self.round();
+        self.round();
+        self.a ^= word;
+    }
+
+    /// Mixes the last bytes and finalizes the hash.
+    /// The high byte of tail is the total message length modulo 256.
+    u64 finish(self!, u64 tail) {
+        self.block(tail);
+        self.c ^= 0xFFu64;
+        for 0..4 { self.round(); }
+        return self.a ^ self.b ^ self.c ^ self.d;
+    }
+
+    /// Mixes the remaining message, after the given count of preceding bytes.
+    /// The preceding bytes must have been mixed as complete words.
+    u64 finishBytes(self!, u8[] text, usize preceding) {
+        usize length = text.len();
+        usize! offset = 0;
+        for length - offset >= 8 {
+            u64! word = 0;
+            for usize i in 0..8 { word |= (text[offset + i] as u64) << ((i as u32) * 8u32); }
+            self.block(word);
+            offset += 8;
+        }
+        u64! tail = (((length & 0xFFusize) + (preceding & 0xFFusize)) & 0xFFusize) as u64 << 56u32;
+        for usize i in 0..(length - offset) { tail |= (text[offset + i] as u64) << ((i as u32) * 8u32); }
+        return self.finish(tail);
+    }
+}
+
+public type HashKey {
+public:
+    u64 low, high;
+}
+
+HashKey! savedHashKey = {low = 0, high = 0};
+bool! hasHashKey = false;
+
+u64 combineKeyWords(u32 low, u32 high) => (low as u64) | ((high as u64) << 32u32);
+
+// Acquire all four words before publishing the key.
+public Option<HashKey> readHashKey<type F>(F draw) if Option<u32>() in F {
+    u32[4]! words = [0; 4];
+    for usize index in 0..4 { words[index] = draw() else return Option<HashKey>:None; }
+    return Option<HashKey>:Some(HashKey {low = combineKeyWords(words[0], words[1]), high = combineKeyWords(words[2], words[3])});
+}
+
+HashKey processHashKey() {
+    if !hasHashKey {
+        savedHashKey = readHashKey(randomWord) else module:panic("hash entropy unavailable");
+        hasHashKey = true;
+    }
+    return dup savedHashKey;
+}
+
+SipHash processHash(u64 seed) {
+    HashKey key = processHashKey();
+    return SipHash:seeded(key.low, key.high, seed);
+}
+
+u64 hashInteger(u64 value, u64 seed) {
+    SipHash! state = processHash(seed);
+    state.block(value);
+    return state.finish(16u64 << 56u32);
+}
+
+u64 hashBytes(u8[] text, u64 seed) {
+    SipHash! state = processHash(seed);
+    return state.finishBytes(text, 8);
+}
+
+trait Hash in i8 {
+    u64 hash(self, u64 seed) => hashInteger((self as i64) as u64, seed);
+}
+trait Hash in i16 {
+    u64 hash(self, u64 seed) => hashInteger((self as i64) as u64, seed);
+}
+trait Hash in i32 {
+    u64 hash(self, u64 seed) => hashInteger((self as i64) as u64, seed);
+}
+trait Hash in i64 {
+    u64 hash(self, u64 seed) => hashInteger(self as u64, seed);
+}
+trait Hash in isize {
+    u64 hash(self, u64 seed) => hashInteger((self as i64) as u64, seed);
+}
+
+trait Hash in u8 {
+    u64 hash(self, u64 seed) => hashInteger(self as u64, seed);
+}
+trait Hash in u16 {
+    u64 hash(self, u64 seed) => hashInteger(self as u64, seed);
+}
+trait Hash in u32 {
+    u64 hash(self, u64 seed) => hashInteger(self as u64, seed);
+}
+trait Hash in u64 {
+    u64 hash(self, u64 seed) => hashInteger(self, seed);
+}
+trait Hash in usize {
+    u64 hash(self, u64 seed) => hashInteger(self as u64, seed);
+}
+
+trait Ordered in i8 {}
+trait Ordered in i16 {}
+trait Ordered in i32 {}
+trait Ordered in i64 {}
+trait Ordered in isize {}
+trait Ordered in u8 {}
+trait Ordered in u16 {}
+trait Ordered in u32 {}
+trait Ordered in u64 {}
+trait Ordered in usize {}
+
+trait Hash in u8[] {
+    u64 hash(self, u64 seed) => hashBytes(self, seed);
+}
+
+trait Hash in u8![] {
+    u64 hash(self, u64 seed) => hashBytes(self as u8[], seed);
+}
+
+trait Hash in u8[usize N] {
+    u64 hash(self, u64 seed) => hashBytes(self[..], seed);
+}

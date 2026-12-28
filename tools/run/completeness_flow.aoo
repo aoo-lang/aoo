@@ -1,4 +1,4 @@
-import std:mem:{alloc, free, replace};
+import std:memory:{alloc, free, replace};
 
 u32! destroyed = 0;
 type Item {
@@ -10,8 +10,9 @@ type Toolbox {
     Item first;
     Item second;
 
-    public Toolbox new() => {first = Item {id = 3}, second = Item {id = 2}};
-    public Item remove(~self) => self.first;
+public:
+    Toolbox new() => {first = Item {id = 3}, second = Item {id = 2}};
+    Item remove(~self) => self.first;
     ~self { destroyed = destroyed * 10 + 1; }
 }
 

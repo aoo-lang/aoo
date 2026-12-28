@@ -762,7 +762,7 @@ bool different(A a, B b) => a == b;"""
             result = run(exe, "--emit", "mir", library, "--literal-code", import_lib + alias + use)
             check(tuple(row[-1] for row in diagnostics(result)) == expected, result.stderr.decode())
 
-    source = "import std:container:String; bool wrong(String s, u16[1] other) => s == other;"
+    source = "import std:text:String; bool wrong(String s, u16[1] other) => s == other;"
     result = run(exe, "--emit", "mir", "--literal-code", source, shipped_std=True)
     check(tuple(row[-1] for row in diagnostics(result)) == ("type.declaration-condition",), result.stderr.decode())
 

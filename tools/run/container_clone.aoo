@@ -1,4 +1,4 @@
-import std:{Clone, container:{Array, String}};
+import std:{Clone, container:Array, text:String};
 
 i32! copies = 0;
 i32! drops = 0;

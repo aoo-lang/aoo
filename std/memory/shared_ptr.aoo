@@ -1,0 +1,64 @@
+module std:memory;
+
+import std:{Clone, panic, memory:{alloc, free}};
+
+type ControlBlock<type T> {
+public:
+    T value;
+    u64 strongCount;
+}
+
+/// Shares ownership of a heap value. The last owner destroys the value.
+/// A default-initialized pointer is empty. Owners that share a value also share mutations.
+///
+/// ```aoo
+/// import std:memory:SharedPtr;
+/// SharedPtr<u32> first = SharedPtr:adopt(1u32);
+/// SharedPtr<u32> second = first.share();
+/// *second.getMut()?? = 42;
+/// if *first.get()?? != 42 || first.strongCount() != 2 { return 1; }
+/// ```
+export type SharedPtr<type T> {
+    dup = void;
+    ControlBlock<T>!*? cb = void;
+
+public:
+    /// Moves the value into a new shared allocation and returns its first owner.
+    /// Returns an empty pointer and destroys the value if allocation fails.
+    SharedPtr<T> adopt(~T obj) => {cb = alloc(ControlBlock<T> {value = obj, strongCount = 1})};
+
+    /// Creates another owner of the same value. An empty pointer shares as empty.
+    SharedPtr<T> share(self) {
+        ControlBlock<T>!* block = self.cb else return {};
+        if block->strongCount == !0u64 { panic("shared pointer count exhausted"); }
+        block->strongCount++;
+        return {cb = block};
+    }
+
+    /// Borrows the value, or returns null if empty.
+    T*? get(self) => if (auto block = self.cb) &block->value else void;
+
+    /// Mutably borrows the shared value, or returns null if empty.
+    T!*? getMut(self) => if (auto block = self.cb) &block->value! else void;
+
+    /// Returns the number of owners of the value, or zero if empty.
+    u64 strongCount(self) => if (auto block = self.cb) block->strongCount else 0;
+
+    /// A shared pointer is truthy when it owns a value.
+    bool op if(self) => self.cb != void;
+
+    ~self! {
+        ControlBlock<T>!* block = self.cb else return;
+        block->strongCount--;
+        if block->strongCount == 0 {
+            if T != void { ~block->value; }
+            free(block);
+        }
+    }
+
+    /// Copies the value into an independent allocation through [`std:Clone`].
+    trait Clone if Clone in T {
+        /// Clones the stored value, or returns an empty pointer if empty or allocation fails.
+        SharedPtr<T> clone(self) => if (auto block = self.cb) self:adopt(Clone:clone(block->value)) else SharedPtr<T> {};
+    }
+}

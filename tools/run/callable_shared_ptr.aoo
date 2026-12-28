@@ -1,4 +1,4 @@
-import std:mem:SharedPtr;
+import std:memory:SharedPtr;
 
 type Resource { public u64 value; }
 

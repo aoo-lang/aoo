@@ -1,0 +1,78 @@
+/// This module is for internal use by the standard library only and may change at any time.
+/// Shared scans for strings and byte slices.
+module std:internal:text;
+
+import std:{Option, panic};
+
+/// Tests whether a byte is one of the six ASCII whitespace characters.
+export bool isAsciiWhitespace(u8 byte) => byte == 32 || (byte >= 9 && byte <= 13);
+
+/// Tests a prefix by comparing its bytes.
+export bool startsWith(u8[] text, u8[] prefix) => prefix.len() <= text.len() && text[..prefix.len()] == prefix;
+
+/// Tests a suffix by comparing its bytes.
+export bool endsWith(u8[] text, u8[] suffix) => suffix.len() <= text.len() && text[text.len() - suffix.len()..] == suffix;
+
+/// Returns the byte offset of the first exact match, or None if it is absent.
+export Option<usize> find(u8[] text, u8[] part) {
+    if part.len() == 0 { return Some(0); }
+    if part.len() > text.len() { return None; }
+    for usize offset in 0..=(text.len() - part.len()) {
+        if text[offset..offset + part.len()] == part { return Some(offset); }
+    }
+    return None;
+}
+
+/// Tests whether an exact byte sequence occurs in the input.
+export bool contains(u8[] text, u8[] part) {
+    usize offset = find(text, part) else return false;
+    return true;
+}
+
+/// Borrows the bytes between leading and trailing ASCII whitespace.
+export u8[] trim(u8[] text) {
+    usize! first = 0, last = text.len();
+    for first < last && isAsciiWhitespace(text[first]) { first++; }
+    for last > first && isAsciiWhitespace(text[last - 1]) { last--; }
+    return text[first..last];
+}
+
+u8[]~>void segments(~u8[] text, ~u8[] separator) {
+    usize! start = 0;
+    for {
+        usize position = find(text[start..], separator) else break;
+        usize end = start + position;
+        yield text[start..end];
+        start = end + separator.len();
+    }
+    yield text[start..];
+}
+
+/// Splits text at a nonempty separator and borrows each segment, including empty ones.
+export u8[]~>void split(~u8[] text, ~u8[] separator) {
+    if separator.len() == 0 { panic("empty text separator"); }
+    return segments(~text, ~separator);
+}
+
+/// Borrows runs of bytes separated by ASCII whitespace.
+export u8[]~>void words(~u8[] text) {
+    usize! offset = 0;
+    for offset < text.len() {
+        for offset < text.len() && isAsciiWhitespace(text[offset]) { offset++; }
+        usize start = offset;
+        for offset < text.len() && !isAsciiWhitespace(text[offset]) { offset++; }
+        if start < offset { yield text[start..offset]; }
+    }
+}
+
+/// Borrows each line and removes its LF or CRLF terminator.
+export u8[]~>void lines(~u8[] text) {
+    usize! start = 0;
+    for usize offset in 0..text.len() {
+        if text[offset] != 10 { continue; }
+        usize end = if (offset > start && text[offset - 1] == 13) offset - 1 else offset;
+        yield text[start..end];
+        start = offset + 1;
+    }
+    if start < text.len() { yield text[start..]; }
+}

@@ -1,0 +1,123 @@
+module std;
+
+import std:{Option, internal:hash:{checkSeedEntropy, hashSeed}};
+
+u64 knownHash(u64 seed, u8[] data) {
+    module:SipHash! state = module:SipHash:seeded(0x0706050403020100u64, 0x0F0E0D0C0B0A0908u64, seed);
+    return state.finishBytes(data, 8);
+}
+
+i32 checkHashEntropy() {
+    for u32 failure in 0..4 {
+        u32! calls = 0;
+        auto draw = [u32!* counter = &calls!, u32 failedAt = failure] Option<u32> () {
+            u32 current = *counter;
+            (*counter)++;
+            if current == failedAt { return Option<u32>:None; }
+            return Option<u32>:Some(0xA0B0C0D0u32 + current);
+        };
+        if (auto unexpected = module:readHashKey(draw)) { return 47; }
+        if calls != failure + 1 { return 48; }
+    }
+    u32! calls = 0;
+    auto draw = [u32!* counter = &calls!] Option<u32> () {
+        u32 current = *counter;
+        (*counter)++;
+        return Option<u32>:Some(0xA0B0C0D0u32 + current);
+    };
+    auto material = module:readHashKey(draw) else return 49;
+    if calls != 4 || material.low != 0xA0B0C0D1A0B0C0D0u64 || material.high != 0xA0B0C0D3A0B0C0D2u64 { return 50; }
+    return checkSeedEntropy();
+}
+
+
+export i32 checkHashVectors() {
+    // Reference SipHash-2-4 vectors for the key 00..0f and message bytes 00..(n-1).
+    u64[64] expected = [
+        0x726FDB47DD0E0E31u64,
+        0x74F839C593DC67FDu64,
+        0x0D6C8009D9A94F5Au64,
+        0x85676696D7FB7E2Du64,
+        0xCF2794E0277187B7u64,
+        0x18765564CD99A68Du64,
+        0xCBC9466E58FEE3CEu64,
+        0xAB0200F58B01D137u64,
+        0x93F5F5799A932462u64,
+        0x9E0082DF0BA9E4B0u64,
+        0x7A5DBBC594DDB9F3u64,
+        0xF4B32F46226BADA7u64,
+        0x751E8FBC860EE5FBu64,
+        0x14EA5627C0843D90u64,
+        0xF723CA908E7AF2EEu64,
+        0xA129CA6149BE45E5u64,
+        0x3F2ACC7F57C29BDBu64,
+        0x699AE9F52CBE4794u64,
+        0x4BC1B3F0968DD39Cu64,
+        0xBB6DC91DA77961BDu64,
+        0xBED65CF21AA2EE98u64,
+        0xD0F2CBB02E3B67C7u64,
+        0x93536795E3A33E88u64,
+        0xA80C038CCD5CCEC8u64,
+        0xB8AD50C6F649AF94u64,
+        0xBCE192DE8A85B8EAu64,
+        0x17D835B85BBB15F3u64,
+        0x2F2E6163076BCFADu64,
+        0xDE4DAAACA71DC9A5u64,
+        0xA6A2506687956571u64,
+        0xAD87A3535C49EF28u64,
+        0x32D892FAD841C342u64,
+        0x7127512F72F27CCEu64,
+        0xA7F32346F95978E3u64,
+        0x12E0B01ABB051238u64,
+        0x15E034D40FA197AEu64,
+        0x314DFFBE0815A3B4u64,
+        0x027990F029623981u64,
+        0xCADCD4E59EF40C4Du64,
+        0x9ABFD8766A33735Cu64,
+        0x0E3EA96B5304A7D0u64,
+        0xAD0C42D6FC585992u64,
+        0x187306C89BC215A9u64,
+        0xD4A60ABCF3792B95u64,
+        0xF935451DE4F21DF2u64,
+        0xA9538F0419755787u64,
+        0xDB9ACDDFF56CA510u64,
+        0xD06C98CD5C0975EBu64,
+        0xE612A3CB9ECBA951u64,
+        0xC766E62CFCADAF96u64,
+        0xEE64435A9752FE72u64,
+        0xA192D576B245165Au64,
+        0x0A8787BF8ECB74B2u64,
+        0x81B3E73D20B49B6Fu64,
+        0x7FA8220BA3B2ECEAu64,
+        0x245731C13CA42499u64,
+        0xB78DBFAF3A8D83BDu64,
+        0xEA1AD565322A1A0Bu64,
+        0x60E61C23A3795013u64,
+        0x6606D7E446282B93u64,
+        0x6CA4ECB15C5F91E1u64,
+        0x9F626DA15C9625F3u64,
+        0xE51B38608EF25F57u64,
+        0x958A324CEB064572u64
+    ];
+    u8[64]! bytes = [0; 64];
+    for usize i in 0..64 { bytes[i] = i as u8; }
+    for usize length in 0..64 {
+        module:SipHash! state = module:SipHash:new(0x0706050403020100u64, 0x0F0E0D0C0B0A0908u64);
+        if state.finishBytes(bytes[..length], 0) != expected[length] { return 40; }
+    }
+
+    u64 seed = 0x1122334455667788u64;
+    if knownHash(seed, "") != 0x34BDE4ED24343161u64 { return 41; }
+    u64 first = knownHash(seed, "a\0b");
+    if first != 0x98BB2659C2544BE4u64 || knownHash(seed + 1u64, "a\0b") != 0x25524621F056B798u64 { return 42; }
+    u8[513]! longBytes = [0; 513];
+    for usize i in 0..513 { longBytes[i] = ((i * 37) & 0xFFusize) as u8; }
+    if knownHash(seed, longBytes[..]) != 0x4A7F7499D619156Eu64 { return 43; }
+    u8[2] suffix = [0xFE, 0x12];
+    if knownHash(first, suffix[..]) != 0x0E174566288D4703u64 { return 44; }
+
+    u64 before = hashSeed();
+    module:Hash:hash("between seed queries", before);
+    if hashSeed() != before { return 46; }
+    return checkHashEntropy();
+}

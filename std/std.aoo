@@ -1,16 +1,47 @@
+/// Core traits and fatal error reporting.
 module std;
 
 import std:io:{eprint, eprintln};
-import "C":{abort, fflush, aoo_stderr};
+import std:internal:console:flushPendingConsoleOutput;
+import "C":{
+    _set_abort_behavior,
+    abort,
+    aoo_stderr,
+    aoo_stdout,
+    fflush
+};
 
+/// Reports a fatal error to standard error and terminates the process.
+/// Flushes standard output and writes `panic: ` followed by the message and a newline. No stack unwinding occurs.
+///
+/// ```aoo
+/// // standalone
+/// import std:panic;
+/// i32 main() { panic("invalid state"); }
+/// // stderr: panic: invalid state
+/// // exit: nonzero
+/// ```
 export ^ panic(u8[] message) {
+    flushPendingConsoleOutput(false);
+    fflush(aoo_stdout());
     eprint("panic: ");
     eprintln(message);
+    flushPendingConsoleOutput(true);
     fflush(aoo_stderr());
+    _set_abort_behavior(0, 3);
     abort();
 }
 
 /// A value that can make an independent copy of itself.
+///
+/// ```aoo
+/// import std:{Clone, text:String};
+/// String! original = String:new("oak");
+/// String copy = Clone:clone(original);
+/// original[0]! = 'O';
+/// if copy != "oak" { return 1; }
+/// ```
 export trait Clone {
+    /// Returns a copy that can be used and destroyed independently of the original.
     type(self) clone(self);
 }

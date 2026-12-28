@@ -1,0 +1,25 @@
+/// Formatting traits and destinations for turning values into bytes.
+module std:format;
+
+import std:format:Formatter;
+import std:io:ByteSink;
+
+/// A value that can write its display text to a byte sink.
+///
+/// ```aoo
+/// import std:{text:String, format:Display};
+/// String! text = String:new("");
+/// Display:format(42u32, text!);
+/// if text != "42" { return 1; }
+/// ```
+export trait Display {
+    /// Writes the value's display bytes to `out`, leaving existing bytes in place.
+    void format<ByteSink S>(self, S! out);
+
+    /// Formats the value through a trait pointer.
+    void format_dyn(self, Formatter! out) => (Display in self).format(out!);
+}
+
+/// A value that implements [`Display`], or a const or mutable pointer to that trait.
+/// Trait pointers select the formatting implementation at runtime.
+export trait Printable = Display | Display* | Display!*;

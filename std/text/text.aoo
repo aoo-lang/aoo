@@ -1,0 +1,62 @@
+module std:text;
+
+import std:Option;
+import std:internal:text:{
+    startsWith,
+    endsWith,
+    find,
+    contains,
+    trim,
+    split,
+    words,
+    lines
+};
+
+/// Searches and splits byte slices without copying them.
+/// All positions count bytes, and the slices can contain invalid UTF-8 and embedded zeros.
+/// Keep the underlying storage valid while using a returned slice or iterator.
+///
+/// ```aoo
+/// import std:text:Text;
+/// u8[] text = " oak , ash ";
+/// usize! count = 0;
+/// for u8[] part in text.split(",") {
+///     if part.trim().len() != 3 { return 1; }
+///     count++;
+/// }
+/// if count != 2 { return 2; }
+/// ```
+export trait Text {
+    /// Tests whether the slice begins with these bytes.
+    bool startsWith(self, u8[] prefix);
+    /// Tests whether the slice ends with these bytes.
+    bool endsWith(self, u8[] suffix);
+    /// Returns the first matching byte offset or None. An empty part matches at zero.
+    /// Each candidate offset can require a comparison of the whole part.
+    Option<usize> find(self, u8[] part);
+    /// Tests whether the slice contains these bytes.
+    bool contains(self, u8[] part);
+    /// Borrows the bytes after removing leading and trailing ASCII whitespace.
+    u8[] trim(self);
+    /// Splits at each separator and yields borrowed segments, including empty segments.
+    /// Takes the slice descriptors. Keep both byte buffers valid throughout iteration. Panics for an empty separator.
+    u8[]~>void split(~self, ~u8[] separator);
+    /// Yields borrowed nonempty words separated by ASCII whitespace.
+    /// Takes the slice descriptor and continues to borrow its byte buffer.
+    u8[]~>void words(~self);
+    /// Yields borrowed lines without their LF or CRLF terminators.
+    /// Preserves lone CR bytes and empty lines. A final terminator does not add another line.
+    /// Takes the slice descriptor and continues to borrow its byte buffer.
+    u8[]~>void lines(~self);
+}
+
+trait Text in type Byte[] if Byte == u8 || Byte == u8! {
+    bool startsWith(self, u8[] prefix) => startsWith(self as u8[], prefix);
+    bool endsWith(self, u8[] suffix) => endsWith(self as u8[], suffix);
+    Option<usize> find(self, u8[] part) => find(self as u8[], part);
+    bool contains(self, u8[] part) => contains(self as u8[], part);
+    u8[] trim(self) => trim(self as u8[]);
+    u8[]~>void split(~self, ~u8[] separator) => split(self as u8[], ~separator);
+    u8[]~>void words(~self) => words(self as u8[]);
+    u8[]~>void lines(~self) => lines(self as u8[]);
+}

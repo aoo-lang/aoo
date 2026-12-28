@@ -819,7 +819,7 @@ namespace AOO::Backend {
         }
 
     public:
-        inline void run(bool executable) {
+        inline void run(bool executable, std::optional<std::size_t> consoleFlush) {
             llvm::Function* main{};
             bool exportedEntry = false;
             functions.resize(mir.functions.size());
@@ -837,6 +837,7 @@ namespace AOO::Backend {
                 }
                 if (f.cExport) closureAddress(i);
             }
+            if (consoleFlush) panicConsole = reference(*consoleFlush);
             for (std::size_t i = 0; i < pending.size(); ++i) emitBody(pending[i]);
             if (!main) {
                 if (executable) throw std::runtime_error("an executable requires i32 main() in a file without a module declaration");

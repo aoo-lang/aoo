@@ -480,7 +480,7 @@ A callable type is a type whose values can be called with `f(args)`. There are t
 
 ### Closure types
 
-A closure type is written `[CaptureType1, CaptureType2, ...]ReturnType(ParamType1, ParamType2, ...)`. The types in the brackets are the types of the captures of a lambda ([Lambdas and captures](functions.md#lambdas-and-captures)) in the order of its capture list, including their mutability, as in `[u64!, std:mem:SharedPtr<Resource>]u64(u64)`. The names of the captures aren't part of the type. The brackets can be empty, as in `[]u64(u64)`. Lambdas with the same capture types and the same signature have the same closure type, even if their bodies differ. A closure value holds its captures by value, so it isn't allocated anywhere: like any other value, it's stored in the variable, field or temporary that holds it. The parsing of closure types is defined in [Closure type construct](#closure-type-construct).
+A closure type is written `[CaptureType1, CaptureType2, ...]ReturnType(ParamType1, ParamType2, ...)`. The types in the brackets are the types of the captures of a lambda ([Lambdas and captures](functions.md#lambdas-and-captures)) in the order of its capture list, including their mutability, as in `[u64!, std:memory:SharedPtr<Resource>]u64(u64)`. The names of the captures aren't part of the type. The brackets can be empty, as in `[]u64(u64)`. Lambdas with the same capture types and the same signature have the same closure type, even if their bodies differ. A closure value holds its captures by value, so it isn't allocated anywhere: like any other value, it's stored in the variable, field or temporary that holds it. The parsing of closure types is defined in [Closure type construct](#closure-type-construct).
 
 ### Function types
 
@@ -563,7 +563,7 @@ The `dup` mode ([`dup`](ownership.md#dup)) of a closure type or a function type 
 
 The count isn't atomic. Duplicating or destroying copies of the same function value on different threads at the same time is a data race, and so is calling them at the same time if a call changes a mutable capture. Preventing such races is up to the program, for example by duplicating on only one thread and handing other threads pointers to the function value, by using locks, or by giving each thread its own closure value.
 
-Sharing a value that has a destructor between several closure values or function values is written explicitly, for example with `std:mem:SharedPtr` and its `share` member function.
+Sharing a value that has a destructor between several closure values or function values is written explicitly, for example with `std:memory:SharedPtr` and its `share` member function.
 
 ### Nullable closure types
 
@@ -593,7 +593,7 @@ Closure values and function values have the following representations, and the r
 The parts have no names and are laid out in the order listed above, like fields ([Layout](#layout)). The code receives a pointer to the capture group in addition to the arguments, except the code of a C-compatible closure type, which follows the C calling convention ([C-compatible closure types](c-interop.md#c-compatible-closure-types)).
 
 ```aoo
-import std:mem:SharedPtr;
+import std:memory:SharedPtr;
 
 u64 apply<type F>(F f, u64 x) if (u64(u64) in F) => f(x);
 

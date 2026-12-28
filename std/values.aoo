@@ -1,0 +1,95 @@
+/// Common containers for optional values, results and grouped values.
+module std;
+
+import std:Clone;
+import std:internal:copy:{canCopy, copyValue};
+
+/// A value that may be absent. With `T` set to `void`, `Some` carries no payload.
+/// Implements [`Clone`] when the payload supports `Clone` or `dup`.
+///
+/// ```aoo
+/// import std:Option;
+/// Option<u8> selected = Option<u8>:Some(3);
+/// u8 count = selected else return 1;
+/// if count != 3 { return 2; }
+/// ```
+export enum Option<type T> {
+    /// Holds the available value.
+    Some(T),
+else:
+    /// No value is available.
+    None,
+
+    trait Clone if canCopy<T> {
+        Option<T> clone(self) {
+            return match self {
+                Option<T>:Some(value) => Option<T>:Some(copyValue<T>(value));
+                Option<T>:None => Option<T>:None;
+            };
+        }
+    }
+}
+
+/// The result of an operation that can fail.
+/// A variant carries no payload when its corresponding type is `void`.
+/// Implements [`Clone`] when both payload types support `Clone` or `dup`.
+///
+/// ```aoo
+/// import std:Result;
+/// Result<u8, u8[]> reply = Result<u8, u8[]>:Ok(42);
+/// u8 number = reply else return 1;
+/// if number != 42 { return 2; }
+/// ```
+export enum Result<type T, type E> {
+    /// Holds a successful result.
+    Ok(T),
+else:
+    /// Holds the error that prevented success.
+    Err(E),
+
+    trait Clone if canCopy<T> && canCopy<E> {
+        Result<T, E> clone(self) {
+            return match self {
+                Result<T, E>:Ok(value) => Result<T, E>:Ok(copyValue<T>(value));
+                Result<T, E>:Err(error) => Result<T, E>:Err(copyValue<E>(error));
+            };
+        }
+    }
+}
+
+/// Groups two values in named fields.
+/// Implements [`Clone`] when both field types support `Clone` or `dup`.
+///
+/// ```aoo
+/// import std:{Pair, io:println};
+/// Pair<u8, bool> reply = {first = 6, second = true};
+/// println(reply.first, ":", reply.second);
+/// // stdout: 6:true
+/// ```
+export type Pair<type T, type U> {
+public:
+    T first;
+    U second;
+
+    trait Clone if canCopy<T> && canCopy<U> {
+        Pair<T, U> clone(self) => {first = copyValue<T>(self.first), second = copyValue<U>(self.second)};
+    }
+}
+
+/// Groups any number of values in order, including an empty group.
+/// Implements [`Clone`] when every element supports `Clone` or `dup`.
+///
+/// ```aoo
+/// import std:Tuple;
+/// Tuple<u8, bool> reply = [6, true];
+/// auto [count, ready] = reply;
+/// if count != 6 || !ready { return 1; }
+/// ```
+export type Tuple<type... Ts> [
+    /// The elements in declaration order.
+    public Ts... items;
+
+    trait Clone if ...&&(canCopy<Ts>) {
+        Tuple<...Ts> clone(self) => [...copyValue(self.items)];
+    }
+]

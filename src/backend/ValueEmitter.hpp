@@ -11,6 +11,7 @@
 
 #include "CABI.hpp"
 #include "layouts.hpp"
+#include "Panic.hpp"
 
 namespace AOO::Backend {
     struct ValueEmitter {
@@ -40,6 +41,7 @@ namespace AOO::Backend {
         const Frontend::MIR::Function* body{};
         llvm::Function* function{};
         llvm::Function* panicFunction{};
+        llvm::Function* panicConsole{};
         std::vector<llvm::BasicBlock*> blocks;
         std::vector<V*> slots;
         std::map<Frontend::MIR::LocalID, V*> liveFlags;
@@ -422,31 +424,14 @@ namespace AOO::Backend {
             fail("missing container address");
         }
 
-        inline llvm::Function* panic() {
-            if (panicFunction) return panicFunction;
-            llvm::IRBuilderBase::InsertPointGuard guard(ir);
-            auto sig = llvm::FunctionType::get(ir.getVoidTy(), {ir.getPtrTy()}, false);
-            panicFunction = llvm::Function::Create(sig, llvm::GlobalValue::InternalLinkage, "aoo.panic", mod);
-            panicFunction->addFnAttr(llvm::Attribute::NoReturn);
-            ir.SetInsertPoint(llvm::BasicBlock::Create(mod.getContext(), "entry", panicFunction));
-            auto stderrFn = mod.getOrInsertFunction("__acrt_iob_func", llvm::FunctionType::get(ir.getPtrTy(), {ir.getInt32Ty()}, false));
-            auto puts = mod.getOrInsertFunction("fputs", llvm::FunctionType::get(ir.getInt32Ty(), {ir.getPtrTy(), ir.getPtrTy()}, false));
-            auto stream = ir.CreateCall(stderrFn, {ir.getInt32(2)});
-            ir.CreateCall(puts, {panicFunction->getArg(0), stream});
-            auto flush = mod.getOrInsertFunction("fflush", llvm::FunctionType::get(ir.getInt32Ty(), {ir.getPtrTy()}, false));
-            ir.CreateCall(flush, {stream});
-            auto behavior = mod.getOrInsertFunction("_set_abort_behavior", llvm::FunctionType::get(ir.getInt32Ty(), {ir.getInt32Ty(), ir.getInt32Ty()}, false));
-            ir.CreateCall(behavior, {ir.getInt32(0), ir.getInt32(3)});
-            ir.CreateCall(mod.getOrInsertFunction("abort", llvm::FunctionType::get(ir.getVoidTy(), false)));
-            ir.CreateUnreachable();
-            return panicFunction;
-        }
-
         inline void abortAt(std::string reason) {
             auto& src = sources.file(site.file);
             auto loc = src.location(site.begin);
             auto msg = "panic: " + reason + "\nat " + std::string(src.path()) + ":" + std::to_string(loc.line) + ":" + std::to_string(loc.column) + "\n";
-            ir.CreateCall(panic(), {ir.CreateGlobalString(msg)});
+            if (!panicFunction) panicFunction = emitPanic(mod, panicConsole);
+            auto* wide = panicWideText(mod, msg);
+            ir.CreateCall(panicFunction, {ir.CreateGlobalString(msg), ir.getInt64(msg.size()), wide,
+                ir.getInt64(wide->getValueType()->getArrayNumElements())});
             ir.CreateUnreachable();
         }
 

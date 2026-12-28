@@ -1,10 +1,29 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 from test_frontend import check
 from lsp_checks.client import Client, Message, units
+
+
+def memory_without_shared_ptr(root: Path, source: Path) -> list[str]:
+    standard = root / "std"
+    return [
+        str(source),
+        "--no-std-module", "std:memory",
+        str(standard / "targets/x86_64-windows-msvc/runtime.h"),
+        str(standard / "memory.aoo"),
+        str(standard / "memory/box.aoo"),
+        str(standard / "memory/dyn.aoo"),
+    ]
+
+
+def shared_ptr_program(root: Path) -> Message:
+    return {
+        "name": "SharedPtr design example",
+        "arguments": memory_without_shared_ptr(root, root / "tests/examples/shared_ptr.aoo"),
+    }
 
 
 class Token(NamedTuple):
@@ -58,7 +77,7 @@ def definition(client: Client, uri: str, code: str, offset: int) -> Message | li
 
 def hover_text(answer: Message) -> str:
     contents = answer["contents"]
-    return "\n\n".join(contents) if isinstance(contents, list) else contents["value"]
+    return "\n\n".join(cast(list[str], contents)) if isinstance(contents, list) else contents["value"]
 
 
 def hover(client: Client, uri: str, code: str, offset: int, word: str, signature: str) -> None:
@@ -99,6 +118,7 @@ def exact(client: Client, path: Path, code: str, snippet: str, word: str, declar
     blocks = [(value, language) for value, language in
               ((expression, "aoo"), (signature, "aoo"), (prototype, "c"), (details, "aoo"), (documentation, ""))
               if value]
+    expected: dict[str, str] | list[str]
     if plaintext:
         expected = {"kind": "plaintext", "value": "\n\n".join(value for value, _ in blocks)}
     else:
@@ -116,4 +136,4 @@ def hover_sections_text(answer: Message) -> str:
     contents = answer["contents"]
     if not isinstance(contents, list):
         return contents["value"]
-    return "\n\n".join(part.split("\n", 1)[1].rsplit("\n", 1)[0] if part.startswith("```") else part for part in contents)
+    return "\n\n".join(part.split("\n", 1)[1].rsplit("\n", 1)[0] if part.startswith("```") else part for part in cast(list[str], contents))

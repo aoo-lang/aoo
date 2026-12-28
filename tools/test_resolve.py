@@ -197,7 +197,7 @@ DEFERRED: dict[str, tuple[str, ...]] = {
     "global_variables.aoo": ("u64 computed =", "String banner =", "u64 counted =", "limit = 10;", "active = &local;",
                              "Config moved =", "~requests; // Error: Global", "bool same =", "usize where =", "u8* past =",
                              "u8* pastPath =", "usize dropped =", "Registry copied ="),
-    "paths-1.aoo": ("container:String.new", "a:len();", "p:new("),
+    "paths-1.aoo": ("text:String.new", "a:len();", "p:new("),
     "standard_library-2.aoo": ("it();",),
     "standard_library-3.aoo": ("it();",),
 }
