@@ -141,7 +141,7 @@ namespace AOO::Frontend {
         }
 
         inline bool permittedComponents(ID id, SourceRange site) {
-            if (!result.table.containsApplications[id.index] && !rejectedTypes.contains(id)) return true;
+            if (!result.table.containsApplication(id) && !rejectedTypes.contains(id)) return true;
             std::set<ID> visited;
             return permittedComponents(id, site, visited);
         }
@@ -153,7 +153,7 @@ namespace AOO::Frontend {
                 explainFailure();
                 return false;
             }
-            if (!result.table.containsApplications[id.index]) return true;
+            if (!result.table.containsApplication(id)) return true;
             if (type.form == TypeForm::Nominal && !permittedType(id, site)) return false;
             if (type.form == TypeForm::Nullable && concreteType(id)) {
                 const auto& base = result.table[type.parts.front()];

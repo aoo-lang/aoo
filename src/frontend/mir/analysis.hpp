@@ -460,17 +460,17 @@ namespace AOO::Frontend::MIR {
             auto type = fn.locals[p.local].type;
             for (const auto& projection : p.path) {
                 if (projection.endIndex && (!projection.constantIndex || *projection.constantIndex >= *projection.endIndex)) return false;
-                if (projection.type.index >= types.entries.size() || (projection.index && *projection.index >= fn.locals.size())) return false;
+                if (projection.type.index >= types.size() || (projection.index && *projection.index >= fn.locals.size())) return false;
                 type = projection.type;
             }
-            return type == p.type && type.index < types.entries.size();
+            return type == p.type && type.index < types.size();
         };
         const auto failure = [&](SourceRange at, std::string message) -> std::optional<Diagnostic> {
             return Diagnostic{"mir.invalid", diagnosticCode(fn.name) + ": " + std::move(message), at};
         };
         if (fn.blocks.empty()) return failure({fn.source.file, 0, 0}, "missing entry block.");
         for (const auto& local : fn.locals)
-            if (local.type.index >= types.entries.size()) return failure(local.at, "invalid local type.");
+            if (local.type.index >= types.size()) return failure(local.at, "invalid local type.");
         for (const auto& b : fn.blocks) {
             if (!b.exit) return failure(fn.locals.empty() ? SourceRange{fn.source.file, 0, 0} : fn.locals.front().at, "unterminated block.");
             for (const auto& op : b.instructions) {
@@ -519,7 +519,7 @@ namespace AOO::Frontend::MIR {
             if (term.kind == ExitKind::Call) {
                 if (term.operation == "invoke" && (term.target || term.instance))
                     return failure(term.at, "indirect call has a declaration target or instance.");
-                if (term.signature.index >= types.entries.size() || term.edges.size() > 1) return failure(term.at, "invalid call signature or continuation.");
+                if (term.signature.index >= types.size() || term.edges.size() > 1) return failure(term.at, "invalid call signature or continuation.");
                 const auto& sig = types[term.signature];
                 if (sig.form != TypeForm::Function && sig.form != TypeForm::Closure) continue;
                 const bool cCall = term.operation == "c-call" || term.operation == "c-variadic";

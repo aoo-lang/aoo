@@ -15,8 +15,8 @@ namespace AOO::Frontend {
         }
 
         inline void foldComparison(FileID file, ExprID id, ExprID lhs, ExprID rhs, ID common, std::string_view op) {
-            const auto& left = record(file, lhs);
-            const auto& right = record(file, rhs);
+            const auto& left = readRecord(file, lhs);
+            const auto& right = readRecord(file, rhs);
             if (!left.constantBits || !right.constantBits) {
                 record(file, id).unevaluatedConstant = constantNumber(left) && constantNumber(right);
                 return;
@@ -78,7 +78,7 @@ namespace AOO::Frontend {
         }
 
         inline ID convertedType(FileID file, ExprID id, ID actual) {
-            const auto& conversions = record(file, id).conversions;
+            const auto& conversions = readRecord(file, id).conversions;
             return conversions.empty() ? actual : conversions.back().target;
         }
 
@@ -105,7 +105,7 @@ namespace AOO::Frontend {
         // ordinary GroupExpr checking.
         inline void recordGroupedCallee(FileID file, ExprID written, ExprID callee) {
             if (written == callee) return;
-            const auto& checked = record(file, callee);
+            const auto& checked = readRecord(file, callee);
             while (written != callee) {
                 record(file, written) = checked;
                 written = std::get<GroupExpr>(ast(file).exprs[written.index].syntax).expression;

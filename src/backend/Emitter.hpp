@@ -577,16 +577,16 @@ namespace AOO::Backend {
                     if (calleeType.form == Frontend::TypeForm::Function) {
                         auto closure = calleeType;
                         closure.form = Frontend::TypeForm::Closure;
-                        auto compatible = types.ids.find(closure);
+                        const auto compatible = types.find(closure);
                         auto* storage = read(ir.getPtrTy(), offset(address(callee), layout.get(sig).offsets[1]));
                         auto* group = offset(storage, layout.functionBlockPrefix().offsets[2]);
-                        if (compatible != types.ids.end() && mir.cClosures.contains(compatible->second)) {
+                        if (compatible && mir.cClosures.contains(*compatible)) {
                             auto* native = block("invoke.c");
                             auto* captured = block("invoke.captured");
                             auto* done = block("invoke.done");
                             ir.CreateCondBr(ir.CreateIsNull(storage), native, captured);
                             ir.SetInsertPoint(native);
-                            callClosure(compatible->second, callable, args, address(*e.result));
+                            callClosure(*compatible, callable, args, address(*e.result));
                             ir.CreateBr(done);
                             ir.SetInsertPoint(captured);
                             args.insert(args.begin(), group);

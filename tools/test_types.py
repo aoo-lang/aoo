@@ -46,6 +46,8 @@ from type_checks.literals import (
     check_numeric_corpus,
 )
 from type_checks.operators import (
+    check_character_comparisons,
+    check_comparison_trial_isolation,
     check_contextual_operators,
     check_operator_operand_diagnostics,
     check_builtin_operator_lookup,
@@ -162,6 +164,8 @@ def main() -> None:
         task(check_nested_operators, executable),
         task(check_nested_contextual_operators, executable),
         task(check_contextual_comparisons, executable),
+        task(check_character_comparisons, executable),
+        task(check_comparison_trial_isolation, executable),
         task(check_missing_operand_context, executable),
         task(check_nested_comparisons_and_lambdas, executable),
         isolated(check_trait_instances, executable),

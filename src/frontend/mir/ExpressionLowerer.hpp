@@ -382,7 +382,7 @@ namespace AOO::Frontend::MIR {
                             const auto next = block();
                             const auto sig = t.lengthInstance ?
                                 types.instances[*t.lengthInstance].signature
-                                : types.table.ids.at({TypeForm::Closure, {}, {usize, types.table.valueType(base.type)}, {false}});
+                                : types.table.find({TypeForm::Closure, {}, {usize, types.table.valueType(base.type)}, {false}}).value();
                             end({ExitKind::Call, at, {next}, {{base}}, "method", last, sig, t.sliceLength, t.lengthInstance});
                             current = next;
                         }

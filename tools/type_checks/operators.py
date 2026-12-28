@@ -1,7 +1,10 @@
 from pathlib import Path
+from typing import cast
 
+from stage_schema import records
 from test_frontend import check, diagnostics, run
 from test_modules import write
+from type_checks.dump import Dump
 
 
 def check_contextual_operators(executable: Path) -> None:
@@ -330,6 +333,87 @@ def check_contextual_comparisons(executable: Path) -> None:
     ):
         result = run(executable, "--no-std", "--emit", "types", "--literal-code", source)
         check([code for _, _, _, _, _, code in diagnostics(result)] == [kind], result.stderr.decode())
+
+
+def check_comparison_trial_isolation(executable: Path) -> None:
+    operators = (
+        "type A { bool op==<type T := u8[7]>(self, i32 v) => false; } "
+        "type B { bool op==<type T := u16[3]>(self, A v) => true; } "
+    )
+    # Both conditions reject A before choosing B. Pack argument
+    # distribution checks each contextual array in a surrounding trial.
+    cases = (
+        (False, "type Outer { bool op==(self, u8 v) => true; } "
+                "bool probe(A a, B b, Outer outer) => "
+                "outer == (if (a == b) 1 else 2) && outer == (if (a != b) 3 else 4);"),
+        (True, "void pack(bool[1]... values) {} "
+               "void probe(A a, B b) { pack([a == b], [a != b]); }"),
+    )
+    for packed, program in cases:
+        source = operators + program
+        result = run(executable, "--no-std", "--emit", "types", "--literal-code", source)
+        check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+        dump = cast(Dump, next(iter(records("types", result.stdout))))
+        types = {entry["id"]: entry["spelling"] for entry in dump["types"]}
+        check("u8[7]" not in types.values(), "rejected candidate's default escaped its trial")
+        instances = dump["instances"]
+        check(len(instances) == (2 if packed else 1), f"unexpected committed instances: {instances}")
+        by_signature = {types[item["signature"]]: item for item in instances}
+        comparison = by_signature["[]bool(B, A)"]
+        check([types[arg] for arg in comparison["arguments"]] == ["B", "u16[3]"], str(comparison))
+        probe = source.index(" probe(")
+        expressions = {
+            source[item["begin"]:item["end"]]: item for item in dump["expressions"] if item["begin"] >= probe
+        }
+        for written in ("a == b", "a != b"):
+            expression = expressions[written]
+            check(expression.get("instance") == comparison["id"] and types[expression["type"]] == "bool", str(expression))
+        if packed:
+            pack = by_signature["[]void(bool[1], bool[1])"]
+            call = expressions["pack([a == b], [a != b])"]
+            check(call.get("instance") == pack["id"] and types[call["type"]] == "void", str(call))
+            check(pack.get("runtimePacks") == [{"slot": 0, "start": 0, "length": 2}], str(pack))
+        else:
+            for literal in ("1", "2", "3", "4"):
+                expression = expressions[literal]
+                check(types[expression["type"]] == "u8", str(expression))
+
+
+def check_character_comparisons(executable: Path) -> None:
+    cases = (("u8", r"'\x80'"), ("u16", r"'\u{4e2d}'"), ("u32", "'😀'"))
+    comparisons = [
+        (encoding, expression)
+        for encoding, literal in cases
+        for op in ("==", "!=", "<", "<=", ">", ">=")
+        for expression in (f"x {op} ({literal})", f"({literal}) {op} x")
+    ]
+    functions = [f"bool p{i}({encoding} x) => {expression};" for i, (encoding, expression) in enumerate(comparisons)]
+    conversions = r"bool folded = (10 as u8) == '\n'; bool wide = '中' <= (20013 as u16);"
+    overload = "type Glyph { bool op==(self, u16 v) => true; } bool equal(Glyph x) => '中' == x;"
+    source = "\n".join([*functions, conversions, overload])
+    result = run(executable, "--emit", "types", "--literal-code", source)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+    dump = cast(Dump, next(iter(records("types", result.stdout))))
+    spelling = {entry["id"]: entry["spelling"] for entry in dump["types"]}
+    encoded = source.encode()
+    expressions = [(encoded[item["begin"]:item["end"]].decode(), item) for item in dump["expressions"]]
+    for encoding, literal in cases:
+        types = [spelling[item["type"]] for written, item in expressions if written == literal]
+        check(types == [encoding] * 12, (literal, types))
+    for written in (r"(10 as u8) == '\n'", "'中' <= (20013 as u16)"):
+        check(any(text == written and item.get("constantBits") == "0x1" for text, item in expressions), written)
+    check(any(text == "'中' == x" and item.get("target") is not None for text, item in expressions),
+          "the named comparison did not select its overload")
+
+    for source, literal, kind in (
+        ("bool f(u8 x) => x < '中';", "'中'", "type.literal-encoding"),
+        ("bool f(u16 x) => '😀' >= x;", "'😀'", "type.literal-encoding"),
+        (r"bool f(u16 x) => x == '\x41';", r"'\x41'", "type.literal-encoding"),
+        (r"bool f(u8 x) => '\u{d800}' == x;", r"\u{d800}", "lex.unicode-scalar"),
+    ):
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        check(result.returncode == 1 and [(line, column, code) for _, line, column, _, _, code in diagnostics(result)]
+              == [(1, source.index(literal) + 1, kind)], result.stderr.decode())
 
 
 def check_missing_operand_context(executable: Path) -> None:

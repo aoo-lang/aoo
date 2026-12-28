@@ -15,7 +15,7 @@ namespace AOO::Frontend::MIR {
         program.cClosures = types.cClosures;
         program.dispatchTables = types.dispatchTables;
         program.globalInitializers = types.globalConstants;
-        for (std::size_t i = 0; i < types.table.entries.size(); ++i) {
+        for (std::size_t i = 0; i < types.table.size(); ++i) {
             const SemanticTypeID type{i};
             const auto& shape = types.table[types.table.valueType(type)];
             if (shape.form == TypeForm::Array && shape.length) program.aggregateSizes[type] = *shape.length;

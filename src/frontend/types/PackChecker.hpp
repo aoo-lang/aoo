@@ -992,7 +992,7 @@ namespace AOO::Frontend {
             if (!definitions) return;
             // A field can name another specialization without needing its layout.
             // Inspect checked types, leaving field discovery to the recursive duplication query.
-            const auto checkedTypes = result.table.entries.size();
+            const auto checkedTypes = result.table.size();
             for (std::size_t i = 0; i < checkedTypes; ++i) {
                 const ID id{i};
                 checker().duplication(id);

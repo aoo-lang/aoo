@@ -158,15 +158,71 @@ namespace AOO::Frontend {
         std::map<ConstantTarget, std::string> variants;
     };
 
-    struct TypeTable {
-        static inline constexpr SemanticTypeID deferred{0}, error{1}, inferred{2};
-        std::deque<SemanticType> entries;
+    // Interned nodes and their metadata never change. A scoped trial sees
+    // the parent's IDs and assigns subsequent IDs only in its own suffix.
+    class TypeGraph {
+        struct Entry {
+            SemanticType type;
+            unsigned display;
+            bool application;
+        };
+        std::deque<Entry> entries;
         std::map<SemanticType, SemanticTypeID> ids;
+        const TypeGraph* parent = nullptr;
+        std::size_t prefix = 0;
+        bool lendToTrial = false;
+
+    public:
+        TypeGraph() = default;
+        inline TypeGraph(const TypeGraph& other) {
+            if (other.lendToTrial) {
+                parent = other.parent && other.entries.empty() ? other.parent : &other;
+                prefix = other.size();
+            } else if (!other.parent) {
+                entries = other.entries;
+                ids = other.ids;
+            } else {
+                for (std::size_t i = 0; i != other.size(); ++i) {
+                    const auto& item = other.at(SemanticTypeID{i});
+                    append(item.type, item.display, item.application);
+                }
+            }
+        }
+        TypeGraph(TypeGraph&&) = default;
+        TypeGraph& operator=(TypeGraph&&) = default;
+        inline TypeGraph& operator=(const TypeGraph& other) {
+            if (this != &other) *this = TypeGraph(other);
+            return *this;
+        }
+
+        inline void trialCopies(bool enable) { lendToTrial = enable; }
+        inline std::size_t size() const { return prefix + entries.size(); }
+        inline const Entry& at(SemanticTypeID id) const {
+            for (auto* graph = this; graph; graph = graph->parent)
+                if (id.index >= graph->prefix) return graph->entries[id.index - graph->prefix];
+            std::unreachable();
+        }
+        inline std::optional<SemanticTypeID> find(const SemanticType& type) const {
+            for (auto* graph = this; graph; graph = graph->parent)
+                if (const auto found = graph->ids.find(type); found != graph->ids.end()) return found->second;
+            return {};
+        }
+        inline SemanticTypeID append(SemanticType type, unsigned display, bool application) {
+            const SemanticTypeID id{size()};
+            ids.emplace(type, id);
+            entries.push_back({std::move(type), display, application});
+            return id;
+        }
+    };
+
+    struct TypeTable {
+    private:
+        TypeGraph graph;
+    public:
+        static inline constexpr SemanticTypeID deferred{0}, error{1}, inferred{2};
         // The interned graph shares nodes. Rendering Pair<T, T> visits T
         // twice, so estimate the expanded size before descending into it.
         static constexpr unsigned displayLimit = 512;
-        std::vector<unsigned> displaySizes;
-        std::vector<bool> containsApplications;
         std::shared_ptr<const ConstantDisplayNames> constantNames;
         std::map<StaticAddress, std::string> addressNames;
         struct FunctionSpelling {
@@ -207,47 +263,47 @@ namespace AOO::Frontend {
                 const auto& base = (*this)[element];
                 if (base.form == TypeForm::Mutable || (base.form == TypeForm::Primitive && base.name == "void")) return element;
             }
-            const auto [where, added] = ids.try_emplace(type, entries.size());
-            if (added) {
-                unsigned size = 1;
-                bool application = type.form == TypeForm::Nominal || type.form == TypeForm::Trait || type.form == TypeForm::Nullable;
-                for (auto part : type.parts) {
-                    size = std::min(displayLimit + 1, size + displaySizes[part.index]);
-                    application |= containsApplications[part.index];
-                }
-                if (type.form == TypeForm::Range || type.form == TypeForm::InclusiveRange) size *= 2;
-                for (auto capture : type.captures) size = std::min(displayLimit + 1, size + displaySizes[capture.index]);
-                if (type.function) {
-                    const auto display = constantFunctions.find(*type.function);
-                    if (display != constantFunctions.end()) {
-                        const auto& function = display->second;
-                        if (function.owner) size = std::min(displayLimit + 1, size + displaySizes[function.owner->index]);
-                        if (function.arguments) for (auto arg : *function.arguments)
-                            size = std::min(displayLimit + 1, size + displaySizes[arg.index]);
-                    }
-                }
-                bool namedFields = false;
-                if (constantNames && type.form == TypeForm::ValueArgument) {
-                    const auto& owner = (*this)[type.parts.front()];
-                    if (owner.declaration) {
-                        const auto compound = constantNames->compounds.find(*owner.declaration);
-                        namedFields = compound != constantNames->compounds.end() && !compound->second.positional;
-                    }
-                }
-                std::uint64_t start = 0;
-                for (const auto& [end, element] : type.elements.runs) {
-                    const auto copies = namedFields ? static_cast<unsigned>(std::min<std::uint64_t>(displayLimit + 1, end - start)) : 1;
-                    size = std::min(displayLimit + 1, size + copies * displaySizes[element.index]);
-                    start = end;
-                }
-                displaySizes.push_back(size);
-                containsApplications.push_back(application);
-                entries.push_back(std::move(type));
+            if (const auto id = graph.find(type)) return *id;
+            unsigned size = 1;
+            bool application = type.form == TypeForm::Nominal || type.form == TypeForm::Trait || type.form == TypeForm::Nullable;
+            for (auto part : type.parts) {
+                size = std::min(displayLimit + 1, size + displaySize(part));
+                application |= containsApplication(part);
             }
-            return where->second;
+            if (type.form == TypeForm::Range || type.form == TypeForm::InclusiveRange) size *= 2;
+            for (auto capture : type.captures) size = std::min(displayLimit + 1, size + displaySize(capture));
+            if (type.function) {
+                const auto display = constantFunctions.find(*type.function);
+                if (display != constantFunctions.end()) {
+                    const auto& function = display->second;
+                    if (function.owner) size = std::min(displayLimit + 1, size + displaySize(*function.owner));
+                    if (function.arguments) for (auto arg : *function.arguments)
+                        size = std::min(displayLimit + 1, size + displaySize(arg));
+                }
+            }
+            bool namedFields = false;
+            if (constantNames && type.form == TypeForm::ValueArgument) {
+                const auto& owner = (*this)[type.parts.front()];
+                if (owner.declaration) {
+                    const auto compound = constantNames->compounds.find(*owner.declaration);
+                    namedFields = compound != constantNames->compounds.end() && !compound->second.positional;
+                }
+            }
+            std::uint64_t start = 0;
+            for (const auto& [end, element] : type.elements.runs) {
+                const auto copies = namedFields ? static_cast<unsigned>(std::min<std::uint64_t>(displayLimit + 1, end - start)) : 1;
+                size = std::min(displayLimit + 1, size + copies * displaySize(element));
+                start = end;
+            }
+            return graph.append(std::move(type), size, application);
         }
 
-        inline const SemanticType& operator[](SemanticTypeID id) const { return entries[id.index]; }
+        inline void trialCopies(bool enable) { graph.trialCopies(enable); }
+        inline std::size_t size() const { return graph.size(); }
+        inline const SemanticType& operator[](SemanticTypeID id) const { return graph.at(id).type; }
+        inline std::optional<SemanticTypeID> find(const SemanticType& type) const { return graph.find(type); }
+        inline unsigned displaySize(SemanticTypeID id) const { return graph.at(id).display; }
+        inline bool containsApplication(SemanticTypeID id) const { return graph.at(id).application; }
         inline SemanticTypeID primitive(std::string_view name) { return intern({TypeForm::Primitive, std::string(name)}); }
         inline SemanticTypeID valueArgument(SemanticTypeID type, std::uint64_t bits) {
             SemanticType argument{TypeForm::ValueArgument, {}, {type}};
@@ -301,13 +357,13 @@ namespace AOO::Frontend {
 
         inline SemanticTypeID pointedTrait(SemanticTypeID id) const {
             id = valueType(id);
-            if (entries[id.index].form == TypeForm::Nullable) id = entries[id.index].parts.front();
-            if (entries[id.index].form != TypeForm::Pointer) return deferred;
-            const auto base = valueType(entries[id.index].parts.front());
+            if ((*this)[id].form == TypeForm::Nullable) id = (*this)[id].parts.front();
+            if ((*this)[id].form != TypeForm::Pointer) return deferred;
+            const auto base = valueType((*this)[id].parts.front());
             return traitPointee(base) ? base : deferred;
         }
 
-        inline bool abbreviated(SemanticTypeID id) const { return displaySizes[id.index] > displayLimit; }
+        inline bool abbreviated(SemanticTypeID id) const { return displaySize(id) > displayLimit; }
 
         static inline void appendSpelling(std::string& text, std::string element, std::string_view separator = ", ") {
             if (element.empty()) return;
@@ -596,7 +652,7 @@ namespace AOO::Frontend {
         inline bool accepts(SemanticTypeID expected, SemanticTypeID actual, bool exact) const {
             expected = valueType(expected);
             actual = valueType(actual);
-            if (entries[actual.index].form == TypeForm::TraitImplementation && entries[expected.index].name == "bool") return true;
+            if ((*this)[actual].form == TypeForm::TraitImplementation && (*this)[expected].name == "bool") return true;
             if (
                 expected == actual
                 || expected == deferred
@@ -766,8 +822,71 @@ namespace AOO::Frontend {
         std::vector<SemanticTypeID> parameters;
     };
 
+    // Ordinary copies own a complete array. A synchronous checking trial
+    // borrows its parent's read-only array and allocates only changed slots.
+    class FileExpressions {
+        std::vector<TypedExpression> values;
+        std::map<std::size_t, TypedExpression> changes;
+        const FileExpressions* parent = nullptr;
+        bool lendToTrial = false;
+
+    public:
+        FileExpressions() = default;
+        inline FileExpressions(const FileExpressions& other) {
+            if (other.lendToTrial) {
+                parent = other.parent && other.changes.empty() ? other.parent : &other;
+            } else if (!other.parent) {
+                values = other.values;
+            } else {
+                values.reserve(other.size());
+                for (std::size_t i = 0; i != other.size(); ++i) values.push_back(other[i]);
+            }
+        }
+        FileExpressions(FileExpressions&&) = default;
+        FileExpressions& operator=(FileExpressions&&) = default;
+        inline FileExpressions& operator=(const FileExpressions& other) {
+            if (this != &other) *this = FileExpressions(other);
+            return *this;
+        }
+
+        inline void trialCopies(bool enable) { lendToTrial = enable; }
+        inline std::size_t size() const {
+            const auto* base = this;
+            while (base->parent) base = base->parent;
+            return base->values.size();
+        }
+        inline bool empty() const { return size() == 0; }
+        inline void resize(std::size_t count) {
+            if (parent) {
+                if (size() == count) return;
+                std::vector<TypedExpression> own;
+                own.reserve(count);
+                const auto retained = std::min(count, size());
+                for (std::size_t i = 0; i != retained; ++i) own.push_back((*this)[i]);
+                values = std::move(own);
+                changes.clear();
+                parent = nullptr;
+            }
+            values.resize(count);
+        }
+        inline const TypedExpression& operator[](std::size_t id) const {
+            auto* file = this;
+            while (file->parent) {
+                if (const auto found = file->changes.find(id); found != file->changes.end()) return found->second;
+                file = file->parent;
+            }
+            return file->values[id];
+        }
+        inline TypedExpression& edit(std::size_t id) {
+            if (!parent) return values[id];
+            const auto at = changes.lower_bound(id);
+            if (at != changes.end() && at->first == id) return at->second;
+            return changes.emplace_hint(at, id, (*parent)[id])->second;
+        }
+    };
+
     struct FileTypes {
-        std::vector<TypedExpression> expressions;
+        FileExpressions expressions;
         std::map<std::size_t, TypedStatement> statements;
         std::vector<TypedBinding> declarations;
         std::map<std::size_t, std::set<std::pair<SemanticTypeID, std::optional<std::size_t>>>> aliasApplications{};
@@ -1049,7 +1168,18 @@ namespace AOO::Frontend {
 
         inline TypedExpression& expression(SourceRange at, ExprID id, FunctionInstance* instance) {
             if (instance && instance->contains(at)) return instance->expressions[id.index];
+            return files.at(at.file).expressions.edit(id.index);
+        }
+
+        inline const TypedExpression& readExpression(SourceRange at, ExprID id, FunctionInstance* instance) {
+            // Preserve the sparse instance's slot creation semantics.
+            if (instance && instance->contains(at)) return instance->expressions[id.index];
             return files.at(at.file).expressions[id.index];
+        }
+
+        inline void trialCopies(bool enable) {
+            table.trialCopies(enable);
+            for (auto& [file, data] : files) data.expressions.trialCopies(enable);
         }
     };
     struct GenericDefinitions {

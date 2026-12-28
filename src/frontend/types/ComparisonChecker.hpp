@@ -251,7 +251,14 @@ namespace AOO::Frontend {
         // declaration conditions. Keep diagnostics and instances local to the trial.
         template <typename Apply>
         inline auto checkingTrial(Apply apply) -> decltype(apply(std::declval<Derived&>())) {
-            Derived trial = checker();
+            Derived trial = [&] {
+                struct BorrowInputs {
+                    ProgramTypes& parent;
+                    explicit BorrowInputs(ProgramTypes& parent) : parent(parent) { parent.trialCopies(true); }
+                    ~BorrowInputs() { parent.trialCopies(false); }
+                } borrow{result};
+                return checker();
+            }();
             trial.result.diagnostics.clear();
             trial.expressionError = nullptr;
             trial.speculative = true;
@@ -310,7 +317,7 @@ namespace AOO::Frontend {
                     return actual == deferred
                         ? checker.expression(file, operand, fixedType(parts[2]), true)
                         : actual;
-                return checker.record(file, operand).type;
+                return checker.readRecord(file, operand).type;
             };
 
             std::vector<Choice> candidates;
@@ -337,7 +344,7 @@ namespace AOO::Frontend {
             if (candidates.empty()) return {};
 
             const auto apply = [&](Choice& candidate) -> std::optional<ID> {
-                const auto prior = record(file, candidate.operand);
+                const auto prior = readRecord(file, candidate.operand);
                 const auto actual = tryMatch(checker(), candidate, nullptr);
                 if (candidate.actual != deferred) record(file, candidate.operand) = prior;
                 if (actual == error) return error;
@@ -566,6 +573,11 @@ namespace AOO::Frontend {
             };
             const auto fixedBuiltin = [&](ID known, ExprID contextual) {
                 const auto& shape = result.table[known];
+                if (shape.form == TypeForm::Primitive && (shape.name == "u8" || shape.name == "u16" || shape.name == "u32")) {
+                    const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[ungroup(file, contextual).index].syntax);
+                    if (literal && literal->tokenKind == TokenKind::Character)
+                        return compatibleQuote(interner.text(literal->spelling), true, known, false);
+                }
                 if (numeric(known) && everyValue(contextual, [&](ExprID value) {
                     if (constants.matches(value)) return constants.fits(value, known);
                     const auto type = fixedTypeOf(value);
@@ -630,7 +642,7 @@ namespace AOO::Frontend {
             }
             if (auto value = comparisonOperator(file, id, primary, *left, a, *right, b, false)) {
                 if (*value == error || primary == op || op == "!=") return *value;
-                const auto x = record(file, *left).type, y = record(file, *right).type;
+                const auto x = readRecord(file, *left).type, y = readRecord(file, *right).type;
                 if (x == y && equalityType(x, true) == boolean) {
                     record(file, id).builtin = "inclusive-comparison";
                     return boolean;
@@ -801,7 +813,7 @@ namespace AOO::Frontend {
             const auto actual = result.table.valueType(element);
             const auto want = result.table.valueType(binding);
             auto pattern = expressionPattern(file, head.iterable);
-            if (const auto op = record(file, head.iterable).iterationOperator) {
+            if (const auto op = readRecord(file, head.iterable).iterationOperator) {
                 if (const auto& returns = operatorDecl(*op).result) pattern = specializeType(pattern, type(op->file, *returns));
             }
             if (view && result.table[pattern].form != TypeForm::Iterator) {

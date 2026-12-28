@@ -508,9 +508,9 @@ namespace AOO::Backend {
             const auto input = callable.parts.back();
             auto closure = callable;
             closure.form = Frontend::TypeForm::Closure;
-            const auto normal = types.ids.find(closure);
-            const bool c = normal != types.ids.end() && mir.cClosures.contains(normal->second);
-            const auto* abi = c ? &cABI.signature(normal->second) : nullptr;
+            const auto normal = types.find(closure);
+            const bool c = normal && mir.cClosures.contains(*normal);
+            const auto* abi = c ? &cABI.signature(*normal) : nullptr;
             auto* function = llvm::Function::Create(abi ? abi->type : signature(result, 2), llvm::GlobalValue::InternalLinkage,
                 "aoo.float.bits." + std::to_string(static_cast<unsigned>(builtin)), mod);
             if (abi) function->setAttributes(abi->attributes);

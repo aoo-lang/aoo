@@ -279,9 +279,9 @@ namespace AOO::Debug {
             output << "{\"file\":";
             writeJSONString(output, source.path());
             output << ",\"fileID\":" << ast.file << ",\"types\":[";
-            for (std::size_t i = 0; i < program.table.entries.size(); ++i) {
+            for (std::size_t i = 0; i < program.table.size(); ++i) {
                 if (i) output << ',';
-                const auto& entry = program.table.entries[i];
+                const auto& entry = program.table[Frontend::SemanticTypeID{i}];
                 output << "{\"id\":" << i << ",\"spelling\":";
                 writeJSONString(output, program.table.spelling({i}));
                 if (const auto it = program.enums.find(Frontend::SemanticTypeID{i}); it != program.enums.end()) {

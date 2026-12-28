@@ -119,7 +119,7 @@ namespace AOO::Frontend::MIR {
         }
 
         inline SemanticTypeID primitive(std::string name) const {
-            return types.table.ids.at({TypeForm::Primitive, std::move(name)});
+            return types.table.find({TypeForm::Primitive, std::move(name)}).value();
         }
 
         inline DupMode duplication(SemanticTypeID type) const {

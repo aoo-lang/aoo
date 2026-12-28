@@ -340,6 +340,12 @@ namespace AOO::Frontend {
             return result.expression(at, id, current);
         }
 
+        inline const TypedExpression& readRecord(FileID file, ExprID id) {
+            const auto at = ast(file).exprs[id.index].source;
+            if (auto* expansion = activeExpansion(at)) return expansion->expressions[id.index];
+            return result.readExpression(at, id, current);
+        }
+
         inline void recordDefault(ASTOrigin at, ProgramTypes::DefaultSelection selection) {
             if (speculative) return;
             const auto caller = environment(at.source);
@@ -401,7 +407,7 @@ namespace AOO::Frontend {
         }
 
         inline ID knownValue(FileID file, ExprID id, ID want) {
-            const auto& checked = record(file, id);
+            const auto& checked = readRecord(file, id);
             if (checked.type.index <= inferred.index) return deferred;
             want = result.table.valueType(want);
             if (want.index <= inferred.index || result.table.inferredArray(want)) want = checked.type;
@@ -732,7 +738,7 @@ namespace AOO::Frontend {
         }
 
         inline ID internType(SemanticType shape, SourceRange at) {
-            const auto before = result.table.entries.size();
+            const auto before = result.table.size();
             const auto id = result.table.intern(std::move(shape));
             if (id.index == before && concreteType(id)) countInstance(at);
             return id;
@@ -743,7 +749,7 @@ namespace AOO::Frontend {
         // across visits, counting only new instances of the same declaration.
         inline ID instantiateComponent(SemanticType shape, const TypeExpansion& expansion) {
             auto& table = result.table;
-            if (auto it = table.ids.find(shape); it != table.ids.end()) return it->second;
+            if (const auto id = table.find(shape)) return *id;
             const auto declaration = *shape.declaration;
             if (depthErrors.contains(declaration)) return error;
             std::size_t depth = 1;
@@ -894,7 +900,7 @@ namespace AOO::Frontend {
         mutable std::vector<std::optional<bool>> dependentTypes;
 
         inline bool hasDependentType(ID id) const {
-            if (id.index >= dependentTypes.size()) dependentTypes.resize(result.table.entries.size());
+            if (id.index >= dependentTypes.size()) dependentTypes.resize(result.table.size());
             auto& cached = dependentTypes[id.index];
             if (!cached.has_value()) {
                 const auto& shape = result.table[id];
@@ -906,7 +912,7 @@ namespace AOO::Frontend {
         }
 
         inline bool concreteType(ID id) const {
-            if (id.index >= concreteTypes.size()) concreteTypes.resize(result.table.entries.size());
+            if (id.index >= concreteTypes.size()) concreteTypes.resize(result.table.size());
             if (!concreteTypes[id.index].has_value()) concreteTypes[id.index] = isConcrete(id);
             return *concreteTypes[id.index];
         }

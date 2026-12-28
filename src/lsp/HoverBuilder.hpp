@@ -269,7 +269,7 @@ namespace AOO::LSP {
             std::string text;
             // Estimate the expanded size before rendering an aggregate. Keep its
             // type and edge values when the full value cannot fit.
-            if (table.displaySizes[id.index] <= limits.conditionValueCharacters) {
+            if (table.displaySize(id) <= limits.conditionValueCharacters) {
                 text = spelling(id);
                 if (!text.empty() && fit(text)) return text;
             }

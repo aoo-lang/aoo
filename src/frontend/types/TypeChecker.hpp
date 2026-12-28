@@ -43,11 +43,11 @@ namespace AOO::Frontend {
             // Eagerly checking an iterator trait's signatures can describe a
             // new iterator (for example, indexed items). That declaration
             // alone does not instantiate the trait again for the new type.
-            const auto first = result.table.entries.size();
+            const auto first = result.table.size();
             const auto saved = std::exchange(checkingImplementationSignatures, true);
             validateImplementations(owner);
             checkingImplementationSignatures = saved;
-            for (auto i = first; i < result.table.entries.size(); ++i)
+            for (auto i = first; i < result.table.size(); ++i)
                 if (result.table[ID{i}].form == TypeForm::Iterator) iteratorSignatureTypes.insert(ID{i});
         }
 
@@ -340,7 +340,7 @@ namespace AOO::Frontend {
                 } while (checkedInstances < result.instances.size() || !pendingIteratorImplementations.empty());
             };
             checkPendingInstances();
-            for (std::size_t i = 0; i < result.table.entries.size(); ++i) {
+            for (std::size_t i = 0; i < result.table.size(); ++i) {
                 const ID id{i};
                 if (concreteType(id)) {
                     if (const auto* members = membersOf(id); members && !members->operators.empty() && !result.table[id].parts.empty())
@@ -371,7 +371,7 @@ namespace AOO::Frontend {
                 }
                 checkPendingInstances();
             }
-            for (std::size_t i = 0; i < result.table.entries.size(); ++i) {
+            for (std::size_t i = 0; i < result.table.size(); ++i) {
                 const ID id{i};
                 const auto* m = membersOf(id);
 
@@ -404,7 +404,7 @@ namespace AOO::Frontend {
                 }
             }
             checkUninstantiatedConstantUses();
-            for (std::size_t i = 0; i < result.table.entries.size(); ++i) {
+            for (std::size_t i = 0; i < result.table.size(); ++i) {
                 const ID id{i};
                 if (result.table[id].form == TypeForm::Function) {
                     auto closure = result.table[id];

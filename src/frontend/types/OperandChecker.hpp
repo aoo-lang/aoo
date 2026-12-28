@@ -29,8 +29,8 @@ namespace AOO::Frontend {
             if (const auto* mark = std::get_if<PostfixExpr>(&syntax); mark && interner.text(mark->operation) == "!")
                 return staticPlace(file, mark->operand);
             if (const auto* member = std::get_if<MemberExpr>(&syntax); member && !member->dereference) {
-                const auto* fields = membersOf(record(file, member->operand).type);
-                const auto& selected = record(file, id).target;
+                const auto* fields = membersOf(readRecord(file, member->operand).type);
+                const auto selected = readRecord(file, id).target;
                 if (!fields || fields->enumeration || !selected) return {};
                 const auto it = std::ranges::find_if(fields->fields, [&](const auto& f) { return f == *selected; });
                 if (it == fields->fields.end()) return {};
@@ -44,8 +44,8 @@ namespace AOO::Frontend {
                 return base;
             }
             if (const auto* item = std::get_if<IndexExpr>(&syntax); item && !item->slice) {
-                const auto& container = result.table[record(file, item->operand).type];
-                const auto position = record(file, item->index).constantBits;
+                const auto& container = result.table[readRecord(file, item->operand).type];
+                const auto position = readRecord(file, item->index).constantBits;
                 if (container.form != TypeForm::Array || !container.length || !position || *position >= *container.length) return {};
                 auto base = staticPlace(file, item->operand);
                 if (base) {
@@ -96,7 +96,7 @@ namespace AOO::Frontend {
                     || (path && path->segment.operation && path->segment.operation->spelling)) {
                     key.emplace(file, id.index, currentID, expansionContext().path, use, wrapping, needConstant, shortCircuited, reachable);
                     auto found = checkedOperandOperators.find(*key);
-                    if (found != checkedOperandOperators.end() && record(file, id).type == found->second)
+                    if (found != checkedOperandOperators.end() && readRecord(file, id).type == found->second)
                         return finishExpression(file, id, found->second, expected, exact, use);
                 }
             }
@@ -186,7 +186,7 @@ namespace AOO::Frontend {
             const auto node = ungroup(file, id);
             if (operation == RequiredOperation::Value && std::holds_alternative<CallExpr>(ast(file).exprs[node.index].syntax))
                 operation = RequiredOperation::Call;
-            return requireType(file, id, value, operation, record(file, id).explainedError);
+            return requireType(file, id, value, operation, readRecord(file, id).explainedError);
         }
 
         inline ID finalExpression(FileID file, ExprID id, Expected expected = fixedType(deferred), bool exact = false,
@@ -404,7 +404,7 @@ namespace AOO::Frontend {
 
         inline ID condition(FileID file, ExprID expr, ID actual) {
             const auto checked = conditionType(file, expr, actual);
-            return requireType(file, expr, checked, RequiredOperation::Condition, checked == error || record(file, expr).explainedError);
+            return requireType(file, expr, checked, RequiredOperation::Condition, checked == error || readRecord(file, expr).explainedError);
         }
 
         inline ID conditionType(FileID file, ExprID expr, ID actual) {
@@ -456,14 +456,14 @@ namespace AOO::Frontend {
                 && needsRelocation(knownValue(file, cast.operand, source)))
                 return fail(at, "type.address-constant", "An address constant has no value to convert at compile time.");
             if (result.table.sameShape(source, target)) {
-                record(file, id).constantBits = record(file, cast.operand).constantBits;
-                record(file, id).unevaluatedConstant = record(file, cast.operand).unevaluatedConstant;
+                record(file, id).constantBits = readRecord(file, cast.operand).constantBits;
+                record(file, id).unevaluatedConstant = readRecord(file, cast.operand).unevaluatedConstant;
                 return target;
             }
             if (TypeTable::width(from.name) && TypeTable::width(to.name)) {
-                if (const auto bits = record(file, cast.operand).constantBits)
+                if (const auto bits = readRecord(file, cast.operand).constantBits)
                     record(file, id).constantBits = result.table.convertBits(*bits, source, target);
-                record(file, id).unevaluatedConstant = record(file, cast.operand).unevaluatedConstant;
+                record(file, id).unevaluatedConstant = readRecord(file, cast.operand).unevaluatedConstant;
                 return target;
             }
             const auto pointee = [&](ID value) -> std::optional<ID> {
@@ -677,7 +677,7 @@ namespace AOO::Frontend {
                 if (left == error || right == error) return error;
                 if (right == deferred) return deferred;
                 if (!result.table[right].name.starts_with('u')) return fail(ast(file).exprs[rhs.index].source, "type.literal-shift", "A typed shift count must be unsigned.");
-                const auto count = record(file, rhs).constantBits;
+                const auto count = readRecord(file, rhs).constantBits;
                 if (!wrapping && count && *count >= TypeTable::width(result.table[left].name)) {
                     if (shortCircuited && constantNumber(inLeft([&]() -> const TypedExpression& { return record(file, lhs); }))) {
                         record(file, id).unevaluatedConstant = true;
