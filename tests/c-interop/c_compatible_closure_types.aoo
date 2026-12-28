@@ -1,8 +1,10 @@
 // The build gives this module the header <string.h>, and this header:
 //
 //     struct Handlers { int (*on_key)(int code); void (*on_quit)(void); };
+//     void* find_address(const char* name);
+//     long long (*find_function(const char* name))();
 
-import "C":{strlen, struct_Handlers};
+import "C":{strlen, struct_Handlers, find_address, find_function};
 
 i32 onKey(~i32 code) {...}
 i32 onKeyView(i32 code) {...}
@@ -22,4 +24,34 @@ void values(struct_Handlers handlers) {
 void conversions() {
     i32(~i32) shared = onKey as i32(~i32); // OK: Converted to a function value.
     []i32(~i32)? back = shared; // Error: A function value isn't a closure value.
+}
+
+void findByAddress() {
+    void* found = find_address(c"run") else return; // OK
+    auto run = found as []i32(~i32); // OK: Not checked. The program asserts the type of the function.
+    i32 result = run(3); // OK
+    []i32(~i32)? maybe = find_address(c"run") as []i32(~i32)?; // OK: Null stays null.
+    auto views = found as []i32(i32); // Error: `[]i32(i32)` takes a view, so it isn't C-compatible.
+    auto captured = found as [u8]i32(~i32); // Error: A closure type with captures isn't C-compatible.
+    auto shared = found as i32(~i32); // Error: A function type isn't a closure type.
+    auto nullable = found as []i32(~i32)?; // Error: The nullability differs. Write `found as []i32(~i32)`.
+}
+
+void findByPlaceholder() {
+    []i64()? raw = find_function(c"run"); // OK: Empty parentheses mean no parameters.
+    auto placeholder = raw else return; // OK
+    i64 result = placeholder(); // OK
+    placeholder(3); // Error: `placeholder` has no parameters.
+    auto direct = placeholder as []i32(~i32); // Error: A closure type isn't converted directly to another one. Write `placeholder as void* as []i32(~i32)`.
+    auto run = placeholder as void* as []i32(~i32); // OK
+}
+
+void addresses(struct_Handlers handlers) {
+    void* code = onKey as void*; // OK
+    bool same = code as []i32(~i32) == onKey; // OK: `true`, because the address is kept.
+    void*? key = handlers.on_key as void*?; // OK
+    void* lost = handlers.on_key as void*; // Error: The nullability differs. Write `handlers.on_key as []i32(~i32) as void*`.
+    void* sure = handlers.on_key as []i32(~i32) as void*; // OK: Not checked. Undefined behavior if `on_key` is null.
+    void* view = onKeyView as void*; // Error: `[]i32(i32)` isn't C-compatible.
+    u8* bytes = onKey as u8*; // Error: A closure value is only converted to `void*`.
 }

@@ -55,7 +55,7 @@ The C keyword types are also available as type aliases through `"C"`, with the w
 
 Every pointer is translated to a nullable pointer at every level, because C doesn't say which pointers can be null ([Nullable pointers](types.md#nullable-pointers)). A pointee is mutable unless it's `const`. So `char*` is `u8!*?`, `const char*` is `u8*?`, `char**` is `u8!*?!*?` and `char* const*` is `u8!*?*?`. A `const` on the pointer itself, as in `char* const p`, has no translation, because the mutability of a binding isn't part of a type ([Mutability](ownership.md#mutability)). `void*` and `const void*` are both `void*?`, because `void*` doesn't record the mutability of its pointee ([Pointer types](types.md#pointer-types)).
 
-An array parameter, as in `int values[]`, is a pointer, as in C. A pointer to a variadic function, as in `int (*log)(const char*, ...)`, has no translation, because a closure type can't express its extra arguments ([Variadic functions](#variadic-functions)). A pointer to any other function is translated to a nullable C-compatible closure type, as in `[]"C":int(~void*?, ~void*?)?` for `int (*)(const void*, const void*)` ([C-compatible closure types](#c-compatible-closure-types)).
+An array parameter, as in `int values[]`, is a pointer, as in C. A pointer to a variadic function, as in `int (*log)(const char*, ...)`, has no translation, because a closure type can't express its extra arguments ([Variadic functions](#variadic-functions)). A pointer to any other function is translated to a nullable C-compatible closure type, as in `[]"C":int(~void*?, ~void*?)?` for `int (*)(const void*, const void*)` ([C-compatible closure types](#c-compatible-closure-types)). Empty parentheses mean that the function has no parameters ([Empty parentheses](#empty-parentheses)), so `int (*)()` is `[]"C":int()?`.
 
 ### Structs
 
@@ -119,6 +119,14 @@ What a C function does isn't checked. The program is responsible for passing arg
 
 The return value and the fields of translated structs are not matched this way: they have exactly their translated types, with every level nullable and mutable unless `const`. The outermost level can be converted implicitly, as in `u8* home = getenv(c"HOME") else return;`, and inner levels are changed with `as` ([Changing type attributes](expressions.md#changing-type-attributes)). Calls through a closure value follow the ordinary rules even when its type comes from C ([Callable types](types.md#callable-types)).
 
+### Empty parentheses
+
+A C function declared with empty parentheses, as in `int ready();`, has no parameters, like one declared with `(void)`. This applies to every function type in the headers, including the ones that function pointers point to. It's the rule of C23, and it's used whichever version of C the headers are written for.
+
+> Note: Before C23, empty parentheses left the parameters unspecified, so an old header can also declare a function that takes arguments in this way. Passing it an argument is a compile error. It's called after giving the build a header that declares its parameters.
+
+If the headers declare the same function several times and one of the declarations gives its parameters, the function has those parameters.
+
 ### Variadic functions
 
 A variadic C function, such as `int printf(const char* format, ...)`, takes extra arguments after its parameters. C applies its default argument promotions to the extra arguments, so an extra argument must have a type that these promotions don't change: `i32`, `u32`, `i64`, `u64`, `isize`, `usize`, `f64`, a pointer type other than a trait pointer ([Trait pointers](traits.md#trait-pointers)), a C-compatible closure type or a translated struct or union type. A narrower integer, `f32` and `bool` are compile errors, and are converted with `as` or written as a value `if` instead, as in `x as f64` or `if (flag) 1i32 else 0i32` ([`as`](expressions.md#as), [`if`](statements.md#if)). An extra argument whose type depends on its expected type has the expected type `"C":int` if it's an integer literal, and `f64` if it's a floating-point literal ([Expected type](expressions.md#expected-type)).
@@ -160,6 +168,31 @@ An array isn't C-compatible, even if it's the type of a field of a translated st
 A C-compatible closure type is a closure type without captures whose parameters are all `~T` with a C-compatible `T`, and whose return type is C-compatible, `void` or `^`, as in `[]i32(~void*?, ~void*?)` ([Closure types](types.md#closure-types)). The code of its values follows the C calling convention of the target and receives no pointer to a capture group, unlike other closure types ([Representation](types.md#representation)). So a function declaration or a lambda whose closure type is C-compatible can be given to C code as a function pointer, and a C function pointer can be called as a closure value. A function that C code calls back declares its parameters with `~`, as in `i32 compare(~void*? a, ~void*? b)`; with view parameters its type isn't C-compatible.
 
 An imported C function used as a value is a value of a C-compatible closure type, as in `auto measure = strlen;` after `import "C":strlen;`.
+
+### Converting to `void*`
+
+A value of a C-compatible closure type is converted to `void*` and back with `as`, and a nullable one to `void*?` and back ([`as`](expressions.md#as)). The `void*` holds the address of the code. This is how a program calls a function whose type isn't known from a declaration, such as one that it finds by name in a dynamic library. C functions that find one return either a `void*`, like `dlsym`, or a function pointer of a placeholder type, like `GetProcAddress`. A closure type isn't converted directly to another one, so a placeholder type is converted through `void*`, like a pointer to another type of pointee.
+
+The user asserts the type of the function, which isn't checked. The conversion itself is valid for any address, but calling the result is undefined behavior unless the address is the one of a function whose return type and parameter types are the ones of the closure type, apart from the type attributes `!` and `?` inside them. Reading or writing memory through a pointer converted from such a `void*` is undefined behavior too, because there is code at the address and not an object.
+
+The following example has a header with `void* dlsym(void* library, const char* name);` and `long long (*GetProcAddress(void* library, const char* name))();`.
+
+```aoo
+import "C":{dlsym, GetProcAddress};
+
+void plugins(void* library) {
+    void* found = dlsym(library, c"run") else return;
+    auto run = found as []i32(~i32); // OK: The program asserts the type of `run`.
+    i32 result = run(3); // OK: Undefined behavior if `run` has other parameters or another return type.
+
+    auto placeholder = GetProcAddress(library, c"run") else return; // OK: `placeholder` is a `[]i64()`.
+    placeholder(3); // Error: `placeholder` has no parameters.
+    auto direct = placeholder as []i32(~i32); // Error: A closure type isn't converted directly to another one. Write `placeholder as void* as []i32(~i32)`.
+    auto same = placeholder as void* as []i32(~i32); // OK
+
+    auto views = found as []i32(i32); // Error: `[]i32(i32)` takes a view, so it isn't C-compatible.
+}
+```
 
 > Note: Converting a value of a C-compatible closure type to a function type ([Converting closure values to function values](types.md#converting-closure-values-to-function-values)) can need an adapter, because the code of a function value receives a pointer to a capture group.
 

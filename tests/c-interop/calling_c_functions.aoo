@@ -4,8 +4,11 @@
 //     void draw(Vector2 center, float radius);
 //     void fill(char* buffer, size_t size);
 //     _Noreturn void stop(int code);
+//     int ready();
+//     int connect(int port);
+//     int connect();
 
-import "C":{strlen, strtol, getenv, qsort, printf, memcpy, Vector2, draw, fill, stop};
+import "C":{strlen, strtol, getenv, qsort, printf, memcpy, Vector2, draw, fill, stop, ready, connect};
 
 i32 compare(~void*? a, ~void*? b) {...}
 i32 compareViews(void*? a, void*? b) {...}
@@ -75,4 +78,12 @@ void variadicPointers(Draw* drawn, u8* bytes) {
     printf(c"%p\n", bytes); // OK
     printf(c"%p\n", drawn); // Error: A trait pointer isn't a C pointer. Write `drawn as void*`.
     printf(c"%p\n", drawn as void*); // OK
+}
+
+void emptyParentheses() {
+    i32 state = ready(); // OK: Empty parentheses mean no parameters, as in C23.
+    ready(1); // Error: `ready` has no parameters.
+    []i32() check = ready; // OK
+    i32 connected = connect(80); // OK: The first declaration gives the parameters.
+    connect(); // Error: `connect` has one parameter.
 }
