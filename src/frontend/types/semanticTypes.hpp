@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -335,7 +336,11 @@ namespace AOO::Frontend {
             return text;
         }
 
-        inline std::string functionSpelling(const SemanticType& value) const {
+        // A source-facing label may replace a whole type or spell a nominal
+        // declaration through a shorter path. The default is context-free.
+        using SpellingNames = std::function<std::optional<std::string>(SemanticTypeID, std::optional<std::string_view> rendered)>;
+
+        inline std::string functionSpelling(const SemanticType& value, const SpellingNames* names) const {
             using Builtin = ConstantFunction::Builtin;
             switch (value.function->builtin) {
                 case Builtin::F32FromBits: return "f32:fromBits";
@@ -345,7 +350,7 @@ namespace AOO::Frontend {
                 case Builtin::EnumTag: {
                     const auto& type = (*this)[valueType(value.parts.front())];
                     const auto& callable = type.form == TypeForm::Nullable ? (*this)[type.parts.front()] : type;
-                    return spelling(callable.parts.back()) + ":enum:tag_of";
+                    return spelling(callable.parts.back(), false, nullptr, names) + ":enum:tag_of";
                 }
                 case Builtin::None: break;
             }
@@ -353,10 +358,10 @@ namespace AOO::Frontend {
             if (it == constantFunctions.end()) return "{...}";
             const auto& meta = it->second;
             if (!value.function->lambda) {
-                auto text = meta.owner ? spelling(*meta.owner) + ":" + meta.name : meta.name;
+                auto text = meta.owner ? spelling(*meta.owner, false, nullptr, names) + ":" + meta.name : meta.name;
                 if (meta.arguments) {
                     std::string args;
-                    for (auto arg : *meta.arguments) appendSpelling(args, spelling(arg));
+                    for (auto arg : *meta.arguments) appendSpelling(args, spelling(arg, false, nullptr, names));
                     text += "<" + args + ">";
                 }
                 return text;
@@ -365,18 +370,18 @@ namespace AOO::Frontend {
             const auto& callable = type.form == TypeForm::Nullable ? (*this)[type.parts.front()] : type;
             std::string params;
             for (std::size_t i = 1; i < callable.parts.size(); ++i) {
-                auto parameter = spelling(callable.parts[i]);
+                auto parameter = spelling(callable.parts[i], false, nullptr, names);
                 if (callable.transfers[i - 1]) parameter = "~" + parameter;
                 if (i <= meta.parameters.size() && !meta.parameters[i - 1].empty()) parameter += " " + meta.parameters[i - 1];
                 appendSpelling(params, std::move(parameter));
             }
-            return "[] " + spelling(callable.parts.front()) + " (" + params + ") {...}";
+            return "[] " + spelling(callable.parts.front(), false, nullptr, names) + " (" + params + ") {...}";
         }
 
-        inline std::string constantSpelling(const SemanticType& value, bool contextual, const ValueSpelling* source) const {
+        inline std::string constantSpelling(const SemanticType& value, bool contextual, const ValueSpelling* source, const SpellingNames* names) const {
             const auto id = value.parts.front();
             const auto& type = (*this)[id];
-            if (value.function) return functionSpelling(value);
+            if (value.function) return functionSpelling(value, names);
             if (value.address) {
                 const auto it = addressNames.find(*value.address);
                 const auto& pointer = type.form == TypeForm::Nullable ? (*this)[type.parts.front()] : type;
@@ -397,12 +402,13 @@ namespace AOO::Frontend {
             if (type.name == "void") return "void";
             if (value.variant && constantNames) {
                 const auto variant = constantNames->variants.find(*value.variant);
-                auto text = spelling(id) + ":" + (variant == constantNames->variants.end() ? "..." : variant->second);
-                if (value.elements.size()) text += "(" + spelling(value.elements.at(0), true) + ")";
+                auto text = spelling(id, false, nullptr, names) + ":" + (variant == constantNames->variants.end() ? "..." : variant->second);
+                if (value.elements.size()) text += "(" + spelling(value.elements.at(0), true, nullptr, names) + ")";
                 return text;
             }
             if ((type.form == TypeForm::Range || type.form == TypeForm::InclusiveRange) && value.elements.size() == 2)
-                return spelling(value.elements.at(0)) + (type.form == TypeForm::Range ? ".." : "..=") + spelling(value.elements.at(1));
+                return spelling(value.elements.at(0), false, nullptr, names) + (type.form == TypeForm::Range ? ".." : "..=")
+                    + spelling(value.elements.at(1), false, nullptr, names);
             const ConstantDisplayNames::Compound* compound = nullptr;
             if (type.declaration && constantNames) {
                 const auto found = constantNames->compounds.find(*type.declaration);
@@ -416,45 +422,65 @@ namespace AOO::Frontend {
             std::uint64_t start = 0;
             for (const auto& [end, element] : value.elements.runs) {
                 if (positional) {
-                    auto text = spelling(element, true);
+                    auto text = spelling(element, true, nullptr, names);
                     if (end - start > 1) text += "; " + std::to_string(end - start);
                     appendSpelling(elements, std::move(text));
                 }
                 else if (compound && !isVoid(element)) {
                     for (auto i = start; i < end && i < compound->fields.size(); ++i)
-                        appendSpelling(elements, compound->fields[i] + " = " + spelling(element, true));
+                        appendSpelling(elements, compound->fields[i] + " = " + spelling(element, true, nullptr, names));
                 }
                 start = end;
             }
-            return spelling(id) + (positional ? " [" : " {") + elements + (positional ? "]" : "}");
+            return spelling(id, false, nullptr, names) + (positional ? " [" : " {") + elements + (positional ? "]" : "}");
         }
 
-        inline std::string spelling(SemanticTypeID id, bool contextual = false, const ValueSpelling* source = nullptr) const {
+        inline std::string spelling(SemanticTypeID id, bool contextual = false, const ValueSpelling* source = nullptr,
+                                   const SpellingNames* names = nullptr) const {
+            auto text = structuralSpelling(id, contextual, source, names);
+            if (names && !abbreviated(id)) if (auto alias = (*names)(id, text)) return std::move(*alias);
+            return text;
+        }
+
+        inline std::string structuralSpelling(SemanticTypeID id, bool contextual, const ValueSpelling* source, const SpellingNames* names) const {
             const auto& type = (*this)[id];
             if (abbreviated(id)) return type.name.empty() ? "..." : type.name + "<...>";
-            if ((type.form == TypeForm::Nominal || type.form == TypeForm::Trait) && !type.parts.empty()) {
+            const auto nested = [&](SemanticTypeID part) { return spelling(part, false, nullptr, names); };
+            if (type.form == TypeForm::Nominal || type.form == TypeForm::Trait) {
+                auto name = names ? (*names)(id, std::nullopt).value_or(type.name) : type.name;
+                if (type.parts.empty()) return name;
                 std::string arguments;
-                for (auto part : type.parts) appendSpelling(arguments, spelling(part));
-                return type.name + "<" + arguments + ">";
+                for (auto part : type.parts) appendSpelling(arguments, nested(part));
+                return name + "<" + arguments + ">";
             }
             if (type.form == TypeForm::TraitCombination) {
-                if (type.parts.size() == 1) return spelling(type.parts.front());
-                std::string text = "(" + spelling(type.parts.front());
-                for (const auto part : type.parts | std::views::drop(1)) text += " " + type.name + " " + spelling(part);
+                if (type.parts.size() == 1) return nested(type.parts.front());
+                std::string text = "(" + nested(type.parts.front());
+                for (const auto part : type.parts | std::views::drop(1)) text += " " + type.name + " " + nested(part);
                 return text + ")";
             }
             if (type.form == TypeForm::Pack) {
                 std::string text;
                 for (std::size_t i = 0; i < type.parts.size(); ++i)
-                    appendSpelling(text, spelling(type.parts[i], contextual, source && i < source->elements.size() ? &source->elements[i] : nullptr));
+                    appendSpelling(text, spelling(type.parts[i], contextual,
+                        source && i < source->elements.size() ? &source->elements[i] : nullptr, names));
                 return text;
+            }
+            if (type.form == TypeForm::DependentType && type.dependentExpression->reflectionSpace) {
+                return nested(type.parts.front()) + ":" + std::string(reflectionSpaceName(*type.dependentExpression->reflectionSpace))
+                    + ":" + type.name;
             }
             if (!type.name.empty()) return type.name;
             if (type.form == TypeForm::ValueExpression) return "<dependent>";
-            if (type.form == TypeForm::ValueArgument) return constantSpelling(type, contextual, source);
+            if (type.form == TypeForm::ValueArgument) return constantSpelling(type, contextual, source, names);
             const auto grouped = [&](SemanticTypeID part) {
                 const auto form = (*this)[part].form;
-                auto text = spelling(part);
+                if (names && (form == TypeForm::Iterator || form == TypeForm::Range || form == TypeForm::InclusiveRange)) {
+                    auto text = structuralSpelling(part, false, nullptr, names);
+                    if (auto alias = (*names)(part, text)) return std::move(*alias);
+                    return "(" + text + ")";
+                }
+                auto text = nested(part);
                 return form == TypeForm::Iterator || form == TypeForm::Range || form == TypeForm::InclusiveRange ? "(" + text + ")" : text;
             };
             if (type.form == TypeForm::DependentType) return grouped(type.parts.front()) + ":type:ElementType";
@@ -470,7 +496,7 @@ namespace AOO::Frontend {
                 case TypeForm::PackElement:
                 case TypeForm::Array: {
                     if (type.length) return base + "[" + std::to_string(*type.length) + "]";
-                    if (type.lengthParameter) return base + "[" + spelling(*type.lengthParameter) + "]";
+                    if (type.lengthParameter) return base + "[" + nested(*type.lengthParameter) + "]";
                     return base + (type.dependentExpression ? "[<dependent>]" : "[auto]");
                 }
                 default: break;
@@ -480,7 +506,7 @@ namespace AOO::Frontend {
                 result = "[";
                 for (std::size_t i = 0; i < type.captures.size(); ++i) {
                     if (i) result += ", ";
-                    result += spelling(type.captures[i]);
+                    result += nested(type.captures[i]);
                 }
                 result += "]";
             }
@@ -488,7 +514,7 @@ namespace AOO::Frontend {
             for (std::size_t i = 1; i < type.parts.size(); ++i) {
                 if (i > 1) result += ", ";
                 if (type.transfers[i - 1]) result += "~";
-                result += spelling(type.parts[i]);
+                result += nested(type.parts[i]);
             }
             return result + ")";
         }
@@ -735,6 +761,11 @@ namespace AOO::Frontend {
         SemanticTypeID type;
     };
 
+    struct TypeAliasPattern {
+        SemanticTypeID target;
+        std::vector<SemanticTypeID> parameters;
+    };
+
     struct FileTypes {
         std::vector<TypedExpression> expressions;
         std::map<std::size_t, TypedStatement> statements;
@@ -744,6 +775,7 @@ namespace AOO::Frontend {
         std::set<std::size_t> typeLiterals{};
         std::set<std::size_t> emptyExpansions{};
         std::set<SourceRange> incompleteChecks{};
+        std::map<std::size_t, TypeAliasPattern> typeAliasPatterns{};
     };
 
     struct TypedExpansion {
@@ -778,6 +810,7 @@ namespace AOO::Frontend {
         std::map<std::size_t, SemanticTypeID> parameterDefaults{};
         std::set<std::size_t> emptyExpansions{};
         bool incompleteChecks = false;
+        std::map<std::size_t, TypeAliasPattern> typeAliasPatterns{};
 
         inline static std::string operatorSpelling(std::string_view name) {
             return std::string(name == "if" || name == "in" || name == "in!" ? "op " : "op") + std::string(name);

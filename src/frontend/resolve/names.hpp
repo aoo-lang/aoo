@@ -36,6 +36,11 @@ namespace AOO::Frontend {
     };
 
     struct FileNames {
+        struct LocalAlias {
+            Symbol name;
+            DeclarationRef declaration;
+            std::optional<std::size_t> parent;
+        };
         std::vector<NameUse> uses;
         std::vector<std::vector<std::size_t>> expressions;
         std::vector<std::vector<std::size_t>> types;
@@ -44,5 +49,7 @@ namespace AOO::Frontend {
         std::map<std::size_t, std::vector<std::size_t>> expansionUses;
         std::map<std::size_t, ReflectionBinding> reflectionBindings;
         std::map<std::size_t, std::vector<Diagnostic>> compilerMessageDiagnostics;
+        std::vector<LocalAlias> localAliases;
+        std::map<std::size_t, std::size_t> expressionAliasScopes;
     };
 } // namespace AOO::Frontend

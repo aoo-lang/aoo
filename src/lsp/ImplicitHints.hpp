@@ -2,12 +2,12 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "ExpressionHovers.hpp"
+#include "HintTypeNames.hpp"
 
 namespace AOO::LSP {
     struct ImplicitHints {
@@ -26,7 +26,7 @@ namespace AOO::LSP {
         std::vector<std::string> casts = std::vector<std::string>(ast.exprs.size());
         std::vector<Frontend::SourceRange> errors;
         std::vector<Hint> hints;
-        std::map<std::string, std::string> importedTypeNames;
+        HintTypeNames typeNames{session, ast.file};
 
         inline bool erroneous(Frontend::SourceRange at) const {
             return std::ranges::any_of(errors, [&](Frontend::SourceRange error) {
@@ -84,32 +84,6 @@ namespace AOO::LSP {
             }
         }
 
-        inline void importedTypes() {
-            const auto& scope = session.graph.files.at(ast.file);
-            for (const auto& [symbol, binding] : scope.imports) {
-                const auto* ref = std::get_if<Frontend::DeclarationRef>(&binding);
-                if (!ref || !session.imports.translatedFiles.contains(ref->file)) continue;
-                const auto& tree = session.index->files.at(ref->file)->ast;
-                const auto* alias = std::get_if<Frontend::AliasDecl>(&tree.decls[ref->declaration.index].syntax);
-                if (!alias) continue;
-                const auto* use = details.declarations.primary(ref->file, alias->target);
-                const auto* target = use && use->target.identity ? std::get_if<Frontend::DeclarationRef>(&*use->target.identity) : nullptr;
-                if (!target) continue;
-                for (const auto& shape : session.types.table.entries)
-                    if (shape.form == Frontend::TypeForm::Nominal && shape.declaration == std::pair{target->file, target->declaration.index})
-                        importedTypeNames.try_emplace(shape.name, session.names.text(symbol));
-            }
-        }
-
-        inline std::string spell(ID type, const Frontend::TypeTable& table) const {
-            if (type.index <= Frontend::TypeTable::inferred.index || table.abbreviated(type)) return {};
-            auto spelling = table.spelling(type);
-            for (const auto& [internal, local] : importedTypeNames)
-                for (std::size_t at = spelling.find(internal); at != std::string::npos; at = spelling.find(internal, at + local.size()))
-                    spelling.replace(at, internal.size(), local);
-            return spelling;
-        }
-
         inline std::string conversion(Frontend::ExprID id, const Frontend::LiteralEvaluator& literals) {
             if (literals.matches(id) || instanceSelected[id.index]) return {};
             if (const auto* leaf = std::get_if<Frontend::LiteralExpr>(&syntax(details.ungroup(id))); leaf && leaf->tokenKind == Frontend::TokenKind::String) return {};
@@ -120,7 +94,7 @@ namespace AOO::LSP {
             // A trait query can supply its truth value in a bool context.
             // The trait implementation object itself cannot be cast.
             if (table[value.type].form == Frontend::TypeForm::TraitImplementation && table[target].name == "bool") return {};
-            return spell(target, table);
+            return typeNames.spell(target, types(id), id, definitions[id.index]);
         }
 
         static inline bool copies(ID id, const Frontend::ProgramTypes& types) {
@@ -151,7 +125,7 @@ namespace AOO::LSP {
                 if (!conversion && !copies(value.type, info)) continue;
                 auto name = details.declarations.text(at);
                 if (conversion) {
-                    auto type = spell(value.conversions.back().target, info.table);
+                    auto type = typeNames.spell(value.conversions.back().target, info, id, definitions[id.index]);
                     if (!type.empty()) hint(at.end, " = " + name + " as " + type, at);
                 }
                 else hint(at.end, " = dup " + name, at);
@@ -164,7 +138,7 @@ namespace AOO::LSP {
             }, [] {});
             collectDefinitions();
             contextualize();
-            importedTypes();
+            typeNames.collect();
             Frontend::LiteralEvaluator literals{ast, session.names, details.scratch, nullptr, details.literalSubtrees};
             for (std::size_t i = 0; i < ast.exprs.size(); ++i) {
                 const auto& node = ast.exprs[i];

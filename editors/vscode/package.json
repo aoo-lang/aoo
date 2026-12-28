@@ -64,6 +64,7 @@
                     "aooVisibility": ["storage.modifier"],
                     "aooLiteral": ["constant.language"],
                     "aooOperator": ["entity.name.operator", "entity.name.function"],
+                    "keyword": ["keyword.other"],
                     "namespace": ["entity.name.namespace"],
                     "type": ["entity.name.type"],
                     "property": ["variable.other.property"],

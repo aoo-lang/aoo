@@ -29,8 +29,8 @@ namespace AOO::Frontend {
     [[nodiscard]] inline ModuleGraph resolveModules(std::span<const ProgramFile> inputs, const Interner& interner, const CImports* headers = &CImports::empty()) {
         return ModuleResolver(inputs, interner, headers).resolve();
     }
-    [[nodiscard]] inline FileNames resolveNames(const ProgramFile& file, const NameIndex& index, const Interner& interner) {
-        return NameResolver(file, index, interner).resolve();
+    [[nodiscard]] inline FileNames resolveNames(const ProgramFile& file, const NameIndex& index, const Interner& interner, bool recordAliasScopes = false) {
+        return NameResolver(file, index, interner, recordAliasScopes).resolve();
     }
     [[nodiscard]] inline ProgramTypes checkTypes(const NameIndex& index, const std::map<FileID, FileNames>& names, const Interner& interner,
         std::size_t depth = InstantiationLimits::defaultDepth, GenericDefinitions* definitions = nullptr

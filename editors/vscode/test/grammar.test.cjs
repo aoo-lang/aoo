@@ -40,6 +40,18 @@ function scan(text) {
         JSON.stringify(result));
 }
 
+function scopesAt(text, pattern) {
+    const tokens = tokenize(text);
+    return Array.from(text.matchAll(pattern), match => {
+        let offset = 0;
+        for (const [word, scope] of tokens) {
+            offset += word.length;
+            if (offset > match.index) return scope;
+        }
+        throw new Error("Missing token at " + match.index + " in " + text);
+    });
+}
+
 test("string prefixes have their own scope and preserve quote fences", () => {
     const prefix = "storage.type.string.aoo";
     const source = 'c"abc"; f"{x}"; r"abc"; cr##"a"#\nb"##; fr#"{{x}} {f\"{x}\"}"#; done';
@@ -164,6 +176,13 @@ test("continue documentation comments only at the end of the line", () => {
 const { contributes } = require("../package.json");
 const { scopes } = contributes.semanticTokenScopes.find(entry => entry.language === "aoo");
 
+test("module path and import keywords share the semantic fallback scope", () => {
+    assert.deepEqual(scopes.keyword, ["keyword.other"]);
+    const [keyword] = scopes.keyword;
+    scan("import std:Hash;")("import", keyword);
+    scan("u32 call() => module:read();")("module", keyword);
+});
+
 test("type brackets and operator names opt out of bracket pair colors", () => {
     const { unbalancedBracketScopes } = contributes.grammars[0];
     const brackets = text => tokenize(text).filter(([value]) => value.includes("[") || value.includes("]"));
@@ -182,6 +201,49 @@ test("type brackets and operator names opt out of bracket pair colors", () => {
         assert.ok(unbalancedBracketScopes.includes(key));
     }
     for (const [, key] of brackets("items[i]; A[i]; a[0..n]; [1, 2];")) assert.ok(!unbalancedBracketScopes.includes(key));
+});
+
+test("callable and grouped type parentheses share the type bracket scope", () => {
+    const bracket = scopes.type[0] + ".bracket.aoo";
+    const { unbalancedBracketScopes } = contributes.grammars[0];
+    assert.ok(unbalancedBracketScopes.includes(bracket));
+    const placements = [
+        ["", " value;"],
+        ["void accept(", " callback) {}"],
+        ["", " make() {}"],
+        ["type Holder { public ", " field; }"],
+        ["type Callback = ", ";"],
+        ["auto value = input as ", ";"],
+        ["use<", ">(input);"]
+    ];
+    for (const type of ["[]void()", "[u64!]u64(u64)", "u64(u64)", "[]int(~void*?)", "[](u64(u64))(u8)", "(u32~>void)*", "(Show & Both)*"]) {
+        for (const [before, after] of placements) {
+            const source = before + type + after;
+            const expected = Array.from(source.matchAll(/[()]/g), ({ index }) =>
+                index >= before.length && index < before.length + type.length ? bracket : "source.aoo");
+            assert.deepEqual(scopesAt(source, /[()]/g), expected, source);
+        }
+        const reflection = "u64 size = (" + type + "):type:size;";
+        assert.deepEqual(scopesAt(reflection, /[()]/g),
+            Array.from(reflection.matchAll(/[()]/g), () => bracket), reflection);
+    }
+    assert.deepEqual(scopesAt("(u64) target;", /[()]/g), [bracket, bracket]);
+    assert.deepEqual(scopesAt("(Show & Both)* target;", /&/g), ["entity.name.type.operator.aoo"]);
+    assert.deepEqual(scopesAt("a & b;", /&/g), ["keyword.operator.aoo"]);
+});
+
+test("ordinary call, grouping, declaration and lambda parentheses stay structural", () => {
+    for (const source of [
+        "f(x);",
+        "Value(item);",
+        "(a + b) * c;",
+        "u64 f(u64 x) => x;",
+        "auto f = [] u64 (u64 x) => x;",
+        "auto f = [] void () {};"
+    ]) {
+        assert.deepEqual(scopesAt(source, /[()]/g),
+            Array.from(source.matchAll(/[()]/g), () => "source.aoo"), source);
+    }
 });
 
 test("only compile-time angle delimiters participate in native bracket matching", () => {
@@ -293,9 +355,44 @@ test("type names, null literals and default placeholders in hover code", () => {
     placeholder("auto", literal);
     placeholder("aa", "string.quoted.double");
     scan("f(auto, x)")("auto", literal);
-    scan("u8[auto] bytes")("auto", scopes.type[0]);
-    scan("(skip) void")("void", "keyword.other");
-    for (const word of ["auto", "void"]) scan("dup = " + word)(word, "keyword.other");
+    scan("u8[auto] bytes")("auto", literal);
+    scan("(skip) void")("void", literal);
+    for (const word of ["auto", "void"]) scan("dup = " + word)(word, literal);
+});
+
+test("auto and void only use type scopes in type positions", () => {
+    const type = scopes.type[0] + ".aoo";
+    const literal = scopes.aooLiteral[0] + ".aoo";
+    const cases = [
+        ["auto a = 1;", [type]],
+        ["auto! changed = 2;", [type]],
+        ["auto f() => 1;", [type]],
+        ["value as auto;", [type]],
+        ["void run() {}", [type]],
+        ["type NoValue = void;", [type]],
+        ["enum Untagged as void { yes(u32) }", [type]],
+        ["f<void>();", [type]],
+        ["[]void() callback;", [type]],
+        ["u32~>void stream;", [type]],
+        ["expr else return auto;", [literal]],
+        ["u8[auto] bytes;", [literal]],
+        ["for void in items {}", [literal]],
+        ["import std:io:{write as void, *};", [literal]],
+        ["export std:io:{write as void, *};", [literal]],
+        ["auto [void, x] = p;", [type, literal]],
+        ["auto {a = void, b} = item;", [type, literal]],
+        ["type A { dup = auto; }", [literal]],
+        ["type A { dup = void; }", [literal]],
+        ["auto value = void;", [type, literal]],
+        ["void*? p = void;", [type, literal]],
+        ["p == void;", [literal]],
+        ["take(auto, void);", [literal, literal]],
+        ["take(x := auto, y := void);", [literal, literal]],
+        ["take<x := auto, y := void>();", [literal, literal]]
+    ];
+    for (const [source, expected] of cases) {
+        assert.deepEqual(scopesAt(source, /\b(?:auto|void)\b/g), expected, source);
+    }
 });
 
 test("parameter pack suffixes use one type-colored token", () => {
@@ -365,12 +462,12 @@ test("qualified type and binding hover lines retain their scopes", () => {
     has = scan("import module io");
     has("import", "keyword.other");
     has("io", "entity.name.namespace");
-    has = scan("(global) u64 std:mem:limit");
+    has = scan("(global) u64 std:memory:limit");
     has("(global)", "storage.modifier");
-    has("mem", "entity.name.namespace");
+    has("memory", "entity.name.namespace");
     has("limit", "variable.other.constant");
-    has = scan("void*? std:mem:allocRaw(usize size)");
-    has("mem", "entity.name.namespace");
+    has = scan("void*? std:memory:allocRaw(usize size)");
+    has("memory", "entity.name.namespace");
     has("allocRaw", "entity.name.function");
     has("size", "variable.other.constant");
     scan("(alias = free) void release(~void*? _Block)")("release", "entity.name.function");

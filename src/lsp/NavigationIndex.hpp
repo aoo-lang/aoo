@@ -772,30 +772,35 @@ namespace AOO::LSP {
             auto symbol = [&](std::size_t start, std::size_t end, std::string_view word) {
                 if (auto at = details.token(start, end, word)) type(*at);
             };
+            auto parentheses = [&](Frontend::SourceRange at) {
+                if (at.begin >= at.end) return;
+                symbol(at.begin, at.begin + 1, "(");
+                symbol(at.end - 1, at.end, ")");
+            };
             using K = Frontend::CSTKind;
             for (const auto& site : result.symbolSites) {
                 const auto& [role, word] = site.group;
                 if (word != "auto" && word != "void") continue;
-                auto describe = [&](Kind kind, std::string code, std::string docs) {
-                    result.highlights.insert_or_assign(site.begin, Navigation::Highlight{site, kind});
+                const bool typeWord = role == K::BuiltinType || (role == K::Destructuring && word == "auto");
+                result.highlights.insert_or_assign(site.begin, Navigation::Highlight{site, typeWord ? Kind::Type : Kind::Literal});
+                auto describe = [&](std::string code, std::string docs) {
                     result.hovers.insert_or_assign(site.begin, Navigation::Hover{site, std::move(code), std::move(docs)});
                 };
                 if (role == K::DupDecl) {
-                    describe(Kind::Keyword, "dup = " + word, word == "auto" ?
+                    describe("dup = " + word, word == "auto" ?
                         "Allows implicit duplication of this type." : "Disables duplication of this type.");
                 }
                 else if (role == K::Destructuring && word == "void")
-                    describe(Kind::Keyword, "(skip) void", "Skips this field or element without binding, moving or duplicating it.");
+                    describe("(skip) void", "Skips this field or element without binding, moving or duplicating it.");
                 else if (word == "auto" && (role == K::Argument || role == K::ComptimeArgument)) {
-                    describe(Kind::Literal, "(default) auto", "Uses the default value of this parameter. A parameter pack uses all its defaults.");
+                    describe("(default) auto", "Uses the default value of this parameter. A parameter pack uses all its defaults.");
                     defaults.describe(result.hovers.at(site.begin));
                 }
                 else if (word == "auto" && role == K::PositionalInitializer) {
-                    describe(Kind::Literal, "(default) auto", "Uses the default value of each corresponding field.");
+                    describe("(default) auto", "Uses the default value of each corresponding field.");
                     defaults.describe(result.hovers.at(site.begin));
                 }
-                else if (role == K::BuiltinType || role == K::Destructuring || role == K::ArrayType) {
-                    type(site);
+                else if (typeWord || role == K::ArrayType) {
                     result.hovers.try_emplace(site.begin, Navigation::Hover{site, word, role == K::ArrayType ?
                         "The array length is inferred from context." : hover.builtinTypeDocumentation(word)});
                 }
@@ -817,6 +822,11 @@ namespace AOO::LSP {
             for (const auto& node : ast.types) {
                 const auto at = node.source;
                 if (std::holds_alternative<Frontend::BuiltinType>(node.syntax)) type(at);
+                if (std::holds_alternative<Frontend::GroupType>(node.syntax)) parentheses(at);
+                if (const auto* function = std::get_if<Frontend::FunctionType>(&node.syntax))
+                    parentheses(function->parameters.at.source);
+                if (const auto* trait = std::get_if<Frontend::TraitCombinationType>(&node.syntax))
+                    symbol(source(trait->left).end, source(trait->right).begin, session.names.text(trait->operation));
                 if (const auto* q = std::get_if<Frontend::QualifierType>(&node.syntax))
                     symbol(source(q->type).end, at.end, session.names.text(q->qualifier));
                 if (const auto* iterator = std::get_if<Frontend::IteratorType>(&node.syntax))
@@ -826,7 +836,6 @@ namespace AOO::LSP {
                 if (const auto* array = std::get_if<Frontend::ArrayType>(&node.syntax)) {
                     symbol(source(array->element).end, at.end, "[");
                     symbol(array->length ? source(*array->length).end : source(array->element).end, at.end, "]");
-                    if (array->inferLength) symbol(source(array->element).end, at.end, "auto");
                 }
                 if (const auto* slice = std::get_if<Frontend::SliceType>(&node.syntax)) {
                     symbol(source(slice->element).end, at.end, "[");
@@ -836,6 +845,7 @@ namespace AOO::LSP {
                     const auto end = source(closure->result).begin;
                     symbol(at.begin, end, "[");
                     symbol(closure->captures.empty() ? at.begin : source(closure->captures.back()).end, end, "]");
+                    parentheses(closure->parameters.at.source);
                 }
             }
             for (const auto& node : ast.decls) {
@@ -868,9 +878,18 @@ namespace AOO::LSP {
                         const auto& argument = ast.exprs[arg.value->index].syntax;
                         const auto* transfer = std::get_if<Frontend::PrefixExpr>(&argument);
                         return typeOperand(transfer && session.names.text(transfer->operation) == "~" ? transfer->operand : *arg.value, true);
-                    })) details.ambiguousTypeConstructors.insert(i);
+                    })) {
+                        details.ambiguousTypeConstructors.insert(i);
+                        parentheses(call->arguments.at.source);
+                    }
                 }
             }
+            for (const auto& node : ast.exprs)
+                if (const auto* group = std::get_if<Frontend::GroupExpr>(&node.syntax)) {
+                    const auto inner = details.ungroup(group->expression);
+                    if (std::holds_alternative<Frontend::TypeOperandExpr>(ast.exprs[inner.index].syntax)
+                        || details.ambiguousTypeConstructors.contains(inner.index)) parentheses(node.source);
+                }
         }
     };
 } // namespace AOO::LSP

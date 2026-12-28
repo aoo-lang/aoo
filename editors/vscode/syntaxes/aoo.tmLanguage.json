@@ -15,6 +15,9 @@
             "include": "#hover"
         },
         {
+            "include": "#type-parens"
+        },
+        {
             "include": "#names"
         },
         {
@@ -195,6 +198,15 @@
                     "match": "#[_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*"
                 },
                 {
+                    "match": "\\b(type)\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*)\\s*(=)\\s*(void)(?=\\s*;)",
+                    "captures": {
+                        "1": { "name": "storage.type.aoo" },
+                        "2": { "name": "entity.name.type.aoo" },
+                        "3": { "name": "keyword.operator.aoo" },
+                        "4": { "name": "entity.name.type.aoo" }
+                    }
+                },
+                {
                     "match": "\\b(type|enum|trait)\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*)",
                     "captures": {
                         "1": {
@@ -222,22 +234,25 @@
                     "captures": {
                         "1": { "name": "keyword.other.aoo" },
                         "2": { "name": "keyword.operator.aoo" },
-                        "3": { "name": "keyword.other.aoo" }
+                        "3": { "name": "constant.language.aoo" }
                     }
                 },
                 {
-                    "match": "(:=)\\s*(void|auto)(?=\\s*(?:[,)>;]|$))",
+                    "include": "#default-argument"
+                },
+                {
+                    "match": "\\b(as)\\s+(auto\\b|void\\b(?=[ \\t]*\\{))",
                     "captures": {
-                        "1": { "name": "keyword.operator.aoo" },
-                        "2": { "name": "constant.language.aoo" }
+                        "1": { "name": "keyword.other.aoo" },
+                        "2": { "name": "entity.name.type.aoo" }
                     }
-                },
-                {
-                    "name": "constant.language.aoo",
-                    "match": "\\bauto(?=\\s*[,)>])"
                 },
                 {
                     "include": "#types"
+                },
+                {
+                    "name": "constant.language.aoo",
+                    "match": "\\b(?:auto|void)\\b"
                 },
                 {
                     "name": "keyword.control.aoo",
@@ -269,6 +284,13 @@
                 }
             ]
         },
+        "default-argument": {
+            "match": "(:=)\\s*(void|auto)(?=\\s*(?:[,)>;]|$))",
+            "captures": {
+                "1": { "name": "keyword.operator.aoo" },
+                "2": { "name": "constant.language.aoo" }
+            }
+        },
         "numbers": {
             "patterns": [
                 {
@@ -299,6 +321,9 @@
             "patterns": [
                 { "include": "#comments" },
                 { "include": "#strings" },
+                { "include": "#default-argument" },
+                { "include": "#type-parens" },
+                { "name": "entity.name.type.aoo", "match": "\\bvoid\\b" },
                 { "include": "#types" },
                 { "include": "#generic-groups" },
                 { "include": "#nested-generic-angles" },
@@ -596,7 +621,7 @@
                     "match": "^(\\(skip\\))\\s+(void)$",
                     "captures": {
                         "1": { "name": "storage.modifier.aoo" },
-                        "2": { "name": "keyword.other.aoo" }
+                        "2": { "name": "constant.language.aoo" }
                     }
                 },
                 {
@@ -651,6 +676,21 @@
                     }
                 }
             ]
+        },
+        "type-parens": {
+            "match": "(?x)\n(?<array>\\[(?:[^\\[\\]\\r\\n]|\\g<array>)*\\]){0}\n(?<angle><(?:[^<>\\r\\n;]|\\g<angle>)*>){0}\n(?<primitive>auto|void|bool|[ui](?:8|16|32|64|size)|f(?:32|64)|int){0}\n(?<name>(?:[_\\p{XID_Start}][_\\p{XID_Continue}]*:)*(?:\\g<primitive>|\\p{Lu}[_\\p{XID_Continue}]*)(?![_\\p{XID_Continue}])\\g<angle>?){0}\n(?<group>\\([ \\t]*\\g<type>[ \\t]*\\)){0}\n(?<args>\\([ \\t]*(?:~?[ \\t]*\\g<type>(?:[ \\t]*,[ \\t]*~?[ \\t]*\\g<type>)*)?[ \\t]*\\)){0}\n(?<suffix>[!*?]|\\g<array>|[ \\t]*\\g<args>){0}\n(?<operand>\\g<array>?(?:\\g<name>|\\g<group>)\\g<suffix>*){0}\n(?<type>\\g<operand>(?:[ \\t]*(?:~>|[&|])[ \\t]*\\g<operand>)*){0}\n(?<![_\\p{XID_Continue}])\n(?:\n    (?:\\g<array>[ \\t]*(?:\\g<name>|\\g<group>)|\\g<primitive>|\\g<group>)[ \\t]*\\g<args>\\g<suffix>*\n  | \\g<group>(?:[!*?]|\\g<array>)+\n  | \\g<group>(?=:type\\b|[ \\t]+[_\\p{XID_Start}][_\\p{XID_Continue}]*[ \\t]*(?:[=;,)]))\n  | \\g<name>[ \\t]*\\g<args>\\g<suffix>*(?=[ \\t]+[_\\p{XID_Start}])\n)\n(?![ \\t]*(?:=>|\\{))",
+            "captures": {
+                "0": {
+                    "patterns": [
+                        { "include": "#typeBrackets" },
+                        { "include": "#generic-angles" },
+                        { "name": "entity.name.type.bracket.aoo", "match": "[()]" },
+                        { "name": "entity.name.type.operator.aoo", "match": "~>|[&|]" },
+                        { "name": "entity.name.type.aoo", "match": "[_\\p{XID_Start}][_\\p{XID_Continue}]*|[~!*?]+" },
+                        { "name": "punctuation.separator.aoo", "match": "[,:]" }
+                    ]
+                }
+            }
         },
         "typeBrackets": {
             "begin": "\\[",
@@ -715,7 +755,7 @@
                     ]
                 },
                 {
-                    "begin": "\\b((?:auto|void|bool|[ui](?:8|16|32|64|size)|f(?:32|64)))\\b|\\b(\\p{Lu}[_\\p{XID_Continue}]*)(<[^<>\\n]*(?:<[^<>\\n]*>[^<>\\n]*)*>)?(?=[!*?]|\\[\\s*(?:\\]|\\d|\\p{Lu}|auto\\b)|\\[[^\\]\\n]+\\]\\s+[_\\p{XID_Start}]|\\.\\.|~>|\\s+[_\\p{XID_Start}][_\\p{XID_Continue}]*\\s*(?:,|\\)|:=|=|;))",
+                    "begin": "\\b((?:bool|[ui](?:8|16|32|64|size)|f(?:32|64)|auto(?=[!\\[]|[ \\t]+(?:[\\[{]|(?!(?:in|as|else)\\b)[_\\p{XID_Start}]))|void(?=[!*?\\[]|[ \\t]+(?!(?:in|as|else)\\b)[_\\p{XID_Start}])))\\b|\\b(\\p{Lu}[_\\p{XID_Continue}]*)(<[^<>\\n]*(?:<[^<>\\n]*>[^<>\\n]*)*>)?(?=[!*?]|\\[\\s*(?:\\]|\\d|\\p{Lu}|auto\\b)|\\[[^\\]\\n]+\\]\\s+[_\\p{XID_Start}]|\\.\\.|~>|\\s+[_\\p{XID_Start}][_\\p{XID_Continue}]*\\s*(?:,|\\)|:=|=|;))",
                     "beginCaptures": {
                         "1": {
                             "name": "entity.name.type.aoo"
@@ -743,6 +783,13 @@
                     "patterns": [
                         {
                             "include": "#typeBrackets"
+                        },
+                        {
+                            "match": "(~>)[ \\t]*(void)\\b",
+                            "captures": {
+                                "1": { "name": "entity.name.type.operator.aoo" },
+                                "2": { "name": "entity.name.type.aoo" }
+                            }
                         },
                         {
                             "name": "entity.name.type.operator.aoo",

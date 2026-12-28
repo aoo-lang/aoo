@@ -430,8 +430,19 @@ namespace AOO::Frontend {
             else if (const auto* alias = std::get_if<AliasDecl>(&syntax)) {
                 if (alias->parameters && !alias->trait) {
                     auto& definition = typeAlias(ref, *alias->parameters);
-                    if (definition.parameters)
-                        aliasTarget(ref, *alias, definition, definition.parameters->parameters, ast(file).decls[id.index].source);
+                    if (definition.parameters) {
+                        const auto at = ast(file).decls[id.index].source;
+                        const auto& parameters = definition.parameters->parameters;
+                        const auto target = aliasTarget(ref, *alias, definition, parameters, at);
+                        if (recordingAliasApplications && target.index > inferred.index
+                            && std::ranges::all_of(alias->parameters->items, [&](const auto& parameter) {
+                                return parameter.category && interner.text(*parameter.category) == "type"
+                                    && !parameter.pack && !parameter.constraint;
+                            })) {
+                            auto& patterns = current && current->contains(at) ? current->typeAliasPatterns : result.files.at(file).typeAliasPatterns;
+                            patterns.try_emplace(id.index, TypeAliasPattern{target, parameters});
+                        }
+                    }
                 }
                 else {
                     const auto actual = declarationType(ref);

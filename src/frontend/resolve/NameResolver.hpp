@@ -18,11 +18,12 @@
 
 namespace AOO::Frontend {
     struct NameResolver {
-        inline NameResolver(const ProgramFile& input, const NameIndex& declarations, const Interner& names) :
+        inline NameResolver(const ProgramFile& input, const NameIndex& declarations, const Interner& names, bool recordAliasScopes) :
             file(input),
             index(declarations),
             interner(names),
-            scope(index.graph.files.at(file.ast.file))
+            scope(index.graph.files.at(file.ast.file)),
+            recordAliasScopes(recordAliasScopes)
         {}
 
         inline FileNames resolve() && {
@@ -44,6 +45,7 @@ namespace AOO::Frontend {
         const NameIndex& index;
         const Interner& interner;
         const FileScope& scope;
+        bool recordAliasScopes;
         FileNames result;
         std::vector<SymbolTable<NameTarget>> locals;
         std::size_t lambdaBoundary = 0;
@@ -59,6 +61,7 @@ namespace AOO::Frontend {
         bool wholePack = false;
         ASTRef owner = DeclID{0};
         std::optional<std::size_t> declarator;
+        std::optional<std::size_t> aliasScope;
 
         inline std::string spelling(Symbol name) const { return std::string(interner.text(name)); }
 
@@ -109,6 +112,10 @@ namespace AOO::Frontend {
                 return;
             }
             locals.back().emplace(name->symbol, NameTarget{NameStatus::Local, kind, identity, name->at.source});
+            if (recordAliasScopes && kind == "alias" && identity) {
+                result.localAliases.push_back({name->symbol, std::get<DeclarationRef>(*identity), aliasScope});
+                aliasScope = result.localAliases.size() - 1;
+            }
         }
 
         inline std::size_t record(const SpelledName& name, NameTarget target) {
@@ -142,9 +149,11 @@ namespace AOO::Frontend {
 
         template<typename Action>
         inline void nested(Action action) {
+            const auto priorAliases = aliasScope;
             locals.emplace_back();
             action();
             locals.pop_back();
+            aliasScope = priorAliases;
         }
 
         template<typename T>
@@ -176,6 +185,8 @@ namespace AOO::Frontend {
             const auto outer = std::exchange(owner, id);
             const auto saved = std::exchange(wholePack, whole);
             const auto& node = arena[id.index];
+            if constexpr (std::is_same_v<ID, ExprID>)
+                if (aliasScope) result.expressionAliasScopes.insert_or_assign(id.index, *aliasScope);
             walk(node.syntax);
             if constexpr (std::is_same_v<ID, ExprID> || std::is_same_v<ID, TypeID>) {
                 if (const auto name = entry(id); name && result.uses[*name].node == ASTRef{id})

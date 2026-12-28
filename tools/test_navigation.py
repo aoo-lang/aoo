@@ -7,7 +7,6 @@ from pathlib import Path
 
 from check_runner import CheckRunner, add_jobs, isolated, task
 from test_frontend import RunnerOptions
-from lsp_checks.client import Client, Message, server, units
 
 from navigation_checks.aliases import type_aliases, alias_hover_relationships
 from navigation_checks.documentation import (
@@ -35,8 +34,6 @@ from navigation_checks.generics import (
     generic_subscripts,
 )
 from navigation_checks.inlays import (
-    hints,
-    marked_hints,
     inlay_hints,
     closure_captures,
     generic_inlay_hints,
@@ -46,13 +43,14 @@ from navigation_checks.inlays import (
     inlay_refresh,
     standard_inlay_hints,
 )
+from navigation_checks.inlay_names import visible_inlay_type_names
+from navigation_checks.type_tokens import empty_fold_navigation, type_tokens
 from navigation_checks.instances import (
     generic_reexport_hover,
     sticky_hover_bindings,
     comptime_value_hovers,
     uninstantiated_trait_methods,
     symbolic_generic_hovers,
-    HOVER_LIMITS,
     observed_member_targets,
     mixed_instance_operators,
     instance_hover_budget,
@@ -88,20 +86,6 @@ from navigation_checks.references import (
     shared_bindings,
     requirements,
     incomplete_types,
-)
-from navigation_checks.support import (
-    Token,
-    point,
-    span,
-    token_map,
-    tokens,
-    definition,
-    hover_text,
-    hover,
-    check_use,
-    MARKDOWN,
-    exact,
-    hover_sections_text,
 )
 from navigation_checks.tokens import angle_brackets, colors, control_labels, formatted_delimiters
 from navigation_checks.types import (
@@ -193,6 +177,9 @@ def main() -> None:
         isolated(generic_reexport_hover, compiler),
         isolated(sticky_hover_bindings, compiler),
         isolated(inlay_hints, compiler),
+        isolated(visible_inlay_type_names, compiler),
+        isolated(type_tokens, compiler),
+        isolated(empty_fold_navigation, compiler),
         isolated(generic_inlay_hints, compiler),
         isolated(branch_inlay_hints, compiler),
         isolated(invariant_generic_hints, compiler),

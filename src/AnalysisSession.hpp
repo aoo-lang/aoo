@@ -58,6 +58,8 @@ namespace AOO::Boot {
         Frontend::MIR::Program definitionMIR;
         bool failed = false;
 
+        inline bool isStandardFile(Frontend::FileID file) const { return standardFiles.contains(file); }
+
         inline AnalysisSession(
             const AnalysisOptions& options,
             const std::filesystem::path& executable,
@@ -156,7 +158,7 @@ namespace AOO::Boot {
                 reportTranslationConflicts();
                 index.emplace(graph, program, imports);
                 for (const auto& file : program)
-                    resolved.emplace(file.ast.file, Frontend::resolveNames(file, *index, names));
+                    resolved.emplace(file.ast.file, Frontend::resolveNames(file, *index, names, editorHints));
                 std::optional<Frontend::DocumentationResolver> docs;
                 for (const auto& file : syntax) {
                     if (file.lexed.documentation.empty()) continue;
