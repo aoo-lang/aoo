@@ -403,7 +403,7 @@ u16 operatorPath(Buffer b) => Buffer:@{op index|op[]}(b, 0)??;
             return client.request("textDocument/documentHighlight", textDocument={"uri": path.as_uri()}, position=position(at))
 
         for label, sites in groups.items():
-            expected = [] if label in ("generic open", "generic close", "index", "slice") else [
+            expected = [] if label in ("generic open", "generic close", "index", "slice", "positional type") else [
                 {"kind": 1, "range": {"start": position(a), "end": position(b)}} for a, b in sites
             ]
             for first, last in sites:

@@ -233,7 +233,7 @@ namespace AOO::LSP {
                 switch (syntaxRole) {
                     case K::ArrayType: case K::SliceType:
                     case K::Destructuring: case K::PositionalInitializerList: case K::CaptureList:
-                    case K::MemberBody: case K::ClosureType:
+                    case K::ClosureType:
                         addBrackets(*brackets.first, *brackets.last, syntaxRole);
                         break;
                     default: break;
