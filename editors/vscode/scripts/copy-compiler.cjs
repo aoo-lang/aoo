@@ -3,7 +3,7 @@ const { createReadStream } = require("node:fs");
 const { copyFile, mkdir } = require("node:fs/promises");
 const { dirname, resolve } = require("node:path");
 
-const source = resolve(__dirname, "../../../out/windows-x64-debug/aoo.exe");
+const source = resolve(__dirname, "../../../out/windows-x64-release/aoo.exe");
 const target = resolve(__dirname, "../../../out/vscode/aoo.exe");
 
 async function digest(path) {
@@ -29,7 +29,7 @@ async function main() {
 
 main().catch(error => {
     if (error.code === "ENOENT" && error.path === source) {
-        console.error(`Compiler not found: ${source}. Build the aoo debug target first.`);
+        console.error(`Compiler not found: ${source}. Build the aoo target in Release first.`);
     } else {
         console.error(`Could not update ${target}. Close any Extension Development Host using it and retry.`);
         console.error(error.message);

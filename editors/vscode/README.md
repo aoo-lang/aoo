@@ -34,14 +34,14 @@ The command uses a temporary executable and removes it after the run. It ignores
 
 ## Develop the extension
 
-Start with Node.js 22 or later, npm and a Windows x64 debug build at `out/windows-x64-debug/aoo.exe`. Run `npm ci` in `editors/vscode` to install the extension's dependencies.
+Start with Node.js 22 or later, npm and a Windows x64 Release build at `out/windows-x64-release/aoo.exe`. Run `npm ci` in `editors/vscode` to install the extension's dependencies.
 
 1. Open the repository root in VS Code and press **F5** (**Run AOO Extension**). VS Code copies the compiler to `out/vscode/aoo.exe`, starts the TypeScript watcher and waits for its first compilation.
-2. Open `examples/helloworld.aoo` in the Extension Development Host. The development workspace uses the copy for both diagnostics and the play button. You can set breakpoints in `editors/vscode/src` in the original window.
+2. Open `tests/examples/helloworld.aoo` in the Extension Development Host. The development workspace uses the copy for both diagnostics and the play button. You can set breakpoints in `editors/vscode/src` in the original window.
 3. Save a TypeScript change, wait for the watcher to finish, then press **Ctrl+R** in the development window to reload the extension.
 
 You can rebuild `aoo` while the development window is open. To use the new compiler, close the development window and press **F5** again in the original window. This refreshes the copy if its contents changed and reuses the watcher. **Ctrl+R** alone keeps the existing copy.
 
-Use **Tasks: Run Test Task** in the original window to run **AOO: Test extension**. It runs `npm test` followed by `test_lsp.py`, `test_edits.py` and `test_navigation.py` with Python and the original debug executable. Wait for these tests to finish before rebuilding the compiler.
+Use **Tasks: Run Test Task** in the original window to run **AOO: Test extension**. It runs `npm test` followed by `test_lsp.py`, `test_edits.py` and `test_navigation.py` with Python and the Debug build at `out/windows-x64-debug/aoo.exe`. Wait for these tests to finish before rebuilding the compiler.
 
 Run `npm run package` in `editors/vscode` to compile the extension and create a VSIX in that directory.
