@@ -1,0 +1,165 @@
+import std:{Option, Pair, Hash, Ordered, container:{Entry, Map, HashMap, SortedMap, Set, HashSet, SortedSet}, text:String, io:eprintln};
+
+u32[7]! keysDestroyed = [0; 7];
+u32[7]! valuesDestroyed = [0; 7];
+
+type Key {
+public:
+    u32 order;
+    u32 id;
+
+    bool op==(self, Key other) => self.order == other.order;
+    bool op<(self, Key other) => self.order < other.order;
+
+    trait Hash {
+        u64 hash(self, u64 seed) => Hash:hash(self.order, seed);
+    }
+
+    trait Ordered {}
+
+    ~self { keysDestroyed[self.id]++; }
+}
+
+type Payload {
+public:
+    u32 id;
+
+    ~self { valuesDestroyed[self.id]++; }
+}
+
+bool emptyOption<type T>(~Option<T> result) {
+    T value = result else return true;
+    return false;
+}
+
+i32 ownedMap<type M>() {
+    keysDestroyed = [0; 7];
+    valuesDestroyed = [0; 7];
+    M! map = M:new();
+    Key query = {order = 1, id = 0};
+    if !emptyOption(map.insert(Key {order = 1, id = 1}, Payload {id = 1})) { return 1; }
+
+    Payload old = map.insert(Key {order = 1, id = 2}, Payload {id = 2}) else return 2;
+    if old.id != 1 || valuesDestroyed[1] != 0 || keysDestroyed[1] != 0 || keysDestroyed[2] != 1 { return 3; }
+    ~old;
+    if valuesDestroyed[1] != 1 { return 4; }
+
+    Payload!* same = map.getOrInsert(Key {order = 1, id = 3}, Payload {id = 3});
+    if same->id != 2 || keysDestroyed[3] != 1 || valuesDestroyed[3] != 1 || map.len() != 1 { return 5; }
+    Payload* viewed = map.get(query) else return 6;
+    if viewed->id != 2 || keysDestroyed[0] != 0 { return 7; }
+    for Entry<Key, Payload> e in map {
+        if e.key()->id != 1 || e.value.id != 2 { return 8; }
+    }
+
+    Payload removed = map.remove(query) else return 9;
+    if removed.id != 2 || keysDestroyed[1] != 1 || valuesDestroyed[2] != 0 || keysDestroyed[0] != 0 { return 10; }
+    ~removed;
+    if valuesDestroyed[2] != 1 || !emptyOption(map.remove(query)) { return 11; }
+
+    Payload!* inserted = map.getOrInsert(Key {order = 4, id = 4}, Payload {id = 4});
+    if inserted->id != 4 { return 12; }
+    map.insert(Key {order = 5, id = 5}, Payload {id = 5});
+    map.insert(Key {order = 6, id = 6}, Payload {id = 6});
+    usize! count = 0;
+    for Pair<Key, Payload> entry in map.intoEntries() {
+        if entry.first.id != entry.second.id || entry.first.id < 4 || keysDestroyed[entry.first.id] != 0 || valuesDestroyed[entry.second.id] != 0 { return 13; }
+        count++;
+        break;
+    }
+    if count != 1 || keysDestroyed[0] != 0 { return 14; }
+    for usize id in 1..7 {
+        if keysDestroyed[id] != 1 || valuesDestroyed[id] != 1 { return 15; }
+    }
+    return 0;
+}
+
+i32 ownedSet<type S>() {
+    keysDestroyed = [0; 7];
+    S! set = S:new();
+    Key query = {order = 1, id = 0};
+    if !set.insert(Key {order = 1, id = 1}) || set.insert(Key {order = 1, id = 2}) { return 1; }
+    Key* kept = set.get(query) else return 2;
+    if kept->id != 1 || keysDestroyed[1] != 0 || keysDestroyed[2] != 1 || keysDestroyed[0] != 0 { return 3; }
+    if !set.remove(query) || set.contains(query) || keysDestroyed[1] != 1 || keysDestroyed[0] != 0 { return 4; }
+    if !set.insert(Key {order = 3, id = 3}) { return 5; }
+    set.clear();
+    if keysDestroyed[3] != 1 || set.len() != 0 { return 6; }
+
+    set.insert(Key {order = 4, id = 4});
+    set.insert(Key {order = 5, id = 5});
+    set.insert(Key {order = 6, id = 6});
+    usize! count = 0;
+    for Key key in set.intoEntries() {
+        if key.id < 4 || keysDestroyed[key.id] != 0 { return 7; }
+        count++;
+        break;
+    }
+
+    if count != 1 || keysDestroyed[0] != 0 { return 8; }
+    for usize id in 1..7 {
+        if keysDestroyed[id] != 1 { return 9; }
+    }
+    return 0;
+}
+
+i32 deepMap<type M>() {
+    M! map = M:new();
+    map.insert(String:new("oak"), String:new("leaf"));
+    M! clone = map.clone();
+    String* old = map.get("oak") else return 1;
+    String!* fresh = clone.getMut("oak") else return 1;
+    if &(*old)[0] == &(*fresh)[0] { return 2; }
+    fresh->append("!");
+    if *old != "leaf" || *fresh != "leaf!" { return 3; }
+
+    u8*?! before = void, after = void;
+    for Entry<String, String> entry in map { before = &(*entry.key())[0]; }
+    for Entry<String, String> entry in clone { after = &(*entry.key())[0]; }
+    if before == void || after == void || before == after { return 4; }
+    map.clear();
+    if clone["oak"] != "leaf!" { return 5; }
+    return 0;
+}
+
+i32 deepSet<type S>() {
+    S! set = S:new();
+    set.insert(String:new("oak"));
+    S clone = set.clone();
+    String* old = set.get("oak") else return 1;
+    String* fresh = clone.get("oak") else return 1;
+    if &(*old)[0] == &(*fresh)[0] || *old != *fresh { return 2; }
+    set.clear();
+    if !clone.contains("oak") { return 3; }
+    return 0;
+}
+
+i32 shallowMap<type M>() {
+    u8[2]! data = [2, 3];
+    u8![] bytes = data[..];
+    M! map = M:new();
+    map.insert(1, bytes);
+    M clone = map.clone();
+    u8![] view = clone[1];
+    view[0] = 8;
+    u8![] original = map[1];
+    if original.ptr() != view.ptr() || data[0] != 8 { return 1; }
+    map.clear();
+    if view[0] != 8 || view[1] != 3 { return 2; }
+    return 0;
+}
+
+bool report(u8[] name, i32 status) {
+    if status == 0 { return true; }
+    eprintln(name, " failed at check ", status);
+    return false;
+}
+
+i32 main() {
+    if !report("Map ownership", ownedMap<Map<Key, Payload>>()) || !report("HashMap ownership", ownedMap<HashMap<Key, Payload>>()) || !report("SortedMap ownership", ownedMap<SortedMap<Key, Payload>>()) { return 1; }
+    if !report("Set ownership", ownedSet<Set<Key>>()) || !report("HashSet ownership", ownedSet<HashSet<Key>>()) || !report("SortedSet ownership", ownedSet<SortedSet<Key>>()) { return 2; }
+    if !report("Map clone", deepMap<Map<String, String>>()) || !report("HashMap clone", deepMap<HashMap<String, String>>()) || !report("SortedMap clone", deepMap<SortedMap<String, String>>()) { return 3; }
+    if !report("Set clone", deepSet<Set<String>>()) || !report("HashSet clone", deepSet<HashSet<String>>()) || !report("SortedSet clone", deepSet<SortedSet<String>>()) { return 4; }
+    if !report("Map borrowed clone", shallowMap<Map<u32, u8![]>>()) || !report("HashMap borrowed clone", shallowMap<HashMap<u32, u8![]>>()) || !report("SortedMap borrowed clone", shallowMap<SortedMap<u32, u8![]>>()) { return 5; }
+    return 0;
+}

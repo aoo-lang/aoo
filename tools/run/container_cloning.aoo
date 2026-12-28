@@ -1,0 +1,139 @@
+import std:{Clone, Hash, Option, Ordered, Pair, Result, Tuple, container:{Array, Map, HashMap, SortedMap, Set, HashSet, SortedSet, SlotTable}, text:String, io:eprintln, memory:Box};
+
+type DupOnly {
+public:
+    u32 number;
+
+    bool op==(self, DupOnly other) => self.number == other.number;
+    bool op<(self, DupOnly other) => self.number < other.number;
+
+    trait Hash {
+        u64 hash(self, u64 seed) => Hash:hash(self.number, seed);
+    }
+
+    trait Ordered {}
+}
+
+type PrefersClone {
+public:
+    u32 number;
+    dup = auto;
+
+    trait Clone {
+        PrefersClone clone(self) => {number = self.number + 1};
+    }
+}
+
+bool prefersClone() {
+    PrefersClone[1] source = [{number = 41}];
+    Array<PrefersClone>! array = Array<PrefersClone>:new();
+    array.append(source[..]);
+    if array[0].number != 42 || array.clone()[0].number != 43 { return false; }
+    SlotTable<PrefersClone>! table = SlotTable<PrefersClone>:new();
+    auto handle = table.insert({number = 41});
+    SlotTable<PrefersClone> copied = Clone:clone(table);
+    if copied[handle].number != 42 || table[handle].number != 41 { return false; }
+    Box<PrefersClone> original = Box:adopt(PrefersClone {number = 41});
+    Box<PrefersClone> boxed = Clone:clone(original);
+    if boxed.get()->number != 42 || original.get()->number != 41 { return false; }
+    Pair<PrefersClone, Option<PrefersClone>> pair = {first = {number = 41}, second = Option<PrefersClone>:Some({number = 41})};
+    auto next = Clone:clone(pair);
+    PrefersClone option = next.second else return false;
+    return next.first.number == 42 && option.number == 42;
+}
+
+i32 mapClone<Clone M>() {
+    M! populated = M:new();
+    populated.insert(1, Option<String>:Some(String:new("oak")));
+    Array<M>! original = Array<M>:new();
+    original.push(~populated);
+
+    Array<M>! independent = Clone:clone(original);
+    if independent.len() != 1 || original.len() != 1 { return 1; }
+    Option<String> previous = independent[0].insert(1, Option<String>:Some(String:new("pine"))) else return 2;
+    String ownText = previous else return 3;
+    Option<String> unchanged = original[0].remove(1) else return 4;
+    String originalText = unchanged else return 5;
+    if ownText != "oak" || originalText != "oak" || &ownText[0] == &originalText[0] { return 6; }
+    Option<String> updated = independent[0].remove(1) else return 7;
+    String changedText = updated else return 8;
+    if changedText != "pine" { return 9; }
+    return 0;
+}
+
+i32 setClone<Clone S>() {
+    S! stored = S:new();
+    stored.insert(String:new("oak"));
+    Array<Option<S>>! original = Array<Option<S>>:new();
+    original.push(Option<S>:Some(~stored));
+    Array<Option<S>>! independent = Clone:clone(original);
+
+    S! first = original.pop() else return 1;
+    S! second = independent.pop() else return 2;
+    String* originalKey = first.get("oak") else return 3;
+    String* copiedKey = second.get("oak") else return 4;
+    if &(*originalKey)[0] == &(*copiedKey)[0] { return 5; }
+    if !second.remove("oak") || !first.contains("oak") || second.contains("oak") { return 6; }
+    return 0;
+}
+
+i32 dupOnlyMapClone<Clone M>() {
+    M! initial = M:new();
+    initial.insert(7, DupOnly {number = 14});
+    M! copied = Clone:clone(initial);
+    copied[7].number = 15;
+    if initial[7].number != 14 || copied[7].number != 15 { return 1; }
+    return 0;
+}
+
+i32 dupOnlySetClone<Clone S>() {
+    S! initial = S:new();
+    initial.insert(DupOnly {number = 7});
+    S! copied = Clone:clone(initial);
+    DupOnly query = {number = 7};
+    if !copied.remove(query) || !initial.contains(query) || copied.contains(query) { return 1; }
+    return 0;
+}
+
+i32 aggregateClone() {
+    Result<Pair<u32, String>, String> value = Result<Pair<u32, String>, String>:Ok(Pair<u32, String> {first = 12, second = String:new("item")});
+    Tuple<Option<Result<Pair<u32, String>, String>>, String> original = [Option<Result<Pair<u32, String>, String>>:Some(~value), String:new("outer")];
+    Tuple<Option<Result<Pair<u32, String>, String>>, String> copied = Clone:clone(original);
+    auto [first, firstOuter] = original;
+    auto [second, secondOuter] = copied;
+    Result<Pair<u32, String>, String> firstResult = first else return 1;
+    Result<Pair<u32, String>, String> secondResult = second else return 2;
+    Pair<u32, String> firstPair = firstResult else return 3;
+    Pair<u32, String> secondPair = secondResult else return 4;
+    if firstPair.first != 12 || secondPair.first != 12 || firstPair.second != "item" || secondPair.second != "item" || &firstPair.second[0] == &secondPair.second[0] { return 5; }
+    if firstOuter != "outer" || secondOuter != "outer" || &firstOuter[0] == &secondOuter[0] { return 6; }
+
+    Result<u32, String> error = Result<u32, String>:Err(String:new("problem"));
+    Result<u32, String> errorCopy = Clone:clone(error);
+    String originalError = match ~error { Ok(number) { return 7; } Err(text) => text; };
+    String copiedError = match ~errorCopy { Ok(number) { return 8; } Err(text) => text; };
+    if originalError != "problem" || copiedError != "problem" || &originalError[0] == &copiedError[0] { return 9; }
+
+    if void payload = Clone:clone(Option<void>:Some) {}
+    else { return 10; }
+    if void payload = Clone:clone(Result<void, void>:Ok) {}
+    else { return 11; }
+    return 0;
+}
+
+bool report(u8[] name, i32 status) {
+    if status == 0 { return true; }
+    eprintln(name, " failed at check ", status);
+    return false;
+}
+
+i32 main() {
+    #error_if(DupOnly:type:dup_auto || DupOnly:type:dup_void || (Clone in DupOnly), "Expected a type supporting only explicit dup");
+    if !report("Map nested Clone", mapClone<Map<u32, Option<String>>>()) || !report("HashMap nested Clone", mapClone<HashMap<u32, Option<String>>>()) || !report("SortedMap nested Clone", mapClone<SortedMap<u32, Option<String>>>()) { return 1; }
+    if !report("Set nested Clone", setClone<Set<String>>()) || !report("HashSet nested Clone", setClone<HashSet<String>>()) || !report("SortedSet nested Clone", setClone<SortedSet<String>>()) { return 2; }
+    if !report("Map explicit dup", dupOnlyMapClone<Map<u32, DupOnly>>()) || !report("HashMap explicit dup", dupOnlyMapClone<HashMap<u32, DupOnly>>()) || !report("SortedMap explicit dup", dupOnlyMapClone<SortedMap<u32, DupOnly>>()) { return 3; }
+    if !report("Set explicit dup", dupOnlySetClone<Set<DupOnly>>()) || !report("HashSet explicit dup", dupOnlySetClone<HashSet<DupOnly>>()) || !report("SortedSet explicit dup", dupOnlySetClone<SortedSet<DupOnly>>()) { return 4; }
+    if !report("Aggregate Clone", aggregateClone()) { return 5; }
+    if !prefersClone() { return 6; }
+    return 0;
+}

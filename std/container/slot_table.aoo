@@ -1,0 +1,303 @@
+module std:container;
+
+import std:{Clone, Hash, Option, Ordered, panic, memory:{allocRaw, free}};
+import std:internal:copy:{canCopy, copyValue};
+
+u32 unavailableSlot = !0u32;
+
+trait SlotHandleParts<type Tag> {
+    SlotHandle<Tag> make(u32 slot, u32 generation);
+    u32 number(SlotHandle<Tag> handle);
+    u32 revision(SlotHandle<Tag> handle);
+}
+
+/// An implicitly copyable reference to a slot number and its generation, each stored in 32 bits.
+/// The default handle finds nothing. A removed value's handle never finds a
+/// subsequent value in the same table. Use distinct tag types to prevent
+/// accidental interchange between tables. Tables with the same tag share
+/// handle types and do not check table identity at runtime.
+/// Handles compare by slot number and then by generation.
+export type SlotHandle<type Tag> {
+    u32 slot = !0u32, generation = 0;
+    dup = auto;
+
+    /// Tests whether two handles of the same tag name equal slot numbers and generations.
+    bool op==(self, SlotHandle<Tag> other) => self.slot == other.slot && self.generation == other.generation;
+
+    /// Compares the slot numbers, then the generations when slot numbers agree.
+    bool op<(self, SlotHandle<Tag> other) => self.slot < other.slot || (self.slot == other.slot && self.generation < other.generation);
+
+    /// Hashes both words with the supplied seed.
+    trait Hash {
+        u64 hash(self, u64 seed) => Hash:hash(((self.slot as u64) << 32u32) | (self.generation as u64), seed);
+    }
+
+    /// Orders handles by slot number and then by generation.
+    trait Ordered {}
+
+    trait SlotHandleParts<Tag> {
+        SlotHandle<Tag> make(u32 slot, u32 generation) => {slot = slot, generation = generation};
+        u32 number(SlotHandle<Tag> handle) => handle.slot;
+        u32 revision(SlotHandle<Tag> handle) => handle.generation;
+    }
+}
+
+enum SlotState { Reserved, Live, Free, Retired }
+
+type Slot<type T> {
+public:
+    SlotState state;
+    u32 generation, nextFree;
+    T value;
+}
+
+// Slots in block k start at 2^k - 1. Find the highest bit of the one-based index.
+u32 slotBlock(u32 index) {
+    u32! bits = index + 1, block = 0;
+    if bits >> 16u32 != 0 { bits >>= 16u32; block += 16; }
+    if bits >> 8u32 != 0 { bits >>= 8u32; block += 8; }
+    if bits >> 4u32 != 0 { bits >>= 4u32; block += 4; }
+    if bits >> 2u32 != 0 { bits >>= 2u32; block += 2; }
+    return block + (bits >> 1u32);
+}
+
+usize slotOffset(u32 index, u32 block) => (index - ((1u32 << block) - 1)) as usize;
+
+/// An owning table that gives each inserted value a [`SlotHandle`].
+/// Insertion, lookup and removal take constant time. Values stay at their
+/// original addresses across insertions and removal of other slots. Removing
+/// a value invalidates its handle and pointers. Clearing or destroying the
+/// table invalidates all its element pointers.
+/// Iteration is by slot number. Blocks retain space for past slots, including
+/// any permanently retired slots. Iteration scans the slots issued so far.
+///
+/// ```aoo
+/// import std:container:{SlotHandle, SlotTable};
+/// SlotTable<u32>! scores = SlotTable<u32>:new();
+/// SlotHandle<u32> first = scores.insert(10);
+/// u32* saved = scores.get(first) else return 1;
+/// scores.insert(20);
+/// if scores.get(first) != saved || *saved != 10 { return 2; }
+/// scores.remove(first);
+/// if scores.get(first) { return 3; }
+/// ```
+export type SlotTable<type T, type Tag := T> {
+    Slot<T>!*?[32] blocks;
+    u32 nextSlot = 0, freeHead = !0u32;
+    usize live = 0;
+
+    Slot<T>* slotAt(self, u32 index) {
+        u32 block = slotBlock(index);
+        Slot<T>!* start = self.blocks[block as usize] else panic("missing slot block");
+        return start + slotOffset(index, block);
+    }
+
+    Slot<T>!* slotAtMut(self!, u32 index) {
+        u32 block = slotBlock(index);
+        Slot<T>!* start = self.blocks[block as usize] else panic("missing slot block");
+        return start + slotOffset(index, block);
+    }
+
+    Slot<T>!* allocateBlock(self!, u32 block) {
+        usize size = Slot<T>:type:size;
+        usize count = 1usize << block;
+        if count > !0usize / size { panic("slot block capacity overflow"); }
+        Slot<T>!* first = allocRaw(count * size) as Slot<T>!*? else panic("allocation failed");
+        self.blocks[block as usize] = first;
+        return first;
+    }
+
+    SlotHandle<Tag> reserveSlot(self!) {
+        if self.freeHead != unavailableSlot {
+            u32 index = self.freeHead;
+            Slot<T>!* place = self.slotAtMut(index);
+            self.freeHead = place->nextFree;
+            place->state = SlotState:Reserved;
+            return (SlotHandleParts<Tag> in SlotHandle<Tag>):make(index, place->generation);
+        }
+        u32 index = self.nextSlot;
+        if index == unavailableSlot { panic("slot number exhausted"); }
+        u32 block = slotBlock(index);
+        usize offset = slotOffset(index, block);
+        Slot<T>!* place = if (offset == 0) self.allocateBlock(block) else self.slotAtMut(index);
+        place->state := SlotState:Reserved;
+        place->generation := 1;
+        place->nextFree := unavailableSlot;
+        self.nextSlot++;
+        return (SlotHandleParts<Tag> in SlotHandle<Tag>):make(index, 1);
+    }
+
+    void publish(self!, Slot<T>!* place) {
+        place->state = SlotState:Live;
+        self.live++;
+    }
+
+    bool current(self, SlotHandle<Tag> handle, u32 index) {
+        if index >= self.nextSlot { return false; }
+        Slot<T>* place = self.slotAt(index);
+        return place->state == SlotState:Live && place->generation == (SlotHandleParts<Tag> in SlotHandle<Tag>):revision(handle);
+    }
+
+    void release(self!, Slot<T>!* place, u32 index) {
+        self.live--;
+        if place->generation == !0u32 { place->state = SlotState:Retired; }
+        else {
+            place->generation++;
+            place->nextFree = self.freeHead;
+            place->state = SlotState:Free;
+            self.freeHead = index;
+        }
+    }
+
+public:
+    /// Creates an empty table without allocating its first block.
+    SlotTable<T, Tag> new() => {blocks = [void; 32]};
+
+    /// Returns the number of live values, excluding free and retired slots.
+    usize len(self) => self.live;
+
+    /// Takes ownership of the value and returns a handle to its stable slot.
+    /// Panics on slot-number exhaustion, capacity overflow or allocation failure.
+    SlotHandle<Tag> insert(self!, ~T value) {
+        SlotHandle<Tag> handle = self.reserveSlot();
+        Slot<T>!* place = self.slotAtMut((SlotHandleParts<Tag> in SlotHandle<Tag>):number(handle));
+        if T != void { place->value := value; }
+        self.publish(place);
+        return handle;
+    }
+
+    /// Takes a factory, gives it the new handle and stores the value it returns.
+    /// The handle can be stored in that value. The slot is published when the
+    /// factory finishes. Panics on slot-number exhaustion, capacity overflow or allocation failure.
+    SlotHandle<Tag> insertWith<type F>(self!, ~F! make) if T(SlotHandle<Tag>) in F {
+        SlotHandle<Tag> handle = self.reserveSlot();
+        T value = make(handle);
+        Slot<T>!* place = self.slotAtMut((SlotHandleParts<Tag> in SlotHandle<Tag>):number(handle));
+        if T != void { place->value := value; }
+        self.publish(place);
+        return handle;
+    }
+
+    /// Borrows a live value, or returns null for a default or stale handle.
+    T*? get(self, SlotHandle<Tag> handle) {
+        u32 index = (SlotHandleParts<Tag> in SlotHandle<Tag>):number(handle);
+        if !self.current(handle, index) { return void; }
+        return &self.slotAt(index)->value;
+    }
+
+    /// Borrows a live value mutably, or returns null for a default or stale handle.
+    T!*? getMut(self!, SlotHandle<Tag> handle) {
+        u32 index = (SlotHandleParts<Tag> in SlotHandle<Tag>):number(handle);
+        if !self.current(handle, index) { return void; }
+        return &self.slotAtMut(index)->value!;
+    }
+
+    /// Borrows the value. Available for non-void values. Panics for an invalid handle.
+    T* op[](self, SlotHandle<Tag> handle) if T != void {
+        T* value = self.get(handle) else panic("invalid slot handle");
+        return value;
+    }
+
+    /// Borrows the value mutably. Available for non-void values. Panics for an invalid handle.
+    T!* op[]!(self!, SlotHandle<Tag> handle) if T != void {
+        T!* value = self.getMut(handle) else panic("invalid slot handle");
+        return value;
+    }
+
+    /// Transfers the value out and invalidates its handle, or returns `None`.
+    /// Other values and their addresses stay valid. A slot whose generation is
+    /// exhausted is retired permanently.
+    Option<T> remove(self!, SlotHandle<Tag> handle) {
+        u32 index = (SlotHandleParts<Tag> in SlotHandle<Tag>):number(handle);
+        if !self.current(handle, index) { return Option<T>:None; }
+        Slot<T>!* place = self.slotAtMut(index);
+        if T == void {
+            self.release(place, index);
+            return Option<T>:Some(void);
+        }
+        else {
+            T value := place->value;
+            self.release(place, index);
+            return Option<T>:Some(~value);
+        }
+    }
+
+    /// Destroys all live values and invalidates their handles and pointers.
+    /// Keeps the allocated blocks and generation history for reuse.
+    void clear(self!) {
+        for u32 index in 0..self.nextSlot {
+            Slot<T>!* place = self.slotAtMut(index);
+            if place->state == SlotState:Live {
+                if T != void { ~place->value; }
+                self.release(place, index);
+            }
+        }
+    }
+
+    /// Copies values using [`Clone`] where available and `dup` otherwise.
+    /// Copies the slot numbers and generations so that a live handle works in
+    /// both tables at the time of the copy. The two tables then change independently.
+    /// Pointers and slices stored as values are copied as views.
+    SlotTable<T, Tag> clone(self) if canCopy<T> {
+        SlotTable<T, Tag>! result = SlotTable<T, Tag>:new();
+        for u32 index in 0..self.nextSlot {
+            u32 block = slotBlock(index);
+            Slot<T>!* place = if (slotOffset(index, block) == 0) result.allocateBlock(block) else result.slotAtMut(index);
+            Slot<T>* source = self.slotAt(index);
+            place->state := source->state;
+            place->generation := source->generation;
+            place->nextFree := source->nextFree;
+            if T != void {
+                if source->state == SlotState:Live {
+                    place->value := copyValue<T>(source->value);
+                }
+            }
+        }
+        result.nextSlot = self.nextSlot;
+        result.freeHead = self.freeHead;
+        result.live = self.live;
+        return result;
+    }
+
+    trait Clone if canCopy<T> {
+        SlotTable<T, Tag> clone(self) => self.clone();
+    }
+
+    /// Yields live handles in slot order. The current handle may be removed in
+    /// the loop body. The traversal stops at the slot limit captured when it starts.
+    SlotHandle<Tag>~>void handles(self) {
+        u32 stop = self.nextSlot;
+        for u32 index in 0..stop {
+            Slot<T>* place = self.slotAt(index);
+            if place->state == SlotState:Live { yield (SlotHandleParts<Tag> in SlotHandle<Tag>):make(index, place->generation); }
+        }
+    }
+
+    /// Yields read-only pointers to the live values in slot order.
+    T*~>void op in(self) {
+        for u32 index in 0..self.nextSlot {
+            Slot<T>* place = self.slotAt(index);
+            if place->state == SlotState:Live { yield &place->value; }
+        }
+    }
+
+    /// Yields mutable pointers to the live values in slot order for non-void values.
+    T!*~>void op in!(self!) if T != void {
+        for u32 index in 0..self.nextSlot {
+            Slot<T>!* place = self.slotAtMut(index);
+            if place->state == SlotState:Live { yield &place->value!; }
+        }
+    }
+
+    ~self! {
+        if T != void {
+            for u32 index in 0..self.nextSlot {
+                Slot<T>!* place = self.slotAtMut(index);
+                if place->state == SlotState:Live { ~place->value; }
+            }
+        }
+        for usize block in 0..32 {
+            if Slot<T>!* first = self.blocks[block] { free(first); }
+        }
+    }
+}

@@ -1,0 +1,213 @@
+import std:{Option, Pair, container:{Entry, Map, HashMap, SortedMap, Set, HashSet, SortedSet}, text:String, io:eprintln};
+
+bool emptyOption<type T>(~Option<T> result) {
+    T value = result else return true;
+    return false;
+}
+
+i32 mapTrajectory<type M>(u8 ordering) {
+    M! map = M:new();
+    if map.len() != 0 || map.get(42u32) != void || map.getMut(42u32) != void || !emptyOption(map.remove(42u32)) { return 1; }
+    if !emptyOption(map.insert(9, 90)) || !emptyOption(map.insert(2, 20)) || !emptyOption(map.insert(7, 70)) { return 2; }
+    if *map.getOrInsert(4, 40) != 40 || *map.getOrInsert(4, 41) != 40 || map.len() != 4 { return 3; }
+
+    u32* stable = map.get(9u32) else return 4;
+    u32 old = map.insert(9, 91) else return 5;
+    u32* again = map.get(9) else return 6;
+    if old != 90 || stable != again || *stable != 91 || map[9u8] != 91 { return 7; }
+    u32!* changed = map.getMut(7u32) else return 8;
+    *changed = 72;
+    map[7u16] = 73;
+    if map[7u8] != 73 { return 9; }
+    u32 removed = map.remove(2u32) else return 10;
+    if removed != 20 || map.get(2u8) != void || !emptyOption(map.remove(2u32)) { return 11; }
+    if ordering != 2 {
+        u32* afterRemoval = map.get(9u32) else return 12;
+        if afterRemoval != stable || *stable != 91 { return 13; }
+    }
+    if !emptyOption(map.insert(2, 28)) { return 14; }
+
+    for Entry<u64, u32>! entry in map! { entry.value += 1; }
+    Entry<u64, u32>!*~>void editable = in map!;
+    for Entry<u64, u32>!* entry in editable { entry->value += 1; }
+
+    u64[4] insertionOrder = [9, 7, 4, 2];
+    u64[4] sortedOrder = [2, 4, 7, 9];
+    u64! seen = 0;
+    usize! index = 0;
+    for Entry<u64, u32> entry in map {
+        u64 key = *entry.key();
+        if index >= 4 || key > 9 { return 15; }
+        if ordering == 1 && key != insertionOrder[index] { return 16; }
+        if ordering == 2 && key != sortedOrder[index] { return 17; }
+        u64 bit = 1u64 << key;
+        if ((seen & bit) != 0) { return 18; }
+        seen |= bit;
+        index++;
+    }
+    if index != 4 || seen != ((1u64 << 9) | (1u64 << 7) | (1u64 << 4) | (1u64 << 2)) { return 19; }
+    if map[9u32] != 93 || map[2u32] != 30 || map[7u32] != 75 || map[4u32] != 42 { return 20; }
+
+    M! clone = map.clone();
+    clone[9u32] = 32;
+    if map[9u32] != 93 || clone[9u32] != 32 { return 21; }
+    map.clear();
+    if map.len() != 0 || map.get(9u32) != void || clone.len() != 4 { return 22; }
+    u32! sum = 0;
+    for Pair<u64, u32> pair in clone.intoEntries() { sum += pair.second; }
+    if sum != 179 { return 23; }
+    return 0;
+}
+
+i32 setTrajectory<type S>(u8 ordering) {
+    S! set = S:new();
+    if set.len() != 0 || set.get(42u32) != void || set.contains(42u32) || set.remove(42u32) { return 1; }
+    if !set.insert(9) || !set.insert(2) || !set.insert(7) || !set.insert(4) || set.insert(7) { return 2; }
+    u64* stable = set.get(9u32) else return 3;
+    if !set.remove(2u32) || set.remove(2u8) || set.contains(2u16) { return 4; }
+    if ordering != 2 {
+        u64* again = set.get(9u16) else return 5;
+        if stable != again || *stable != 9 { return 6; }
+    }
+    if !set.insert(2) || !set.contains(7u32) || set.len() != 4 { return 7; }
+
+    u64[4] insertionOrder = [9, 7, 4, 2];
+    u64[4] sortedOrder = [2, 4, 7, 9];
+    usize! index = 0;
+    u64! seen = 0;
+    for u64 key in set {
+        if index >= 4 || key > 9 { return 8; }
+        if ordering == 1 && key != insertionOrder[index] { return 9; }
+        if ordering == 2 && key != sortedOrder[index] { return 10; }
+        u64 bit = 1u64 << key;
+        if ((seen & bit) != 0) { return 11; }
+        seen |= bit;
+        index++;
+    }
+    if index != 4 || seen != ((1u64 << 9) | (1u64 << 7) | (1u64 << 4) | (1u64 << 2)) { return 12; }
+
+    S! clone = set.clone();
+    if !clone.remove(2u32) || !set.contains(2u16) || clone.len() != 3 { return 13; }
+    set.clear();
+    if set.len() != 0 || set.get(9u32) != void || clone.len() != 3 { return 14; }
+    u64! sum = 0;
+    for u64 key in clone.intoEntries() { sum += key; }
+    if sum != 20 { return 15; }
+    return 0;
+}
+
+i32 signedMap<type M>() {
+    M! map = M:new();
+    if !emptyOption(map.insert(-1, 50)) || map[-1i8] != 50 { return 1; }
+    map[-1i16] = 60;
+    u32 removed = map.remove(-1i32) else return 2;
+    if removed != 60 || map.len() != 0 { return 3; }
+    return 0;
+}
+
+i32 signedSet<type S>() {
+    S! set = S:new();
+    if !set.insert(-1) || !set.contains(-1i8) || !set.remove(-1i32) || set.contains(-1i16) { return 1; }
+    return 0;
+}
+
+i32 stringMap<type M>() {
+    M! map = M:new();
+    if !emptyOption(map.insert(String:new("a\0b"), 9)) { return 1; }
+    u8[3] array = "a\0b";
+    u8[] slice = array[..];
+    u8[3]! raw = "a\0b";
+    u8![] editableBytes = raw[..];
+    if map[array] != 9 || map[slice] != 9 || map[editableBytes] != 9 || map["a\0b"] != 9 || map.get("a") != void { return 2; }
+    map[slice] = 14;
+    String owning = String:new("a\0b");
+    if map[owning] != 14 { return 3; }
+    u32 previous = map.remove(editableBytes) else return 4;
+    if previous != 14 || map.len() != 0 { return 5; }
+    return 0;
+}
+
+i32 stringSet<type S>() {
+    S! set = S:new();
+    if !set.insert(String:new("a\0b")) || !set.contains("a\0b") || set.contains("a") { return 1; }
+    u8[3]! raw = "a\0b";
+    u8![] editableBytes = raw[..];
+    u8[] readonlyBytes = editableBytes as u8[];
+    String* key = set.get(editableBytes) else return 2;
+    if *key != readonlyBytes || !set.remove(readonlyBytes) || set.contains(editableBytes) { return 3; }
+    return 0;
+}
+
+i32 sortedBounds() {
+    SortedMap<u64, u32>! map = SortedMap<u64, u32>:new();
+    SortedSet<u64>! set = SortedSet<u64>:new();
+    if map.first() != void || map.last() != void || set.first() != void || set.last() != void { return 1; }
+    for u64 i in 0..7 {
+        map.insert(i, i as u32);
+        set.insert(i);
+    }
+    Entry<u64, u32>* first = map.first() else return 2;
+    Entry<u64, u32>* last = map.last() else return 2;
+    u64* setFirst = set.first() else return 2;
+    u64* setLast = set.last() else return 2;
+    if *first->key() != 0 || *last->key() != 6 || *setFirst != 0 || *setLast != 6 { return 3; }
+    u64! expected = 2;
+    for Entry<u64, u32>* item in map.range(2u32, 5u32) {
+        if *item->key() != expected || item->value != expected as u32 { return 4; }
+        expected++;
+    }
+    if expected != 5 { return 5; }
+    expected = 2;
+    for u64* item in set.range(2, 5) {
+        if *item != expected { return 6; }
+        expected++;
+    }
+    if expected != 5 { return 7; }
+    for void in set.range(5, 2) { return 8; }
+    return 0;
+}
+
+i32 borrowedRangeBounds() {
+    SortedMap<String, u32>! map = SortedMap<String, u32>:new();
+    SortedSet<String>! set = SortedSet<String>:new();
+    map.insert(String:new("elm"), 1);
+    map.insert(String:new("oak"), 2);
+    map.insert(String:new("pine"), 4);
+    set.insert(String:new("elm"));
+    set.insert(String:new("oak"));
+    set.insert(String:new("pine"));
+
+    Entry<String, u32>*~>void entries = map.range(String:new("elm"), String:new("pine"));
+    String*~>void keys = set.range(String:new("elm"), String:new("pine"));
+    String firstReuse = String:new("aaa");
+    String lastReuse = String:new("zzz");
+    if firstReuse == lastReuse { return 1; }
+    u32! values = 0;
+    for Entry<String, u32>* entry in entries { values += entry->value; }
+    if values != 3 { return 2; }
+    usize! count = 0;
+    for String* key in keys {
+        if count == 0 && *key != "elm" { return 3; }
+        if count == 1 && *key != "oak" { return 4; }
+        count++;
+    }
+    if count != 2 { return 5; }
+    return 0;
+}
+
+bool report(u8[] name, i32 status) {
+    if status == 0 { return true; }
+    eprintln(name, " failed at check ", status);
+    return false;
+}
+
+i32 main() {
+    if !report("Map", mapTrajectory<Map<u64, u32>>(1)) || !report("HashMap", mapTrajectory<HashMap<u64, u32>>(0)) || !report("SortedMap", mapTrajectory<SortedMap<u64, u32>>(2)) { return 1; }
+    if !report("Set", setTrajectory<Set<u64>>(1)) || !report("HashSet", setTrajectory<HashSet<u64>>(0)) || !report("SortedSet", setTrajectory<SortedSet<u64>>(2)) { return 2; }
+    if !report("Map signed", signedMap<Map<i64, u32>>()) || !report("HashMap signed", signedMap<HashMap<i64, u32>>()) || !report("SortedMap signed", signedMap<SortedMap<i64, u32>>()) { return 3; }
+    if !report("Set signed", signedSet<Set<i64>>()) || !report("HashSet signed", signedSet<HashSet<i64>>()) || !report("SortedSet signed", signedSet<SortedSet<i64>>()) { return 4; }
+    if !report("Map bytes", stringMap<Map<String, u32>>()) || !report("HashMap bytes", stringMap<HashMap<String, u32>>()) || !report("SortedMap bytes", stringMap<SortedMap<String, u32>>()) { return 5; }
+    if !report("Set bytes", stringSet<Set<String>>()) || !report("HashSet bytes", stringSet<HashSet<String>>()) || !report("SortedSet bytes", stringSet<SortedSet<String>>()) { return 6; }
+    if !report("Sorted bounds", sortedBounds()) || !report("Borrowed range bounds", borrowedRangeBounds()) { return 7; }
+    return 0;
+}

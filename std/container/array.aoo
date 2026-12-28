@@ -1,4 +1,18 @@
-/// Owned sequences.
+/// Owned sequences, maps, sets and slot tables.
+///
+/// - [`std:container:Map`] and [`std:container:Set`] iterate in insertion order. Replacing a value keeps its position. Removing and inserting a key again puts it at the end.
+/// - [`std:container:HashMap`] and [`std:container:HashSet`] have no defined iteration order. It may change between runs.
+/// - [`std:container:SortedMap`] and [`std:container:SortedSet`] iterate by key. They provide the first and last items and half-open key ranges.
+/// - [`std:container:SlotTable`] owns values in slots and iterates in slot order. Lookup, insertion and removal take constant time. Iteration and storage depend on the table's largest past size.
+///
+/// Hashed containers take expected constant time for lookup and removal, and amortized expected constant time for insertion.
+/// Sorted containers take logarithmic time for lookup, insertion and removal. All six use linear space and own their keys and values.
+///
+/// - In hashed containers, inserting a new key may invalidate any element pointer, including when capacity stays the same. Removing another key keeps the pointer valid.
+/// - In sorted containers, inserting a new key or removing a key may invalidate all element pointers.
+/// - Replacing an existing value keeps its address in all maps. Removing an item invalidates pointers to that item, and clearing or destroying a container invalidates every item pointer.
+/// - Pointers into a slot table survive insertion and removal of other values. Removing a value invalidates its [`std:container:SlotHandle`], and clearing the table invalidates every handle it issued. Later insertions cannot revive those handles.
+/// These rules apply to item addresses obtained by lookup, indexing, iteration or a range. Resources held inside an item have their own lifetimes.
 module std:container;
 
 import std:{Clone, panic, memory:{allocRaw, free}};

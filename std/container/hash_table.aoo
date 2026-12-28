@@ -1,0 +1,139 @@
+module std:container;
+
+import std:{panic, memory:{allocRaw, free}};
+
+public:
+type HashedValue<type T> {
+public:
+    u64 hash;
+    T item;
+}
+
+enum ProbeState { Missing, Vacant, Reusable, Hit }
+
+type Probe {
+public:
+    usize index, count;
+    ProbeState state;
+}
+
+private:
+type ProbeCell<type T> {
+public:
+    ProbeState state;
+    u64 hash;
+    T item;
+}
+
+public type ProbeTable<type T> {
+    // The table owns the raw storage. A slot's item is initialized only while it is live.
+    ProbeCell<T>![] cells;
+    usize used = 0, tombs = 0;
+
+public:
+    ProbeTable<T> new() {
+        ProbeCell<T>!* sentinel = (ProbeCell<T>:type:align as void*?)?? as ProbeCell<T>!*;
+        return {cells = sentinel[..0usize]};
+    }
+
+    usize len(self) => self.used;
+    usize capacity(self) => self.cells.len();
+
+    void allocate(self!, usize capacity) {
+        usize size = ProbeCell<T>:type:size;
+        if capacity > !0usize / size { panic("hash table capacity overflow"); }
+        ProbeCell<T>!* data = allocRaw(capacity * size) as ProbeCell<T>!*? else panic("allocation failed");
+        self.cells = data[..capacity];
+        for usize index in 0..capacity { self.cells[index].state := ProbeState:Vacant; }
+    }
+
+    bool occupied(self, usize index) => self.cells[index].state == ProbeState:Hit;
+    u64 hashAt(self, usize index) => self.cells[index].hash;
+    T* entry(self, usize index) => &self.cells[index].item;
+    T!* entryMut(self!, usize index) => &self.cells[index].item!;
+
+    Probe find<type Q, type F, bool Measure := false>(self, u64 hash, Q key, F accepts) if bool(T, Q) in F {
+        usize capacity = self.capacity();
+        if capacity == 0 { return {index = 0, count = 0, state = ProbeState:Missing}; }
+        usize mask = capacity - 1;
+        usize! index = (hash as usize) & mask;
+        usize! firstDeleted = capacity;
+        for usize distance in 0..capacity {
+            match self.cells[index].state {
+                ProbeState:Vacant {
+                    if firstDeleted != capacity { return {index = firstDeleted, count = if (Measure) distance + 1 else 0, state = ProbeState:Reusable}; }
+                    return {index = index, count = if (Measure) distance + 1 else 0, state = ProbeState:Vacant};
+                }
+                ProbeState:Reusable { if firstDeleted == capacity { firstDeleted = index; } }
+                ProbeState:Hit {
+                    if self.cells[index].hash == hash && accepts(self.cells[index].item, key) {
+                        return {index = index, count = if (Measure) distance + 1 else 0, state = ProbeState:Hit};
+                    }
+                }
+                else { panic("invalid hash cell"); }
+            };
+            index = (index + 1) & mask;
+        }
+        panic("hash table has no empty cell");
+    }
+
+    // Called only after ruling out an existing key, or while rebuilding distinct keys.
+    usize vacant(self, u64 hash) {
+        usize capacity = self.capacity();
+        usize mask = capacity - 1;
+        usize! index = (hash as usize) & mask;
+        for 0usize..capacity {
+            if !self.occupied(index) { return index; }
+            index = (index + 1) & mask;
+        }
+        panic("hash table has no vacant cell");
+    }
+
+    usize insertionCapacity(self, Probe probe) {
+        usize capacity = self.capacity();
+        if capacity == 0 { return 8; }
+        if probe.state == ProbeState:Reusable { return 0; }
+        usize occupiedNow = self.used + self.tombs;
+        usize limit = capacity - capacity / 4;
+        if occupiedNow < limit { return 0; }
+        if self.used < capacity / 2 { return capacity; }
+        if capacity > !0usize / 2 { panic("hash table capacity overflow"); }
+        return capacity * 2;
+    }
+
+    void occupy(self!, usize index, u64 hash, ~T item) {
+        if self.cells[index].state == ProbeState:Reusable { self.tombs--; }
+        self.cells[index].hash := hash;
+        self.cells[index].item := item;
+        self.cells[index].state = ProbeState:Hit;
+        self.used++;
+    }
+
+    HashedValue<T> remove(self!, usize index) {
+        T item := self.cells[index].item;
+        u64 hash := self.cells[index].hash;
+        self.cells[index].state = ProbeState:Reusable;
+        self.used--;
+        self.tombs++;
+        return {hash = hash, item = item};
+    }
+
+    void rebuild(self!, usize capacity) {
+        ProbeTable<T>! next = ProbeTable<T>:new();
+        next.allocate(capacity);
+        for usize index in 0..self.capacity() {
+            if self.occupied(index) {
+                HashedValue<T> value = self.remove(index);
+                next.occupy(next.vacant(value.hash), value.hash, ~value.item);
+            }
+        }
+        self = next;
+    }
+
+    ~self! {
+        for usize index in 0..self.capacity() {
+            if self.occupied(index) { ~self.cells[index].item; }
+        }
+        if self.capacity() != 0 { free(self.cells.ptr()); }
+    }
+}

@@ -1,0 +1,206 @@
+import std:{
+    Clone,
+    Option,
+    Ordered,
+    container:{
+        SortedMap,
+        SortedSet
+    },
+    text:String,
+    panic
+};
+
+u32[100]! dropped = [0; 100];
+u32! emptyDropped = 0;
+u32! comparisons = 0;
+
+type Key {
+    public u32 order, identity;
+    ~self { dropped[self.identity]++; }
+    trait Ordered {}
+    trait Clone {
+        Key clone(self) => {order = self.order, identity = self.identity + 20};
+    }
+    bool op<(self, Key other) {
+        comparisons++;
+        return self.order < other.order;
+    }
+}
+
+type Value {
+    public u32 identity;
+    ~self { dropped[self.identity]++; }
+    trait Clone {
+        Value clone(self) => {identity = self.identity + 20};
+    }
+}
+
+type EmptyKey {
+    trait Ordered {}
+    bool op<(self, EmptyKey other) => false;
+}
+
+type FloatKey {
+    f64 scalar;
+public:
+    FloatKey new(f64 scalar) {
+        if scalar != scalar { panic("a FloatKey cannot contain NaN"); }
+        return {scalar};
+    }
+    bool op<(self, FloatKey other) => self.scalar < other.scalar;
+    trait Ordered {}
+}
+
+type EmptyValue {
+    ~self { emptyDropped++; }
+}
+
+#error_if(EmptyKey:type:size != 0 || EmptyValue:type:size != 0);
+
+Key key(u32 order, u32 identity) => {order = order, identity = identity};
+Value value(u32 identity) => {identity = identity};
+
+bool emptyItems() {
+    SortedSet<EmptyKey>! set = SortedSet<EmptyKey>:new();
+    if !set.insert(EmptyKey {}) || set.insert(EmptyKey {}) || set.len() != 1 { return false; }
+    if set.get(EmptyKey {}) == void || set.first() == void || set.last() == void { return false; }
+    SortedSet<EmptyKey>! copy = set.clone();
+    if !set.remove(EmptyKey {}) || set.remove(EmptyKey {}) || !copy.contains(EmptyKey {}) { return false; }
+    copy.clear();
+    if copy.len() != 0 { return false; }
+
+    SortedMap<EmptyKey, EmptyValue>! map = SortedMap<EmptyKey, EmptyValue>:new();
+    match map.insert(EmptyKey {}, EmptyValue {}) {
+        Some(previous) { return false; }
+        None {}
+    };
+    if map.get(EmptyKey {}) == void || map.getMut(EmptyKey {}) == void { return false; }
+    EmptyValue removed = map.remove(EmptyKey {}) else return false;
+    ~removed;
+    return map.len() == 0 && emptyDropped == 1;
+}
+
+bool ownership() {
+    SortedMap<Key, Value>! map = SortedMap<Key, Value>:new();
+    map.insert(key(1, 1), value(31));
+    map.insert(key(2, 2), value(32));
+    Key query = key(1, 10);
+    Value* address = map.get(query) else return false;
+
+    Value old = map.insert(key(1, 3), value(33)) else return false;
+    if old.identity != 31 || dropped[3] != 1 || dropped[1] != 0 { return false; }
+    ~old;
+    if dropped[31] != 1 || map.get(query) != address { return false; }
+
+    Value!* existing = map.getOrInsert(key(1, 4), value(34));
+    if existing as Value* != address || existing->identity != 33 || dropped[4] != 1 || dropped[34] != 1 { return false; }
+    for auto! item in map! { item.value.identity += 2; }
+    if map[query].identity != 35 || *map.first()??->key() < query { return false; }
+
+    SortedMap<Key, Value> copy = Clone:clone(map);
+    if copy[query].identity != 55 || copy.first()??->key()->identity != 21 { return false; }
+    for auto owned in copy.intoEntries() {
+        if owned.first.order != 1 || owned.second.identity != 55 { return false; }
+        break;
+    }
+    if dropped[21] != 1 || dropped[22] != 1 || dropped[55] != 1 || dropped[54] != 1 { return false; }
+
+    Key* stored = map.first()??->key();
+    Value removed = map.remove(*stored) else return false;
+    if removed.identity != 35 || dropped[1] != 1 || dropped[2] != 0 { return false; }
+    ~removed;
+    map.clear();
+    if dropped[2] != 1 || dropped[35] != 1 || dropped[34] != 2 || map.len() != 0 { return false; }
+    return true;
+}
+
+String*~>void borrowedRange(SortedSet<String> strings) {
+    String from = String:new("a\0"), to = String:new("z");
+    return strings.range(from[..], to[..]);
+}
+
+bool stringsAndRanges() {
+    SortedSet<String>! set = SortedSet<String>:new();
+    set.insert(String:new("z"));
+    set.insert(String:new(""));
+    set.insert(String:new("a\0b"));
+    set.insert(String:new("m"));
+    u8[] bytes = "a\0b";
+    if !set.contains(bytes) || !set.contains("a\0b") || set.contains("a") { return false; }
+    usize! count = 0;
+    for auto pointer in borrowedRange(set) {
+        if count == 0 && *pointer != "a\0b" { return false; }
+        if count == 1 && *pointer != "m" { return false; }
+        count++;
+    }
+    for auto pointer in set.range("z", "a") { return false; }
+    for auto pointer in set.range("m", "m") { return false; }
+    return count == 2;
+}
+
+bool costs() {
+    SortedSet<Key>! set = SortedSet<Key>:new();
+    for usize i in 0..512 {
+        comparisons = 0;
+        if !set.insert(key((i as u32) * 2, 0)) || comparisons > 48 { return false; }
+    }
+    for usize i in 0..512 {
+        Key hit = key((i as u32) * 2, 0);
+        Key miss = key(hit.order + 1, 0);
+        comparisons = 0;
+        if !set.contains(hit) || comparisons > 24 { return false; }
+        comparisons = 0;
+        if set.contains(miss) || comparisons > 24 { return false; }
+        comparisons = 0;
+        if !set.remove(hit) || comparisons > 24 { return false; }
+    }
+    return set.len() == 0;
+}
+
+bool wrappedFloats() {
+    SortedSet<FloatKey>! values = SortedSet<FloatKey>:new();
+    if !values.insert(FloatKey:new(1.25)) || !values.insert(FloatKey:new(-3.0)) { return false; }
+    if values.insert(FloatKey:new(1.25)) || !values.contains(FloatKey:new(-3.0)) { return false; }
+    usize! found = 0;
+    for auto pointer in values.range(FloatKey:new(-4.0), FloatKey:new(0.0)) { found++; }
+    return found == 1;
+}
+
+bool voidValues() {
+    SortedMap<u32, void>! map = SortedMap<u32, void>:new();
+    Option<void> inserted = map.insert(1, void);
+    Option<void> replaced = map.insert(1, void);
+    if void previous = inserted { return false; }
+    if void previous = replaced {}
+    else { return false; }
+    if map.len() != 1 { return false; }
+    if map.get(1) == void || map.getMut(1) == void || map.get(2) != void { return false; }
+    map.getOrInsert(2, void);
+    map.getOrInsert(2, void);
+    SortedMap<u32, void> copy = Clone:clone(map);
+    Option<void> removed = map.remove(1);
+    Option<void> missing = map.remove(1);
+    if void previous = removed {}
+    else { return false; }
+    if void previous = missing { return false; }
+    if map.len() != 1 || copy.len() != 2 { return false; }
+    usize! count = 0;
+    for auto item in copy.intoEntries() {
+        count++;
+        if item.first != count as u32 { return false; }
+    }
+    SortedSet<u32>! keys = SortedSet<u32>:new();
+    keys.insert(7);
+    SortedSet<u32> cloned = Clone:clone(keys);
+    return count == 2 && cloned.contains(7);
+}
+
+i32 main() {
+    if !emptyItems() { return 1; }
+    if !ownership() { return 2; }
+    if !stringsAndRanges() { return 3; }
+    if !costs() { return 4; }
+    if !wrappedFloats() { return 5; }
+    if !voidValues() { return 6; }
+    return 42;
+}

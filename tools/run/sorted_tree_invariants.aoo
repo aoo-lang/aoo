@@ -1,0 +1,114 @@
+// Appended to the released sorted module by the test driver to inspect private nodes.
+
+type CheckedTree {
+public:
+    bool valid = false;
+    usize size = 0, depth = 0;
+}
+
+CheckedTree inspectNode(TreeNode<i32, i32>!* node, TreeNode<i32, i32>!*? parent, i32 lower, i32 upper) {
+    usize length = node->items.len(), children = node->branches.len();
+    if node->parent != parent || length == 0 || length > maximum { return {}; }
+    if parent != void && length < minimum { return {}; }
+    if children != 0 && children != length + 1 { return {}; }
+
+    usize! depth = 0, size = length;
+    i32! previous = lower;
+    for usize i in 0..length {
+        i32 key = *node->items[i].item.key();
+        if key <= previous || key >= upper || node->items[i].item.value != key * 2 { return {}; }
+        if children != 0 {
+            CheckedTree child = inspectNode(node->branches[i], node as TreeNode<i32, i32>!*?, previous, key);
+            if !child.valid || (i != 0 && child.depth != depth) { return {}; }
+            depth = child.depth;
+            size += child.size;
+        }
+        previous = key;
+    }
+    if children != 0 {
+        CheckedTree tail = inspectNode(node->branches[length], node as TreeNode<i32, i32>!*?, previous, upper);
+        if !tail.valid || tail.depth != depth { return {}; }
+        size += tail.size;
+    }
+    return {valid = true, size = size, depth = depth + 1};
+}
+
+CheckedTree inspectTree(OrderedTree<i32, i32> tree) {
+    if auto root = tree.root {
+        CheckedTree result = inspectNode(root, void, -1, 1024);
+        if result.size != tree.count { return {}; }
+        return result;
+    }
+    return {valid = tree.count == 0};
+}
+
+void appendTestKey(TreeNode<i32, i32>!* node, i32 key) {
+    node->items.push(TreeSlot<i32, i32> {item = module:makeEntry<i32, i32>(key, key * 2)});
+}
+
+TreeNode<i32, i32>!* testLeaf(TreeNode<i32, i32>!* parent, i32 from, usize count) {
+    TreeNode<i32, i32>!* leaf = createNode<i32, i32>(parent as TreeNode<i32, i32>!*?);
+    for usize i in 0..count { appendTestKey(leaf, from + i as i32); }
+    return leaf;
+}
+
+TreeNode<i32, i32>!* testBranch(TreeNode<i32, i32>!* parent, i32 base, usize count) {
+    TreeNode<i32, i32>!* branch = createNode<i32, i32>(parent as TreeNode<i32, i32>!*?);
+    for usize i in 0..count {
+        appendTestKey(branch, base + (i as i32 + 1) * 10);
+        attach<i32, i32>(branch, i, testLeaf(branch, base + (i as i32) * 10 + 1, minimum));
+    }
+    attach<i32, i32>(branch, count, testLeaf(branch, base + (count as i32) * 10 + 1, minimum));
+    return branch;
+}
+
+bool leafRebalance(usize left, usize right, i32 removed, i32 separator) {
+    OrderedTree<i32, i32>! tree = {};
+    TreeNode<i32, i32>!* root = createNode<i32, i32>(void);
+    appendTestKey(root, 10);
+    attach<i32, i32>(root, 0, testLeaf(root, 1, left));
+    attach<i32, i32>(root, 1, testLeaf(root, 11, right));
+    tree.root = root;
+    tree.count = left + right + 1;
+    if !inspectTree(tree).valid { return false; }
+    Pair<i32, i32> old = tree.remove(removed) else return false;
+    return old.first == removed && inspectTree(tree).valid && *tree.root??->items[0].item.key() == separator;
+}
+
+bool innerRebalance(usize left, usize right, i32 removed, i32 separator, usize depthAfter) {
+    OrderedTree<i32, i32>! tree = {};
+    TreeNode<i32, i32>!* root = createNode<i32, i32>(void);
+    appendTestKey(root, 100);
+    attach<i32, i32>(root, 0, testBranch(root, 0, left));
+    attach<i32, i32>(root, 1, testBranch(root, 100, right));
+    tree.root = root;
+    tree.count = 1 + left + right + minimum * (left + right + 2);
+    CheckedTree before = inspectTree(tree);
+    if !before.valid || before.depth != 3 { return false; }
+    Pair<i32, i32> old = tree.remove(removed) else return false;
+    CheckedTree after = inspectTree(tree);
+    return old.first == removed && after.valid && after.depth == depthAfter && *tree.root??->items[0].item.key() == separator;
+}
+
+export i32 testSortedTree() {
+    if !leafRebalance(4, 3, 11, 4) { return 1; }
+    if !leafRebalance(3, 4, 3, 11) { return 2; }
+    if !innerRebalance(4, 3, 101, 40, 3) { return 3; }
+    if !innerRebalance(3, 4, 1, 110, 3) { return 4; }
+    if !innerRebalance(3, 3, 101, 10, 2) { return 5; }
+
+    OrderedTree<i32, i32>! tree = {};
+    for usize i in 0..509 {
+        tree.add({item = module:makeEntry<i32, i32>(i as i32, (i as i32) * 2)});
+        if !inspectTree(tree).valid { return 6; }
+    }
+    CheckedTree full = inspectTree(tree);
+    if full.depth < 4 { return 7; }
+    for usize i in 0..509 {
+        i32 key = ((i * 73) % 509) as i32;
+        Pair<i32, i32> old = tree.remove(key) else return 8;
+        if old.first != key || old.second != key * 2 || !inspectTree(tree).valid { return 9; }
+    }
+    if tree.root != void || tree.count != 0 { return 10; }
+    return 42;
+}

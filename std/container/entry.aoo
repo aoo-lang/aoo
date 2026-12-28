@@ -1,0 +1,37 @@
+module std:container;
+
+import std:Pair;
+
+public trait EntryParts<type K, type V> {
+    Entry<K, V> make(~K key, ~V value);
+    Pair<K, V> take(~Entry<K, V> entry);
+}
+
+/// An entry owned by a map, with a read-only key and a value.
+/// Through a mutable pointer from a map, modify only `value`. Keep the entry
+/// in its original slot. Replacing, moving out or swapping whole entries
+/// invalidates the map's lookup structure.
+export type Entry<type K, type V> {
+    K storedKey;
+    dup = void;
+
+public:
+    /// The value associated with the key.
+    V value;
+
+    /// Borrows the key. Its lifetime follows this entry.
+    K* key(self) => &self.storedKey;
+
+    trait EntryParts<K, V> {
+        Entry<K, V> make(~K key, ~V value) => {storedKey = key, value = value};
+        Pair<K, V> take(~Entry<K, V> entry) => {first = entry.storedKey, second = entry.value};
+    }
+}
+
+public:
+Entry<K, V> makeEntry<type K, type V>(~K key, ~V value) {
+    if V == void { return (EntryParts<K, V> in Entry<K, V>):make(~key, void); }
+    else { return (EntryParts<K, V> in Entry<K, V>):make(~key, ~value); }
+}
+
+Pair<K, V> takeEntry<type K, type V>(~Entry<K, V> entry) => (EntryParts<K, V> in Entry<K, V>):take(~entry);

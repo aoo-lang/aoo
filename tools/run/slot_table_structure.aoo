@@ -1,0 +1,203 @@
+u32! zeroSlotDrops = 0;
+
+type ZeroSlotValue {
+    ~self { zeroSlotDrops++; }
+}
+
+#error_if(ZeroSlotValue:type:size != 0);
+#error_if(SlotHandle<u32>:type:size != 8);
+
+bool checkZeroSizeSlots() {
+    SlotTable<ZeroSlotValue>! table = SlotTable<ZeroSlotValue>:new();
+    SlotHandle<ZeroSlotValue> first = table.insert(ZeroSlotValue {});
+    SlotHandle<ZeroSlotValue> second = table.insert(ZeroSlotValue {});
+    ZeroSlotValue* firstAddress = table.get(first) else return false;
+    ZeroSlotValue* secondAddress = table.get(second) else return false;
+    if firstAddress == secondAddress || zeroSlotDrops != 0 { return false; }
+    ZeroSlotValue removed = table.remove(first) else return false;
+    if table.get(first) != void || table.get(second) != secondAddress || zeroSlotDrops != 0 { return false; }
+    ~removed;
+    SlotHandle<ZeroSlotValue> reused = table.insert(ZeroSlotValue {});
+    if reused == first || table.get(reused) == void || table.get(first) != void { return false; }
+    table.clear();
+    return table.len() == 0 && table.get(second) == void && table.get(reused) == void && zeroSlotDrops == 3;
+}
+
+trait SlotHandleProbe {
+    u32 slotNumber(self);
+    u32 epoch(self);
+    SlotHandle<u32> withEpoch(self, u32 epoch);
+}
+
+trait SlotHandleProbe in SlotHandle<u32> {
+    u32 slotNumber(self) => self.slot;
+    u32 epoch(self) => self.generation;
+    SlotHandle<u32> withEpoch(self, u32 epoch) => {slot = self.slot, generation = epoch};
+}
+
+trait SlotTableProbe {
+    bool checkDirectory(self);
+    bool checkPhysicalSlot(self, u32 number);
+    bool checkFreeChain(self, usize expected);
+    bool checkRetired(self, u32 number);
+    bool checkState(self, u32 issued, u32 head, usize count);
+    SlotHandle<u32> advanceToPenultimate(self!, SlotHandle<u32> handle);
+    void exhaust(self!);
+}
+
+trait SlotTableProbe in SlotTable<u32> {
+    bool checkDirectory(self) {
+        for u32 block in 0..32 {
+            u32 width = 1u32 << block;
+            u32 first = width - 1;
+            u32 last = first + (width - 1);
+            if slotBlock(first) != block || slotBlock(last) != block { return false; }
+            if slotOffset(first, block) != 0 || slotOffset(last, block) != (width - 1) as usize { return false; }
+            bool allocated = self.blocks[block as usize] != void;
+            if allocated != (first < self.nextSlot) { return false; }
+        }
+        return true;
+    }
+
+    bool checkPhysicalSlot(self, u32 number) {
+        u32 block = slotBlock(number);
+        usize base = self.blocks[block as usize]?? as usize;
+        usize expect = base + slotOffset(number, block) * Slot<u32>:type:size;
+        return self.slotAt(number) as usize == expect;
+    }
+
+    bool checkFreeChain(self, usize expected) {
+        u32! next = self.freeHead;
+        for usize i in 0..expected {
+            if next >= self.nextSlot { return false; }
+            auto slot = self.slotAt(next);
+            if slot->state != SlotState:Free { return false; }
+            next = slot->nextFree;
+        }
+        return next == !0u32;
+    }
+
+    bool checkRetired(self, u32 number) {
+        auto slot = self.slotAt(number);
+        return slot->state == SlotState:Retired && slot->generation == !0u32;
+    }
+
+    bool checkState(self, u32 issued, u32 head, usize count) {
+        return self.nextSlot == issued && self.freeHead == head && self.live == count;
+    }
+
+    SlotHandle<u32> advanceToPenultimate(self!, SlotHandle<u32> handle) {
+        self.slotAtMut(handle.slotNumber())->generation = !0u32 - 1;
+        return handle.withEpoch(!0u32 - 1);
+    }
+
+    void exhaust(self!) { self.nextSlot = !0u32; }
+}
+
+bool checkBlockStorage() {
+    SlotTable<u32>! table = SlotTable<u32>:new();
+    module:Array<SlotHandle<u32>>! issued = module:Array<SlotHandle<u32>>:new();
+    module:Array<u32*>! addresses = module:Array<u32*>:new();
+    for u32 i in 0..1025 {
+        SlotHandle<u32> handle = table.insert(i);
+        if handle.slotNumber() != i || handle.epoch() != 1 || !table.checkDirectory() { return false; }
+        addresses.push(table.get(handle)??);
+        issued.push(~handle);
+    }
+    if !table.checkState(1025, !0u32, 1025) { return false; }
+    for usize i in 0..issued.len() {
+        u32* actual = table.get(issued[i]) else return false;
+        u32!* mutable = table.getMut(issued[i]) else return false;
+        if actual != addresses[i] || mutable as u32* != actual || *actual != i as u32 || !table.checkPhysicalSlot(i as u32) { return false; }
+    }
+    for usize i in 0..1025 {
+        if i != 1 && i != 1023 {
+            u32 removed = table.remove(issued[i]) else return false;
+            if removed != i as u32 { return false; }
+        }
+    }
+    if !table.checkState(1025, 1024, 2) || !table.checkDirectory() || !table.checkFreeChain(1023) { return false; }
+    usize! visited = 0;
+    for auto handle in table.handles() {
+        u32 expected = if (visited == 0) 1u32 else 1023u32;
+        if handle.slotNumber() != expected || table.get(handle) != addresses[expected as usize] { return false; }
+        visited++;
+    }
+    SlotHandle<u32> reused = table.insert(4096);
+    if visited != 2 || reused.slotNumber() != 1024 || reused.epoch() != 2 || !table.checkState(1025, 1022, 3) { return false; }
+    return table.get(issued[1024]) == void && *table.get(reused)?? == 4096;
+}
+
+bool checkRetireAndClone() {
+    SlotTable<u32>! table = SlotTable<u32>:new();
+    SlotHandle<u32> first = table.insert(11);
+    SlotHandle<u32> retire = table.advanceToPenultimate(first);
+    u32 penultimate = table.remove(retire) else return false;
+    SlotHandle<u32> last = table.insert(22);
+    if last.slotNumber() != first.slotNumber() || last.epoch() != !0u32 || penultimate != 11 { return false; }
+    u32 terminal = table.remove(last) else return false;
+    if terminal != 22 || !table.checkState(1, !0u32, 0) || !table.checkRetired(0) { return false; }
+    SlotHandle<u32> survivor = table.insert(33);
+    SlotHandle<u32> hole = table.insert(44);
+    u32 released = table.remove(hole) else return false;
+    if released != 44 || survivor.slotNumber() != 1 || hole.slotNumber() != 2 { return false; }
+    SlotTable<u32>! cloned = table.clone();
+    if !cloned.checkState(3, 2, 1) || !cloned.checkDirectory() || !cloned.checkRetired(0) || !cloned.checkFreeChain(1) { return false; }
+    if cloned.get(last) != void || cloned.get(retire) != void || cloned.get(hole) != void { return false; }
+    if *cloned.get(survivor)?? != 33 || cloned.get(survivor) == table.get(survivor) { return false; }
+    SlotHandle<u32> fromClone = cloned.insert(55);
+    SlotHandle<u32> fromOriginal = table.insert(66);
+    if fromClone != fromOriginal || fromClone.slotNumber() != 2 || fromClone.epoch() != 2 { return false; }
+    if *cloned.get(fromClone)?? != 55 || *table.get(fromOriginal)?? != 66 { return false; }
+    cloned.clear();
+    if cloned.get(survivor) != void || cloned.get(fromClone) != void || cloned.len() != 0 { return false; }
+    for u32 i in 0..8 {
+        SlotHandle<u32> fresh = cloned.insert(i);
+        if fresh.slotNumber() == first.slotNumber() || fresh == first || fresh == survivor || fresh == fromClone { return false; }
+    }
+    return cloned.get(first) == void && cloned.get(last) == void && cloned.get(retire) == void && cloned.get(survivor) == void && cloned.get(fromClone) == void && *table.get(survivor)?? == 33;
+}
+
+bool checkClearAtLimit() {
+    SlotTable<u32>! table = SlotTable<u32>:new();
+    SlotHandle<u32> first = table.insert(11);
+    SlotHandle<u32> penultimate = table.advanceToPenultimate(first);
+    u32 removed = table.remove(penultimate) else return false;
+    SlotHandle<u32> terminal = table.insert(22);
+    if removed != 11 || terminal.epoch() != !0u32 { return false; }
+    table.clear();
+    if !table.checkRetired(0) || !table.checkState(1, !0u32, 0) { return false; }
+    SlotHandle<u32> next = table.insert(33);
+    return next.slotNumber() == 1 && table.get(terminal) == void;
+}
+
+export i32 testSlotTableStructure() {
+    if !checkZeroSizeSlots() { return 1; }
+    if !checkBlockStorage() { return 2; }
+    if !checkRetireAndClone() { return 3; }
+    if !checkClearAtLimit() { return 4; }
+    return 42;
+}
+
+export i32 testSlotNumberExhaustion() {
+    SlotTable<u32>! table = SlotTable<u32>:new();
+    table.exhaust();
+    table.insert(9000);
+    return 1;
+}
+
+usize capacityProbeWidth = !0usize / (1usize << 31u32) + 1;
+
+trait SlotCapacityProbe {
+    void forceOversizedBlock(self!);
+}
+
+trait SlotCapacityProbe in SlotTable<u8[capacityProbeWidth]> {
+    void forceOversizedBlock(self!) { self.allocateBlock(31); }
+}
+
+export i32 testSlotCapacityOverflow() {
+    SlotTable<u8[capacityProbeWidth]>! table = SlotTable<u8[capacityProbeWidth]>:new();
+    table.forceOversizedBlock();
+    return 1;
+}

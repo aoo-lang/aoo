@@ -1,0 +1,57 @@
+module slot_table_panics;
+
+import std:{Pair, container:{SlotHandle, SlotTable}};
+
+type Setup = Pair<SlotTable<u32>, SlotHandle<u32>>;
+
+Setup removedHandle() {
+    SlotTable<u32>! table = SlotTable<u32>:new();
+    SlotHandle<u32> stale = table.insert(21);
+    table.remove(stale);
+    table.insert(22);
+    return {first = table, second = stale};
+}
+
+Setup clearedHandle() {
+    SlotTable<u32>! table = SlotTable<u32>:new();
+    SlotHandle<u32> stale = table.insert(15);
+    table.clear();
+    table.insert(19);
+    return {first = table, second = stale};
+}
+
+Setup defaultHandle() {
+    SlotTable<u32>! table = SlotTable<u32>:new();
+    table.insert(7);
+    return {first = table, second = {}};
+}
+
+export i32 removedRead() {
+    Setup state = removedHandle();
+    return state.first[state.second] as i32;
+}
+
+export void removedWrite() {
+    Setup! state = removedHandle();
+    state.first[state.second] = 9;
+}
+
+export i32 clearedRead() {
+    Setup state = clearedHandle();
+    return state.first[state.second] as i32;
+}
+
+export void clearedWrite() {
+    Setup! state = clearedHandle();
+    state.first[state.second] = 9;
+}
+
+export i32 defaultRead() {
+    Setup state = defaultHandle();
+    return state.first[state.second] as i32;
+}
+
+export void defaultWrite() {
+    Setup! state = defaultHandle();
+    state.first[state.second] = 9;
+}

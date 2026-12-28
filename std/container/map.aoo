@@ -1,0 +1,300 @@
+module std:container;
+
+import std:{Clone, Hash, Option, Pair, panic, memory:replace};
+import std:internal:copy:{canCopy, copyValue};
+import std:container:Entry;
+import std:internal:hash:hashSeed;
+
+trait MapAccess<Hash K, type V> {
+    Entry<K, V>*? findEntry<Hash Q>(Map<K, V> map, Q key);
+}
+
+/// An insertion-ordered map that owns its keys and values.
+/// Updating an existing key keeps its position. Removing and adding a key again appends it.
+/// Lookup and removal take expected constant time, and insertion takes amortized
+/// expected constant time. Storage grows in proportion to the table capacity.
+/// Inserting a new key may invalidate pointers, including when the table is
+/// rebuilt at the same capacity. Replacing an existing value or removing
+/// another key keeps a surviving entry at the same address. Removal invalidates
+/// pointers to the removed entry. Clearing or destroying the table invalidates all
+/// entry pointers. Implements [`Clone`] when both the key and the value support `Clone` or `dup`.
+/// A `void` value type supports the named operations. For a collection of keys alone, use [`Set`].
+///
+/// ```aoo
+/// import std:{container:{Entry, Map}, io:println};
+/// Map<u32, u32>! counts = Map<u32, u32>:new();
+/// counts.insert(7, 10);
+/// counts.insert(2, 8);
+/// for Entry<u32, u32> entry in counts { println(*entry.key(), "=", entry.value); }
+/// // stdout: 7=10
+/// // stdout: 2=8
+/// ```
+export type Map<Hash K, type V> {
+    module:ProbeTable<Entry<K, V>> rows;
+    module:ProbeTable<usize> indexTable;
+    usize tail = 0;
+    u64 seedValue;
+
+    module:Probe find<Hash Q, bool Measure := false>(self, Q key, u64 hash) {
+        return self.indexTable.find<Measure := Measure>(hash, key, [module:ProbeTable<Entry<K, V>>* entries = &self.rows] bool(usize position, Q wanted) => *entries->entry(position)->key() == wanted);
+    }
+
+    Entry<K, V>* entryAt(self, usize slot) => self.rows.entry(*self.indexTable.entry(slot));
+
+    Entry<K, V>!* entryAtMut(self!, usize slot) {
+        usize position = *self.indexTable.entry(slot);
+        return self.rows.entryMut(position);
+    }
+
+    void compactRows(self!) {
+        usize! destination = 0;
+        for usize source in 0..self.tail {
+            if !self.rows.occupied(source) { continue; }
+            if source != destination {
+                auto entry = self.rows.remove(source);
+                self.rows.occupy(destination, entry.hash, ~entry.item);
+            }
+            destination++;
+        }
+        self.tail = destination;
+    }
+
+    void growRows(self!, usize capacity) {
+        module:ProbeTable<Entry<K, V>>! next = module:ProbeTable<Entry<K, V>>:new();
+        next.allocate(capacity);
+        for usize position in 0..self.tail {
+            if self.rows.occupied(position) {
+                auto entry = self.rows.remove(position);
+                next.occupy(position, entry.hash, ~entry.item);
+            }
+        }
+        self.rows = next;
+    }
+
+    void rebuildIndex(self!, usize capacity) {
+        module:ProbeTable<usize>! next = module:ProbeTable<usize>:new();
+        next.allocate(capacity);
+        for usize position in 0..self.tail {
+            if self.rows.occupied(position) {
+                u64 hash = self.rows.hashAt(position);
+                next.occupy(next.vacant(hash), hash, position);
+            }
+        }
+        self.indexTable = next;
+    }
+
+    usize add(self!, module:Probe probe, u64 hash, ~Entry<K, V> entry) {
+        usize indexCapacity = self.indexTable.insertionCapacity(probe);
+        usize capacity = self.rows.capacity();
+        usize! slot = probe.index;
+        if self.tail == capacity {
+            if capacity == 0 { self.growRows(8); }
+            else if self.tail - self.rows.len() >= capacity / 2 { self.compactRows(); }
+            else {
+                if capacity > !0usize / 2 { panic("map entry capacity overflow"); }
+                self.growRows(capacity * 2);
+            }
+            self.rebuildIndex(if (indexCapacity != 0) indexCapacity else self.indexTable.capacity());
+            slot = self.indexTable.vacant(hash);
+        }
+        else if indexCapacity != 0 {
+            self.indexTable.rebuild(indexCapacity);
+            slot = self.indexTable.vacant(hash);
+        }
+        self.rows.occupy(self.tail, hash, ~entry);
+        self.indexTable.occupy(slot, hash, self.tail);
+        self.tail++;
+        return slot;
+    }
+
+    trait MapAccess<K, V> {
+        Entry<K, V>*? findEntry<Hash Q>(Map<K, V> map, Q key) {
+            module:Probe probe = map.find(key, Hash:hash(key, map.seedValue));
+            if probe.state != module:ProbeState:Hit { return void; }
+            return map.entryAt(probe.index);
+        }
+    }
+
+public:
+    /// Creates an empty table using the process hash seed. Panics if entropy is unavailable.
+    Map<K, V> new() => {rows = module:ProbeTable<Entry<K, V>>:new(), indexTable = module:ProbeTable<usize>:new(), seedValue = hashSeed()};
+
+    /// Returns the number of live entries.
+    usize len(self) => self.rows.len();
+
+    /// Borrows the value for an equal key, or returns null when the key is absent.
+    V*? get<Hash Q := K>(self, Q key) {
+        auto entry = (MapAccess<K, V> in Map<K, V>):findEntry(self, key) else return void;
+        return &entry->value;
+    }
+
+    /// Borrows the value mutably, or returns null when the key is absent.
+    V!*? getMut<Hash Q := K>(self!, Q key) {
+        module:Probe probe = self.find(key, Hash:hash(key, self.seedValue));
+        if probe.state != module:ProbeState:Hit { return void; }
+        return &self.entryAtMut(probe.index)->value!;
+    }
+
+    /// Borrows the value for an equal key. Available for non-void value types. Panics if the key is absent.
+    V* op[]<Hash Q := K>(self, Q key) if V != void { V* value = self.get<Q>(key) else panic("key not found"); return value; }
+
+    /// Borrows the value mutably. Available for non-void value types. Panics if the key is absent.
+    V!* op[]!<Hash Q := K>(self!, Q key) if V != void { V!* value = self.getMut<Q>(key) else panic("key not found"); return value; }
+
+    /// Takes a key and value. For an equal key, keeps the stored key, destroys the
+    /// incoming key and returns the old value. A new key returns `None`.
+    /// Panics on capacity overflow or allocation failure.
+    Option<V> insert(self!, ~K key, ~V value) {
+        u64 hash = Hash:hash(key, self.seedValue);
+        module:Probe probe = self.find(key, hash);
+        if probe.state == module:ProbeState:Hit {
+            if V == void { return Option<V>:Some(void); }
+            else { return Option<V>:Some(replace(&self.entryAtMut(probe.index)->value!, ~value)); }
+        }
+        if V == void { self.add(probe, hash, module:makeEntry<K, V>(~key, void)); }
+        else { self.add(probe, hash, module:makeEntry<K, V>(~key, ~value)); }
+        return Option<V>:None;
+    }
+
+    /// Borrows an existing value mutably or inserts and borrows the supplied value.
+    /// Both arguments are evaluated and consumed even on a hit.
+    /// Panics on capacity overflow or allocation failure.
+    V!* getOrInsert(self!, ~K key, ~V value) {
+        u64 hash = Hash:hash(key, self.seedValue);
+        module:Probe probe = self.find(key, hash);
+        if probe.state == module:ProbeState:Hit { return &self.entryAtMut(probe.index)->value!; }
+        if V == void {
+            usize index = self.add(probe, hash, module:makeEntry<K, V>(~key, void));
+            return &self.entryAtMut(index)->value!;
+        }
+        else {
+            usize index = self.add(probe, hash, module:makeEntry<K, V>(~key, ~value));
+            return &self.entryAtMut(index)->value!;
+        }
+    }
+
+    /// Destroys an equal stored key and returns its value, or returns `None`.
+    Option<V> remove<Hash Q := K>(self!, Q key) {
+        module:Probe probe = self.find(key, Hash:hash(key, self.seedValue));
+        if probe.state != module:ProbeState:Hit { return Option<V>:None; }
+        usize position = self.indexTable.remove(probe.index).item;
+        auto removed = self.rows.remove(position);
+        Pair<K, V> parts = module:takeEntry(~removed.item);
+        if V == void { return Option<V>:Some(void); }
+        else { return Option<V>:Some(~parts.second); }
+    }
+
+    /// Destroys all entries and releases their storage.
+    void clear(self!) {
+        self.rows = module:ProbeTable<Entry<K, V>>:new();
+        self.indexTable = module:ProbeTable<usize>:new();
+        self.tail = 0;
+    }
+
+    /// Copies keys and values using [`std:Clone`] where available and `dup` otherwise.
+    /// Pointers and slices are copied as views.
+    Map<K, V> clone(self) if canCopy<K> && canCopy<V> {
+        Map<K, V>! result = {rows = module:ProbeTable<Entry<K, V>>:new(), indexTable = module:ProbeTable<usize>:new(), seedValue = self.seedValue};
+        for Entry<K, V>* entry in (in self) {
+            if V == void { result.insert(copyValue(*entry->key()), void); }
+            else { result.insert(copyValue(*entry->key()), copyValue(entry->value)); }
+        }
+        return result;
+    }
+
+    trait Clone if canCopy<K> && canCopy<V> {
+        Map<K, V> clone(self) => self.clone();
+    }
+
+    /// Yields read-only pointers to the live entries.
+    Entry<K, V>*~>void op in(self) {
+        for usize position in 0..self.tail {
+            if self.rows.occupied(position) { yield self.rows.entry(position); }
+        }
+    }
+
+    /// Yields mutable entry pointers for updating their values.
+    /// Modify only `value`. Keep each entry in its original slot and do not
+    /// replace, move out or swap whole entries.
+    Entry<K, V>!*~>void op in!(self!) {
+        for usize position in 0..self.tail {
+            if self.rows.occupied(position) { yield self.rows.entryMut(position); }
+        }
+    }
+
+    /// Takes the table and yields its owned keys and values in insertion order.
+    /// Destroying the iterator also destroys any entries that have not been yielded.
+    Pair<K, V>~>void intoEntries(~self!) {
+        for usize position in 0..self.tail {
+            if self.rows.occupied(position) {
+                auto removed = self.rows.remove(position);
+                yield module:takeEntry(~removed.item);
+            }
+        }
+    }
+}
+
+type SetUnit {}
+
+/// An insertion-ordered set that owns unique keys.
+/// Lookup and removal take expected constant time, and insertion takes
+/// amortized expected constant time. Inserting a new key may invalidate pointers,
+/// including after a rebuild at the same capacity. Removing another key keeps a
+/// surviving key at the same address. Removal invalidates pointers to the removed
+/// key, and clearing or destroying the set invalidates all key pointers.
+/// Implements [`Clone`] when the key supports `Clone` or `dup`.
+///
+/// ```aoo
+/// import std:container:Set;
+/// Set<u32>! selected = Set<u32>:new();
+/// if !selected.insert(4) || selected.insert(4) || !selected.contains(4u8) { return 1; }
+/// ```
+export type Set<Hash K> {
+    Map<K, SetUnit> items;
+
+public:
+    /// Creates an empty set using the process hash seed. Panics if entropy is unavailable.
+    Set<K> new() => {items = Map<K, SetUnit>:new()};
+
+    /// Returns the number of live keys.
+    usize len(self) => self.items.len();
+
+    /// Reports whether an equal key exists.
+    bool contains<Hash Q := K>(self, Q key) { if self.get<Q>(key) { return true; } return false; }
+
+    /// Borrows an equal stored key, or returns null when it is absent.
+    K*? get<Hash Q := K>(self, Q key) {
+        auto entry = (MapAccess<K, SetUnit> in Map<K, SetUnit>):findEntry(self.items, key) else return void;
+        return entry->key();
+    }
+
+    /// Takes the key and returns whether it was added. An equal stored key stays
+    /// in place and the supplied key is destroyed.
+    /// Panics on capacity overflow or allocation failure.
+    bool insert(self!, ~K key) { if SetUnit previous = self.items.insert(~key, {}) { return false; } return true; }
+
+    /// Destroys an equal stored key and reports whether it was removed.
+    bool remove<Hash Q := K>(self!, Q key) { if SetUnit previous = self.items.remove<Q>(key) { return true; } return false; }
+
+    /// Destroys all keys and releases their storage.
+    void clear(self!) { self.items.clear(); }
+
+    /// Copies the keys using [`std:Clone`] where available and `dup` otherwise.
+    /// Pointers and slices are copied as views.
+    Set<K> clone(self) if canCopy<K> { return {items = self.items.clone()}; }
+
+    trait Clone if canCopy<K> {
+        Set<K> clone(self) => self.clone();
+    }
+
+    /// Yields read-only pointers to the live keys.
+    K*~>void op in(self) {
+        for Entry<K, SetUnit>* entry in (in self.items) { yield entry->key(); }
+    }
+
+    /// Takes the set and yields its owned keys in insertion order.
+    /// Destroying the iterator also destroys any keys that have not been yielded.
+    K~>void intoEntries(~self) {
+        for Pair<K, SetUnit> entry in self.items.intoEntries() { yield entry.first; }
+    }
+}
