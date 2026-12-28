@@ -157,6 +157,7 @@ namespace AOO::Frontend {
                 return callableType({TypeForm::Closure, {}, {floatBitsType(owner)}});
             }
             if (shape.form == TypeForm::TraitImplementation) {
+                if (shape.parts.empty()) return queryMemberError(name.at.source);
                 checked.traitReceiver = record(file, ungroup(file, member.operand)).traitReceiver;
                 if (!checked.traitReceiver) return fail(name.at.source, "type.trait-receiver", "A method or field needs an instance.");
                 return traitMember(checked, name, shape.parts[0], shape.parts[1], true);

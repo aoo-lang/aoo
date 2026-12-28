@@ -39,7 +39,7 @@ bool verifyLocal<type T>(T value, usize size) {
 }
 
 i32 main() {
-    if Both != Tuple || Forward != Same || ID<ID<u8>> != u8 || Forward<u8> != Tuple<u8, u8> { return 1; }
+    if Both<u8, u16> != Tuple<u8, u16> || Forward<u8> != Same<u8> || ID<ID<u8>> != u8 || Forward<u8> != Tuple<u8, u8> { return 1; }
     if ID<u8!*> != u8!* { return 2; }
     if !verifyLocal(7u16, 2) || !verifyLocal(77u32, 4) { return 3; }
     Both<u8, u16> tuple {first = 8, second = 9};

@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from typing import cast
 
@@ -284,11 +285,16 @@ def check_contextual_comparisons(executable: Path) -> None:
         declarations = " ".join(f"bool op{op}(self, {parameter} v);" for op in operators)
         defaults = " ".join(f"bool op{op}(self, {parameter} v) => true;" for op in operators)
         parts: list[str] = []
+        generic_parts: list[str] = []
         for operand in operands:
             for op in (("==", "!=") if operation == "==" else (operation, operation + "=")):
                 reverse = op.replace("<", ">") if "<" in op else op.replace(">", "<")
-                parts.extend((f"m {op} ({operand});", f"({operand}) {reverse} m;"))
+                pair = (f"m {op} ({operand});", f"({operand}) {reverse} m;")
+                parts.extend(pair)
+                if parameter != "C" or "break" not in operand:
+                    generic_parts.extend(pair)
         expressions = " ".join(parts)
+        generic_expressions = " ".join(generic_parts)
         for owner, definition in (
             ("M", f"type M {{ {defaults} }}"),
             ("M", f"type M {{}} trait Compare {{ {declarations} }} trait Compare in M {{ {defaults} }}"),
@@ -297,10 +303,15 @@ def check_contextual_comparisons(executable: Path) -> None:
             source = f"enum C {{ Red, Blue(i32) }} {definition} void probe({owner} m, i32 k, bool b) {{ {expressions} }}"
             result = run(executable, "--no-std", "--emit", "mir", "--literal-code", source)
             check(result.returncode == 0 and not result.stderr, result.stderr.decode())
-            source = (f"enum C {{ Red, Blue(i32) }} {definition} void generic<type T>(T m, i32 k, bool b) {{ {expressions} }} "
+            source = (f"enum C {{ Red, Blue(i32) }} {definition} void generic<type T>(T m, i32 k, bool b) {{ {generic_expressions} }} "
                       f"void probe({owner} m, i32 k, bool b) {{ generic(m, k, b); }}")
             result = run(executable, "--no-std", "--emit", "mir", "--literal-code", source)
-            check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+            # The operator, and so the expected enum, depends on `T`. Short variant names are ordinary names there.
+            body = source.index("void generic")
+            names = [(1, body + match.start() + 1, "type.unknown-name")
+                     for match in re.finditer(r"\b(?:Red|Blue)\b", source[body:])] if parameter == "C" else []
+            check([(line, col, code) for _, line, col, _, _, code in diagnostics(result)] == names, result.stderr.decode())
+            check(bool(names) or not result.stderr, result.stderr.decode())
 
     prefix = ("enum C { Red, Blue(i32) } type M { bool op==(self, C v) => true; bool op<(self, i64 v) => true; "
               "public bool equal(self, C v) => true; public bool less(self, i64 v) => true; } "

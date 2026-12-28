@@ -141,7 +141,8 @@ namespace AOO::Frontend {
                         }
                         const auto owner = pathOwner(file, id, *path);
                         if (ref && result.table[owner].form == TypeForm::Nominal && result.table[owner].declaration)
-                            if (const auto* fn = std::get_if<FunctionDecl>(&syntaxOf(*ref)); fn && (fn->comptimeParameters || runtimePacks(fn->parameters)))
+                            if (const auto* fn = std::get_if<FunctionDecl>(&syntaxOf(*ref)); fn
+                                && (fn->comptimeParameters || runtimePacks(fn->parameters) || genericDeclaration(owner) || openPathAlias(file, *path)))
                                 return functionValue(file, id, checker().genericMember(file, id, nullptr, targetType, *ref, *fn,
                                     *result.table[owner].declaration, owner, DeductionMode::Final), context);
                     }
@@ -178,6 +179,19 @@ namespace AOO::Frontend {
                 auto word = interner.text(name->name->symbol);
                 if (name->compiler) return fail(node.source, "type.compiler-item", "The compiler does not provide " + diagnosticCode(word) + " in this form.");
                 if (word == "true" || word == "false") record(file, id).constantBits = word == "true";
+            }
+            if (std::holds_alternative<NameExpr>(syntax)) {
+                const auto* entry = use(file, id);
+                const auto form = result.table[targetType.pattern].form;
+                if (entry && entry->target.status == NameStatus::None && (form == TypeForm::Parameter || form == TypeForm::DependentType)) {
+                    // This spelling is an ordinary name in every instance. An
+                    // expected type gained by substitution cannot make it a variant.
+                    const auto before = result.diagnostics.size();
+                    const auto value = resolved(entry, false, deferred);
+                    if (checkingDefinitions) dependentShortNames.insert(entry->range);
+                    markDefinitionOperation(before, entry->range);
+                    return value;
+                }
             }
             if (auto constructed = variant(file, id, targetType)) return *constructed;
             if (const auto* path = std::get_if<PathExpr>(&syntax); path && path->segment.name) {
@@ -565,6 +579,7 @@ namespace AOO::Frontend {
                 return pointer;
             }
             if (op == "*") {
+                record(file, id).writableVoidPointee = false;
                 const auto pointer = expression(file, prefix.operand);
                 if (pointer == error || result.table[pointer].name == "^") return pointer;
                 const auto& shape = result.table[pointer];
@@ -573,8 +588,14 @@ namespace AOO::Frontend {
                     return fail(node.source, "type.trait-dereference", "A trait pointer only supports member access with `->`.");
                 if (shape.form == TypeForm::Pointer) {
                     const auto pointee = shape.parts.front();
-                    if (result.table[result.table.valueType(pointee)].name == "void" && expressionPattern(file, prefix.operand) == pointer)
-                        return fail(node.source, "type.void-dereference", "Convert a `void*` to a pointer to a concrete type before dereferencing it.");
+                    if (result.table[result.table.valueType(pointee)].name == "void") {
+                        const auto pattern = expressionPattern(file, prefix.operand);
+                        if (pattern == pointer)
+                            return fail(node.source, "type.void-dereference", "Convert a `void*` to a pointer to a concrete type before dereferencing it.");
+                        const auto& symbolic = result.table[result.table.valueType(pattern)];
+                        record(file, id).writableVoidPointee = symbolic.form == TypeForm::Pointer
+                            && result.table[symbolic.parts.front()].form == TypeForm::Mutable;
+                    }
                     return valueTypeAt(pointee, node.source);
                 }
                 return needsTypeInformation(pointer) ? deferred : fail(node.source, "type.dereference", "Dereferencing requires a pointer.");

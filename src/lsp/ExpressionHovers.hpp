@@ -37,7 +37,7 @@ namespace AOO::LSP {
             each(id, [&](Instance instance, const Frontend::TypedExpression& value) {
                 const auto& type = table[value.type];
                 if (!value.constantBits) return;
-                if (type.name == "bool" || table[value.expected].name == "bool" || !*value.constantBits) {
+                if (type.name == "bool" || type.name == "trait query" || table[value.expected].name == "bool" || !*value.constantBits) {
                     lines.add(declarations.text(ast.exprs[id.index].source), *value.constantBits ? "true" : "false", instance);
                     return;
                 }

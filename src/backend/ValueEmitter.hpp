@@ -259,12 +259,15 @@ namespace AOO::Backend {
         }
 
         static inline V* read(llvm::IRBuilder<>& builder, T* type, V* address) {
+            if (const auto* array = llvm::dyn_cast<llvm::ArrayType>(type); array && !array->getNumElements())
+                return llvm::Constant::getNullValue(type);
             if (type->isIntegerTy(1))
                 return builder.CreateIsNotNull(builder.CreateAlignedLoad(builder.getInt8Ty(), address, llvm::Align(1)));
             return builder.CreateAlignedLoad(type, address, llvm::Align(1));
         }
 
         static inline void write(llvm::IRBuilder<>& builder, V* value, V* address) {
+            if (const auto* array = llvm::dyn_cast<llvm::ArrayType>(value->getType()); array && !array->getNumElements()) return;
             if (value->getType()->isIntegerTy(1)) value = builder.CreateZExt(value, builder.getInt8Ty());
             builder.CreateAlignedStore(value, address, llvm::Align(1));
         }
@@ -320,7 +323,11 @@ namespace AOO::Backend {
             return addr;
         }
 
-        inline V* load(const Frontend::MIR::Place& p) { return read(type(p.type), address(p)); }
+        inline V* load(const Frontend::MIR::Place& p) {
+            auto* valueType = type(p.type);
+            if (unit(p.type)) return llvm::Constant::getNullValue(valueType);
+            return read(valueType, address(p));
+        }
 
         inline V* truth(V* v) {
             if (v->getType()->isIntegerTy(1)) return v;
@@ -666,7 +673,7 @@ namespace AOO::Backend {
                     auto dash = span.find('-');
                     auto start = number(span.substr(0, dash)), end = number(span.substr(dash + 1));
                     auto size = layout.get(t.parts.front()).size;
-                    ir.CreateMemCpy(offset(dst, start * size), llvm::MaybeAlign(1), offset(address(p), start * size), llvm::MaybeAlign(1), (end - start) * size);
+                    if (size) ir.CreateMemCpy(offset(dst, start * size), llvm::MaybeAlign(1), offset(address(p), start * size), llvm::MaybeAlign(1), (end - start) * size);
                     position = end;
                     continue;
                 }

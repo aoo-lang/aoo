@@ -47,6 +47,14 @@ public:
     ~self { history = history * 10 + 9; }
 }
 
+type Field<type T> {
+public:
+    T value;
+    u8 kept;
+}
+
+type Fixed<type T> = T[2];
+
 bool failed<type T>(~Result<T, JsonError> result, u8[] message) {
     match ~result {
         Ok(value) { return false; }
@@ -73,5 +81,11 @@ i32 main() {
     history = 0;
     if !failed<Tuple<Tracked, Tracked, u8>>(json:parse<Tuple<Tracked, Tracked, u8>>("[1,2,\"bad\"]"), "[2]: expected an integer, found text") { return 10; }
     if history != 21 || captureAllocations() != captureReleases() { return 11; }
+    Field<void> data = json:parse<Field<void>>("{\"value\":null,\"kept\":17}") else return 12;
+    if data.kept != 17 { return 13; }
+    Tuple<void, u8> tuple = json:parse<Tuple<void, u8>>("[null,19]") else return 14;
+    auto [void, second] = tuple;
+    if second != 19 { return 15; }
+    Fixed<void> array = json:parse<Fixed<void>>("[null,null]") else return 16;
     return 42;
 }

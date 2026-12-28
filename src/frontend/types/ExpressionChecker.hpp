@@ -403,7 +403,7 @@ namespace AOO::Frontend {
                         if (path && entry && entry->name && (entry->target.kind == "variant" || entry->target.kind == "type-dependent")) {
                             const auto named = result.table.valueType(pathOwner(file, operand, *path));
                             if (named == error) { valid = false; continue; }
-                            if (named == source || (genericDeclaration(named) && result.table[named].declaration == result.table[source].declaration))
+                            if (matchesPathOwner(file, *path, named, source, p.source))
                                 selection = direct(*entry->name);
                         } else if (callee != operand) {
                             if (const auto handle = reflectionHandle(file, operand)) {

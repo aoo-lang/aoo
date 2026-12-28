@@ -56,6 +56,52 @@ namespace AOO::Frontend {
             return fail(at, "type.array-reflection", "`ElementType` requires an array, slice, pointer to a type, or range.", {}, std::move(related));
         }
 
+        inline const std::optional<ComptimeParameterList>* typeDeclarationParameters(DeclarationRef ref) const {
+            const auto& syntax = syntaxOf(ref);
+            if (const auto* record = std::get_if<TypeDecl>(&syntax)) return &record->parameters;
+            if (const auto* enumeration = std::get_if<EnumDecl>(&syntax)) return &enumeration->parameters;
+            if (const auto* trait = std::get_if<TraitDecl>(&syntax)) return &trait->parameters;
+            if (const auto* alias = std::get_if<AliasDecl>(&syntax)) return &alias->parameters;
+            return nullptr;
+        }
+
+        inline std::optional<DeclarationRef> openTypeDeclaration(FileID file, TypeOrExpr operand) {
+            if (const auto* id = std::get_if<TypeID>(&operand)) {
+                if (const auto* group = std::get_if<GroupType>(&ast(file).types[id->index].syntax))
+                    return openTypeDeclaration(file, group->type);
+            }
+            else {
+                const auto expr = ungroup(file, std::get<ExprID>(operand));
+                if (const auto* wrapped = std::get_if<TypeOperandExpr>(&ast(file).exprs[expr.index].syntax))
+                    return openTypeDeclaration(file, wrapped->type);
+            }
+            const auto* ref = identity(operandName(file, operand));
+            if (!ref) return {};
+            const auto* params = typeDeclarationParameters(*ref);
+            if (!params || pathBaseArguments(file, operand)) return {};
+            if (*params) return *ref;
+            if (const auto* alias = std::get_if<AliasDecl>(&syntaxOf(*ref)); alias && !alias->trait) {
+                const auto target = declarationType(*ref);
+                if (genericDeclaration(target)) return declarationOf(target);
+            }
+            return {};
+        }
+
+        inline std::optional<DeclarationRef> openPathAlias(FileID file, const PathExpr& path) {
+            const auto ref = openTypeDeclaration(file, path.base);
+            if (!ref) return {};
+            if (const auto* alias = std::get_if<AliasDecl>(&syntaxOf(*ref)); alias && !alias->trait) return ref;
+            return {};
+        }
+
+        inline GenericFunction openAliasPattern(DeclarationRef ref, const AliasDecl& alias, SourceRange at) {
+            auto& definition = typeAlias(ref, *alias.parameters);
+            if (!definition.parameters) return {error};
+            auto pattern = *definition.parameters;
+            pattern.signature = result.table.valueType(aliasTarget(ref, alias, definition, pattern.parameters, at));
+            return pattern;
+        }
+
         inline ID bareTypeDeclaration(FileID file, TypeOrExpr operand) {
             const NameUse* name = nullptr;
             if (const auto* type = std::get_if<TypeID>(&operand)) {
@@ -107,6 +153,21 @@ namespace AOO::Frontend {
             std::optional<TypeOrExpr> base = {}, std::optional<TypeOrExpr> written = {}) {
             if (args && (!name || name->target.status != NameStatus::Deferred || !base))
                 return appliedType(file, name, *args);
+            if (!args) {
+                if (const auto* ref = identity(name)) {
+                    const auto& syntax = syntaxOf(*ref);
+                    const auto* trait = std::get_if<TraitDecl>(&syntax);
+                    const auto* alias = std::get_if<AliasDecl>(&syntax);
+                    const auto* params = trait ? &trait->parameters : alias && alias->trait ? &alias->parameters : nullptr;
+                    if (params && *params) {
+                        if (std::ranges::all_of((*params)->items, [](const auto& param) { return param.pack || !param.defaults.empty(); })) {
+                            const ComptimeArgumentList omitted{{name->range, {}}, {}, {}};
+                            return appliedType(file, name, omitted);
+                        }
+                        return fail(name->range, "type.deduction-missing", "Use a concrete instantiation of this trait.");
+                    }
+                }
+            }
             const auto type = resolved(name, true, deferred);
             if (!name || type == error) return type;
             const auto* identity = this->identity(name);
@@ -537,11 +598,15 @@ namespace AOO::Frontend {
             }
             else {
                 const auto* args = pathBaseArguments(file, path.base);
-                const auto* trait = args ? pathTraitDeclaration(file, path) : nullptr;
-                if (trait) owner = checker().traitApplication(file, *trait, *args, true);
-                else {
+                if (const auto* trait = pathTraitDeclaration(file, path)) {
+                    owner = args ? checker().traitApplication(file, *trait, *args, true)
+                        : resolved(operandName(file, path.base), true, deferred);
+                } else {
                     const auto declaration = bareTypeDeclaration(file, path.base);
-                    owner = declaration == deferred ? typeArgument(file, path.base) : declaration;
+                    if (result.table[declaration].form == TypeForm::AliasDeclaration) {
+                        const auto alias = declarationOf(declaration);
+                        owner = openAliasPattern(alias, std::get<AliasDecl>(syntaxOf(alias)), operandRange(file, path.base)).signature;
+                    } else owner = declaration == deferred ? typeArgument(file, path.base) : declaration;
                 }
             }
             return *owner;
@@ -560,8 +625,10 @@ namespace AOO::Frontend {
             }
             if (owner == error || owner == deferred) return owner;
             const auto& shape = result.table[owner];
-            if (shape.form == TypeForm::TraitImplementation)
+            if (shape.form == TypeForm::TraitImplementation) {
+                if (shape.parts.empty()) return queryMemberError(at);
                 return checker().traitMember(checked, name, shape.parts[0], shape.parts[1], false);
+            }
             if (shape.form == TypeForm::Pointer)
                 return fail(at, "type.pointer-member", "Reach the member through the pointee type.");
             if (const auto* members = membersOf(owner)) {
@@ -575,7 +642,7 @@ namespace AOO::Frontend {
                     const auto ref = *identityOf(found->second);
                     checked.target = ref;
                     const auto& fn = std::get<FunctionDecl>(syntaxOf(ref));
-                    if (fn.comptimeParameters || runtimePacks(fn.parameters)) return deferred;
+                    if (fn.comptimeParameters || runtimePacks(fn.parameters) || genericDeclaration(owner) || openPathAlias(file, path)) return deferred;
                     if (path.segment.arguments) return fail(at, "type.argument-count", "This function has no compile-time parameters.");
                     if (shape.parts.empty()) return declarationType(ref);
                     return instantiateMethod(file, id, at, ref, fn, owner);
@@ -589,6 +656,13 @@ namespace AOO::Frontend {
             fail(at, "resolve.type-member", "The type has no member named " + diagnosticCode(interner.text(name.symbol)) + ".");
             markDefinitionOperation(first, at);
             return error;
+        }
+
+        inline bool matchesPathOwner(FileID file, const PathExpr& path, ID owner, ID actual, SourceRange at) {
+            if (owner == error || result.table[owner].declaration != result.table[actual].declaration) return false;
+            if (const auto alias = openPathAlias(file, path))
+                return checker().openRequirementMatches({.type = owner, .open = *alias}, actual, at);
+            return owner == actual || genericDeclaration(owner);
         }
 
         inline std::optional<ID> variant(FileID file, ExprID id, Expected context, const Arguments* args = nullptr, bool requireArguments = true) {
@@ -651,19 +725,28 @@ namespace AOO::Frontend {
             if (enumeration.parameters && !access) {
                 const Site key{ref->file, ref->declaration.index};
                 if (!typeParameters.contains(key)) return deferred;
+                const auto& nominalParameters = typeParameters.at(key);
+                auto params = nominalParameters;
+                const auto* declared = &*enumeration.parameters;
+                ID aliasTemplate = deferred;
                 owner = deferred;
                 if (const auto* path = std::get_if<PathExpr>(&ast(file).exprs[id.index].syntax)) {
                     const auto explicitType = pathOwner(file, id, *path);
-                    if (!genericDeclaration(explicitType)) owner = explicitType;
+                    if (const auto alias = openPathAlias(file, *path)) {
+                        const auto& declaration = std::get<AliasDecl>(syntaxOf(*alias));
+                        params = openAliasPattern(*alias, declaration, at);
+                        aliasTemplate = params.signature;
+                        declared = &*declaration.parameters;
+                    }
+                    else if (!genericDeclaration(explicitType)) owner = explicitType;
                 } else if (std::holds_alternative<NameExpr>(ast(file).exprs[id.index].syntax)
                     && result.table[expected].declaration == key && !genericDeclaration(expected)) {
                     owner = expected;
                     pattern = context.pattern;
                 }
-                if (owner == error) return error;
+                if (owner == error || aliasTemplate == error) return error;
                 if (owner == deferred) {
                     const auto& variant = variantItem(*ref);
-                    const auto& params = typeParameters.at(key);
                     std::vector<ID> values(params.parameters.size(), deferred);
                     std::vector<ID> patterns(values.size(), deferred);
                     const auto hasContext = result.table[expected].declaration == key && concreteType(expected);
@@ -675,16 +758,26 @@ namespace AOO::Frontend {
                                 checker().nestedCallType(file, arg, DeductionMode::Independent) :
                                 checker().expression(file, arg, fixedType(deferred), false, ExpressionUse::Consuming);
                             if (actual == error) return error;
-                            const auto payload = type(ref->file, *variant.payload);
+                            auto payload = type(ref->file, *variant.payload);
+                            if (aliasTemplate != deferred) payload = substitute(nominalParameters, payload, result.table[aliasTemplate].parts);
                             const std::vector<bool> locked(values.size());
                             if (params.match(result.table, payload, actual, values, locked) != GenericFunction::Match::Success)
                                 return fail(ast(file).exprs[arg.index].source, "type.mismatch", "The payload does not match this variant.");
                             if (current) params.match(result.table, payload, expressionPattern(file, arg), patterns, locked);
                         }
                     }
+                    if (hasContext && aliasTemplate != deferred) {
+                        auto contextual = values;
+                        const std::vector<bool> locked(values.size());
+                        if (params.match(result.table, aliasTemplate, expected, contextual, locked) == GenericFunction::Match::Success
+                            && substitute(params, aliasTemplate, contextual) == expected) {
+                            values = std::move(contextual);
+                            if (current) params.match(result.table, aliasTemplate, context.pattern, patterns, locked);
+                        }
+                    }
                     for (std::size_t i = 0; i < values.size(); ++i) {
                         if (values[i] != deferred) continue;
-                        if (hasContext) {
+                        if (hasContext && aliasTemplate == deferred) {
                             values[i] = result.table[expected].parts[i];
                             const auto& source = result.table[context.pattern];
                             patterns[i] = source.declaration == key && i < source.parts.size() ? source.parts[i] : inferred;
@@ -695,20 +788,28 @@ namespace AOO::Frontend {
                             return deferred;
                         }
                         if (!requireArguments) return deferred;
-                        const auto& param = enumeration.parameters->items[i];
-                        if (param.defaults.empty()) return fail(at, "type.deduction-missing", "Supply a compile-time argument for " + diagnosticCode(interner.text(param.name->symbol)) + ".");
-                        values[i] = defaultArgument(*enumeration.parameters, params, values, i);
+                        const auto& param = declared->items[i];
+                        if (param.defaults.empty() && !param.pack) return fail(at, "type.deduction-missing", "Supply a compile-time argument for " + diagnosticCode(interner.text(param.name->symbol)) + ".");
+                        values[i] = defaultArgument(*declared, params, values, i);
                         if (values[i].index <= inferred.index) return values[i];
                     }
-                    auto s = result.table[nominal(*ref, *enumeration.name)];
-                    s.parts = std::move(values);
-                    owner = internType(std::move(s), at);
-                    if (current) {
-                        auto symbolic = result.table[owner];
-                        for (std::size_t i = 0; i < patterns.size(); ++i)
-                            if (patterns[i] != deferred) symbolic.parts[i] = patterns[i];
-                        pattern = result.table.intern(std::move(symbolic));
+                    auto shape = result.table[nominal(*ref, *enumeration.name)];
+                    if (aliasTemplate == deferred) {
+                        shape.parts = values;
+                        owner = internType(shape, at);
+                    } else {
+                        if (!checker().requirements(*declared, values, at)) return error;
+                        owner = substitute(params, aliasTemplate, values);
                     }
+                    if (current && owner.index > inferred.index) {
+                        for (std::size_t i = 0; i < patterns.size(); ++i)
+                            if (patterns[i] == deferred) patterns[i] = values[i];
+                        if (aliasTemplate == deferred) {
+                            shape.parts = std::move(patterns);
+                            pattern = result.table.intern(std::move(shape));
+                        } else pattern = substitute(params, aliasTemplate, patterns);
+                    }
+                    if (owner.index <= inferred.index) return owner;
                     instantiationSites.try_emplace(owner, ast(file).exprs[id.index].source);
                     if (!permittedType(owner, at)) return error;
                 }

@@ -1,0 +1,64 @@
+u16! drops = 0;
+
+type Tracked {
+    dup = void;
+    ~self { drops++; }
+}
+
+void sink<type T>(~T v) {}
+void move<type T>(~T value) { T v = value; sink<T>(~v); }
+void pass<type T>(~T value) { sink<T>(~value); }
+void drop<type T>(~T value) { ~value; }
+void assign<type T>(~T a, ~T b) { T! v = a; v = b; }
+void store<type T>(T!* p, ~T a) { *p = a; }
+void transfer<type T>(T!* p, ~T a) { ~*p; *p := a; }
+T read<type T>(T* p) => *p;
+
+type Field<type T> {
+public:
+    T value;
+    u8 kept;
+    void replace(self!, ~T next) { self.value = next; }
+}
+
+i32 main() {
+    move<void>(void);
+    pass<void>(void);
+    drop<void>(void);
+    assign<void>(void, void);
+    Field<void>! empty {kept = 7};
+    store<void>(&empty.value!, void);
+    transfer<void>(&empty.value!, void);
+    sink<void>(read<void>(&empty.value));
+    empty.replace(void);
+    if empty.kept != 7 || drops != 0 { return 1; }
+
+    move(1u8);
+    pass(1u8);
+    drop(1u8);
+    assign(1u8, 2u8);
+    Field<u8>! byte {value = 1, kept = 7};
+    store(&byte.value!, 2u8);
+    if byte.value != 2 { return 2; }
+    transfer(&byte.value!, 3u8);
+    if read(&byte.value) != 3 { return 3; }
+    byte.replace(4);
+    if byte.value != 4 || drops != 0 { return 4; }
+
+    move(Tracked {});
+    pass(Tracked {});
+    drop(Tracked {});
+    assign(Tracked {}, Tracked {});
+    if drops != 5 { return 5; }
+    {
+        Field<Tracked>! tracked {value = {}, kept = 7};
+        store(&tracked.value!, Tracked {});
+        if drops != 6 { return 6; }
+        transfer(&tracked.value!, Tracked {});
+        if drops != 7 { return 7; }
+        tracked.replace(Tracked {});
+        if drops != 8 || tracked.kept != 7 { return 8; }
+    }
+    if drops != 9 { return 9; }
+    return 42;
+}

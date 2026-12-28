@@ -164,6 +164,7 @@ namespace AOO::Boot {
             target,
             "-fsyntax-only",
             "-fno-builtin",
+            "-Wno-deprecated-non-prototype",
             "-fms-extensions",
             "-fms-compatibility-version=19.40",
             "-D_MT"
@@ -544,16 +545,17 @@ namespace AOO::Boot {
             }
             if (const auto* p = qt->getAs<clang::PointerType>()) {
                 const auto pointee = p->getPointeeType();
-                if (auto* fn = pointee->getAs<clang::FunctionProtoType>()) {
+                if (const auto* fn = pointee->getAs<clang::FunctionType>()) {
                     auto result = type(fn->getReturnType());
+                    const auto* prototype = llvm::dyn_cast<clang::FunctionProtoType>(fn);
                     if (
                         result.empty()
                         || incomplete.contains(result)
-                        || fn->isVariadic()
+                        || (prototype && prototype->isVariadic())
                         || (fn->getCallConv() != clang::CC_C && fn->getCallConv() != clang::CC_Win64)
                     ) return {};
                     std::string signature = "[]" + result + "(";
-                    for (auto arg : fn->param_types()) {
+                    if (prototype) for (auto arg : prototype->param_types()) {
                         auto t = type(arg);
                         if (t.empty() || incomplete.contains(t)) return {};
                         signature += (signature.back() == '(' ? "~" : ", ~") + t;
@@ -597,8 +599,15 @@ namespace AOO::Boot {
         inline bool translate(const std::string& name, const clang::NamedDecl* decl) {
             if (auto* rec = llvm::dyn_cast<clang::RecordDecl>(decl)) return record(rec) == name;
             if (auto* fn = llvm::dyn_cast<clang::FunctionDecl>(decl)) {
+                if (!fn->hasWrittenPrototype()) {
+                    for (const auto* other : fn->redecls()) {
+                        if (!other->hasWrittenPrototype()) continue;
+                        fn = other;
+                        break;
+                    }
+                }
                 auto result = fn->isNoReturn() ? "^" : type(fn->getDeclaredReturnType());
-                if (result.empty() || incomplete.contains(result) || !fn->hasPrototype()) return false;
+                if (result.empty() || incomplete.contains(result) || (!fn->hasPrototype() && fn->getNumParams())) return false;
                 const auto cc = fn->getType()->castAs<clang::FunctionType>()->getCallConv();
                 if (cc != clang::CC_C && cc != clang::CC_Win64) return false;
                 std::string parameters;
@@ -612,7 +621,7 @@ namespace AOO::Boot {
                     while (reserved.contains(parameter)) parameter += '_';
                     parameters += "~" + t + " " + parameter;
                 }
-                emit(decl, result + " " + name + "(" + parameters + ") {}\n");
+                emit(fn, result + " " + name + "(" + parameters + ") {}\n");
                 externals[name] = {fn->getNameAsString(), true, fn->isVariadic()};
                 descriptions.emplace(name, std::move(description));
             }

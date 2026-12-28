@@ -75,6 +75,7 @@ namespace AOO::Frontend {
         std::map<Site, NameIndex::TypeMembers> traits;
         std::map<Site, GenericFunction> traitParameters;
         std::set<Site> activeTraitAliases;
+        std::set<SourceRange> dependentShortNames;
         std::map<std::size_t, SourceRange> instanceUses;
         struct InstantiationEdge {
             std::optional<std::size_t> caller;
@@ -113,6 +114,7 @@ namespace AOO::Frontend {
             ID type, pattern;
             bool operandProbe;
             bool allowUntyped;
+            bool writableBinding = false;
             ID stringLiteral = deferred;
             Expected(ID type, ID pattern, bool operandProbe = false, bool allowUntyped = false)
                 : type(type), pattern(pattern), operandProbe(operandProbe), allowUntyped(allowUntyped) {}
@@ -129,7 +131,9 @@ namespace AOO::Frontend {
         }
 
         inline Expected bindingType(Expected value, bool mut) {
-            return {bindingType(value.type, mut), bindingType(value.pattern, mut)};
+            Expected binding{bindingType(value.type, mut), bindingType(value.pattern, mut)};
+            binding.writableBinding = mut;
+            return binding;
         }
 
         ID returnType = deferred;
@@ -629,18 +633,20 @@ namespace AOO::Frontend {
             const auto at = name->at.source;
             const Site site{at.file, at.begin};
             auto& state = scope(at);
+            const TypedBinding declaration{name->symbol, at, value.type,
+                value.writableBinding || result.table[value.type].form == TypeForm::Mutable};
             if (auto* expansion = activeExpansion(at)) {
                 state.bindings.insert_or_assign(site, value.type);
                 if (value.pattern != value.type) state.bindingPatterns.insert_or_assign(site, value.pattern);
                 else state.bindingPatterns.erase(site);
                 auto& declarations = expansion->declarations;
                 const auto existing = std::ranges::find(declarations, at, &TypedBinding::site);
-                if (existing == declarations.end()) declarations.push_back({name->symbol, at, value.type});
-                else existing->type = value.type;
+                if (existing == declarations.end()) declarations.push_back(declaration);
+                else *existing = declaration;
             } else if (state.bindings.emplace(site, value.type).second) {
                 if (value.pattern != value.type) state.bindingPatterns.emplace(site, value.pattern);
                 auto& declarations = current && current->contains(at) ? current->declarations : result.files.at(at.file).declarations;
-                declarations.push_back({name->symbol, at, value.type});
+                declarations.push_back(declaration);
             }
         }
 

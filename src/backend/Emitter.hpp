@@ -311,6 +311,7 @@ namespace AOO::Backend {
                     write(incoming, slots[dst.local]);
                     return;
                 }
+                if (unit(id)) return;
                 v = read(T, incoming);
             }
             else if (op == "unit" || op == "void" || op == "symbol.void") v = llvm::Constant::getNullValue(T);
@@ -417,6 +418,7 @@ namespace AOO::Backend {
             else if (op == "array-expansion") {
                 auto& part = args[0].place.path.back();
                 auto stride = layout.get(part.type).size;
+                if (!stride) return;
                 ir.CreateMemCpy(offset(address(dst), *part.constantIndex * stride), llvm::MaybeAlign(1), address(args[0].place), llvm::MaybeAlign(1), (*part.endIndex - *part.constantIndex) * stride);
                 return;
             }
@@ -426,7 +428,7 @@ namespace AOO::Backend {
                 auto ptr = address(dst);
                 write(llvm::Constant::getNullValue(T), ptr);
                 if (!unit(*rec.tag)) write(bits(type(*rec.tag), member.tag), ptr);
-                if (!args.empty()) write(load(args[0].place), offset(ptr, layout.get(id).offsets[1]));
+                if (!args.empty() && !unit(args[0].place.type)) write(load(args[0].place), offset(ptr, layout.get(id).offsets[1]));
                 return;
             }
             else if (op == "payload-binding" || op == "iteration-binding") {
@@ -444,7 +446,7 @@ namespace AOO::Backend {
             }
             else v = operation(op, id, args, ins.elementEquality);
             if (!v || v->getType() != T) fail("inconsistent MIR result for " + op);
-            write(v, address(dst));
+            if (!unit(id)) write(v, address(dst));
         }
 
         inline void dispatch(const Frontend::MIR::Exit& e) {

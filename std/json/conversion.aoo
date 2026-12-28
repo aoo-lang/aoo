@@ -114,7 +114,7 @@ public:
     }
 
 private:
-    JsonError failure(self, ~String message) => Mismatch(JsonMismatch {path = self.path.clone(), message});
+    JsonError failure(self, ~String message) => Mismatch({path = self.path.clone(), message});
 
     JsonError expected(self, Json value, u8[] wanted) => self.failure(String:fromFormat(f"expected {wanted}, found {description(value)}"));
 
@@ -190,14 +190,8 @@ private:
                 Construction<T>! made = Construction<T>:new();
                 for usize index in 0..items.len() {
                     JsonReadOptions child = self.indexed(index);
-                    if E == void {
-                        child.to<void>(items[index]) else match { Err(error) { return Err(~error); } };
-                        made.put<E>(index * E:type:size, void);
-                    }
-                    else {
-                        E entry = child.to<E>(items[index]) else match { Err(error) { return Err(~error); } };
-                        made.put<E>(index * E:type:size, ~entry);
-                    }
+                    E entry = child.to<E>(items[index]) else match { Err(error) { return Err(~error); } };
+                    made.put<E>(index * E:type:size, ~entry);
                 }
                 return Ok(made.finish());
             }
@@ -253,14 +247,8 @@ private:
                 Construction<T>! made = Construction<T>:new();
                 for auto member in T:type:fields {
                     JsonReadOptions child = self.indexed(member:index);
-                    if member:Type == void {
-                        child.to<void>(items[member:index]) else match { Err(error) { return Err(~error); } };
-                        made.put<void>(member:offset, void);
-                    }
-                    else {
-                        member:Type entry = child.to<member:Type>(items[member:index]) else match { Err(error) { return Err(~error); } };
-                        made.put<member:Type>(member:offset, ~entry);
-                    }
+                    member:Type entry = child.to<member:Type>(items[member:index]) else match { Err(error) { return Err(~error); } };
+                    made.put<member:Type>(member:offset, ~entry);
                 }
                 return Ok(made.finish());
             }
@@ -364,14 +352,8 @@ private:
                     Construction<T>! made = Construction<T>:new();
                     for auto member in T:type:fields {
                         if member:is_public && member:is_named {
-                            if member:Type == void {
-                                self.recordField<T, member:index>(fields) else match { Err(error) { return Err(~error); } };
-                                made.put<void>(member:offset, void);
-                            }
-                            else {
-                                member:Type fieldValue = self.recordField<T, member:index>(fields) else match { Err(error) { return Err(~error); } };
-                                made.put<member:Type>(member:offset, ~fieldValue);
-                            }
+                            member:Type fieldValue = self.recordField<T, member:index>(fields) else match { Err(error) { return Err(~error); } };
+                            made.put<member:Type>(member:offset, ~fieldValue);
                         }
                         else if member:has_default { made.put<member:Type>(member:offset, member:default_value); }
                         else #error("Cannot construct a private or unnamed field of ", T, " without a default. Implement FromJson.");
@@ -438,10 +420,8 @@ public:
     }
 
     void put<type E>(self!, usize offset, ~E value) {
-        if E != void {
-            E!* place = (self.data + offset) as void* as E!*;
-            *place := value;
-        }
+        E!* place = (self.data + offset) as void* as E!*;
+        *place := value;
         self.completed++;
     }
 

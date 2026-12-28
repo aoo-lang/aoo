@@ -1,0 +1,64 @@
+type Map<type K, type V> {
+public:
+    K key;
+    V value;
+}
+type NumTo<type V> = Map<u16, V>;
+type Indirect<type V> = NumTo<V>;
+type Twin<type T> = Map<T, T>;
+type Bytes<usize N := 2> = u8[N];
+type Pack<type... T> {}
+type Packed<type... T> = Pack<...T>;
+
+trait Draw {}
+trait Click {}
+trait Hash {}
+trait Into<type T> {}
+trait Convert<type From, type To> {}
+trait FromNum<type To> = Convert<u16, To>;
+trait Both = Draw & Click;
+trait Either = Draw | Click;
+trait Nested = Hash & Either;
+
+type Checked<Hash K> { K key; }
+type CheckedAlias<Hash K> = Map<K, u8>;
+enum Result<type T, type E> { Ok(T), Err(E) }
+type NumResult<type T> = Result<T, u16>;
+
+type User { trait Draw {} trait Hash {} trait Into<u8> {} trait Convert<u16, u8> {} }
+type Multiple { trait Into<u8> {} trait Into<u16> {} }
+type Disabled {}
+trait Into<u8> in Disabled if false {}
+
+bool meets<trait Requirement, type T>() => Requirement in T;
+bool drawable<trait T>() => Draw in T;
+bool maps<type T>() => Map in T;
+bool into<type T>() => Into in T;
+bool callable<type F>(F f) => u8(u8) in F;
+bool plain<type F>(F f) => []u8(u8) in F;
+
+i32 main() {
+    #error_if(!(User in User) || User in u8 || !(User in User!) || !((u8 | User) in User));
+    #error_if(!((Draw & Hash) in User) || (Draw & Click) in User);
+    #error_if(!(Map in Map<u16, u8>) || Map in User || !(NumTo in Map<u16, u8>) || NumTo in Map<u8, u8>);
+    #error_if(!(Map in NumTo<u8>) || !(Twin in Map<u8, u8>) || Twin in Map<u8, u16>);
+    #error_if(!(Checked in Checked<User>) || !(NumResult in Result<u8, u16>));
+    #error_if(!(Bytes in u8[6]) || Bytes<auto> in u8[6]);
+    #error_if(!(Into<u8> in User) || Into<u16> in User || !(Into in User) || Into in u8 || !(FromNum in User));
+    #error_if(!(u8(u8) in u8(u8)) || u8(u16) in u8(u8));
+    #error_if(!(Draw in Draw) || Draw in Click || !(Draw in (Draw & Click)) || (Draw & Click) in Draw);
+    #error_if(!((Draw | Click) in Draw) || Draw in (Draw | Click) || !((Draw | Click) in (Hash & (Click | Draw))));
+    #error_if(!(Into in Into<u8>) || Into<u8> in Into<u16> || !(FromNum in Convert<u16, u8>) || User in Draw);
+    #error_if(!(Into in Multiple) || Into in Disabled || !(CheckedAlias in Map<User, u8>) || CheckedAlias in Map<Disabled, u8>);
+    #error_if(!(Pack in Pack<>) || !(Pack in Pack<u8, u16>) || !(Packed in Pack<u8, u16>) || !(Indirect in Map<u16, u8>));
+    #error_if(!(Draw in (Click & Draw)) || Draw in (Click | Draw) || !((Click | Draw) in (Hash & (Draw | Click))));
+    #error_if(!(Draw in Both) || !(Either in Draw) || !(Either in Nested));
+    #error_if(!((Map | User) in Map<u16, u8>) || !((User | Map) in User) || (Map & Draw) in Map<u16, u8>);
+
+    u8 n = 3;
+    if !callable([] u8 (u8 x) => x) || !callable([n] u8 (u8 x) => x + n) { return 1; }
+    if !plain([] u8 (u8 x) => x) || plain([n] u8 (u8 x) => x + n) { return 2; }
+    if !drawable<Draw & Click>() || drawable<Click>() || !meets<Draw, User>() { return 3; }
+    if !maps<Map<u16, u8>>() || maps<User>() || !into<User>() || !into<Multiple>() || into<Disabled>() { return 4; }
+    return 42;
+}

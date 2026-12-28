@@ -361,7 +361,7 @@ namespace AOO::LSP {
                 if (value->type == Frontend::TypeTable::error) continue;
                 if (const auto* entry = value->target ? expressionTarget(*value->target) : nullptr) {
                     const bool modified = entry->runtime && !entry->runtime->items.empty() && entry->runtime->items.front().mutableReceiver;
-                    candidates.add(instance, entry->exported + entry->signature, hover.documentation(entry->documentation.value_or(entry->name)),
+                    candidates.add(instance, hover.signature(*entry, value->type), hover.documentation(entry->documentation.value_or(entry->name)),
                         entry->kind, value->target, modified);
                     continue;
                 }

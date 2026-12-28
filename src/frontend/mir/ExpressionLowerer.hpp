@@ -211,7 +211,7 @@ namespace AOO::Frontend::MIR {
             const auto& decls = types.files.at(target.file).declarations;
             auto b = std::ranges::find_if(decls, [&](const auto& d) { return item.name && d.site.begin == item.name->at.source.begin; });
             if (item.name) fn.locals[p.local].name = names.text(item.name->symbol);
-            fn.locals[p.local].writable = b != decls.end() && types.table[b->type].form == TypeForm::Mutable;
+            fn.locals[p.local].writable = b != decls.end() && b->writable;
             assign(p, "global-place", at, {}, target);
             return p;
         }
@@ -412,7 +412,7 @@ namespace AOO::Frontend::MIR {
             if (const auto* p = std::get_if<PrefixExpr>(&s)) {
                 const std::string op(names.text(p->operation));
                 auto arg = op == "!" && info(p->operand).condition ? condition(p->operand) : expression(p->operand);
-                if (op == "*") return dereference(arg, at);
+                if (op == "*") return dereference(arg, at, t.writableVoidPointee);
                 if (op == "~") {
                     if (types.table[type].name != "void" && type != TypeTable::deferred)
                         return value(type, "move", at, {{arg, Access::Move}});
@@ -633,10 +633,11 @@ namespace AOO::Frontend::MIR {
             return value(type, "deferred", at);
         }
 
-        inline Place dereference(Place p, SourceRange at) {
+        inline Place dereference(Place p, SourceRange at, bool writableVoidPointee = false) {
             p = captureStorage(p, at);
             const auto& shape = types.table[types.table.valueType(p.type)];
-            return project(p, {ProjectionKind::Dereference, shape.parts.empty() ? TypeTable::deferred : shape.parts.front()});
+            return project(p, {.kind = ProjectionKind::Dereference,
+                .type = shape.parts.empty() ? TypeTable::deferred : shape.parts.front(), .writableVoidPointee = writableVoidPointee});
         }
 
         inline Place defaultValue(DeclarationRef ref, ExprID id, SemanticTypeID type, SourceRange at, std::optional<std::size_t> specialization = {}) {

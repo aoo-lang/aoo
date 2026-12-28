@@ -1,0 +1,25 @@
+import "C":{EmptyCallback, struct_EmptyCallbacks, ready, connect_before, connect_after, invoke_empty,
+    find_address, only_address, find_placeholder, invoke_address};
+
+i32 onKey(~i32 value) => value + 4;
+
+i32 main() {
+    []i32() readyValue = ready;
+    EmptyCallback empty = ready;
+    struct_EmptyCallbacks table {probe = empty};
+    if ready() != 7 || readyValue() != 7 || table.probe??() != 7 || invoke_empty(readyValue) != 7 { return 1; }
+    if connect_before(10) != 11 || connect_after(10) != 12 { return 2; }
+    void* address = find_address(1) else return 3;
+    auto pointed = address as []i32(~i32);
+    if pointed(4) != 7 { return 4; }
+    auto placeholder = find_placeholder(1) else return 5;
+    auto recovered = placeholder as void* as []i32(~i32);
+    if recovered(5) != 8 { return 6; }
+    if invoke_address(onKey as void*, 5) != 9 { return 7; }
+    if find_address(0) as []i32(~i32)? { return 8; }
+    if find_placeholder(0) as void*? { return 9; }
+    void* once = only_address() else return 10;
+    auto floating = once as []f64(~f64);
+    if floating(2.0) != 2.5 { return 11; }
+    return 42;
+}

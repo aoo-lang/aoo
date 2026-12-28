@@ -171,7 +171,8 @@ namespace AOO::Frontend::MIR {
                     bool writable = fn.locals[p.local].writable;
                     Path path;
                     for (const auto& part : p.path) {
-                        if (part.kind == ProjectionKind::Dereference) writable = types[part.type].form == TypeForm::Mutable;
+                        if (part.kind == ProjectionKind::Dereference)
+                            writable = part.writableVoidPointee || types[part.type].form == TypeForm::Mutable;
                         path.push_back(part.kind == ProjectionKind::Element ? part.constantIndex ? "[" + std::to_string(*part.constantIndex) + "]" : "[?]" : "." + part.member);
                     }
                     const auto& local = state[p.local];

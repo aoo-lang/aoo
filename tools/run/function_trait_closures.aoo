@@ -1,0 +1,40 @@
+import "C":{startCountingCaptureAllocations, captureAllocations, captureReleases};
+
+trait Describe {
+    u8 describe(self!);
+    u8 op+(self, u8 value);
+}
+
+trait Describe in u8(u8) {
+    u8 describe(self!) {
+        #error_if(!(u8(u8) in type(self)));
+        return self(1);
+    }
+    u8 op+(self, u8 value) => self(value);
+}
+
+trait Enumerate { u8*~>void op in(self); }
+trait Enumerate in u8(u8) {
+    u8*~>void op in(self) { u8 value = self(2); yield &value; }
+}
+
+u8 read<Describe F>(F! f) => f.describe();
+
+i32 main() {
+    auto! empty = [] u8 (u8 x) => x + 1;
+    u8(u8)! function = empty as u8(u8);
+    u8 offset = 5;
+    auto! captured = [offset] u8 (u8 x) => x + offset;
+    auto! changing = [u8! count = 10] u8 (u8 x) { count += x; return count; };
+    startCountingCaptureAllocations();
+    if function.describe() != 2 || read(empty!) != 2 || captured.describe() != 6 { return 1; }
+    if Describe:describe(changing!) != 11 || changing.describe() != 12 { return 2; }
+    Describe!* pointer = &changing! as Describe!*;
+    if pointer->describe() != 13 || captured + 3 != 8 { return 3; }
+    if captureAllocations() != 0 || captureReleases() != 0 { return 4; }
+    #error_if(Describe in []u8(u8)? || Describe in []u8(u8)*);
+    u8! total = 0;
+    for auto value in captured { total += value; }
+    if total != 7 { return 5; }
+    return 42;
+}

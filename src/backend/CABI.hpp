@@ -201,7 +201,14 @@ namespace AOO::Backend {
             auto& gen = generator(ref.file);
             auto* decl = llvm::cast<clang::FunctionDecl>(native.declarations.at(site));
             auto& ctx = decl->getASTContext();
-            auto* prototype = decl->getType()->castAs<clang::FunctionProtoType>();
+            auto* prototype = decl->getType()->getAs<clang::FunctionProtoType>();
+            const bool emptyParentheses = prototype == nullptr;
+            if (emptyParentheses) {
+                const auto* type = decl->getType()->castAs<clang::FunctionType>();
+                clang::FunctionProtoType::ExtProtoInfo info;
+                info.ExtInfo = type->getExtInfo();
+                prototype = ctx.getFunctionType(type->getReturnType(), {}, info)->castAs<clang::FunctionProtoType>();
+            }
             std::vector<clang::CanQualType> argTypes;
             for (std::size_t i = 0; i < arguments.size(); ++i) {
                 argTypes.push_back(ctx.getCanonicalParamType(i < prototype->getNumParams() ? prototype->getParamType(i) : clangType(ref.file, arguments[i])));
@@ -217,6 +224,7 @@ namespace AOO::Backend {
             auto* callee = llvm::cast<llvm::Function>(gen.GetAddrOfGlobal(decl, false)->stripPointerCasts());
             auto* fnType = clang::CodeGen::convertFreeFunctionType(gen.CGM(), decl);
             if (!fnType) throw std::runtime_error("incomplete C function ABI");
+            if (emptyParentheses) fnType = llvm::FunctionType::get(fnType->getReturnType(), fnType->params(), false);
             llvm::IRBuilder<> ir(*gen.GetModule());
             std::vector<llvm::Type*> ptrs(arguments.size() + 1, ir.getPtrTy());
             auto* fn = bridge(gen, llvm::FunctionType::get(ir.getVoidTy(), ptrs, false), "aoo.c.call." + std::to_string(calls.size()));

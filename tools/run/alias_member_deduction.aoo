@@ -1,0 +1,38 @@
+type Map<type K, type V> {
+public:
+    K key;
+    V value;
+    Map<K, V> of(~K key, ~V value) => {key = key, value = value};
+    V op+(self, V rhs) => self.value + rhs;
+}
+type NumTo<type V> = Map<u16, V>;
+type Again = NumTo;
+type Both = Map;
+enum Res<type T, type E> { Good(T), Bad(E) }
+type ResAlias = Res;
+type NumRes<type T> = Res<T, u16>;
+
+i32 main() {
+    auto part = NumTo:of(1, 6u8);
+    auto renamed = Both:of(1u16, 6u8);
+    Map<u16, u8> contextual = Again:of(1, 6);
+    auto direct = Map:of(1u16, 6u8);
+    []Map<u16, u8>(~u16, ~u8) build = NumTo:of;
+    auto built = build(1, 6);
+    if part.key != 1 || renamed.value != 6 || contextual.value != 6 || direct.value != 6 || built.value != 6 { return 1; }
+    #error_if(type(part) != Map<u16, u8> || type(renamed) != Map<u16, u8>);
+    if NumTo:op+(part, 2u8) != 8 { return 2; }
+    []u8(Map<u16, u8>, u8) combine = NumTo:op+;
+    if combine(part, 3) != 9 { return 3; }
+
+    Res<u8, u16> raw = Res:Good(4);
+    Res<u8, u16> forwarded = ResAlias:Good(4);
+    auto deduced = NumRes:Good(4u8);
+    NumRes<u8> inferred = NumRes:Good(4);
+    #error_if(type(deduced) != Res<u8, u16>);
+    u8 a = match raw { Res:Good(v) => v; Bad(e) => 0; };
+    u8 b = match forwarded { ResAlias:Good(v) => v; Bad(e) => 0; };
+    u8 c = match inferred { NumRes:Good(v) => v; Bad(e) => 0; };
+    if a != 4 || b != 4 || c != 4 { return 4; }
+    return 42;
+}

@@ -427,6 +427,47 @@ namespace AOO::Frontend {
             return fail(ast(file).exprs[expr.index].source, "type.condition", "A condition requires a value with `op if`.");
         }
 
+        inline std::optional<ID> closurePointerCast(ID source, ID target, SourceRange at) {
+            const auto unwrap = [&](ID type) {
+                const auto& shape = result.table[type];
+                return shape.form == TypeForm::Nullable ? shape.parts.front() : type;
+            };
+            const auto from = unwrap(source), to = unwrap(target);
+            const auto fromForm = result.table[from].form, toForm = result.table[to].form;
+            const auto voidPointer = [&](ID type) {
+                const auto& shape = result.table[type];
+                return shape.form == TypeForm::Pointer && result.table[shape.parts.front()].name == "void";
+            };
+            const bool fromVoidPointer = voidPointer(from), toVoidPointer = voidPointer(to);
+            const bool fromClosure = fromForm == TypeForm::Closure, toClosure = toForm == TypeForm::Closure;
+            if ((fromClosure && toVoidPointer) || (fromVoidPointer && toClosure)) {
+                const auto closure = fromClosure ? source : target;
+                if (!cCompatible(closure))
+                    return fail(at, "type.cast", diagnosticCode(result.table.spelling(closure)) + " is not a C-compatible closure type.",
+                        "Use a closure without captures and transfer each parameter with `~`.");
+                if ((source != from) != (target != to)) {
+                    const auto intermediate = target == to ? from : result.table.wrap(TypeForm::Nullable, from);
+                    return fail(at, "type.cast", "A closure and a `void` pointer must have the same nullability.",
+                        "Change nullability first with " + diagnosticCode("as " + result.table.spelling(intermediate))
+                            + ", then write " + diagnosticCode("as " + result.table.spelling(target)) + ".");
+                }
+                return target;
+            }
+            if (fromClosure && toClosure && from != to && cCompatible(source) && cCompatible(target)) {
+                const auto pointer = source == from ? "void*" : "void*?";
+                const auto intermediate = (source == from) == (target == to) ? std::string{}
+                    : std::string{" as "} + (target == to ? "void*" : "void*?");
+                return fail(at, "type.cast", "A C-compatible closure cannot be converted directly to another closure type.",
+                    "Write " + diagnosticCode(std::string{"as "} + pointer + intermediate + " as " + result.table.spelling(target)) + ".");
+            }
+            if (fromVoidPointer && toForm == TypeForm::Function)
+                return fail(at, "type.cast", "A function type is not a closure type.", "Convert to a C-compatible closure type.");
+            if (fromClosure && toForm == TypeForm::Pointer)
+                return fail(at, "type.cast", "A closure value can only be converted to a pointer to `void`.",
+                    source == from ? "Use `void*`." : "Use `void*?`.");
+            return {};
+        }
+
         inline ID conversion(FileID file, ExprID id, const ConversionExpr& cast, Expected expected) {
             auto target = type(file, cast.target);
             const bool inferTarget = target == inferred;
@@ -452,6 +493,8 @@ namespace AOO::Frontend {
                 result.diagnostics.push_back({"type.redundant-cast", "This value already has the target type.", at, {}, DiagnosticSeverity::Warning});
             const auto& from = result.table[source];
             const auto& to = result.table[target];
+            if (from.form != TypeForm::Primitive && to.form != TypeForm::Primitive)
+                if (auto closure = closurePointerCast(source, target, at)) return *closure;
             if ((evaluatingDefault || constantUse || storedGlobalValues.contains({file, id.index}))
                 && needsRelocation(knownValue(file, cast.operand, source)))
                 return fail(at, "type.address-constant", "An address constant has no value to convert at compile time.");

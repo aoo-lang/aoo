@@ -434,10 +434,28 @@ namespace AOO::Frontend {
             const auto* left = std::get_if<ExprID>(&test.left);
             const auto* right = std::get_if<ExprID>(&test.right);
             const auto typeComparison = [&] {
-                const auto a = aliasOperand(file, test.left), b = aliasOperand(file, test.right);
+                const auto comparisonType = [&](TypeOrExpr operand, TypeOrExpr other) {
+                    const auto before = result.diagnostics.size();
+                    const auto value = typeArgument(file, operand);
+                    if (value != error || !openTypeDeclaration(file, operand)) return value;
+                    const auto at = operandRange(file, operand);
+                    const auto name = operandName(file, operand);
+                    const auto otherName = operandName(file, other);
+                    if (name && name->name && otherName && otherName->name && otherName->target.kind == "comptime-parameter") {
+                        for (auto& issue : result.diagnostics | std::views::drop(before))
+                            if (issue.code == "type.deduction-missing" && issue.range == at)
+                                issue.help = "Write " + diagnosticCode(std::string(interner.text(*name->name)) + " in "
+                                    + std::string(interner.text(*otherName->name))) + " to match any instantiation.";
+                    }
+                    markDefinitionOperation(before, at);
+                    return value;
+                };
                 checked.builtin = "type-comparison";
-                if (a == error || b == error) return error;
-                if ((concreteType(a) || genericDeclaration(a)) && (concreteType(b) || genericDeclaration(b)))
+                const auto a = comparisonType(test.left, test.right);
+                if (a == error) return error;
+                const auto b = comparisonType(test.right, test.left);
+                if (b == error) return error;
+                if (concreteType(a) && concreteType(b))
                     checked.constantBits = (a == b) == (interner.text(test.operation) == "==");
                 return boolean;
             };

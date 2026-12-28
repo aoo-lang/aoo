@@ -152,6 +152,14 @@ namespace AOO::Frontend {
             return fail(at, "type.trait-path", "Call the method with its receiver, as in `Trait:method(value)`, or write `(Trait in Type):method` for a function value.");
         }
 
+        inline ID queryMemberError(SourceRange at) {
+            const auto before = result.diagnostics.size();
+            const auto issue = fail(at, "type.unknown-member", "This trait query has no members.",
+                "Query one concrete trait on a type. Supply its compile-time arguments if needed, as in `Into<u8> in value`.");
+            markDefinitionOperation(before, at);
+            return issue;
+        }
+
         inline ID fieldPathError(SourceRange at, const PathSegment& segment) {
             if (segment.arguments)
                 return fail(segment.arguments->at.source, "type.argument-count", "A field takes no compile-time arguments.");

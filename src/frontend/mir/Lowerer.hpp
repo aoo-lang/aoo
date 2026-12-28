@@ -818,6 +818,7 @@ namespace AOO::Frontend::MIR {
                             p.name->at.source, p.transfer, false, 0);
                         packLocals.emplace(std::pair{p.name->at.source.begin, i}, parameter.local);
                         fn.locals[parameter.local].parameter = true;
+                        fn.locals[parameter.local].writable |= pack->writable;
                         assign(parameter, "parameter", p.at.source);
                     }
                     continue;

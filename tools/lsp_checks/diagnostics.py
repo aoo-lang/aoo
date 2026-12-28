@@ -185,6 +185,28 @@ def type_alias_recovery(compiler: Path, root: Path) -> None:
         check(not client.diagnostics(path, 3), "alias cycle survived correction")
 
 
+def trait_query_recovery(compiler: Path, root: Path) -> None:
+    path = root / "query_edit.aoo"
+    complete = "type Map<type T> {}\nbool okay() => Map in Map<u8>;\nbool broken() => Map in Map<u16>;"
+    partial = complete.removesuffix(" Map<u16>;")
+    with server(compiler, root) as client:
+        client.open(path, complete)
+        check(not client.diagnostics(path), "initial queries should be valid")
+        where = {"textDocument": {"uri": path.as_uri()}, "position": {"line": 1, "character": 19}}
+        before = client.request("textDocument/hover", **where)
+        check(before and "= true" in repr(before), repr(before))
+        client.edit(path, 2, partial)
+        check(bool(client.diagnostics(path, 2)), "missing diagnostic for incomplete query")
+        check(client.request("textDocument/hover", **where) == before, "incomplete query affected a separate hover")
+        bad = complete.replace("Map in Map<u16>", "Map in Map")
+        client.edit(path, 3, bad)
+        check([item["code"] for item in client.diagnostics(path, 3)] == ["type.deduction-missing"], "wrong query diagnostic")
+        check(client.request("textDocument/hover", textDocument={"uri": path.as_uri()},
+                             position={"line": 2, "character": 21}) is None, "an erroneous query has a result hover")
+        client.edit(path, 4, complete)
+        check(not client.diagnostics(path, 4), "query did not recover after completion")
+
+
 def dependent_type_recovery(compiler: Path, root: Path) -> None:
     path = root / "dependent_edit.aoo"
     header = ("type Elem<type T> = T:type:ElementType;\n"

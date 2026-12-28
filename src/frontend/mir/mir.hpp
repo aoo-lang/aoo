@@ -22,6 +22,7 @@ namespace AOO::Frontend::MIR {
         std::optional<std::uint64_t> endIndex{}; // Exclusive end of a positional expansion.
         std::optional<std::size_t> dispatchSlot{};
         std::optional<std::size_t> dispatchComponent{};
+        bool writableVoidPointee = false;
     };
     struct Place {
         LocalID local;

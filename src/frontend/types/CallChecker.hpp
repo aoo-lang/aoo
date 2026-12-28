@@ -120,27 +120,31 @@ namespace AOO::Frontend {
             if (owner.index <= inferred.index) return owner;
             std::optional<ID> trait;
             if (const auto& query = result.table[owner]; query.form == TypeForm::TraitImplementation) {
+                if (query.parts.empty()) return queryMemberError(at);
                 owner = query.parts.front();
                 trait = query.parts[1];
             }
-            if (!concreteType(owner)) return deferred;
+            const bool open = genericDeclaration(owner) || openPathAlias(file, path).has_value();
             const auto want = expectedClosureType(expected);
+            if ((!open && !concreteType(owner)) || (open && want == deferred)) return deferred;
             OperatorMatch selected{};
             ID selectedSignature = deferred;
+            ID selectedOwner = owner;
             for (std::size_t arity = 1; arity <= 2; ++arity) {
                 if (want != deferred && result.table[want].parts.size() != arity + 1) continue;
                 for (std::size_t receiver = 0; receiver < arity; ++receiver) {
-                    auto match = trait ? lookupOperator(at, owner, name, arity, receiver, trait)
-                        : OperatorMatch{ownOperator(owner, name, arity, receiver)};
+                    const auto receiverType = want == deferred ? owner : result.table.valueType(result.table[want].parts[receiver + 1]);
+                    if (open ? !matchesPathOwner(file, path, owner, receiverType, at) : receiverType != owner) continue;
+                    auto match = trait ? lookupOperator(at, receiverType, name, arity, receiver, trait)
+                        : OperatorMatch{ownOperator(receiverType, name, arity, receiver)};
                     if (match.failed) return error;
                     if (!match.ref) continue;
-                    if (want != deferred && result.table.valueType(result.table[want].parts[receiver + 1]) != owner) continue;
                     const auto& op = operatorDecl(*match.ref);
                     if (!op.comptimeParameters && want != deferred) {
-                        const auto signature = operatorSignature(*match.ref, owner);
+                        const auto signature = operatorSignature(*match.ref, receiverType);
                         if (signature.index > inferred.index && runtimeType(signature) != runtimeType(want)) continue;
                     }
-                    const auto signature = selectOperator(file, id, match, owner, receiver, {}, deferred, nullptr,
+                    const auto signature = selectOperator(file, id, match, receiverType, receiver, {}, deferred, nullptr,
                         path.segment.arguments ? &*path.segment.arguments : nullptr, want);
                     if (signature == error) return error;
                     if (signature == deferred) continue;
@@ -148,6 +152,7 @@ namespace AOO::Frontend {
                         return fail(at, "type.qualified-operator", "This path can name more than one operator form.");
                     selected = match;
                     selectedSignature = signature;
+                    selectedOwner = receiverType;
                 }
             }
             if (!selected.ref)
@@ -155,7 +160,7 @@ namespace AOO::Frontend {
             auto& checked = record(file, id);
             checked.target = selected.ref;
             checked.instance = selected.instance;
-            if (auto found = result.operatorInstances.find({selected.ref->file, selected.ref->declaration.index, owner});
+            if (auto found = result.operatorInstances.find({selected.ref->file, selected.ref->declaration.index, selectedOwner});
                 !checked.instance && found != result.operatorInstances.end()) checked.instance = found->second;
             return selectedSignature;
         }
@@ -327,17 +332,24 @@ namespace AOO::Frontend {
             else {
                 if (owner.index <= inferred.index) return owner;
                 if (const auto& query = result.table[owner]; query.form == TypeForm::TraitImplementation) {
-                    owner = query.parts.front();
-                    trait = query.parts[1];
+                    if (query.parts.empty()) {
+                        if (name != "if") return queryMemberError(at);
+                    } else {
+                        owner = query.parts.front();
+                        trait = query.parts[1];
+                    }
                 }
             }
-            if (!trait && name == "if" && args.items.size() == 1 && (result.table[owner].name == "bool" || result.table[owner].form == TypeForm::Nullable)) {
+            if (!trait && name == "if" && args.items.size() == 1 && (result.table[owner].name == "bool"
+                || result.table[owner].form == TypeForm::Nullable || result.table[owner].form == TypeForm::TraitImplementation)) {
                 if (path.segment.arguments) return fail(path.segment.arguments->at.source, "type.argument-count", "This operator has no compile-time parameters.");
                 record(file, callee).builtin = "condition";
                 return finish(file, callee, callableType({TypeForm::Closure, {}, {result.table.primitive("bool"), owner}, {false}}), deferred, false);
             }
             OperatorMatch matches[2]{};
             std::optional<DeclarationRef> requirements[2]{};
+            ID receiverTypes[2]{owner, owner};
+            const bool open = !direct && !trait && (genericDeclaration(owner) || openPathAlias(file, path).has_value());
             std::vector<std::size_t> forms;
             for (std::size_t receiver = 0; receiver < std::min<std::size_t>(args.items.size(), 2); ++receiver) {
                 if (direct) {
@@ -345,14 +357,26 @@ namespace AOO::Frontend {
                     requirements[receiver] = findOperator(operators, name, args.items.size(), receiver);
                     if (requirements[receiver]) forms.push_back(receiver);
                 } else {
-                    matches[receiver] = trait ? lookupOperator(at, owner, name, args.items.size(), receiver, trait)
-                        : OperatorMatch{ownOperator(owner, name, args.items.size(), receiver)};
+                    auto& receiverType = receiverTypes[receiver];
+                    if (open) {
+                        const auto& input = args.items[receiver];
+                        if (!input.value) continue;
+                        auto actual = call.checked(receiver);
+                        if (!actual) actual = inExpansion(call.frames[receiver], [&] { return probeOperand(file, *input.value); });
+                        if (actual == error) return error;
+                        if (!actual || !concreteType(*actual)) continue;
+                        receiverType = result.table.valueType(*actual);
+                        if (!matchesPathOwner(file, path, owner, receiverType, at)) continue;
+                        call.remember(receiver, *actual);
+                    }
+                    matches[receiver] = trait ? lookupOperator(at, receiverType, name, args.items.size(), receiver, trait)
+                        : OperatorMatch{ownOperator(receiverType, name, args.items.size(), receiver)};
                     if (matches[receiver].failed) return error;
                     if (matches[receiver].ref) forms.push_back(receiver);
                 }
             }
             const auto apply = [&](Derived& checker, NormalizedCall& prepared, std::size_t slot, QualifiedOperatorTrial* trial = nullptr) {
-                return checker.qualifiedOperatorForm(file, callee, path, prepared, slot, owner, trait, direct,
+                return checker.qualifiedOperatorForm(file, callee, path, prepared, slot, receiverTypes[slot], trait, direct,
                     matches[slot], requirements[slot], trial);
             };
             if (forms.size() == 1) return apply(checker(), call, forms.front());
@@ -365,7 +389,7 @@ namespace AOO::Frontend {
                         if (actual) call.remember(i, *actual);
                     }
                 }
-                if (!direct && !trait && !path.segment.arguments && concreteType(owner)) {
+                if (!open && !direct && !trait && !path.segment.arguments && concreteType(owner)) {
                     const auto fits = [&](std::size_t receiver) -> std::optional<bool> {
                         const auto match = *matches[receiver].ref;
                         const auto& declaration = operatorDecl(match);
@@ -441,6 +465,11 @@ namespace AOO::Frontend {
             DeductionMode mode,
             std::string_view receiver = {}
         ) {
+            const auto* expr = std::get_if<ExprID>(&id);
+            const auto callee = expr ? std::optional{ungroup(file, call ? call->callee : *expr)} : std::nullopt;
+            const auto* path = callee ? std::get_if<PathExpr>(&ast(file).exprs[callee->index].syntax) : nullptr;
+            const auto alias = path ? openPathAlias(file, *path) : std::nullopt;
+            if (explicitOwner == error) return error;
             if (genericDeclaration(explicitOwner)) explicitOwner = deferred;
             const auto& node = ast(site.first).decls[site.second].syntax;
             const auto* rec = std::get_if<TypeDecl>(&node);
@@ -460,6 +489,17 @@ namespace AOO::Frontend {
                 owner = result.table.intern(std::move(shape));
             }
             if (invalidParameters(fn.comptimeParameters) || invalidParameters(ownerList)) return error;
+            std::optional<GenericFunction> original;
+            std::optional<std::size_t> aliasParameters;
+            if (alias) {
+                original.emplace(std::move(pattern));
+                const auto& declaration = std::get<AliasDecl>(syntaxOf(*alias));
+                pattern = openAliasPattern(*alias, declaration, operandRange(file, path->base));
+                if (pattern.signature.index <= inferred.index) return pattern.signature;
+                params = *declaration.parameters;
+                aliasParameters = pattern.parameters.size();
+                explicitOwner = deferred;
+            }
             if (fn.comptimeParameters) {
                 const auto own = generics.find({ref.file, ref.declaration.index});
                 if (own == generics.end()) return deferred;
@@ -469,8 +509,12 @@ namespace AOO::Frontend {
             auto* caller = std::exchange(current, nullptr);
             pattern.signature = signature(ref.file, fn.result, fn.parameters, TypeForm::Closure, owner);
             current = caller;
-            if (!call) return genericValue(file, id, ref, fn, params, pattern, expected.type, owner, explicitOwner);
-            return genericCall(file, std::get<ExprID>(id), *call, expected, ref, fn, params, pattern, mode, owner, explicitOwner, receiver);
+            if (alias) {
+                owner = pathOwner(file, *callee, *path);
+                pattern.signature = substitute(*original, pattern.signature, result.table[owner].parts);
+            }
+            if (!call) return genericValue(file, id, ref, fn, params, pattern, expected.type, owner, explicitOwner, aliasParameters);
+            return genericCall(file, *expr, *call, expected, ref, fn, params, pattern, mode, owner, explicitOwner, receiver, nullptr, aliasParameters);
         }
 
         inline ID floatBitCall(FileID file, ExprID id, const NormalizedCall& call, const TypedExpression& callee,
@@ -757,10 +801,11 @@ namespace AOO::Frontend {
             if (path && path->segment.name && !identity(entry) && record(file, calleeID).target && !record(file, calleeID).trait) {
                 const auto ref = *record(file, calleeID).target;
                 const auto* fn = std::get_if<FunctionDecl>(&ast(ref.file).decls[ref.declaration.index].syntax);
-                if (fn && (fn->comptimeParameters || runtimePacks(fn->parameters))) {
+                if (fn) {
                     const auto owner = pathOwner(file, calleeID, *path);
-                    if (const auto site = result.table[owner].declaration)
-                        return genericMember(file, id, &call, expected, ref, *fn, *site, owner, mode);
+                    if (fn->comptimeParameters || runtimePacks(fn->parameters) || genericDeclaration(owner) || openPathAlias(file, *path))
+                        if (const auto site = result.table[owner].declaration)
+                            return genericMember(file, id, &call, expected, ref, *fn, *site, owner, mode);
                 }
             }
             if (callee == deferred) {
@@ -897,6 +942,11 @@ namespace AOO::Frontend {
                         if (checkingDefinitions && mode == DeductionMode::Final && !speculative && selected.traitDeclaration
                             && !concreteType(result.table.valueType(shape.parts[slot]))) {
                             const auto kind = argumentKind(file, *value);
+                            const auto form = result.table[result.table.valueType(shape.parts[slot])].form;
+                            const auto* bare = use(file, ungroup(file, *value));
+                            if ((form == TypeForm::Parameter || form == TypeForm::DependentType)
+                                && bare && bare->target.status == NameStatus::None)
+                                return expression(file, *value, fixedType(shape.parts[slot]), false, parameterUse(function, slots[i], shape));
                             if (kind == ArgumentKind::Contextual || kind == ArgumentKind::Quoted) return deferred;
                             return expression(file, *value, unboundOperand(), false, parameterUse(function, slots[i], shape));
                         }

@@ -10,6 +10,15 @@ namespace AOO::Frontend {
     protected:
         inline Derived& checker() { return static_cast<Derived&>(*this); }
 
+        std::map<ID, std::vector<DeclarationRef>> functionImplementations;
+
+        inline std::optional<ID> closureFunction(ID owner) {
+            if (functionImplementations.empty()) return {};
+            const auto& shape = result.table[result.table.valueType(owner)];
+            if (shape.form != TypeForm::Closure) return {};
+            return result.table.find({TypeForm::Function, {}, shape.parts, shape.transfers});
+        }
+
         inline bool mayHaveTraitMembers(ID owner) {
             const auto* members = membersOf(owner);
             if (members) {
@@ -27,6 +36,7 @@ namespace AOO::Frontend {
                 }
             }
             if (constructedImplementations.contains(result.table[result.table.valueType(owner)].form)) return true;
+            if (const auto function = closureFunction(owner); function && functionImplementations.contains(*function)) return true;
             for (const auto& module : index.graph.modules) for (auto ref : module.implementations) {
                 const auto& impl = std::get<TraitImplementationDecl>(ast(ref.file).decls[ref.declaration.index].syntax);
                 if (impl.target && type(ref.file, *impl.target) == owner) return true;
@@ -34,13 +44,18 @@ namespace AOO::Frontend {
             return false;
         }
 
-        inline bool deducibleImplementation(const GenericFunction& pattern, SourceRange at) {
+        inline bool deduciblePattern(const GenericFunction& pattern) {
             const auto contains = [&](this const auto& self, ID shape, ID parameter) -> bool {
                 const auto& type = result.table[shape];
-                return shape == parameter || type.lengthParameter == parameter
+                if (type.form == TypeForm::ValueExpression || (type.form == TypeForm::DependentType && !type.dependentExpression->callableForm)) return false;
+                return shape == parameter || type.lengthParameter == parameter || result.table.identityPackExpansion(shape) == parameter
                     || std::ranges::any_of(type.parts, [&](ID part) { return self(part, parameter); });
             };
-            if (std::ranges::all_of(pattern.parameters, [&](ID parameter) { return contains(pattern.signature, parameter); })) return true;
+            return std::ranges::all_of(pattern.parameters, [&](ID parameter) { return contains(pattern.signature, parameter); });
+        }
+
+        inline bool deducibleImplementation(const GenericFunction& pattern, SourceRange at) {
+            if (deduciblePattern(pattern)) return true;
             fail(at, "type.trait-target-parameter", "Each compile-time parameter of an implementation must be deducible from its target type.");
             return false;
         }
@@ -431,39 +446,203 @@ namespace AOO::Frontend {
             return true;
         }
 
+        struct QueryRequirement {
+            ID type = deferred;
+            std::optional<DeclarationRef> open;
+            char operation = '\0';
+            std::vector<QueryRequirement> parts;
+        };
+
+        inline QueryRequirement queryType(ID type) {
+            type = result.table.valueType(type);
+            const auto& shape = result.table[type];
+            QueryRequirement requirement{.type = type};
+            if (shape.form == TypeForm::TraitCombination) {
+                if (shape.name.empty()) return queryType(shape.parts.front());
+                requirement.operation = shape.name.front();
+                for (auto part : shape.parts) requirement.parts.push_back(queryType(part));
+            }
+            return requirement;
+        }
+
+        inline QueryRequirement queryRequirement(FileID file, TypeOrExpr operand) {
+            const auto combine = [&](Symbol op, TypeOrExpr left, TypeOrExpr right) {
+                return QueryRequirement{.operation = interner.text(op).front(),
+                    .parts = {queryRequirement(file, left), queryRequirement(file, right)}};
+            };
+            if (const auto* expr = std::get_if<ExprID>(&operand)) {
+                const auto& syntax = ast(file).exprs[expr->index].syntax;
+                if (const auto* group = std::get_if<GroupExpr>(&syntax)) return queryRequirement(file, group->expression);
+                if (const auto* wrapped = std::get_if<TypeOperandExpr>(&syntax)) return queryRequirement(file, wrapped->type);
+                if (const auto* binary = std::get_if<BinaryExpr>(&syntax)) {
+                    const auto op = interner.text(binary->operation);
+                    if (op == "|" || op == "&") return combine(binary->operation, binary->left, binary->right);
+                }
+                if (const auto* postfix = std::get_if<PostfixExpr>(&syntax); postfix && interner.text(postfix->operation) == "!") {
+                    if (openTypeDeclaration(file, postfix->operand)) return queryRequirement(file, postfix->operand);
+                }
+            }
+            else {
+                const auto& syntax = ast(file).types[std::get<TypeID>(operand).index].syntax;
+                if (const auto* group = std::get_if<GroupType>(&syntax)) return queryRequirement(file, group->type);
+                if (const auto* combined = std::get_if<TraitCombinationType>(&syntax)) return combine(combined->operation, combined->left, combined->right);
+                if (const auto* qualified = std::get_if<QualifierType>(&syntax); qualified && interner.text(qualified->qualifier) == "!") {
+                    if (openTypeDeclaration(file, qualified->type)) return queryRequirement(file, qualified->type);
+                }
+            }
+            if (auto open = openTypeDeclaration(file, operand)) {
+                if (const auto* alias = std::get_if<AliasDecl>(&syntaxOf(*open))) {
+                    const auto at = operandRange(file, operand);
+                    const auto pattern = openAliasPattern(*open, *alias, at);
+                    if (pattern.signature == error) return {.type = error};
+                    const bool combined = result.table[pattern.signature].form == TypeForm::TraitCombination;
+                    if (combined || !deduciblePattern(pattern)) {
+                        const auto before = result.diagnostics.size();
+                        const auto issue = fail(at, "type.deduction-missing", combined
+                            ? "A query must supply the arguments of a parametric alias for a union or intersection."
+                            : "The query cannot deduce each compile-time parameter from the original type of this alias.");
+                        markDefinitionOperation(before, at);
+                        return {.type = issue};
+                    }
+                    return {.type = pattern.signature, .open = *open};
+                }
+                return {.open = *open};
+            }
+            return queryType(traitOperand(file, operand));
+        }
+
+        inline bool openRequirementMatches(const QueryRequirement& requirement, ID actual, SourceRange at) {
+            const auto ref = *requirement.open;
+            const auto* alias = std::get_if<AliasDecl>(&syntaxOf(ref));
+            if (!alias) return result.table[actual].declaration == Site{ref.file, ref.declaration.index};
+            const auto pattern = openAliasPattern(ref, *alias, at);
+            std::vector<ID> values(pattern.parameters.size(), deferred);
+            const std::vector<bool> fixed(values.size());
+            if (pattern.match(result.table, pattern.signature, actual, values, fixed) != GenericFunction::Match::Success
+                || std::ranges::any_of(values, [&](ID value) { return !concreteType(value); })
+                || result.table.valueType(substitute(pattern, pattern.signature, values)) != actual) return false;
+            ArgumentFailure ignored;
+            return requirements(*alias->parameters, values, at, {}, {}, &ignored);
+        }
+
+        inline std::optional<bool> queryLeaf(const QueryRequirement& requirement, ID subject, SourceRange at) {
+            subject = runtimeType(subject);
+            const auto type = runtimeType(requirement.type);
+            if (result.table[subject].form == TypeForm::Trait)
+                return requirement.open ? openRequirementMatches(requirement, subject, at) : type == subject;
+            if (!requirement.open) return satisfies(subject, type, at);
+            const auto& syntax = syntaxOf(*requirement.open);
+            const auto* alias = std::get_if<AliasDecl>(&syntax);
+            const bool trait = std::holds_alternative<TraitDecl>(syntax)
+                || (alias && (result.table[requirement.type].form == TypeForm::Trait || traitKindParameters.contains(requirement.type)));
+            if (!trait) return openRequirementMatches(requirement, subject, at);
+            if (result.table[subject].form == TypeForm::TraitSelf)
+                return openRequirementMatches(requirement, result.table[subject].parts.front(), at);
+            std::vector<ID> identities;
+            if (const auto* entries = implementationsFor(subject)) {
+                for (const auto& entry : *entries) identities.push_back(entry.identity);
+            }
+            std::ranges::sort(identities);
+            identities.erase(std::ranges::unique(identities).begin(), identities.end());
+            bool found = false;
+            for (auto identity : identities) {
+                if (!openRequirementMatches(requirement, identity, at)) continue;
+                const auto match = implementation(subject, identity, at);
+                if (match.failed) return {};
+                found |= match.value != nullptr;
+            }
+            return found;
+        }
+
+        // Keep one clause at a time while distributing. The two universal
+        // operators (& on the left and | on the right) split the clauses.
+        struct QueryClauses {
+            std::vector<const QueryRequirement*> pending;
+            std::vector<const QueryRequirement*> leaves;
+            char split;
+
+            std::optional<bool> all(const auto& test) {
+                if (pending.empty()) return test(leaves);
+                const auto& next = *pending.back();
+                pending.pop_back();
+                std::optional<bool> answer = true;
+                if (next.operation == split) {
+                    for (const auto& part : next.parts) {
+                        pending.push_back(&part);
+                        answer = all(test);
+                        pending.pop_back();
+                        if (!answer.value_or(false)) break;
+                    }
+                }
+                else if (next.operation) {
+                    for (const auto& part : next.parts | std::views::reverse) pending.push_back(&part);
+                    answer = all(test);
+                    pending.resize(pending.size() - next.parts.size());
+                }
+                else {
+                    leaves.push_back(&next);
+                    answer = all(test);
+                    leaves.pop_back();
+                }
+                pending.push_back(&next);
+                return answer;
+            }
+        };
+
+        inline std::optional<bool> queryMatches(const QueryRequirement& requirement, const QueryRequirement& subject, SourceRange at) {
+            if (!requirement.operation && !subject.operation) return queryLeaf(requirement, subject.type, at);
+            QueryClauses left{{&requirement}, {}, '&'};
+            return left.all([&](const auto& requirements) {
+                QueryClauses right{{&subject}, {}, '|'};
+                return right.all([&](const auto& subjects) -> std::optional<bool> {
+                    for (const auto* x : requirements) for (const auto* y : subjects) {
+                        const auto answer = queryLeaf(*x, y->type, at);
+                        if (!answer || *answer) return answer;
+                    }
+                    return false;
+                });
+            });
+        }
+
         inline ID traitQuery(FileID file, ExprID id, const TraitQueryExpr& query, ExpressionUse context) {
-            auto constraint = traitOperand(file, query.trait);
+            const auto constraint = queryRequirement(file, query.trait);
             auto& info = record(file, id);
             ID owner = deferred;
-            if (const auto* expr = std::get_if<ExprID>(&query.subject); expr && !checker().namesType(file, *expr)) {
+            if (const auto* expr = std::get_if<ExprID>(&query.subject); expr && !checker().namesType(file, *expr)
+                && !checker().writtenTraitCombination(file, query.subject)) {
                 owner = checker().expression(file, *expr, fixedType(deferred), false, context == ExpressionUse::Projection ? context : ExpressionUse::Value);
                 info.traitReceiver = *expr;
             }
             else owner = typeArgument(file, query.subject);
-            if (owner == error || constraint == error) return error;
-            if (!concreteType(constraint) || !concreteType(owner)) {
-                if (checkingDefinitions && owner.index > inferred.index
-                    && result.table[constraint].form == TypeForm::Trait)
-                    return result.table.intern({TypeForm::TraitImplementation, "trait implementation",
-                        {result.table.valueType(owner), constraint}, {}, result.table[constraint].declaration});
+            const auto everyLeaf = [&](this const auto& self, const QueryRequirement& requirement, const auto& test) -> bool {
+                if (!requirement.operation) return test(requirement);
+                return std::ranges::all_of(requirement.parts, [&](const auto& part) { return self(part, test); });
+            };
+            if (owner == error || !everyLeaf(constraint, [](const auto& leaf) { return leaf.type != error; })) return error;
+            owner = result.table.valueType(owner);
+            const auto subject = queryType(owner);
+            const auto form = result.table[subject.type].form;
+            const bool hasMembers = !constraint.operation && !constraint.open && result.table[constraint.type].form == TypeForm::Trait
+                && form != TypeForm::Trait && form != TypeForm::TraitCombination && !traitKindParameters.contains(owner);
+            const auto queryTypeID = [&] {
+                if (hasMembers) return result.table.intern({TypeForm::TraitImplementation, "trait implementation", {owner, constraint.type}, {}, result.table[constraint.type].declaration});
+                return result.table.intern({TypeForm::TraitImplementation, "trait query"});
+            };
+            if (!concreteType(owner) || !everyLeaf(constraint, [&](const auto& leaf) { return leaf.open || concreteType(leaf.type); })) {
+                if (checkingDefinitions && ((hasMembers && owner.index > inferred.index)
+                    || constraint.operation || constraint.open || form == TypeForm::Trait || form == TypeForm::TraitCombination
+                    || traitKindParameters.contains(owner))) return queryTypeID();
                 return deferred;
             }
-            const auto isTrait = [&](ID value) {
-                const auto form = result.table[value].form;
-                return form == TypeForm::Trait || form == TypeForm::TraitCombination;
-            };
-            if (isTrait(owner) && !isTrait(constraint)) std::swap(owner, constraint);
-            owner = result.table.valueType(owner);
             // Queries inspect the implementing type, but the receiver and the
             // method signature keep the abstract self type of the default body.
             if (shortCircuited) info.constantBits = false;
             else if (!validatingDefault() || result.table[owner].form != TypeForm::TraitSelf) {
-                const auto answer = satisfies(runtimeType(owner), runtimeType(constraint), ast(file).exprs[id.index].source);
+                const auto answer = queryMatches(constraint, subject, ast(file).exprs[id.index].source);
                 if (!answer) return error;
                 info.constantBits = *answer;
             }
-            if (result.table[constraint].form != TypeForm::Trait) return result.table.primitive("bool");
-            return result.table.intern({TypeForm::TraitImplementation, "trait implementation", {owner, constraint}, {}, result.table[constraint].declaration});
+            return queryTypeID();
         }
 
         inline void indexOutOfLineImplementation(DeclarationRef ref, TypeID target) {
@@ -488,6 +667,33 @@ namespace AOO::Frontend {
                 fail(nodes[target.index].source, "type.trait-target", "Cannot resolve the implemented type.");
             if (owner.index <= inferred.index) return;
             indexImplementation(ref, owner);
+            if (result.table[owner].form == TypeForm::Function && implementationOwners.contains({ref.file, ref.declaration.index}))
+                functionImplementations[owner].push_back(ref);
+        }
+
+        inline void checkFunctionClosureOverlaps() {
+            if (functionImplementations.empty()) return;
+            for (auto& [type, entries] : implementations) {
+                const auto function = closureFunction(type);
+                if (!function) continue;
+                const auto found = implementations.find(*function);
+                if (found == implementations.end()) continue;
+                std::erase_if(entries, [&](const ImplementedTrait& closure) {
+                    const auto& declaration = std::get<TraitImplementationDecl>(syntaxOf(closure.implementation));
+                    if (declaration.condition) return false;
+                    const auto previous = std::ranges::min_element(found->second, {}, [&](const ImplementedTrait& entry) {
+                        const auto& other = std::get<TraitImplementationDecl>(syntaxOf(entry.implementation));
+                        return std::tuple{other.condition.has_value() || entry.identity != closure.identity,
+                            index.files.at(entry.at.file)->path, entry.at.begin};
+                    });
+                    if (previous == found->second.end() || previous->identity != closure.identity
+                        || std::get<TraitImplementationDecl>(syntaxOf(previous->implementation)).condition) return false;
+                    rejectedImplementationDefinitions.emplace(closure.implementation.file, closure.implementation.declaration.index);
+                    fail(closure.at, "type.duplicate-implementation", "The function type's implementation also covers this closure type.", {},
+                        {{previous->at, "Implementation for the function type"}});
+                    return true;
+                });
+            }
         }
 
         inline ID implementationTrait(DeclarationRef ref) {
@@ -684,6 +890,10 @@ namespace AOO::Frontend {
             owner = result.table.valueType(owner);
             const auto* members = membersOf(owner);
             if (concreteType(owner) && indexedSpecializations.insert(owner).second) {
+                if (const auto function = closureFunction(owner)) {
+                    if (const auto found = functionImplementations.find(*function); found != functionImplementations.end())
+                        for (auto ref : found->second) indexImplementation(ref, owner, true);
+                }
                 if (auto found = constructedImplementations.find(result.table[owner].form); found != constructedImplementations.end()) {
                     for (const auto& impl : found->second) {
                         const auto& pattern = impl.pattern;

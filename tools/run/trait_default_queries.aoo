@@ -20,7 +20,7 @@ trait OnlyPresent {
 trait Number = i32 | u8;
 trait Numeric {
     i32 classify(self) {
-        if type(self) in Number { return 2; }
+        if Number in type(self) { return 2; }
         return 3;
     }
 }

@@ -60,7 +60,7 @@ def deferred_checks(executable: Path) -> Iterator[tuple[str, Callable[[], None]]
         main("Point! p {x = 1}; p++; p--; Point* addr = &p; i32 v = (*addr).x;",
              "type Point { public i32 x; void op++(self!) { self.x++; } void op--(self!) { self.x--; } }"),
         main("i32 x = 1; i32* a = &x; i32 y = *a; bool b = same(Box<i32>{value = y});",
-             box + " bool same<type T>(Box<T> x) => Box == Box;"),
+             box + " bool same<type T>(Box<T> x) => Box<T> == Box<T>;"),
         main("i32 y = id(); i32 z = use([]i32(i32 v) => v, auto);",
              "i32 id(i32 x := 7) => x; i32 use([]i32(i32) f, i32 x := 1) => f(x);"),
         main("Box<i32> x = Box:make(3i32);", "type Box<type T> { public T x; public Box<T> make(T x) => {x = x}; }"),

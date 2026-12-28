@@ -603,6 +603,20 @@ namespace AOO::LSP {
             if (const auto alias = aliasApplication(file, syntax)) onAlias(*alias, fact);
         }
 
+        inline std::string signature(const Entry& entry, ID type) const {
+            auto code = entry.exported + entry.signature;
+            if (!entry.implementedReceiver || !entry.runtime || entry.runtime->items.empty() || !entry.runtime->items.front().receiver) return code;
+            const auto& table = session.types.table;
+            const auto& callable = table[type];
+            if (callable.form != Frontend::TypeForm::Closure || callable.parts.size() < 2) return code;
+            const auto receiver = table.valueType(callable.parts[1]);
+            if (table[receiver].form != Frontend::TypeForm::Closure) return code;
+            const auto [begin, characters] = *entry.implementedReceiver;
+            const auto actual = spelling(receiver);
+            if (!actual.empty()) code.replace(entry.exported.size() + begin, characters, actual);
+            return code;
+        }
+
         inline Navigation::Hover describe(Frontend::SourceRange at, const Entry& entry, ID type, const std::vector<Call>& calls = {}, const Context& context = {}) const {
             Results results;
             results.dependencies = context.dependencies;
@@ -644,7 +658,7 @@ namespace AOO::LSP {
                     for (auto fact : found->second) add(fact);
                 else add({type, nullptr});
             }
-            auto code = entry.exported + entry.signature;
+            auto code = signature(entry, type);
             if (auto param = namedParameters.find(at.begin); param != namedParameters.end())
                 code = "(parameter) " + declarations.text(param->second);
             auto prototype = entry.prototype.empty() ? std::string{} : "(C) " + entry.prototype;

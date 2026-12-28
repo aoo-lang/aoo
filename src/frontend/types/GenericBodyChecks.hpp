@@ -324,6 +324,17 @@ namespace AOO::Frontend {
             return id ? Expected{WrittenType{tree.file, *id}} : Expected{NoExpectedType{}};
         }
 
+        inline Expected comparisonVariantContext(TypeOrExpr other) {
+            if (const auto* expr = std::get_if<ExprID>(&other)) {
+                const auto* binding = local(*expr);
+                if (binding && binding->type) {
+                    const auto* name = directName(*binding->type);
+                    if (name && name->target.kind == "comptime-parameter") return expectedType(binding->type);
+                }
+            }
+            return PendingExpectedType{};
+        }
+
         inline bool couldBeVariant(Symbol name, WrittenType written) const {
             const auto knownVariant = variants.contains(name.index);
             const auto [file, id] = written;
@@ -793,12 +804,12 @@ namespace AOO::Frontend {
                     dependencies.pendingControl[tree.file].push_back(node.source);
                 walk(*fold);
             } else if (const auto* compare = std::get_if<ComparisonExpr>(&s)) {
-                const auto operand = [&](const TypeOrExpr& value) {
-                    if (const auto* expression = std::get_if<ExprID>(&value)) walk(*expression, PendingExpectedType{});
+                const auto operand = [&](const TypeOrExpr& value, const TypeOrExpr& other) {
+                    if (const auto* expression = std::get_if<ExprID>(&value)) walk(*expression, comparisonVariantContext(other));
                     else walk(value);
                 };
-                operand(compare->left);
-                operand(compare->right);
+                operand(compare->left, compare->right);
+                operand(compare->right, compare->left);
             } else if (const auto* prefix = std::get_if<PrefixExpr>(&s)) {
                 const auto op = interner.text(prefix->operation);
                 walk(prefix->operand, op == "dup" ? expected : Expected{NoExpectedType{}});

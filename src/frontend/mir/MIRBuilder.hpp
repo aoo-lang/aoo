@@ -175,7 +175,9 @@ namespace AOO::Frontend::MIR {
 
         inline Place local(SemanticTypeID type, std::string name, SourceRange at, bool owned, bool temp, std::size_t scope) {
             const auto id = fn.locals.size();
-            fn.locals.push_back({type, std::move(name), at, owned && types.table[type].name != "void", temp});
+            // A declared binding can own a value of generic type `void`, but a
+            // temporary `void` result only represents the absence of a value.
+            fn.locals.push_back({type, std::move(name), at, owned && (!temp || types.table[type].name != "void"), temp});
             fn.locals.back().depth = scope;
             fn.locals.back().writable = temp || types.table[type].form == TypeForm::Mutable;
             if (scope < scopes.size()) scopes[scope].push_back(id);
@@ -189,6 +191,7 @@ namespace AOO::Frontend::MIR {
         inline Place declare(const SpelledName& name, std::size_t scope, bool owned) {
             const auto* b = binding(name.at.source);
             auto p = local(b ? b->type : TypeTable::deferred, std::string(names.text(name.symbol)), name.at.source, owned, false, scope);
+            if (b) fn.locals[p.local].writable = b->writable;
             locals[name.at.source.begin] = p.local;
             return p;
         }

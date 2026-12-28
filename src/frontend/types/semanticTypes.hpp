@@ -809,12 +809,14 @@ namespace AOO::Frontend {
         bool provisionalIndex = false;
         bool explainedError = false;
         std::optional<IndexExpr> recoveredIndex{};
+        bool writableVoidPointee = false;
     };
 
     struct TypedBinding {
         Symbol name;
         SourceRange site;
         SemanticTypeID type;
+        bool writable = false;
     };
 
     struct TypeAliasPattern {

@@ -238,6 +238,15 @@ namespace AOO::Frontend {
                 if (!param.name) return {};
                 SemanticType shape{TypeForm::Parameter, std::string(interner.text(param.name->symbol)), {}, {}, owner};
                 if (param.constraint) {
+                    if (checker().openTypeDeclaration(owner.first, *param.constraint)) {
+                        invalidParameterLists.insert(list.at.source);
+                        if (invalidValueParameters.insert(param.at.source).second) {
+                            const auto at = operandRange(owner.first, *param.constraint);
+                            fail(at, "type.deduction-missing", "A parameter kind needs concrete compile-time arguments.",
+                                "Write a condition such as `if Map in T` to leave arguments open.");
+                        }
+                        return {};
+                    }
                     const auto t = checker().type(owner.first, *param.constraint);
                     if (t.index <= inferred.index) return {};
                     const auto& kind = result.table[t];
@@ -672,8 +681,9 @@ namespace AOO::Frontend {
                 if (overlaps(dependencies.guarded, operation)) continue;
                 const bool argumentShape = diagnostic.code == "type.argument-count" || diagnostic.code == "type.argument-name"
                     || diagnostic.code == "type.duplicate-argument";
-                if (argumentShape) {
-                    const bool pendingCall = std::ranges::any_of(tree.exprs, [&](const auto& node) {
+                const bool shortName = diagnostic.code == "type.unknown-name" && dependentShortNames.contains(diagnostic.range);
+                if (argumentShape || shortName) {
+                    const bool pendingCall = argumentShape && std::ranges::any_of(tree.exprs, [&](const auto& node) {
                         const auto* call = std::get_if<CallExpr>(&node.syntax);
                         if (!call || !containsExposure(operation, node.source) || !containsExposure(node.source, diagnostic.range)) return false;
                         const auto callee = ungroup(file, call->callee);

@@ -9,6 +9,7 @@ from check_runner import CheckRunner, add_jobs, isolated, task
 from test_frontend import RunnerOptions
 
 from navigation_checks.aliases import type_aliases, alias_hover_relationships
+from navigation_checks.requirements import requirement_navigation
 from navigation_checks.documentation import (
     documentation,
     standard_documentation,
@@ -120,6 +121,7 @@ def main() -> None:
         isolated(generic_patterns, compiler),
         isolated(shared_bindings, compiler),
         isolated(requirements, compiler),
+        isolated(requirement_navigation, compiler),
         isolated(incomplete_types, compiler),
         isolated(programs, compiler),
         isolated(top_level_visibility, compiler),

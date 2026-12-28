@@ -23,6 +23,7 @@ EXITS = {
     "callable_type_expansion": 42, "constructed_trait": 42, "noreturn_adapter": 42,
     "nested_generic_layout": 42, "nested_implemented_types": 42, "expanded_callable_deduction": 42,
     "nested_implementation_packs": 42,
+    "requirements_membership": 42, "alias_member_deduction": 42, "void_ownership": 42,
     "completeness_construction": 42, "completeness_comptime": 42,
     "completeness_access": 42, "completeness_flow": 42,
     "completeness_consuming": 42, "completeness_nullable": 42,
@@ -316,6 +317,38 @@ def c_interop(compiler: Path, cwd: Path) -> int:
             check(result.returncode == expected and not result.stdout and not result.stderr,
                   f"{source} {flags} {inputs}: exit {result.returncode}, stderr {result.stderr!r}")
     return 2 * len(cases)
+
+
+def empty_c_parentheses(compiler: Path, cwd: Path) -> int:
+    fixtures = CASES.parent / "fixtures/c"
+    obj = cwd / "empty_parentheses.obj"
+    built = check_process.run(["cl", "/nologo", "/c", "/TC", str(fixtures / "empty_parentheses.c"), f"/Fo{obj}"],
+                              cwd=cwd, capture_output=True, check=False)
+    check(built.returncode == 0, (built.stdout + built.stderr).decode(errors="replace"))
+    inputs = (CASES / "c_empty_parentheses.aoo", fixtures / "empty_parentheses.h", obj, "--no-std")
+    for flags in ((), ("-O2",)):
+        image = cwd / "empty_parentheses.exe"
+        compile_ok(compiler, cwd, *inputs, *flags, "-o", image)
+        result = invoke(image, cwd=cwd)
+        check(result.returncode == 42 and not result.stdout and not result.stderr, repr(result))
+    ir = compile_ok(compiler, cwd, *inputs, "--emit", "ir").decode()
+    check(re.search(r"\bcall i32 @ready\(\)", ir) and not re.search(r"\bcall i32 \(\.\.\.\) @ready\(", ir), ir)
+
+    invalid = (
+        ('import "C":ready; i32 bad() => ready(1);', "type.argument-count", "(1)"),
+        ('i32 key(~i32 value) => value; void* address = key as void*;', "type.global-initializer", "key as void*"),
+        ('void f([]i64() value) { auto x = value as []i32(~i32); }', "type.cast", "value as []i32(~i32)"),
+        ('void f([]i32(~i32)? value) { auto x = value as void*; }', "type.cast", "value as void*"),
+        ('void f(void* value) { auto x = value as []i32(i32); }', "type.cast", "value as []i32(i32)"),
+        ('void f(void* value) { auto x = value as [u8]i32(~i32); }', "type.cast", "value as [u8]i32(~i32)"),
+        ('void f(void* value) { auto x = value as i32(~i32); }', "type.cast", "value as i32(~i32)"),
+        ('void f([]i32(~i32) value) { auto x = value as u8*; }', "type.cast", "value as u8*"),
+    )
+    for source, code, site in invalid:
+        result = invoke(compiler, "--no-std", fixtures / "empty_parentheses.h", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        found = [(int(row[2]), int(row[3]), row[7]) for row, _ in diagnostic_messages(result) if row[6] == "error"]
+        check(result.returncode == 1 and found == [(1, source.index(site) + 1, code)], result.stderr.decode())
+    return 2
 
 
 def crt_and_subsystem(compiler: Path, cwd: Path) -> int:
@@ -1225,7 +1258,32 @@ i32 main() {
 
 def allocator_runs(compiler: Path, cwd: Path) -> int:
     allocator = allocation_shim(cwd)
-    return callable_runs(compiler, cwd, allocator) + iterator_runs(compiler, cwd, allocator)
+    return callable_runs(compiler, cwd, allocator) + iterator_runs(compiler, cwd, allocator) + function_trait_closures(compiler, cwd, allocator)
+
+
+def function_trait_closures(compiler: Path, cwd: Path, allocator: tuple[Path, Path]) -> int:
+    source = CASES / "function_trait_closures.aoo"
+    for flags in ((), ("-O2",)):
+        image = cwd / "function_trait_closures.exe"
+        compile_ok(compiler, cwd, source, *allocator, *flags, "-o", image)
+        program = invoke(image, cwd=cwd)
+        check(program.returncode == 42 and not program.stdout and not program.stderr, repr(program))
+
+    function, closure = cwd / "function.aoo", cwd / "closure.aoo"
+    function.write_text("module polydispatch; public trait Overlap {}\ntrait Overlap in u8() {}", encoding="utf-8")
+    closure.write_text("module polydispatch; trait module:Overlap in []u8() {}", encoding="utf-8")
+    for sources in ((function, closure), (closure, function)):
+        result = invoke(compiler, "--no-std", *sources, "--emit", "mir", cwd=cwd)
+        diagnostics = [(row[1], int(row[2]), int(row[3]), row[7]) for row, _ in diagnostic_messages(result) if row[6] == "error"]
+        check(result.returncode == 1 and diagnostics == [(str(closure), 1, 35, "type.duplicate-implementation")], result.stderr.decode())
+
+    conditioned = "trait Overlap {} trait Overlap in u8() if true {} trait Overlap in []u8() if false {}\n"
+    call = "bool probe() => Overlap in []u8();"
+    compile_ok(compiler, cwd, "--no-std", "--literal-code", conditioned + call, "--emit", "mir")
+    result = invoke(compiler, "--no-std", "--literal-code", conditioned.replace("if false", "if true") + call, "--emit", "mir", cwd=cwd)
+    diagnostics = [(int(row[2]), row[7]) for row, _ in diagnostic_messages(result) if row[6] == "error"]
+    check(result.returncode == 1 and diagnostics == [(2, "type.duplicate-implementation")], result.stderr.decode())
+    return 2
 
 
 def trait_order(compiler: Path, cwd: Path) -> None:
@@ -1867,13 +1925,120 @@ def remaining_spec_diagnostics(compiler: Path, cwd: Path) -> int:
          "{ bool b = Z<A>:z(v, 1); bool c = (Z<A> in v).z(1); }",
          [(1, 80, "type.mismatch"), (1, 103, "type.mismatch")]),
         ("enum E { One, Two } trait Z<type A> { u8 z(self,A val); } void test<type A,type T>(T v) "
-         "{ u8 b = Z<A>:z(v, One); u8 c = (Z<A> in v).z(One); }", []),
+         "{ u8 b = Z<A>:z(v, One); u8 c = (Z<A> in v).z(One); }",
+         [(1, 108, "type.unknown-name"), (1, 135, "type.unknown-name")]),
     ))
     for source, expected in cases:
         result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
         actual = [(int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result) if issue[6] == "error"]
         check(result.returncode == bool(expected) and actual == expected, result.stderr.decode())
     return len(cases)
+
+
+def requirement_and_void_diagnostics(compiler: Path, cwd: Path) -> None:
+    def diagnostics(source: str) -> list[tuple[int, int, str]]:
+        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        return [(int(row[2]), int(row[3]), row[7]) for row, _ in diagnostic_messages(result) if row[6] == "error"]
+
+    for value, suffix in (("Even in T", ""), ("Even in T", "\nvoid call() { probe<u8>(); }"),
+                          ("false && Even in T", "\nvoid call() { probe<u8>(); }")):
+        expression = f"bool probe<type T>() => {value};"
+        actual = diagnostics("type Even<usize N> = u8[N * 2];\n" + expression + suffix)
+        check(actual == [(2, expression.index("Even") + 1, "type.deduction-missing")], repr(actual))
+
+    for expression, token in (("Map == Map", "Map"), ("Into == Into", "Into"), ("Map != u8", "Map"), ("T == Map", "Map")):
+        line = f"bool probe<type T>() => {expression};"
+        actual = diagnostics("type Map<type T> {}\ntrait Into<type T> {}\n" + line)
+        check(actual == [(3, line.index(token) + 1, "type.deduction-missing")], repr(actual))
+
+    constrained = "trait Draw {} trait Click {} void f<Draw T>() {}\nvoid call() { f<Draw>(); f<Draw & Click>(); }"
+    checked = diagnostics(constrained)
+    check(checked == [(2, 15, "type.constraint"), (2, 26, "type.constraint")], repr(checked))
+
+    for kind, literal in (("void", "void"), ("u8", "1u8")):
+        prefix = "void sink<type T>(~T value) {}\n"
+        for body, code in (("T v = input; v = input;", "own.immutable"),
+                           ("T v = input; sink<T>(~v); sink<T>(~v);", "own.use-void")):
+            definition = f"void bad<type T>(~T input) {{ {body} }}\n"
+            found = diagnostics(prefix + definition + f"void useIt() {{ bad<{kind}>({literal}); }}")
+            check(len(found) == 1 and found[0][0] == 2 and found[0][2] == code, repr(found))
+
+    zero_width = """type Box<type T> { public T value; public u8 kept; }
+T read<type T>(T* p) => *p;
+void put<type T>(T!* p, ~T v) { *p = v; }
+u8 f(void* address) {
+    Box<void> box = {value = void, kept = 8};
+    put<void>(address, read<void>(address));
+    return box.kept;
+}
+i32 main() {
+    u8 value = 8;
+    return f(&value as void*) as i32;
+}
+"""
+    ir = compile_ok(compiler, cwd, "--no-std", "--literal-code", zero_width, "--emit", "ir").decode()
+    check(re.search(r"^define internal void @.*\.read\.\d+\(", ir, re.MULTILINE)
+          and re.search(r"^define internal void @.*\.put\.\d+\(", ir, re.MULTILINE)
+          and not re.search(r"\b(load|store) \[0 x i8\]", ir), ir)
+
+
+def alias_member_instances(compiler: Path, cwd: Path) -> None:
+    source = CASES / "alias_member_deduction.aoo"
+    bodies = mir_functions(compile_ok(compiler, cwd, source, "--no-std", "--emit", "mir"))
+    methods = [row for row in bodies if row["function"] == "of"]
+    check(len(methods) == 1 and methods[0]["complete"], repr(methods))
+    invalid = """enum Res<type T, type E> { Good(T), Bad(E) }
+type NumRes<type T> = Res<T, u16>;
+void f(Res<u8, u8> r) { match r { NumRes:Good(v) {} Bad(e) {} }; }
+"""
+    result = invoke(compiler, "--no-std", "--literal-code", invalid, "--emit", "mir", cwd=cwd)
+    codes = [row[7] for row, _ in diagnostic_messages(result) if row[6] == "error"]
+    check(result.returncode == 1 and codes == ["type.variant-pattern"], result.stderr.decode())
+
+
+def dependent_short_variant_names(compiler: Path, cwd: Path) -> None:
+    source = """enum E { One, Two }
+enum Maybe<type T> { None, Some(T) }
+trait Holder<type A> { u8 put(self, A value); }
+void take<type A>(A first, A second) {}
+A keep<type A>(~A One) => One;
+type Box<type A> {
+public:
+    A value;
+    void write(self, A value) {}
+    void accept(A value) {}
+}
+type Pair<type A> [public A value;]
+void f<type A, Holder<A> T>(A a, T holder) {
+    Holder<A>:put(holder, One); // invalid
+    bool left = a == One; // invalid
+    bool right = One == a; // invalid
+    (Holder<A> in holder).put(One); // invalid
+    take<A>(a, One); // invalid
+    Box<A> bad = {value = One}; // invalid
+    A copy = One; // invalid
+    Box<A> box = {value = dup a};
+    box.write(One); // invalid
+    Box<A>:accept(One); // invalid
+    Pair<A> tuple = [One]; // invalid
+    A[1] items = [One]; // invalid
+    auto lambda = [] void (A val) {};
+    lambda(One); // invalid
+
+    Maybe<A> okay = None;
+    match okay { None {} Some(v) {} };
+    take<E>(E:One, One);
+    { u8 One = 1; bool named = One == 1; }
+}
+"""
+    expected = [(i, line.rindex("One") + 1, "type.unknown-name")
+                for i, line in enumerate(source.splitlines(), 1) if line.endswith("// invalid")]
+    for kind, value in (("", ""), ("E", "E:One"), ("u8", "1u8")):
+        use = (f"type X {{ trait Holder<{kind}> {{ u8 put(self, {kind} value) => 1; }} }}\n"
+               f"void useIt(X x) {{ f({value}, x); keep({value}); }}") if kind else ""
+        result = invoke(compiler, "--no-std", "--literal-code", source + use, "--emit", "mir", cwd=cwd)
+        actual = sorted((int(row[2]), int(row[3]), row[7]) for row, _ in diagnostic_messages(result) if row[6] == "error")
+        check(result.returncode == 1 and actual == expected and "  In `f<" not in result.stderr.decode(), result.stderr.decode())
 
 
 def main() -> int:
@@ -1893,7 +2058,8 @@ def main() -> int:
                  "operator_candidates", "operator_paths", "container_array", "container_string",
                  "container_clone", "container_ownership", "container_trait", "untagged_generic", "enum_variant_context",
                  "variant_prvalues", "parametric_destructuring", "trait_mutability", "comptime_mutability", "type_aliases",
-                 "saturating_float", "bool_bytes", "pointer_slice_ranges", "conditional_dup_branches")
+                 "saturating_float", "bool_bytes", "pointer_slice_ranges", "conditional_dup_branches",
+                 "requirements_membership", "alias_member_deduction", "void_ownership")
 
     def native(name: str, expected: int | tuple[str, str], *flags: str) -> tuple[str, Callable[[], None]]:
         return isolated(run_case, compiler, name, expected, *flags, label=" ".join((name, *flags)))
@@ -1904,6 +2070,7 @@ def main() -> int:
         yield isolated(stage_outputs, compiler)
         yield isolated(no_std_if_runs, compiler)
         yield isolated(c_interop, compiler)
+        yield isolated(empty_c_parentheses, compiler)
         yield isolated(crt_and_subsystem, compiler)
         yield isolated(completeness_c, compiler)
         yield isolated(completeness_overlap_panic, compiler)
@@ -1938,6 +2105,9 @@ def main() -> int:
         yield isolated(third_round_spec_diagnostics, compiler)
         yield isolated(fourth_round_spec_diagnostics, compiler)
         yield isolated(remaining_spec_diagnostics, compiler)
+        yield isolated(requirement_and_void_diagnostics, compiler)
+        yield isolated(alias_member_instances, compiler)
+        yield isolated(dependent_short_variant_names, compiler)
         yield from (native(name, expected) for name, expected in EXITS.items())
         yield native("completeness_dup", EXITS["completeness_dup"], "-O2")
         yield native("nested_implemented_types", EXITS["nested_implemented_types"], "--no-std")

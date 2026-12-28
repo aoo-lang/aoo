@@ -92,9 +92,16 @@ namespace AOO::Frontend {
             return table.intern(std::move(shape));
         }
 
+        inline std::vector<ID> memberInstanceArguments(const std::vector<ID>& deduced,
+            ID owner, std::size_t aliasParameters) const {
+            auto arguments = result.table[owner].parts;
+            arguments.insert(arguments.end(), deduced.begin() + aliasParameters, deduced.end());
+            return arguments;
+        }
+
         inline ID genericValue(FileID file, TypeOrExpr id, DeclarationRef ref, const FunctionDecl& fn,
             const ComptimeParameterList& params, const GenericFunction& generic, ID expected,
-            std::optional<ID> ownerPattern = {}, ID explicitOwner = deferred) {
+            std::optional<ID> ownerPattern = {}, ID explicitOwner = deferred, std::optional<std::size_t> aliasParameters = {}) {
             if (generic.signature.index <= inferred.index) {
                 if (generic.signature == error) explainFailure();
                 return generic.signature;
@@ -152,10 +159,11 @@ namespace AOO::Frontend {
             }
             else {
                 checked->target = ref;
-                checked->instance = functionInstance(at, ref, deduction.types, runtimeType(sig), owner, slots);
+                const auto canonical = aliasParameters ? std::optional{memberInstanceArguments(deduction.types, *owner, *aliasParameters)} : std::nullopt;
+                checked->instance = functionInstance(at, ref, canonical ? *canonical : deduction.types, runtimeType(sig), owner, slots);
             }
             if (!checked->instance) return error;
-            if (*checked->instance >= firstNewInstance) result.instances[*checked->instance].callSpelling = deduction.spellings;
+            if (!aliasParameters && *checked->instance >= firstNewInstance) result.instances[*checked->instance].callSpelling = deduction.spellings;
             checked->comptimeSpelling = std::move(deduction.spellings);
             return sig;
         }
@@ -545,7 +553,8 @@ namespace AOO::Frontend {
             std::optional<ID> ownerPattern = {},
             ID explicitOwner = deferred,
             std::string_view receiver = {},
-            const NormalizedCall* prepared = nullptr
+            const NormalizedCall* prepared = nullptr,
+            std::optional<std::size_t> aliasParameters = {}
         ) {
             if (generic.signature.index <= inferred.index) {
                 if (generic.signature == error) explainFailure();
@@ -715,10 +724,13 @@ namespace AOO::Frontend {
                 instance = method->instance;
                 ref = method->declaration;
             }
-            else instance = functionInstance(source, ref, types, runtimeType(signature), owner, distribution.parameterSlots);
+            else {
+                const auto canonical = aliasParameters ? std::optional{memberInstanceArguments(types, *owner, *aliasParameters)} : std::nullopt;
+                instance = functionInstance(source, ref, canonical ? *canonical : types, runtimeType(signature), owner, distribution.parameterSlots);
+            }
             if (!instance) return error;
             calleeInfo.instance = instance;
-            if (*instance >= firstNewInstance) result.instances[*instance].callSpelling = deduction.spellings;
+            if (!aliasParameters && *instance >= firstNewInstance) result.instances[*instance].callSpelling = deduction.spellings;
             calleeInfo.comptimeSpelling = std::move(deduction.spellings);
             calleeInfo.target = ref;
             calleeInfo.receiver = receiver;

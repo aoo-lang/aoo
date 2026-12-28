@@ -84,7 +84,6 @@ def check_type_aliases(executable: Path) -> None:
         "    Bytes two = [1, 2];\n"
         "    More<2> three = [1, 2, 3];\n"
         "    bool same = Pair<u8> == Tuple<u8, u8>;\n"
-        "    bool generic = Both == Tuple;\n"
         "    return (callback(first(pair)) + mixed.first + two[0]) as i32;\n"
         "}"
     )
@@ -92,7 +91,7 @@ def check_type_aliases(executable: Path) -> None:
     for alias, target in (
         ("Forward<ID<u8>>", "Tuple<u8, u8>"), ("Both<u8, u16>", "Tuple<u8, u16>"),
         ("Callback<u8>", "[]u8(u8)"), ("Bytes two", "u8[2] two"), ("More<2>", "u8[3]"),
-        ("Pair<u8> ==", "Tuple<u8, u8> =="), ("Both ==", "Tuple =="),
+        ("Pair<u8> ==", "Tuple<u8, u8> =="),
     ):
         expanded = expanded.replace(alias, target)
     fingerprints: list[dict[str, tuple[str, str | None]]] = []
@@ -105,7 +104,7 @@ def check_type_aliases(executable: Path) -> None:
         fingerprints.append({text: (types[expressions[text]["type"]], expressions[text].get("constantBits"))
                              for text in ("first(pair)", "callback(first(pair))", "mixed.first", "two[0]")})
         comparisons = [e.get("constantBits") for e in dump["expressions"] if e.get("builtin") == "type-comparison"]
-        check(comparisons == ["0x1", "0x1"], repr(comparisons))
+        check(comparisons == ["0x1"], repr(comparisons))
         inst = {types[item["signature"]] for item in dump["instances"]}
         check(inst == {"[]u8(u8)", "[]u8(Tuple<u8, u8>)"}, repr(inst))
         mir = run(executable, "--emit", "mir", "--literal-code", source)
@@ -146,6 +145,7 @@ def check_type_aliases(executable: Path) -> None:
         (header + "void bad(Tuple<u8, u16> pair) { first(pair); }", "type.deduction-conflict"),
         (header + "void bad(Pair<u8, u16> extra) {}", "type.argument-count"),
         (header + "type Fixed = Tuple<u8, u8>; void bad(Fixed<u8> extra) {}", "type.argument-count"),
+        (header + "bool generic = Both == Tuple;", "type.deduction-missing"),
         ("type ID<type T> = T; void bad(ID<42> x) {}", "type.argument-type"),
         ("type ID<type T> = T; void bad(ID x) {}", "type.deduction-missing"),
         (header + "type Underflow<usize N> = Bytes<N - 2>; void bad(Underflow<1> x) {}", "type.integer-operation"),

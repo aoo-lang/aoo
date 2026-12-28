@@ -48,6 +48,7 @@ namespace AOO::LSP {
             bool nativeOnly = false;
             const Frontend::AliasDecl* typeAlias = nullptr;
             bool topLevel = false;
+            std::optional<std::pair<std::size_t, std::size_t>> implementedReceiver;
         };
 
         struct ImportBinding {
@@ -223,6 +224,7 @@ namespace AOO::LSP {
         struct Owner {
             std::string name;
             const Frontend::ComptimeParameterList* parameters = nullptr;
+            bool outOfLineImplementation = false;
         };
 
         inline void members(const Frontend::AST& ast, const std::vector<Frontend::DeclID>& body, const Owner& owner, std::map<std::size_t, Owner>& owners) {
@@ -329,7 +331,7 @@ namespace AOO::LSP {
                 if (auto* enumeration = std::get_if<Frontend::EnumDecl>(&syntax)) collectBody(*enumeration);
                 if (auto* trait = std::get_if<Frontend::TraitDecl>(&syntax)) collectBody(*trait);
                 if (auto* impl = std::get_if<Frontend::TraitImplementationDecl>(&syntax); impl && impl->target)
-                    members(ast, impl->body.members, {text(ast.types[impl->target->index].source)}, owners);
+                    members(ast, impl->body.members, {text(ast.types[impl->target->index].source), nullptr, true}, owners);
             }
             for (std::size_t i = 0; i < ast.decls.size(); ++i) {
                 const auto& node = ast.decls[i];
@@ -407,7 +409,11 @@ namespace AOO::LSP {
                     const auto end = fn->body ? ast.stmts[fn->body->index].source.begin : node.source.end;
                     const auto kind = top.contains(i) ? Kind::Function : Kind::Method;
                     auto* entry = fn->name ? declare(fn->name->at.source, kind, signature(end, fn->name->at.source)) : nullptr;
-                    if (entry) entry->result = fn->result;
+                    if (entry) {
+                        entry->result = fn->result;
+                        if (found != owners.end() && found->second.outOfLineImplementation)
+                            entry->implementedReceiver = std::pair{fn->name->at.source.begin - node.source.begin, owner.size()};
+                    }
                     parameters(fn->parameters, entry, owner);
                     parameters(fn->comptimeParameters, entry);
                 }

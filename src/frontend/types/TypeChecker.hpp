@@ -287,6 +287,7 @@ namespace AOO::Frontend {
             }
             const auto implementationPatterns = genericImplementationPatterns();
             checkDuplicateImplementations(implementationPatterns);
+            checkFunctionClosureOverlaps();
             // The identities of all implementations must be visible before a use
             // in a trait argument, alias or target type can test a constraint.
             collectingImplementations = false;
@@ -761,7 +762,7 @@ namespace AOO::Frontend {
             if (!variant || !variant->name) return;
             if (const auto* path = std::get_if<PathExpr>(&ast(file).exprs[operand.index].syntax)) {
                 const auto owner = result.table.valueType(pathOwner(file, operand, *path));
-                if (owner != scrutinee && (!genericDeclaration(owner) || result.table[owner].declaration != result.table[scrutinee].declaration)) return;
+                if (!matchesPathOwner(file, *path, owner, scrutinee, variant->range)) return;
             } else if (!std::holds_alternative<NameExpr>(ast(file).exprs[operand.index].syntax)) return;
             const auto member = members->names.find(*variant->name);
             if (member == members->names.end() || member->second.kind != "variant") return;
@@ -1119,7 +1120,7 @@ namespace AOO::Frontend {
                         loopHandles.erase(site);
                         return end;
                     }
-                    bind(head.name, fixedType(runtime ? bindingType(element, mut) : element));
+                    bind(head.name, runtime ? bindingType(fixedType(element), mut) : fixedType(element));
                     return statement(file, loop.body, returns);
                 });
                 local = std::move(savedScope);
@@ -1381,7 +1382,9 @@ namespace AOO::Frontend {
                     auto patterns = elements;
                     if (param.type) for (auto& element : patterns) element = writtenPattern(file, *param.type, element);
                     const auto pack = result.table.pack(std::move(elements));
-                    bind(param.name, {pack, result.table.pack(std::move(patterns))});
+                    Expected packedBinding{pack, result.table.pack(std::move(patterns))};
+                    packedBinding.writableBinding = mut;
+                    bind(param.name, packedBinding);
                     if (packed && !param.defaults.empty()) {
                         std::size_t element = 0;
                         for (std::size_t j = 0; j < current->parameterSlots.size(); ++j) {
@@ -1397,7 +1400,7 @@ namespace AOO::Frontend {
                 const auto binding = elements.front();
                 if (param.type) requireType(file, *param.type, binding, RequiredOperation::Signature, binding == error);
                 const auto pattern = param.type ? writtenPattern(file, *param.type, binding) : selfPattern(binding);
-                bind(param.name, {binding, bindingType(pattern, mut)});
+                bind(param.name, bindingType({binding, pattern}, mut));
                 for (auto value : param.defaults) checkParameterDefault(value, {binding, pattern});
             }
             if (fn.body) {

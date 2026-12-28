@@ -74,7 +74,7 @@ def check_trait_rules(executable: Path, root: Path) -> None:
          "type T { trait D {} }", ["type.constraint"]),
         ("trait D { i32 wrong(self) => -self; } type T { i32 op-(self) => 1; trait D {} }", ["type.unary-operator"]),
         ("trait Number = u8 | u16; "
-         "i32 describe<type T>(T v) { if T in Number { return missing(); } else { return 3; } } i32 f() => describe(1u16);", ["type.unknown-name"]),
+         "i32 describe<type T>(T v) { if Number in T { return missing(); } else { return 3; } } i32 f() => describe(1u16);", ["type.unknown-name"]),
         ("trait R {} type T { i32 n; i32 p(self) => 0; } trait R in T {} "
          "i32 f(T x) => x.n + x.p();", ["type.private-field", "type.private-field"]),
         ("trait R {} type T { i32 n; } trait R in T {} T f() => T {n = 1};", ["type.private-field"]),
