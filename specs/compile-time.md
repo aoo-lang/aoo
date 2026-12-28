@@ -281,7 +281,21 @@ Write `...op(pattern)` or `...op'name(pattern)`, with the actual binary operator
 - Value folds allow `+`, `-`, `*`, `/`, `%`, `<<`, `>>`, `&`, `|`, `^`, `&&` and `||`. Comparisons, trait queries, ranges, assignments and transfers can't be folded.
 - In a trait expression, `...|(Ts)` forms a union and `...&(Rs)` forms an intersection of types or traits ([Unions and intersections](traits.md#unions-and-intersections)). For example, `trait OneOf<type... Ts> = ...|(Ts);` makes `OneOf<u8, u16>` equivalent to `u8 | u16`. In a comptime argument the kind of the operands distinguishes these forms from bitwise folds.
 
-A fold is always a **left fold**. For instances `a, b, c`, `...-(args)` means `((a - b) - c)`. In contrast, `...(-args)` supplies three separate negated items. An empty fold is a compile error, even inside a larger expression. A singleton fold yields the sole instance without calling an operator. For example, `...+(xs)` over a single `bool` yields that `bool` even though two `bool` operands cannot be added. Each binary step uses ordinary type checking and overload resolution with the previous result as its left operand. Intermediate types may differ. Preserve the evaluation and short-circuit rules of the resulting operations. Reassociation must preserve observable behavior.
+A fold is always a **left fold**. For instances `a, b, c`, `...-(args)` means `((a - b) - c)`. In contrast, `...(-args)` supplies three separate negated items. A singleton fold yields the sole instance without calling an operator. For example, `...+(xs)` over a single `bool` yields that `bool` even though two `bool` operands cannot be added. Each binary step uses ordinary type checking and overload resolution with the previous result as its left operand. Intermediate types may differ. Preserve the evaluation and short-circuit rules of the resulting operations. Reassociation must preserve observable behavior.
+
+If the pack is empty, a fold with `&&` is `true` and a fold with `||` is `false`. Both are compile-time known and have the type `bool`. So `...&&(Clone in Ts)` asks whether every element of `Ts` implements `Clone`, which is true if there are none, and `...||(Clone in Ts)` asks whether any of them does. Every other empty fold is a compile error, even inside a larger expression, because nothing gives its type or its value.
+
+```aoo
+bool all(bool... xs) => ...&&(xs);
+bool any(bool... xs) => ...||(xs);
+i32 sum(i32... xs) => ...+(xs);
+
+void emptyFolds() {
+    bool a = all(); // OK: `true`
+    bool b = any(); // OK: `false`
+    i32 c = sum(); // Error: The fold is empty.
+}
+```
 
 For compile-time evaluation, check the expanded expression under the ordinary [compile-time rules](#compile-time-known-expressions). A value fold over compile-time arguments can itself supply a comptime argument. Short-circuiting affects evaluation only. All participating packs must still agree in length.
 

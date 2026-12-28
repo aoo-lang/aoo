@@ -460,9 +460,16 @@ namespace AOO::Frontend {
             const auto* operand = std::get_if<ExprID>(&fold.operand);
             if (!operand)
                 return fail(at, "type.fold-kind", "A value fold requires a value pattern.");
+            const auto op = interner.text(fold.operation);
             if (frames->empty()) {
+                if (op == "&&" || op == "||") {
+                    auto& checked = record(file, id);
+                    checked.foldPatterns.clear();
+                    checked.constantBits = op == "&&";
+                    return result.table.primitive("bool");
+                }
                 const auto site = current && current->callSite ? *current->callSite : at;
-                return fail(site, "type.pack-fold", "A fold requires at least one pack element.", {},
+                return fail(site, "type.pack-fold", "Only a fold with `&&` or `||` can be empty.", {},
                     site == at ? std::vector<DiagnosticRelated>{} : std::vector<DiagnosticRelated>{{at, "Empty fold pattern"}});
             }
             auto& paths = record(file, id).foldPatterns;
@@ -478,7 +485,6 @@ namespace AOO::Frontend {
                     return value;
                 });
             } else {
-                const auto op = interner.text(fold.operation);
                 for (std::size_t i = 1; i < frames->size(); ++i) {
                     combined = inExpansion((*frames)[i], [&] {
                         auto& step = record(file, id);

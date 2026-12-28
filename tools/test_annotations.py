@@ -87,9 +87,9 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
         "own.use-void": {63}, "parse.pack-expansion-position": {75, 82}, "parse.pack-expansion-handler": {76},
     },
     "compile-time/folds.aoo": {
-        "type.pack-fold": {13, 48},
+        "type.pack-fold": {13, 48, 127, 128}, "type.declaration-condition": {110, 112, 113},
         "parse.fold-operator": {52, 53, 54, 55, 56, 62, 63},
-        "resolve.pack-expansion": {57}, "parse.fold-adjacency": {58, 59}, "parse.pack-expansion-position": {60},
+        "resolve.pack-expansion": {57, 89}, "parse.fold-adjacency": {58, 59}, "parse.pack-expansion-position": {60},
     },
     "compile-time/list_expansion.aoo": {
         "parse.pack-expansion-item": {13, 14, 15, 16}, "own.parameter-address": {17},

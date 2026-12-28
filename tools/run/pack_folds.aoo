@@ -21,6 +21,18 @@ bool any(u32! calls, bool... xs) => ...||(check(xs, calls!));
 u32 number<u32 N>() => N;
 bool flag<bool B>() => B;
 bool shifts<u32... Ns>() => number<...<<(Ns)>() == 8 && number<...>>(Ns)>() == 2;
+bool nested(bool... xs, Sep sep, bool... ys) => ...&&'x(...||(xs'x && ys));
+bool emptyIdentities<bool... Bs>() => flag<...&&(Bs)>() && !flag<...||(Bs)>();
+
+type Owned { ~self {} }
+type Reflected<type... Ts> [
+public:
+    Ts... items;
+
+    bool copyable() => ...&&'field(!Ts'field:type:dup_void);
+    bool hasOwned() => ...||'field(Ts'field:type:dup_void);
+    void needCopyable(self) if ...&&'field(!Ts'field:type:dup_void) {}
+]
 bool flags<bool... Bs>() => !flag<...&&(Bs)>() && flag<...||(Bs)>();
 bool guardedAnd<i32... Ns>() => flag<...&&(10 / Ns < 5)>();
 bool guardedOr<i32... Ns>() => flag<...||(10 / Ns > 5)>();
@@ -52,5 +64,12 @@ i32 main() {
     if guardedNested<1, 0>() || guardedIndex<1, 9>() || guardedRuntime<1, 0>() { return 10; }
     if twice(1, 2, 3) != 12 || product(2, 3, 4) != 24 || remainder(17, 5, 2) != 0 || mask(1, 3) != 3 { return 11; }
     if leftShift(4, 1, 1) != 16 || rightShift(16, 1, 1) != 4 { return 12; }
+    calls = 0;
+    if !all(calls!) || any(calls!) || calls != 0 { return 13; }
+    if !emptyIdentities<>() { return 14; }
+    if !nested(Sep {}, true) || nested(true, Sep {}) || !nested(true, true, Sep {}, true, false) { return 15; }
+    if !Reflected<>:copyable() || Reflected<>:hasOwned() || !Reflected<u8, bool>:copyable() || Reflected<u8, Owned>:copyable() || !Reflected<Owned>:hasOwned() { return 16; }
+    Reflected<> empty = [];
+    empty.needCopyable();
     return 0;
 }

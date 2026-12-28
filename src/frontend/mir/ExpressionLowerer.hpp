@@ -221,6 +221,7 @@ namespace AOO::Frontend::MIR {
             const auto& checked = info(id);
             const auto* operand = std::get_if<ExprID>(&syntax.operand);
             const auto& paths = checked.foldPatterns;
+            if (paths.empty() && checked.constantBits) return value(checked.type, *checked.constantBits ? "true" : "false", at);
             if (!operand || paths.empty()) {
                 fn.complete = false;
                 return value(checked.type, "deferred", at);

@@ -10,7 +10,7 @@ bool any(bool... xs) => ...||(xs);
 void foldResults() {
     i32 d = difference(10, 3, 2); // 5: `(10 - 3) - 2`.
     i32 one = difference(7); // 7
-    i32 zero = difference(); // Error: A fold has no identity for an empty pack.
+    i32 zero = difference(); // Error: Only a fold with `&&` or `||` can be empty.
     i32 doubled = twiceSum(1, 2, 3); // 12
     i32 multiplied = product(2, 3, 4); // 24
     i32 divided = quotient(24, 4, 2); // 3
@@ -84,4 +84,46 @@ void shortCircuit() {
     bool a = untilFalse(calls!, false, true); // false: One call.
     bool b = untilTrue(calls!, true, false); // true: One more call.
     u32 count = calls; // 2
+}
+
+bool allEmpty = ...&&'a(all(true)); // Error: A boundary needs a pack selection, also for `&&`.
+
+type Resource {
+    ~self {}
+}
+
+type Group<type... Ts> [
+public:
+    Ts... items;
+
+    bool copyable() => ...&&'t(!Ts't:type:dup_void);
+    bool locked() => ...||'t(Ts't:type:dup_void);
+    void onlyCopyable(self) if ...&&'t(!Ts't:type:dup_void) {}
+    void onlyLocked(self) if ...||'t(Ts't:type:dup_void) {}
+]
+
+void emptyFolds(Group<> none, Group<u8, u16> numbers, Group<u8, Resource> mixed) {
+    bool noneFail = all(); // OK: `true`, because no element is `false`.
+    bool noneHold = any(); // OK: `false`, because no element is `true`.
+    flags<>(); // OK: An empty fold with `&&` or `||` is compile-time known.
+    none.onlyCopyable(); // OK
+    none.onlyLocked(); // Error: The condition is `false` for an empty pack.
+    numbers.onlyCopyable(); // OK
+    numbers.onlyLocked(); // Error: No element has `dup` disabled.
+    mixed.onlyCopyable(); // Error: `Resource` has `dup` disabled.
+    mixed.onlyLocked(); // OK
+}
+
+bool allTruthy<type... Ts>(Ts... xs) => ...&&(xs) && true;
+bool grouped(bool first, bool... rest) => first && ...&&(rest);
+bool pairs(bool... xs, Sep sep, bool... ys) => ...&&'x(...||(xs'x && ys));
+void emptyInside() {
+    bool a = allTruthy(); // OK: `true && true`.
+    bool b = grouped(false); // OK: `false && true`.
+    bool c = pairs(Sep {}, true); // OK: `true`, because the outer fold is empty.
+    bool d = pairs(true, Sep {}); // OK: `false`, because the inner fold is empty.
+    u32! calls = 0;
+    bool e = untilFalse(calls!); // OK: `true`, and `checked` is never called.
+    i32 f = product(); // Error: Only a fold with `&&` or `||` can be empty.
+    u32 g = mask(); // Error: A fold with `&`, `^` or `|` can't be empty.
 }
