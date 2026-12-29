@@ -1,0 +1,92 @@
+enum Maybe<type T> { Some(T), None }
+
+type Slice<type T> = T[];
+
+type Entry<type K, type V> {
+    public K key;
+    public V value;
+}
+
+type Tuple<type... Ts> [
+    public Ts... items;
+]
+
+void sink<type... Ts>(Ts... values) {}
+void acceptTypes<type... Ts>() {}
+
+usize count<type... Ts>(Maybe<Ts>... values) => Ts:len; // OK
+void pointers<type... Ts>(Ts*... values) {} // OK
+void slices<type... Ts>(Slice<Ts>... values) {} // OK
+void entries<type... Ks, type... Vs>(Entry<Ks, Vs>... values) {} // OK: The two packs advance together.
+void blocks<usize... Ns>(u8[Ns]... values) {} // OK
+void rows<type... Ts>(Tuple<...Ts>... values) {} // OK: Every parameter has the type `Tuple<...Ts>`.
+void sameType<type... Ts>(Ts[0]... values) {} // OK: Every parameter has the first type of `Ts`.
+
+void bareSlices<type... Ts>(Ts[]... values) {} // Error: The brackets apply to the pack itself. Write `Slice<Ts>... values`.
+void single<type... Ts>(Maybe<Ts> value) {} // Error: Only the element type of a value pack can contain a pack.
+void comptimeElements<type... Ts, Maybe<Ts>... Vs>() {} // Error: The element type of a comptime value pack can't contain a pack.
+
+void bumpAll<type... Ts>(Maybe<Ts>!... values) {} // OK
+void consumeAll<type... Ts>(~Maybe<Ts>... values) {} // OK
+
+void deduction(Maybe<u8> a, Maybe<u16> b, u8 c, u8* p, u16* q) {
+    usize two = count(a, b); // OK: `Ts` is `u8, u16`.
+    usize same = count(a, a); // OK: `Ts` is `u8, u8`.
+    usize none = count(); // OK: `Ts` is empty.
+    count<u8, u16>(a, b); // OK
+    count<u8, u16>(a, None); // OK: The second parameter is a `Maybe<u16>`.
+    count<u8, u16>(b, a); // Error: The first parameter is a `Maybe<u8>`.
+    count<u8, u16>(a); // Error: `values` receives exactly two arguments.
+    count(a, None); // Error: Nothing gives `Ts` its second element.
+    count(a, c); // Error: `c` isn't a `Maybe`.
+    pointers(p, q); // OK: `Ts` is `u8, u16`.
+}
+
+void severalPacks(Entry<u8, bool> a, Entry<u16, u32> b) {
+    entries(a, b); // OK: `Ks` is `u8, u16`, and `Vs` is `bool, u32`.
+    entries<Ks := u8; u16, Vs := bool; u32>(a, b); // OK
+    entries<Ks := u8; u16, Vs := bool>(a, b); // Error: The packs have different lengths.
+}
+
+void lengths(u8[2] a, u8[3] b) {
+    blocks(a, b); // OK: `Ns` is `2, 3`.
+    slices(a[..], b[..]); // OK: `Ts` is `u8, u8`.
+    slices(a, b); // Error: An array isn't converted to a slice.
+}
+
+void body<type... Ts>(Maybe<Ts>... values) {
+    Maybe<Ts[0]> first = dup values[0]; // OK
+    acceptTypes<...Ts>(); // OK
+    count(...values); // OK
+    sink(...values); // OK
+    for auto value in values {
+        match value {
+            Some(payload) { sink(payload); }
+            None {}
+        };
+    } // OK: Each `value` has the type of its own parameter.
+}
+
+void instantiate(Maybe<u8> a, Maybe<u16> b) {
+    body(a, b); // OK
+}
+
+type Group<type... Ts> {
+    public void add(self, Maybe<Ts>... values) {} // OK
+}
+
+void members(Group<u8, u16> group, Maybe<u8> a, Maybe<u16> b) {
+    group.add(a, b); // OK
+    group.add(a); // Error: `values` receives exactly two arguments.
+    group.add(b, a); // Error: The first parameter is a `Maybe<u8>`.
+}
+
+void adjacentPattern<type... Ts>(Maybe<Ts>... a, Maybe<u8>... b) {} // Error: Both packs can receive a `Maybe<u8>`.
+void adjacentBare<type... Ts, type... Us>(Maybe<Ts>... a, Us... b) {} // Error: `Us` accepts every type.
+void adjacentOther<type... Ts>(Maybe<Ts>... a, u8... b) {} // OK: No type matches both.
+void adjacentForms<type... Ts, type... Us>(Maybe<Ts>... a, Us*... b) {} // OK
+
+void distribution(Maybe<u8> a, Maybe<u16> b, u8 c) {
+    adjacentOther(a, b, c); // OK: `Ts` is `u8, u16`.
+    adjacentOther(c); // OK: `Ts` is empty.
+}

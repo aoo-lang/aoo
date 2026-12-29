@@ -31,7 +31,9 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 }
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
-DEFERRED: dict[str, dict[int, set[int]]] = {}
+DEFERRED: dict[str, dict[int, set[int]]] = {
+    "compile-time/packs_in_element_types.aoo": {16: {17, 21, 25, 33, 36, 37, 40, 42, 46, 47, 71, 79, 84, 90}},
+}
 # Generator/iteration diagnostics are checked as exact sets to catch errors on nearby positive cases
 # and extra errors after recovering from a malformed loop head. Holes are filtered below.
 ROUND_13_DIAGNOSTICS: dict[str, dict[int, set[str]]] = {

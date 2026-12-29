@@ -79,7 +79,7 @@ Deduction matches the declared type of a runtime parameter against the type of i
 2. A comptime argument of a named type, as `T` in `ControlBlock<T>*` and `E` in `Result<T, E>`.
 3. The pointee of a pointer or the element of a slice or an array, as in `T*`, `T[]` and `T[N]`. The length of an array type deduces a comptime value parameter, as `N` in `T[N]`.
 4. The return type or a parameter type of a closure type or a function type, as in `[]U(T) f` ([Callable types](types.md#callable-types)). The argument must have a closure type or a function type of its own, such as a lambda or a function declaration used as a value. The yield type or the return type of an iterator type, as `Y` in `Y~>void`, is deduced the same way ([Iterator types](types.md#iterator-types)).
-5. A type parameter pack used as the element type of a value pack, as `Ts` in `Ts... args`, which is deduced from the arguments that the value pack receives, in order ([Distributing arguments](#distributing-arguments)).
+5. A comptime parameter pack in the element type of a value pack ([Packs in the element type](#packs-in-the-element-type)), as `Ts` in `Ts... args` and in `Maybe<Ts>... args`. The type of each argument that the value pack receives ([Distributing arguments](#distributing-arguments)) is matched against the element type, and each match gives the pack its next element. So two arguments of types `Maybe<u8>` and `Maybe<u16>` for `Maybe<Ts>... args` make `Ts` the pack `u8, u16`.
 
 A comptime parameter isn't deduced from any other position, such as inside `type(expr)` or a reflection item. A `trait` parameter is never deduced.
 
@@ -158,15 +158,45 @@ Types, traits, enums, functions and parametric constants can receive an arbitrar
 
 There may be multiple parameter packs in a declaration. A positional type can also hold one value of each type in a type parameter pack in a field pack ([Field packs](types.md#field-packs)).
 
-In a runtime parameter list, two directly adjacent value packs are a compile error if their elements have the same type, as in `(u16... a, u16... b)`, or if the element type of one of them is a type parameter declared with `type`, which accepts every type, as in `(Ts... a, Us... b)` and `(Ts... a, u32... b)`. No call could give both packs elements without an ambiguity ([Distributing arguments](#distributing-arguments)). A parameter that isn't a pack can directly follow a pack, as in `(Ts... a, u32 b)`, and adjacent packs in a comptime parameter list aren't restricted, because they are usually deduced; a call that writes their arguments is checked when its arguments are distributed. A list of positional arguments for two adjacent packs that both accept every type, as in `Zip<u8, u16, u32>` for a type `Zip<type... Ks, type... Vs>`, can be split in several ways and is a compile error, so the arguments of one of the packs are named, as in `Zip<u8, u16, Vs := u32>` ([Named arguments](functions.md#named-arguments)).
+In a runtime parameter list, two directly adjacent value packs are a compile error if one type can match the element types of both, as in `(u16... a, u16... b)`. A comptime parameter declared with `type` matches every type, so `(Ts... a, Us... b)`, `(Ts... a, u32... b)` and `(Maybe<Ts>... a, Maybe<u8>... b)` are errors too, and `(Maybe<Ts>... a, u8... b)` isn't. No call could give both packs elements without an ambiguity ([Distributing arguments](#distributing-arguments)). A parameter that isn't a pack can directly follow a pack, as in `(Ts... a, u32 b)`, and adjacent packs in a comptime parameter list aren't restricted, because they are usually deduced; a call that writes their arguments is checked when its arguments are distributed. A list of positional arguments for two adjacent packs that both accept every type, as in `Zip<u8, u16, u32>` for a type `Zip<type... Ks, type... Vs>`, can be split in several ways and is a compile error, so the arguments of one of the packs are named, as in `Zip<u8, u16, Vs := u32>` ([Named arguments](functions.md#named-arguments)).
 
-When a comptime parameter pack with a type kind is used as the type of a runtime parameter, it means matching each of the received type to a runtime parameter of the same position. For example, `void func<type... Ts>(Ts... args)` can be called with `func<Type1, Type2>(arg1, arg2)`, where `arg1` is of type `Type1` and `arg2` is of type `Type2`. It's a compile error if the number of types in the pack doesn't match the number of runtime parameters, or if the types of the runtime parameters don't match the types in the pack.
+When a comptime parameter pack with a type kind is used as the type of a runtime parameter, it means matching each of the received type to a runtime parameter of the same position. For example, `void func<type... Ts>(Ts... args)` can be called with `func<Type1, Type2>(arg1, arg2)`, where `arg1` is of type `Type1` and `arg2` is of type `Type2`. It's a compile error if the number of types in the pack doesn't match the number of runtime parameters, or if the types of the runtime parameters don't match the types in the pack. The pack can also be a part of the type ([Packs in the element type](#packs-in-the-element-type)).
 
 Parameter packs can also have default values with the same syntax `<Type|Kind>... paramName := defaultValue {; defaultValue2}`, for example: `type... Ts := SomeType; SomeType2; SomeType3, ...`. When the default value is used, the pack is filled with the default value(s).
 
-A pack is never used as a single value, type or trait. It's used through `...` expansion, indexing, iteration with `for ... in` and its reflection items.
+A pack is never used as a single value, type or trait. It's used through `...` expansion, indexing, iteration with `for ... in`, its reflection items and the element type of a value pack in a runtime parameter list ([Packs in the element type](#packs-in-the-element-type)).
 
 The elements of a pack all have the same kind, and the kinds are those of comptime parameters ([Comptime parameters](#comptime-parameters)): types, traits and values. A pack declared with `type...`, `enum...` or a trait, as in `Display... Ts`, holds types, and each element must meet the requirement like the argument of a single parameter, so every type in this `Ts` implements `Display`. Otherwise the pack is used like one declared with `type...`, for example as the type of runtime parameters in `Ts... args`. A pack declared with `trait...` holds traits, and a comptime value pack like `u64... Ns`, a pack of runtime parameters like `Ts... args`, the elements of a field pack reached as `value.items` ([Field packs](types.md#field-packs)) and a pack of reflection handles like `T:type:fields` ([Reflection handles](reflection.md#reflection-handles)) hold values. A pack that holds values is a value pack. The values of a pack may have different types. In a comptime value pack whose type has an `auto` length, as in `u8[auto]... Pieces`, each element has the length of its own argument, which is how a function receives the pieces of a formatted string ([Formatted string arguments](functions.md#formatted-string-arguments)).
+
+### Packs in the element type
+
+In a runtime parameter list, the element type of a value pack, which is the type before its `...`, can contain a comptime parameter pack, as in `Maybe<Ts>... values`. The element type is then a pattern as in a [list expansion](#list-expansion), and each parameter has the type that the pattern gives for the element at its position. If `Ts` is `u8, u16`, `Maybe<Ts>... values` declares two parameters of the types `Maybe<u8>` and `Maybe<u16>`. A marker applies to every parameter, as in `Maybe<Ts>!... values` and `~Maybe<Ts>... values`.
+
+The pattern follows [Binding pack elements](#binding-pack-elements), but it can't have a label:
+
+1. Several packs advance together and must have equal lengths, as in `Entry<Ks, Vs>... entries`. A pack of values can be used where a value is allowed, as in `u8[Ns]... blocks`.
+2. A `[` or `:` directly after a pack applies to the whole pack. So `Ts[]... values` is a compile error, and `Ts[0]... values` declares parameters that all have the first type of `Ts`. A pack of slices uses an alias, as in `Slice<Ts>... values` with `type Slice<type T> = T[];`.
+3. A pack selected by an expansion inside the pattern belongs to that expansion. If no pack is left for the pattern itself, all the parameters have the same type, as in `Tuple<...Ts>... rows`.
+
+Inside the function, `values[0]`, the loop variable of `for auto value in values` and each element of an expansion have the type of their own parameter.
+
+The element type of a comptime value pack can't contain a pack. A field pack has rules of its own ([Field packs](types.md#field-packs)).
+
+```aoo
+enum Maybe<type T> { Some(T), None }
+type Slice<type T> = T[];
+
+usize count<type... Ts>(Maybe<Ts>... values) => Ts:len;
+void slices<type... Ts>(Slice<Ts>... values) {}
+void bare<type... Ts>(Ts[]... values) {} // Error: The brackets apply to the pack itself. Write `Slice<Ts>... values`.
+
+void calls(Maybe<u8> a, Maybe<u16> b, u8 c) {
+    count(a, b); // OK: `Ts` is `u8, u16`.
+    count<u8, u16>(a, None); // OK: The second parameter is a `Maybe<u16>`.
+    count(a, None); // Error: Nothing gives `Ts` its second element.
+    count(a, c); // Error: `c` isn't a `Maybe`.
+}
+```
 
 ### Distributing arguments
 
@@ -182,7 +212,7 @@ A parameter can receive an argument only in these cases:
 4. An expression of type `^` can be received by any runtime parameter, because the call never happens ([NoReturn type](types.md#noreturn-type)). If this leaves several ways to distribute the arguments, the call is ambiguous as described below.
 5. `auto` can be received by a parameter with a default value ([Default values](functions.md#default-values)), and it's then the only argument that parameter receives. A pack that receives `auto` takes all of its default values.
 
-A type that names a comptime parameter whose argument isn't known yet is checked as a pattern, as in deduction, so `Ts` in `Ts... args` accepts a value of any type, and whether the deduced arguments agree is checked after the distribution. When the types of a value pack are already known, as in `sink<u8, u16>(a, b)`, the pack receives exactly that many arguments.
+A type that names a comptime parameter whose argument isn't known yet is checked as a pattern, as in deduction, so `Ts` in `Ts... args` accepts a value of any type and `Maybe<Ts>` in `Maybe<Ts>... args` a value of any `Maybe` type, and whether the deduced arguments agree is checked after the distribution. When the types of a value pack are already known, as in `sink<u8, u16>(a, b)`, the pack receives exactly that many arguments.
 
 There must be exactly one way to distribute the arguments. If there is none, the call is a compile error that reports the argument that can't be received, and if there are several, the call is a compile error that reports the arguments that more than one parameter can receive, which can be resolved with a type suffix, `as` or a named argument. After the distribution, each argument is checked against the parameter that receives it as an ordinary argument, and the type of that parameter is its expected type.
 
@@ -251,7 +281,7 @@ An expansion statement is a single statement, whatever the number of elements. S
 
 #### Binding pack elements
 
-Each list expansion, each expansion statement and each fold introduces a boundary. Resolve every occurrence of a pack independently, using the following rules:
+Each list expansion, each expansion statement and each fold introduces a boundary, and so does the element type of a value pack in a runtime parameter list if it selects an element of a pack ([Packs in the element type](#packs-in-the-element-type)). Resolve every occurrence of a pack independently, using the following rules:
 
 1. An explicit suffix label, as in `xs'outer`, selects the element for that enclosing boundary. The label touches the pack. The selected element retains its kind and, for a runtime parameter or an element of a field pack, its access rights and whether it's a place or a prvalue. Selection never copies or moves it. Further operations apply to that element.
 2. A pack immediately followed by a path step `:` or a directly attached `[` is the whole pack. This holds for every bracket form, including an index, a slice, `[]` and `[auto]`. Grouping the operand makes no difference. If the operation doesn't exist on the pack, the use is an error even if every element supports it. A positional initializer list separated by trivia is a different construct. A pack used as the sequence of a [pack loop](#iterating-a-pack) also denotes the whole pack.
