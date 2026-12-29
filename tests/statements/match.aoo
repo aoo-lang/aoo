@@ -3,7 +3,7 @@ import std:{io:print, text:String};
 enum Grade { A, B, C, D, E, F }
 
 void grades() {
-    Grade grade = Grade:A;
+    Grade! grade = Grade:A;
 
     match grade {
         A | B { print("good"); }

@@ -6,7 +6,7 @@ void labels() {
         }
     }
 
-    u8 code = 1;
+    u8! code = 1;
 
     'rows: for 0..3 {
         u8 n = match code {

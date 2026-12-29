@@ -202,7 +202,7 @@ A capture belongs to the capture group, not to a single call, so a change to a m
 
 A function or a lambda whose return type is an iterator type `Y~>R` ([Iterator types](types.md#iterator-types)) and whose body contains a `yield` statement is a generator function. A generator function written as a lambda is a generator lambda ([Lambdas and captures](#lambdas-and-captures)). A function with an iterator return type and no `yield` is an ordinary function that returns an iterator, as in `u32*~>void firstTen() => countdown(10);`.
 
-Whether a body contains a `yield` is decided by its source, so it doesn't depend on the comptime arguments. A `yield` counts even if it's in a branch of a compile-time `if` that isn't taken ([Compile-time `if`](compile-time.md#compile-time-if)) or in a loop over an empty pack ([Iterating a pack](compile-time.md#iterating-a-pack)), and the iterator then finishes without producing a value there. A `yield` in a nested lambda belongs to that lambda and doesn't count.
+Whether a body contains a `yield` is decided by its source, so it doesn't depend on the comptime arguments. A `yield` counts even if it's in a branch or an arm that a compile-time `if` or `match` discards ([Compile-time `if`](compile-time.md#compile-time-if), [Compile-time `match`](compile-time.md#compile-time-match)) or in a loop over an empty pack ([Iterating a pack](compile-time.md#iterating-a-pack)), and the iterator then finishes without producing a value there. A `yield` in a nested lambda belongs to that lambda and doesn't count.
 
 ```aoo
 u32~>void maybe<bool enabled>() {

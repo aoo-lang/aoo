@@ -1,0 +1,167 @@
+enum Season { Q1, Q2, Q3, Q4 }
+enum Shape { Dot, Box }
+enum Limit { Some(usize), None }
+
+type Point { public u8 x; }
+type Size { public u8 width; }
+
+Season seasonOf<u8 Month>() => match Month {
+    1..=3 => Q1;
+    4..=6 => Q2;
+    7..=9 => Q3;
+    10..=12 => Q4;
+    else => #error("Invalid month: ", Month); // OK: No instantiation chooses this arm.
+};
+
+Season checkedSeason<u8 Month>() => match Month {
+    1..=6 => Q1;
+    7..=12 => Q3;
+    else => #error("Invalid month: ", Month); // Error for `checkedSeason<0>`: `Invalid month: 0`.
+};
+
+void seasons() {
+    Season spring = seasonOf<4>();
+    Season autumn = seasonOf<11>();
+    Season invalid = checkedSeason<0>();
+}
+
+u8 extent<Shape S, type T>(T value) {
+    match S {
+        Dot { return value.x; } // OK: Only checked for `Dot`, where `T` is `Point`.
+        Box { return value.width; } // OK: Only checked for `Box`, where `T` is `Size`.
+    };
+}
+
+void extents(Point point, Size size) {
+    u8 x = extent<Dot>(point);
+    u8 width = extent<Box>(size);
+}
+
+void neverInstantiated<Shape S>(Shape shape) {
+    match S {
+        Dot { missing(); } // OK: Only reported for an instantiation that chooses this arm.
+        Box {}
+    };
+    match shape {
+        Dot { missing(); } // Error: `missing` isn't declared. `shape` is a runtime parameter, so every arm is checked.
+        Box {}
+    };
+}
+
+void matchedExpressions(Shape runtimeShape) {
+    Shape shape = Dot;
+    match shape {
+        Dot {}
+        Box { missing(); } // OK: `shape` is compile-time known, so this body is discarded.
+    };
+    match shape {
+        Dot { missing(); } // Error: `missing` isn't declared, and this arm is chosen.
+        Box {}
+    };
+    match runtimeShape {
+        Dot {}
+        Box { missing(); } // Error: `runtimeShape` is a runtime parameter, so every arm is checked.
+    };
+    Shape! changing = Dot;
+    match changing {
+        Dot {}
+        Box { missing(); } // Error: A use of a mutable binding is never compile-time known, so every arm is checked.
+    };
+    match ~shape {
+        Dot {}
+        Box { missing(); } // OK: The void marker makes no difference.
+    };
+}
+
+void arms() {
+    Shape shape = Dot;
+    match shape {
+        Dot {}
+    }; // Error: `match` must be exhaustive, even if the value is `Dot`. Add an arm for `Box`, or an `else` arm.
+    match shape {
+        Dot {}
+        Circle {} // Error: `Shape` has no variant `Circle`. Every pattern is checked.
+        else {}
+    };
+    match shape {
+        Dot {}
+        Box(size) {} // Error: `Box` has no payload.
+    };
+    match shape {
+        Dot {}
+        Box {}
+        Dot {} // Error: `Dot` is already matched by a previous arm.
+    };
+    u8 month = 4;
+    match month {
+        0..10 {}
+        5..=20 { missing(); } // OK: The first arm that matches is chosen.
+        300 {} // Error: `300` is out of the range of `u8`, the type of `month`.
+        else { missing(); } // OK
+    };
+}
+
+usize quarter<Season S> = match S { Q1 => 1; Q2 => 2; Q3 => 3; Q4 => 4; }; // OK
+u64 factorial<u64 N> = match N { 0 => 1; else => N * factorial<N - 1>; }; // OK: The discarded arm isn't instantiated, so the recursion stops at `0`.
+usize capacity<Limit L> = match L { Some(n) => n; None => 16; }; // OK: The payload is compile-time known.
+
+usize four = 4;
+u8 chosenExpression = match four { 4 => 1; else { break 2; } }; // OK: Only the chosen arm has to be written with `=>`.
+u8 chosenBlock = match four { 4 { break 1; } else => 2; }; // Error: The chosen arm is a block, which is never compile-time known.
+
+void knownValues() {
+    type Quarter = u8[quarter<Q2>]; // OK: 2 elements.
+    type Six = u8[factorial<3>]; // OK: 6 elements.
+    type Some4 = u8[capacity<Some(4)>]; // OK: 4 elements.
+    type Default = u8[capacity<None>]; // OK: 16 elements.
+}
+
+void payloads(Limit runtimeLimit) {
+    Limit limit = Some(8);
+    match limit {
+        Some(n) { type Row = u8[n]; } // OK: `n` is compile-time known like an immutable binding initialized with `8`.
+        None { missing(); } // OK: This body is discarded.
+    };
+    match runtimeLimit {
+        Some(n) { type Row = u8[n]; } // Error: The matched expression isn't compile-time known, so its payload isn't either.
+        None {}
+    };
+}
+
+void discardedArm() {
+    usize size = 4;
+    match size {
+        4 {}
+        else { usize* pointer = &size; } // OK: Never compiled, so `size` isn't address-exposed.
+    };
+    type Known = u8[size]; // OK
+}
+
+u32~>void values<Shape S>() {
+    match S {
+        Dot { yield 1; }
+        Box {}
+    };
+}
+
+void sourceYields() {
+    auto notChosen = values<Box>(); // OK: The `yield` counts although its arm is discarded.
+}
+
+void extensions() {
+    match four {
+        4 {}
+        else { u32 bits = #vendor:count_bits(1); } // OK: A discarded arm can contain compiler identifiers that the compiler doesn't provide.
+    };
+}
+
+enum Lookup {
+    Found(u8),
+else:
+    Missing,
+}
+
+void handler() {
+    Lookup lookup = Found(3);
+    u8 value = lookup else match { Missing => missing(); }; // Error: `missing` isn't declared. The `match` handler of `else` is always resolved at runtime.
+}

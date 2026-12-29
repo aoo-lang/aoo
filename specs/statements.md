@@ -155,7 +155,7 @@ match expr {
 };
 ```
 
-`expr` is the matched expression, which must evaluate to an enum value or an integer. An enum without a tag can't be matched, because its value doesn't record its variant ([Enums without a tag](types.md#enums-without-a-tag)). Its value can be known only at runtime. A `match` is always an expression, so a `match` written as a statement ends with `;` after its closing `}`.
+`expr` is the matched expression, which must evaluate to an enum value or an integer. An enum without a tag can't be matched, because its value doesn't record its variant ([Enums without a tag](types.md#enums-without-a-tag)). Its value doesn't have to be known at compile time. If it is, the `match` is resolved at compile time, and only the body of the arm that runs is type-checked ([Compile-time `match`](compile-time.md#compile-time-match)). A `match` is always an expression, so a `match` written as a statement ends with `;` after its closing `}`.
 
 ### Patterns
 

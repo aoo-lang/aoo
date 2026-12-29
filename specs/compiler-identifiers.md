@@ -66,7 +66,7 @@ So an extension must be defined in such a way that ignoring it is harmless: if a
 
 ### Identifiers in discarded branches
 
-A branch that is discarded at compile time can contain compiler identifiers that the compiler doesn't provide, so a file can use the extensions of several compilers. This applies to the blocks of a compile-time `if` and of a top-level `if` ([Compile-time `if`](compile-time.md#compile-time-if), [Top-level `if`](program.md#top-level-if)). The compiler doesn't know how such an identifier affects the tokens around it, so a discarded block that contains one only needs to be made of valid tokens with matching brackets, instead of being syntactically valid.
+A branch that is discarded at compile time can contain compiler identifiers that the compiler doesn't provide, so a file can use the extensions of several compilers. This applies to the blocks of a compile-time `if`, of a top-level `if` and of the arms of a compile-time `match` ([Compile-time `if`](compile-time.md#compile-time-if), [Top-level `if`](program.md#top-level-if), [Compile-time `match`](compile-time.md#compile-time-match)). The compiler doesn't know how such an identifier affects the tokens around it, so a discarded block that contains one only needs to be made of valid tokens with matching brackets, instead of being syntactically valid.
 
 ```aoo
 u32 countBits(u32 x) {
@@ -118,7 +118,7 @@ A list expansion can supply pieces, as in `#error("unsupported: ", ...Ts)` ([Lis
 The expression has the type `^`, so it can be written where a value of any type is expected ([NoReturn type](types.md#noreturn-type)). It's a compile error with this message wherever it's compiled:
 
 1. In the body of a parametric declaration, it's reported for each instantiation that contains it, and not if there's none ([Checking parametric declarations](compile-time.md#checking-parametric-declarations)).
-2. In a branch that a compile-time `if` discards, it does nothing ([Compile-time `if`](compile-time.md#compile-time-if)).
+2. In a branch or an arm that a compile-time `if` or `match` discards, it does nothing ([Compile-time `if`](compile-time.md#compile-time-if), [Compile-time `match`](compile-time.md#compile-time-match)).
 3. Everywhere else, it's always reported, even if the code around it would never run.
 
 It can also be written at the top level of a file, followed by `;`, which is useful in a branch of a top-level `if` ([Top-level `if`](program.md#top-level-if)).
@@ -166,7 +166,7 @@ The compiler module `#target` describes the platform that the program is compile
 
 The enums are used like enums declared in the program ([Enums](types.md#enums)), so a variant is written `#target:Os:Windows`, or `Windows` where its enum is the expected type, and a name that isn't a variant is a compile error. Variants are added for new targets, so code that handles every variant of one of these enums may need a change then.
 
-The values are used in a compile-time `if` ([Compile-time `if`](compile-time.md#compile-time-if)), in the condition of a declaration ([Conditional declarations](compile-time.md#conditional-declarations)) and in a top-level `if`, which chooses the declarations and the imports of a file ([Top-level `if`](program.md#top-level-if)). The width of an address is given by `usize:type:size` ([`type` items](reflection.md#type-items)).
+The values are used in a compile-time `if` or `match` ([Compile-time `if`](compile-time.md#compile-time-if), [Compile-time `match`](compile-time.md#compile-time-match)), in the condition of a declaration ([Conditional declarations](compile-time.md#conditional-declarations)) and in a top-level `if`, which chooses the declarations and the imports of a file ([Top-level `if`](program.md#top-level-if)). The width of an address is given by `usize:type:size` ([`type` items](reflection.md#type-items)).
 
 ```aoo
 usize pageSize() {

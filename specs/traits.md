@@ -18,7 +18,7 @@ trait HasBuffer {
 }
 ```
 
-A default implementation can still ask which other traits the type implements, with a trait query ([Trait queries](#trait-queries)). A query about `self` or `type(self)` is answered for the type that implements the trait, separately for each implementation, and the members of the other trait are reached through the trait implementation object, as in `(Named in self).name()`. If a type doesn't implement `Named`, using the object this way is a compile error for that type, unless it's in a branch that a compile-time `if` discards ([Compile-time `if`](compile-time.md#compile-time-if)). The query doesn't add any members to `self`: `self.name()` is a compile error even in a branch where `Named in self` is `true`.
+A default implementation can still ask which other traits the type implements, with a trait query ([Trait queries](#trait-queries)). A query about `self` or `type(self)` is answered for the type that implements the trait, separately for each implementation, and the members of the other trait are reached through the trait implementation object, as in `(Named in self).name()`. If a type doesn't implement `Named`, using the object this way is a compile error for that type, unless it's in a branch or an arm that a compile-time `if` or `match` discards ([Compile-time `if`](compile-time.md#compile-time-if), [Compile-time `match`](compile-time.md#compile-time-match)). The query doesn't add any members to `self`: `self.name()` is a compile error even in a branch where `Named in self` is `true`.
 
 ```aoo
 trait Named {
