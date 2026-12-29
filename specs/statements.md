@@ -159,7 +159,7 @@ match expr {
 
 ### Patterns
 
-If `expr` is an enum value, its tag is matched, and every pattern must be a variant of its enum. Plain integers and variants of other enums can't be patterns.
+If `expr` is an enum value, its tag is matched, and every pattern must be a variant of its enum. Plain integers and variants of other enums can't be patterns. A variant name written without its enum is only looked up among the variants of that enum, so unlike in an expression ([Enum variant construction](expressions.md#enum-variant-construction)), it can be the same as a visible name: `Integer(n)` matches the variant `Integer` even if the file imports a trait `Integer`.
 
 If `expr` is an integer, every pattern must be a plain integer, a range `start..end` or a range `start..=end` ([Ranges](expressions.md#ranges)). Every pattern must be a compile-time known expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), so a plain integer must be compile-time known, and both ends of a range must be. Exhaustiveness is checked from these values at compile time. For example, `0..limit` is a valid pattern if `limit` is an immutable binding initialized with a literal, and a compile error if `limit` is a runtime parameter. A pattern `start..end` matches the values in the range, including its start and excluding its end, so `0..10` matches the values from `0` to `9`. A pattern `start..=end` also matches its end, so `0..=9` matches the same values.
 
