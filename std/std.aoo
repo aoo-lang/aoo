@@ -12,6 +12,7 @@ import "C":{
 };
 
 /// Reports a fatal error to standard error and terminates the process.
+///
 /// Flushes standard output and writes `panic: ` followed by the message and a newline. No stack unwinding occurs.
 ///
 /// ```aoo

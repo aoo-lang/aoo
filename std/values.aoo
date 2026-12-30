@@ -5,6 +5,7 @@ import std:Clone;
 import std:internal:copy:{canCopy, copyValue};
 
 /// A value that may be absent. With `T` set to `void`, `Some` carries no payload.
+///
 /// Implements [`Clone`] when the payload supports `Clone` or `dup`.
 ///
 /// ```aoo
@@ -29,7 +30,9 @@ else:
 }
 
 /// The result of an operation that can fail.
+///
 /// A variant carries no payload when its corresponding type is `void`.
+///
 /// Implements [`Clone`] when both payload types support `Clone` or `dup`.
 ///
 /// ```aoo
@@ -54,6 +57,7 @@ else:
 }
 
 /// Groups two values in named fields.
+///
 /// Implements [`Clone`] when both field types support `Clone` or `dup`.
 ///
 /// ```aoo
@@ -73,6 +77,7 @@ public:
 }
 
 /// Groups any number of values in order, including an empty group.
+///
 /// Implements [`Clone`] when every element supports `Clone` or `dup`.
 ///
 /// ```aoo

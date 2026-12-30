@@ -31,6 +31,7 @@ usize trimmedEnd(u8[] path, usize root) {
 }
 
 /// Joins two path segments. A rooted or drive-qualified part replaces the base.
+///
 /// Preserves existing separators and inserts a backslash where one is needed.
 ///
 /// ```aoo
@@ -60,6 +61,7 @@ export Option<String> parent(u8[] path) {
 }
 
 /// Returns the final component's extension after its last dot.
+///
 /// A leading dot by itself and a trailing dot do not introduce an extension.
 export Option<String> extension(u8[] path) {
     usize root = rootEnd(path);

@@ -82,6 +82,7 @@ export Option<T> checkedMul<Integer T>(T a, T b) {
 }
 
 /// Divides a by b with truncation toward zero.
+///
 /// Returns None for a zero divisor or the smallest signed value divided by minus one.
 export Option<T> checkedDiv<Integer T>(T a, T b) {
     if b == 0 { return None; }
@@ -92,6 +93,7 @@ export Option<T> checkedDiv<Integer T>(T a, T b) {
 }
 
 /// Returns the remainder after division truncated toward zero.
+///
 /// Returns None for a zero divisor or the smallest signed value divided by minus one.
 export Option<T> checkedRem<Integer T>(T a, T b) {
     if b == 0 { return None; }
@@ -108,6 +110,7 @@ export T min<Number T>(T a, T b) => if (b < a) b else a;
 export T max<Number T>(T a, T b) => if (a < b) b else a;
 
 /// Limits x to the interval from low to high using ordinary numeric comparisons.
+///
 /// Supply ordered bounds with low less than or equal to high.
 export T clamp<Number T>(T x, T low, T high) {
     if x < low { return low; }
@@ -116,6 +119,7 @@ export T clamp<Number T>(T x, T low, T high) {
 }
 
 /// Returns the absolute value. For a floating-point value, clears its sign bit.
+///
 /// For the smallest signed integer, follows the same overflow or wrapping behavior as unary negation.
 export T abs<Number T>(T x) {
     if T == f32 { return f32:fromBits(x.toBits() & 0x7FFFFFFF) as T; }
@@ -137,6 +141,7 @@ export T trunc<Float T>(T x) => if (T == f32) trunc32(x as f32) as T else trunc6
 export T round<Float T>(T x) => if (T == f32) round32(x as f32) as T else round64(x as f64) as T;
 
 /// Computes the square root.
+///
 /// A negative finite argument gives NaN, following the C runtime's floating-point behavior.
 ///
 /// ```aoo

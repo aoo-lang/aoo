@@ -6,12 +6,14 @@
 /// - [`std:container:SlotTable`] owns values in slots and iterates in slot order. Lookup, insertion and removal take constant time. Iteration and storage depend on the table's largest past size.
 ///
 /// Hashed containers take expected constant time for lookup and removal, and amortized expected constant time for insertion.
+///
 /// Sorted containers take logarithmic time for lookup, insertion and removal. All six use linear space and own their keys and values.
 ///
 /// - In hashed containers, inserting a new key may invalidate any element pointer, including when capacity stays the same. Removing another key keeps the pointer valid.
 /// - In sorted containers, inserting a new key or removing a key may invalidate all element pointers.
 /// - Replacing an existing value keeps its address in all maps. Removing an item invalidates pointers to that item, and clearing or destroying a container invalidates every item pointer.
 /// - Pointers into a slot table survive insertion and removal of other values. Removing a value invalidates its [`std:container:SlotHandle`], and clearing the table invalidates every handle it issued. Later insertions cannot revive those handles.
+///
 /// These rules apply to item addresses obtained by lookup, indexing, iteration or a range. Resources held inside an item have their own lifetimes.
 module std:container;
 
@@ -28,6 +30,7 @@ usize growth(usize current, usize count, usize extra, usize elementSize) {
 }
 
 /// An owned sequence of elements. Growth invalidates pointers and slices into it.
+///
 /// Removing elements destroys or transfers them. Insertion and removal may move later elements without growing the array.
 ///
 /// ```aoo
@@ -70,7 +73,9 @@ public:
     usize capacity(self) => self.storage.len();
 
     /// Leaves room for at least `extra` more elements without changing the length.
+    ///
     /// When storage grows, moves existing elements and invalidates pointers and slices.
+    ///
     /// Panics on capacity overflow or allocation failure.
     void reserve(self!, usize extra) {
         T![] next = self.space(extra);
@@ -97,7 +102,9 @@ public:
     }
 
     /// Takes ownership of a value and adds it at the end.
+    ///
     /// Insertion takes amortized constant time, including occasional growth.
+    ///
     /// Growth invalidates pointers and slices. Panics on capacity overflow or allocation failure.
     void push(self!, ~T value) {
         self.reserve(1);
@@ -114,7 +121,9 @@ public:
     }
 
     /// Takes ownership of a value and inserts it before `index`, or at the end when the index equals the length.
+    ///
     /// Shifts later elements one position to the right in linear time.
+    ///
     /// Panics if `index` exceeds the length, capacity overflows, or allocation fails.
     void insert(self!, usize index, ~T value) {
         if index > self.count { panic("index out of bounds"); }
@@ -125,6 +134,7 @@ public:
     }
 
     /// Removes and returns the element at `index`, keeping the remaining order.
+    ///
     /// Shifts later elements one position to the left in linear time. Panics if `index` is outside the current length.
     T remove(self!, usize index) {
         if index >= self.count { panic("index out of bounds"); }
@@ -135,10 +145,11 @@ public:
     }
 
     /// Stably sorts the elements from least to greatest using `op<`.
-    /// Equal elements keep their original order. The order of NaNs is unspecified.
-    /// Uses O(n log n) comparisons and O(n) temporary space without changing capacity.
-    /// Pointers and slices still refer to the same positions, whose elements may change.
-    /// Panics on allocation failure.
+    ///
+    /// - Equal elements keep their original order. The order of NaNs is unspecified.
+    /// - Uses O(n log n) comparisons and O(n) temporary space without changing capacity.
+    /// - Pointers and slices still refer to the same positions, whose elements may change.
+    /// - Panics on allocation failure.
     ///
     /// ```aoo
     /// import std:container:Array;
@@ -151,11 +162,12 @@ public:
     void sort(self!) => self.sortBy([] bool (T left, T right) => left < right);
 
     /// Stably sorts the elements using a comparator that says whether its first argument goes first.
-    /// Takes ownership of the comparator, which must define a strict weak ordering.
-    /// Equivalent elements keep their original order. The elements are moved without copying.
-    /// Uses O(n log n) comparisons and O(n) temporary space without changing capacity.
-    /// Pointers and slices still refer to the same positions, whose elements may change.
-    /// Panics on allocation failure.
+    ///
+    /// - Takes ownership of the comparator, which must define a strict weak ordering.
+    /// - Equivalent elements keep their original order. The elements are moved without copying.
+    /// - Uses O(n log n) comparisons and O(n) temporary space without changing capacity.
+    /// - Pointers and slices still refer to the same positions, whose elements may change.
+    /// - Panics on allocation failure.
     ///
     /// ```aoo
     /// import std:container:Array;
@@ -211,7 +223,9 @@ public:
     }
 
     /// Copies the elements of `items`, using [`std:Clone`] in preference to `dup`.
+    ///
     /// The source may be a slice into this array. Growth invalidates pointers and slices.
+    ///
     /// Panics on capacity overflow or allocation failure.
     ///
     /// ```aoo

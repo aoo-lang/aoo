@@ -16,7 +16,9 @@ bool namedEnum<type T> = ...&&'v(T:enum:variants'v:PayloadType == void);
 /// Defines how a type is constructed from JSON, including when used as a field or array element.
 export trait FromJson {
     /// Converts a value using the same options and path as its caller.
+    ///
     /// Delegate through [`std:json:JsonReadOptions:to`] to preserve them for nested values.
+    ///
     /// A mismatch with an empty path is reported at the current value.
     Result<type(self), JsonError> fromJson(Json value, JsonReadOptions options);
 }
@@ -30,6 +32,7 @@ export trait ToJson {
 /// Chooses the variant of an enum with a payload based on the input JSON.
 export trait JsonVariant {
     /// Returns the selected variant tag, or None if no variant matches.
+    ///
     /// The selected payload type is converted from the same JSON value.
     Option<type(self):enum:TagType> choose(Json value);
 }
@@ -513,10 +516,11 @@ Json encode<type T>(T value, JsonWriteOptions options) {
 }
 
 /// Parses one JSON value, optionally converting it to the requested type.
-/// Comments are disabled by default. The outermost array or object has depth one.
-/// Integers choose Integer or Unsigned when they fit. Other numbers must fit in finite f64.
-/// Syntax errors include the input line and column. Typed conversion errors instead include a field path.
-/// Typed parsing applies the field, null, and option rules described by [`std:json:to`].
+///
+/// - Comments are disabled by default. The outermost array or object has depth one.
+/// - Integers choose Integer or Unsigned when they fit. Other numbers must fit in finite f64.
+/// - Syntax errors include the input line and column. Typed conversion errors instead include a field path.
+/// - Typed parsing applies the field, null, and option rules described by [`std:json:to`].
 ///
 /// ```aoo
 /// import module std:json;
@@ -531,18 +535,21 @@ export Result<T, JsonError> parse<type T := Json>(u8[] text, bool rejectUnknown 
 }
 
 /// Converts an existing JSON value to the requested type.
-/// By default, unknown keys are ignored and absent public fields use their declared default or an optional None.
-/// Explicit null is converted as a value, so it becomes None for an Option and does not select a field default.
-/// Private fields use their declared defaults. With rejectUnknown their names are unknown in the input.
-/// With requireAll every public field must occur, even when it has a default or is optional.
-/// Numeric conversion to f32 rounds first and reports overflow if the result is infinite.
-/// A NaN in an existing Json value remains NaN when converted to f32.
-/// Sets read from arrays and reject duplicate elements. Tuples read from arrays of their exact length.
-/// A compound with fields but no public named fields needs a custom FromJson unless it has a built-in representation.
+///
+/// - By default, unknown keys are ignored and absent public fields use their declared default or an optional None.
+/// - Explicit null is converted as a value, so it becomes None for an Option and does not select a field default.
+/// - Private fields use their declared defaults. With rejectUnknown their names are unknown in the input.
+/// - With requireAll every public field must occur, even when it has a default or is optional.
+/// - Numeric conversion to f32 rounds first and reports overflow if the result is infinite.
+/// - A NaN in an existing Json value remains NaN when converted to f32.
+/// - Sets read from arrays and reject duplicate elements. Tuples read from arrays of their exact length.
+/// - A compound with fields but no public named fields needs a custom FromJson unless it has a built-in representation.
 export Result<T, JsonError> to<type T>(Json value, bool rejectUnknown := false, bool requireAll := false) => (ReadOptionsInternals in JsonReadOptions):root(rejectUnknown, requireAll).to<T>(value);
 
 /// Converts a value to JSON. Unless writeNone is true, absent optional fields are omitted.
+///
 /// Sets and tuples write arrays. Set elements follow the set's iteration order.
+///
 /// A compound with fields but no public named fields needs a custom ToJson unless it has a built-in representation.
 ///
 /// ```aoo
@@ -555,7 +562,9 @@ export Result<T, JsonError> to<type T>(Json value, bool rejectUnknown := false, 
 export Json from<type T>(T value, bool writeNone := false) => encode<T>(value, {writeNone});
 
 /// Writes compact JSON by default. With multiline, indents each nesting level by indent spaces.
+///
 /// Always panics for invalid UTF-8 in a string or object key.
+///
 /// Panics for NaN and infinity unless nanAsNull is true, which writes those numbers as null.
 ///
 /// ```aoo

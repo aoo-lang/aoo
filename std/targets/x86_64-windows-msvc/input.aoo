@@ -98,7 +98,9 @@ StandardInput nativeInput() {
 }
 
 /// Returns the same buffered reader for every call.
+///
 /// Console input is converted from UTF-16 to UTF-8. Ctrl+Z followed by Enter at the start of a line ends console input.
+///
 /// Redirected input retains its original bytes.
 export Reader!* input() {
     if Reader!* reader = standardInput { return reader; }

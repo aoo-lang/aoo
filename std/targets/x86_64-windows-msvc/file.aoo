@@ -33,6 +33,7 @@ export type File {
 
 public:
     /// Opens an existing file for reads, optionally allowing writes.
+    ///
     /// Returns an error for invalid UTF-8, embedded zeroes or a system failure.
     Result<File, IoError> open(u8[] path, bool writable := false) => (FileInternals in File):openHandle(path, if (writable) 0xC0000000 else 0x80000000, 3);
 
@@ -40,6 +41,7 @@ public:
     Result<File, IoError> create(u8[] path) => (FileInternals in File):openHandle(path, 0xC0000000, 2);
 
     /// Reads up to the buffer length and advances by the bytes actually read.
+    ///
     /// An empty buffer returns Data(0). End reports that no more bytes are available.
     ReadResult<usize> read(self!, u8![] buffer) {
         u64 start = self.offset;
@@ -68,6 +70,7 @@ public:
     }
 
     /// Writes every byte and advances the sequential position by bytes actually written.
+    ///
     /// If a later write fails, the position still accounts for prior successful writes.
     Result<void, IoError> write(self!, u8[] bytes) {
         if bytes.len() == 0 { return Ok; }
@@ -109,6 +112,7 @@ public:
     }
 
     /// Sets the logical sequential position to an absolute byte offset.
+    ///
     /// An error leaves the logical position unchanged.
     Result<void, IoError> seek(self!, u64 offset) {
         self.select(offset) else return auto;
@@ -117,6 +121,7 @@ public:
     }
 
     /// Consumes the file and attempts to close its handle exactly once.
+    ///
     /// Dropping a file also closes it but cannot report an error.
     Result<void, IoError> close(~self) {
         File! owner = self;

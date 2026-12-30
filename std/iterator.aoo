@@ -3,10 +3,9 @@ module std:iterator;
 
 import std:{Tuple, container:Array, primitive:Number};
 
-/// The result of resuming an iterator that can finish, or an iterator whose
-/// return type is known through a compile-time parameter.
-/// `Y` is the yielded type and `R` is the return type. When `R` is `^`,
-/// the iterator never constructs `Returned`.
+/// The result of resuming an iterator that can finish, or an iterator whose return type is known through a compile-time parameter.
+///
+/// `Y` is the yielded type and `R` is the return type. When `R` is `^`, the iterator never constructs `Returned`.
 ///
 /// ```aoo
 /// // standalone
@@ -33,6 +32,7 @@ else:
 }
 
 /// Adapts an owned iterator or consumes it to produce a result.
+///
 /// Each lazy adapter takes ownership of its sources when it is created.
 ///
 /// ```aoo
@@ -47,39 +47,49 @@ else:
 /// ```
 export trait Iterator<type Y, type R> {
     /// Calls the supplied function for each item and yields its result.
+    ///
     /// Owns the original callable without converting it to a function value.
+    ///
     /// An owning callable takes each yielded value. The source's final result is returned unchanged.
     F:type:ReturnType~>R map<type F>(~self, ~F! f) if (F:type:ReturnType(Y) in F) || (F:type:ReturnType(~Y) in F);
 
     /// Yields the items for which the predicate returns true.
+    ///
     /// Takes the predicate and returns the source's final result when exhausted.
     Y~>R filter<type F>(~self, ~F! f) if bool(Y) in F;
 
     /// Yields at most the given number of items and returns void.
+    ///
     /// A zero count consumes no items. Any final result received from the source is destroyed.
     Y~>void take(~self, ~usize count);
 
     /// Discards up to the given number of items, then yields the remaining items.
+    ///
     /// Returns the source's final result even when it ends while skipping.
     Y~>R skip(~self, ~usize count);
 
     /// Yields a tuple of the index and each item, starting at index zero.
+    ///
     /// Returns the source's final result when exhausted.
     Tuple<usize, Y>~>R enumerate(~self);
 
     /// Takes the other iterator and yields its items after this iterator ends.
+    ///
     /// Destroys both source results and returns void.
     Y~>void chain<type S>(~self, ~(Y~>S) other);
 
     /// Takes the other iterators and yields one tuple per round, from left to right.
+    ///
     /// Stops immediately at the first ending source. Earlier items in an incomplete round and the final source result are destroyed.
     Tuple<Y, ...'i(I'i:type:YieldType)>~>void zip<type... I>(~self, ~I... others) if ...&&'i(I'i:type:is_iterator);
 
     /// Consumes items until the predicate is true and returns whether a match was found.
+    ///
     /// Returns false for an empty iterator.
     bool any<type F>(~self, ~F! f) if bool(Y) in F;
 
     /// Consumes items until the predicate is false and returns whether every item passed.
+    ///
     /// Returns true for an empty iterator.
     bool all<type F>(~self, ~F! f) if bool(Y) in F;
 
@@ -90,6 +100,7 @@ export trait Iterator<type Y, type R> {
     usize count(~self);
 
     /// Moves all items into an array in source order.
+    ///
     /// Requires a yield type with nonzero size, as required by Array.
     Array<Y> toArray(~self) if Y:type:size != 0;
 }

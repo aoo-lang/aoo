@@ -16,6 +16,7 @@ export trait ByteSink {
     void append(self!, u8[] bytes);
 
     /// Writes argument displays in order with no implicit separator.
+    ///
     /// A formatted string interleaves its literal pieces with the argument displays.
     ///
     /// ```aoo

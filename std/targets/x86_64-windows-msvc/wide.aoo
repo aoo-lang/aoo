@@ -1,4 +1,5 @@
 /// This module is for internal use by the standard library only and may change at any time.
+///
 /// Converts Windows UTF-16 interface strings to and from UTF-8.
 module std:internal:wide;
 
@@ -6,6 +7,7 @@ import std:{Option, container:Array, text:{String, Text}};
 import "C":MultiByteToWideChar;
 
 /// Converts valid UTF-8 without embedded zeroes to a zero-terminated Windows string.
+///
 /// Returns None when the input cannot be passed to a Windows wide-character interface.
 export Option<Array<u16>> toWide(u8[] text) {
     if text.len() > 0x7FFFFFFF || text.contains("\0") { return None; }
@@ -74,6 +76,7 @@ export String fromWide(u16[] text) {
 }
 
 /// Encodes UTF-16 into a destination with room for at least three bytes per input unit.
+///
 /// Returns the number of bytes written. Unpaired surrogate units become replacement characters.
 export usize encodeWide(u16[] text, u8![] destination) {
     usize! offset = 0, written = 0;

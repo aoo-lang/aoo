@@ -10,14 +10,13 @@ trait HashMapAccess<Hash K, type V> {
 }
 
 /// A hash table that owns its keys and values and iterates in unspecified order.
-/// Lookup and removal take expected constant time, and insertion takes amortized
-/// expected constant time. Storage grows in proportion to the table capacity.
-/// Inserting a new key may invalidate pointers, including when the table is
-/// rebuilt at the same capacity. Replacing an existing value or removing
-/// another key keeps a surviving entry at the same address. Removal invalidates
-/// pointers to the removed entry. Clearing or destroying the table invalidates all
-/// entry pointers. Implements [`Clone`] when both the key and the value support `Clone` or `dup`.
-/// A `void` value type supports the named operations. For a collection of keys alone, use [`HashSet`].
+///
+/// - Lookup and removal take expected constant time, and insertion takes amortized expected constant time. Storage grows in proportion to the table capacity.
+/// - Inserting a new key may invalidate pointers, including when the table is rebuilt at the same capacity.
+/// - Replacing an existing value or removing another key keeps a surviving entry at the same address.
+/// - Removal invalidates pointers to the removed entry. Clearing or destroying the table invalidates all entry pointers.
+/// - A `void` value type supports the named operations. For a collection of keys alone, use [`HashSet`].
+/// - Implements [`Clone`] when both the key and the value support `Clone` or `dup`.
 ///
 /// ```aoo
 /// import std:container:HashMap;
@@ -77,8 +76,8 @@ public:
     /// Borrows the value mutably. Available for non-void value types. Panics if the key is absent.
     V!* op[]!<Hash Q := K>(self!, Q key) if V != void { V!* value = self.getMut<Q>(key) else panic("key not found"); return value; }
 
-    /// Takes a key and value. For an equal key, keeps the stored key, destroys the
-    /// incoming key and returns the old value. A new key returns `None`.
+    /// Takes a key and value. For an equal key, keeps the stored key, destroys the incoming key and returns the old value. A new key returns `None`.
+    ///
     /// Panics on capacity overflow or allocation failure.
     Option<V> insert(self!, ~K key, ~V value) {
         u64 hash = Hash:hash(key, self.seedValue);
@@ -91,7 +90,9 @@ public:
     }
 
     /// Borrows an existing value mutably or inserts and borrows the supplied value.
+    ///
     /// Both arguments are evaluated and consumed even on a hit.
+    ///
     /// Panics on capacity overflow or allocation failure.
     V!* getOrInsert(self!, ~K key, ~V value) {
         u64 hash = Hash:hash(key, self.seedValue);
@@ -114,6 +115,7 @@ public:
     void clear(self!) => self.table = module:ProbeTable<Entry<K, V>>:new();
 
     /// Copies keys and values using [`std:Clone`] where available and `dup` otherwise.
+    ///
     /// Pointers and slices are copied as views.
     HashMap<K, V> clone(self) if canCopy<K> && canCopy<V> {
         HashMap<K, V>! result = {table = module:ProbeTable<Entry<K, V>>:new(), seedValue = self.seedValue};
@@ -135,8 +137,8 @@ public:
     }
 
     /// Yields mutable entry pointers for updating their values.
-    /// Modify only `value`. Keep each entry in its original slot and do not
-    /// replace, move out or swap whole entries.
+    ///
+    /// Modify only `value`. Keep each entry in its original slot and do not replace, move out or swap whole entries.
     Entry<K, V>!*~>void op in!(self!) {
         for usize position in 0..self.table.capacity() {
             if self.table.occupied(position) { yield self.table.entryMut(position); }
@@ -144,6 +146,7 @@ public:
     }
 
     /// Takes the table and yields its owned keys and values in unspecified order.
+    ///
     /// Destroying the iterator also destroys any entries that have not been yielded.
     Pair<K, V>~>void intoEntries(~self!) {
         for usize position in 0..self.table.capacity() {
@@ -156,12 +159,12 @@ public:
 }
 
 /// A hash table that owns unique keys and iterates in unspecified order.
-/// Lookup and removal take expected constant time, and insertion takes
-/// amortized expected constant time. Inserting a new key may invalidate pointers,
-/// including after a rebuild at the same capacity. Removing another key keeps a
-/// surviving key at the same address. Removal invalidates pointers to the removed
-/// key, and clearing or destroying the set invalidates all key pointers.
-/// Implements [`Clone`] when the key supports `Clone` or `dup`.
+///
+/// - Lookup and removal take expected constant time, and insertion takes amortized expected constant time.
+/// - Inserting a new key may invalidate pointers, including after a rebuild at the same capacity.
+/// - Removing another key keeps a surviving key at the same address.
+/// - Removal invalidates pointers to the removed key, and clearing or destroying the set invalidates all key pointers.
+/// - Implements [`Clone`] when the key supports `Clone` or `dup`.
 ///
 /// ```aoo
 /// import std:container:HashSet;
@@ -187,8 +190,8 @@ public:
         return entry->key();
     }
 
-    /// Takes the key and returns whether it was added. An equal stored key stays
-    /// in place and the supplied key is destroyed.
+    /// Takes the key and returns whether it was added. An equal stored key stays in place and the supplied key is destroyed.
+    ///
     /// Panics on capacity overflow or allocation failure.
     bool insert(self!, ~K key) => self.items.insert(~key, void) == None;
 
@@ -199,6 +202,7 @@ public:
     void clear(self!) => self.items.clear();
 
     /// Copies the keys using [`std:Clone`] where available and `dup` otherwise.
+    ///
     /// Pointers and slices are copied as views.
     HashSet<K> clone(self) if canCopy<K> { return {items = self.items.clone()}; }
 
@@ -212,6 +216,7 @@ public:
     }
 
     /// Takes the set and yields its owned keys in unspecified order.
+    ///
     /// Destroying the iterator also destroys any keys that have not been yielded.
     K~>void intoEntries(~self) {
         for Pair<K, void> entry in self.items.intoEntries() { yield entry.first; }

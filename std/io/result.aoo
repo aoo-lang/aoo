@@ -28,6 +28,7 @@ else:
 /// Supplies bytes in order to a consumer such as [`std:io:Reader`].
 export trait ByteSource {
     /// Writes at most the supplied buffer length. An empty buffer returns Data(0) without reading.
+    ///
     /// For a nonempty buffer, return a positive count in Data, End at end of input, or Failed on error.
     ReadResult<usize> read(self!, u8![] buffer);
 }

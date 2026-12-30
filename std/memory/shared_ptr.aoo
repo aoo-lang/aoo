@@ -9,6 +9,7 @@ public:
 }
 
 /// Shares ownership of a heap value. The last owner destroys the value.
+///
 /// A default-initialized pointer is empty. Owners that share a value also share mutations.
 ///
 /// ```aoo
@@ -24,6 +25,7 @@ export type SharedPtr<type T> {
 
 public:
     /// Moves the value into a new shared allocation and returns its first owner.
+    ///
     /// Returns an empty pointer and destroys the value if allocation fails.
     SharedPtr<T> adopt(~T obj) => {cb = alloc(ControlBlock<T> {value = obj, strongCount = 1})};
 

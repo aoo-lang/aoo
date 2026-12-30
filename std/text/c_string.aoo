@@ -8,12 +8,14 @@ trait CStringStorage {
 }
 
 /// Owns a byte string terminated by a zero byte for C APIs.
+///
 /// Use [`toCString`] to allocate a copy and [`CString:ptr`] to borrow it.
 export type CString {
     u8!* bytes;
 
 public:
     /// Borrows the first byte, which is the terminator for an empty string.
+    ///
     /// Keep this CString alive for as long as the pointer is used.
     u8* ptr(self) => self.bytes;
 
@@ -32,6 +34,7 @@ public:
 }
 
 /// Copies text and appends a trailing zero. Returns None if a zero already occurs in the input.
+///
 /// Panics on length overflow or allocation failure. Uses one allocation and time linear in the input length.
 ///
 /// ```aoo

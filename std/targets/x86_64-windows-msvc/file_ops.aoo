@@ -62,6 +62,7 @@ export Result<void, IoError> write(u8[] path, u8[] bytes) {
 }
 
 /// Opens or creates a file and writes all bytes at its end.
+///
 /// Other handles can change the file between finding its end and writing.
 export Result<void, IoError> append(u8[] path, u8[] bytes) {
     File! file = (module:FileInternals in File):openHandle(path, 0xC0000000, 4) else return auto;
@@ -120,6 +121,7 @@ public:
 }
 
 /// Returns the direct child names of a directory, in no guaranteed order.
+///
 /// The directory itself and its parent are excluded.
 export Result<Array<String>, IoError> entries(u8[] path) {
     Array<u16> wide = toWide(path) else return Err(Other(123));

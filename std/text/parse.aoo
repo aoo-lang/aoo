@@ -6,12 +6,13 @@ import std:internal:decimal:parseNumber;
 import std:primitive:Number;
 
 /// Parses a complete decimal number in the requested numeric type.
-/// An optional sign precedes the digits. Leading zeros do not change the base.
-/// Floating-point input may include a decimal point and an exponent. At least one digit is required in the significand and in any exponent.
-/// Returns `None` for malformed or out-of-range input, including whitespace, trailing text, `inf` and `nan`.
-/// Use [`std:text:Text:trim`] first if the text may contain surrounding whitespace. Unsigned types reject a minus sign, including in `-0`.
-/// Floating-point rounding is to nearest with ties to even. A result that rounds to infinity is out of range, and underflow to zero preserves the sign.
-/// Parsing uses time linear in the input length and fixed auxiliary space.
+///
+/// - An optional sign precedes the digits. Leading zeros do not change the base.
+/// - Floating-point input may include a decimal point and an exponent. At least one digit is required in the significand and in any exponent.
+/// - Returns `None` for malformed or out-of-range input, including whitespace, trailing text, `inf` and `nan`.
+/// - Use [`std:text:Text:trim`] first if the text may contain surrounding whitespace. Unsigned types reject a minus sign, including in `-0`.
+/// - Floating-point rounding is to nearest with ties to even. A result that rounds to infinity is out of range, and underflow to zero preserves the sign.
+/// - Parsing uses time linear in the input length and fixed auxiliary space.
 ///
 /// ```aoo
 /// import std:text:parse;

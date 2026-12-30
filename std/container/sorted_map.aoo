@@ -329,9 +329,10 @@ TreeCursor<K, V> beginRange<type K, type V, type Q>(OrderedTree<K, V> tree, Q fr
 }
 
 /// Owns key-value pairs in key order. Lookups, insertions and removals take logarithmic time.
-/// Inserting a new key or deleting a key may invalidate pointers into the map. Clearing or destroying the map invalidates all of them.
-/// Replacing only a value preserves all entry addresses. A map with `V = void` has no subscript operators.
-/// Use [`SortedSet`] when you only need keys in sorted order, or [`std:container:Set`] or [`std:container:HashSet`] for hashed keys.
+///
+/// - Inserting a new key or deleting a key may invalidate pointers into the map. Clearing or destroying the map invalidates all of them.
+/// - Replacing only a value preserves all entry addresses. A map with `V = void` has no subscript operators.
+/// - Use [`SortedSet`] when you only need keys in sorted order, or [`std:container:Set`] or [`std:container:HashSet`] for hashed keys.
 ///
 /// ```aoo
 /// import std:container:SortedMap;
@@ -376,6 +377,7 @@ public:
     }
 
     /// Takes the key and value. Replacing a value retains the stored key and returns the previous value.
+    ///
     /// The unused incoming key is destroyed. Adding a new key returns None and may panic on allocation failure.
     Option<V> insert(self!, ~K key, ~V value) {
         if auto existing = self.tree.find(key) {
@@ -392,6 +394,7 @@ public:
     }
 
     /// Takes the key and fallback value. If the key exists, destroys both arguments and borrows the existing value.
+    ///
     /// Otherwise inserts the entry and borrows the inserted value. May panic on allocation failure.
     V!* getOrInsert(self!, ~K key, ~V value) {
         if auto entry = self.tree.find(key) { return &entry->value!; }
@@ -404,6 +407,7 @@ public:
     Entry<K, V>*? last(self) => trailing<K, V>(self.tree.root).item();
 
     /// Borrows entries from the lower bound through the keys strictly below the upper bound.
+    ///
     /// The bounds are used during the call. The returned iterator holds positions in the tree.
     Entry<K, V>*~>void range<type Q := K>(self, Q from, Q to) {
         TreeCursor<K, V> start = beginRange<K, V, Q>(self.tree, from, to);
@@ -414,14 +418,17 @@ public:
     /// Borrows entries in ascending key order.
     Entry<K, V>*~>void op in(self) => entriesBetween<K, V, Entry<K, V>*>(leading<K, V>(self.tree.root), {});
     /// Borrows entries in ascending key order and allows changing each entry's value.
+    ///
     /// Modify only `value`. Do not replace, move, or swap the stored entry itself.
     Entry<K, V>!*~>void op in!(self!) => entriesBetween<K, V, Entry<K, V>!*>(leading<K, V>(self.tree.root), {});
 
     /// Takes the map apart and yields owned pairs in ascending key order.
+    ///
     /// Destroying the iterator before exhaustion destroys its remaining entries.
     Pair<K, V>~>void intoEntries(~self) => consumeTree<K, V>(~self.tree);
 
     /// Copies the map into independent storage when both the key and value types can be copied.
+    ///
     /// Implements [`std:Clone`] under the same condition and prefers that trait over `dup` for each type.
     SortedMap<K, V> clone(self) if canCopy<K> && canCopy<V> {
         SortedMap<K, V>! result = SortedMap<K, V>:new();
@@ -438,6 +445,7 @@ public:
 }
 
 /// Owns unique keys in key order. Lookups, insertions and removals take logarithmic time.
+///
 /// Inserting or deleting a key may invalidate pointers into the set. Clearing or destroying the set invalidates all of them.
 ///
 /// ```aoo
@@ -467,6 +475,7 @@ public:
     bool contains<type Q := K>(self, Q key) => self.get<Q>(key) != void;
 
     /// Takes the key. Returns true on insertion, or destroys the duplicate and retains the original.
+    ///
     /// May panic on allocation failure.
     bool insert(self!, ~K key) {
         if self.tree.find(key) != void { return false; }
@@ -493,6 +502,7 @@ public:
     }
 
     /// Borrows keys from the lower bound through the keys strictly below the upper bound.
+    ///
     /// The bounds are used during the call. The returned iterator holds positions in the tree.
     K*~>void range<type Q := K>(self, Q from, Q to) {
         TreeCursor<K, void> start = beginRange<K, void, Q>(self.tree, from, to);
@@ -504,10 +514,12 @@ public:
     K*~>void op in(self) => readKeys<K>(leading<K, void>(self.tree.root), {});
 
     /// Takes the set apart and yields owned keys in ascending order.
+    ///
     /// Destroying the iterator before exhaustion destroys its remaining keys.
     K~>void intoEntries(~self) => consumeKeys<K>(~self.tree);
 
     /// Copies the set into independent storage when the key type can be copied.
+    ///
     /// Implements [`std:Clone`] under the same condition and prefers that trait over `dup` for keys.
     SortedSet<K> clone(self) if canCopy<K> {
         SortedSet<K>! result = SortedSet<K>:new();

@@ -115,6 +115,7 @@ void writeConsole(void* handle, Decoder! decoder, u8[] bytes) {
 }
 
 /// Sends UTF-8 to a Windows console or bytes to a redirected standard stream.
+///
 /// Pass true for stderr and false for stdout. Stops on a write failure without reporting it to the caller.
 ///
 /// ```aoo

@@ -77,7 +77,7 @@ def sticky_hover_bindings(compiler: Path, root: Path) -> None:
     container_text = container.read_bytes().decode()
     memory_text = memory.read_bytes().decode()
     array_docs = (
-        "An owned sequence of elements. Growth invalidates pointers and slices into it.\n"
+        "An owned sequence of elements. Growth invalidates pointers and slices into it.\n\n"
         "Removing elements destroys or transfers them. Insertion and removal may move later elements without growing the array.\n"
         "\n"
         "```aoo\n"
@@ -100,8 +100,8 @@ def sticky_hover_bindings(compiler: Path, root: Path) -> None:
         "```"
     )
     alloc_docs = (
-        "Allocates `size` uninitialized bytes using the C allocator.\n"
-        "Returns null if allocation fails. A zero-byte request follows the C allocator's behavior.\n"
+        "Allocates `size` uninitialized bytes using the C allocator.\n\n"
+        "Returns null if allocation fails. A zero-byte request follows the C allocator's behavior.\n\n"
         "Release the allocation with std:memory:free after destroying any values stored there.\n"
         "\n"
         "```aoo\n"
@@ -137,8 +137,8 @@ def sticky_hover_bindings(compiler: Path, root: Path) -> None:
             exact(client, memory, memory_text, snippet, "release",
                   "(alias = free) void release(~void*? _Block)", plaintext=True, prototype="(C) void free(void *_Block)")
         exact(client, memory, memory_text, "free<", "free", "export void free<type T>(T!* p)",
-              "Releases a live heap allocation at its original address.\n"
-              "Destroy any values in the allocation first. All pointers and slices into the allocation become invalid.\n"
+              "Releases a live heap allocation at its original address.\n\n"
+              "Destroy any values in the allocation first. All pointers and slices into the allocation become invalid.\n\n"
               "See the example for std:memory:alloc.", plaintext=True)
 
 

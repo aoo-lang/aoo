@@ -432,8 +432,8 @@ def container_contexts(compiler: Path) -> None:
         clone = next(i for i, line in enumerate(std.read_text("utf-8").splitlines(), 1) if "trait Clone" in line)
         exact(client, path, code, "result.append(self[..])", "append",
               "void Array<T>:append(self!, T[] items) if canCopy<T>",
-              f"Copies the elements of `items`, using [`std:Clone`]({std.as_uri()}#L{clone}) in preference to `dup`.\n"
-              "The source may be a slice into this array. Growth invalidates pointers and slices.\n"
+              f"Copies the elements of `items`, using [`std:Clone`]({std.as_uri()}#L{clone}) in preference to `dup`.\n\n"
+              "The source may be a slice into this array. Growth invalidates pointers and slices.\n\n"
               "Panics on capacity overflow or allocation failure.\n\n"
               "```aoo\n"
               "import std:container:Array;\n"

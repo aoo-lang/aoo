@@ -177,7 +177,7 @@ def standard_forwarded_packs(compiler: Path, root: Path) -> None:
     signature = ("void ByteSink:appendFormat<u8[auto]... Pieces, Printable... Ts>(self!, Ts... args) "
                  "if Pieces:len == 0 || Pieces:len == Ts:len + 1")
     docs = (
-        "Writes argument displays in order with no implicit separator.\n"
+        "Writes argument displays in order with no implicit separator.\n\n"
         "A formatted string interleaves its literal pieces with the argument displays.\n"
         "\n"
         "```aoo\n"

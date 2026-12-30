@@ -9,6 +9,7 @@ void destroyDyn<type T>(void* address) {
 }
 
 /// Owns a heap value and provides access through the trait `Tr`.
+///
 /// Dropping the owner destroys the concrete value and releases the allocation.
 ///
 /// ```aoo

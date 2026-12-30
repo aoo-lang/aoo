@@ -17,7 +17,9 @@ import std:internal:text:{
 bool is_bytes<type U> = if (U:type:is_array) U:type:ElementType == u8 else U == u8[] || U == u8![];
 
 /// An owned byte string. Text need not be valid UTF-8 and has no trailing terminator.
+///
 /// The length, indexes and ranges count bytes. Use [`String:codePoints`] to decode Unicode code points.
+///
 /// Growth invalidates pointers and slices. Operations that grow the string panic on capacity overflow or allocation failure.
 ///
 /// ```aoo
@@ -54,6 +56,7 @@ public:
     usize len(self) => self.bytes.len();
 
     /// Appends bytes, including embedded zero bytes. The source may be a slice into this string.
+    ///
     /// Growth invalidates pointers and slices into the string.
     void append(self!, u8[] text) => self.bytes.append(text);
 
@@ -71,6 +74,7 @@ public:
     }
 
     /// Appends formatted arguments as in [`std:io:ByteSink:appendFormat`].
+    ///
     /// Growth invalidates pointers and slices into the string.
     void appendFormat<u8[auto]... Pieces, Printable... Ts>(self!, Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 => ByteSink:appendFormat<...Pieces>(self!, ...args);
 
@@ -139,15 +143,19 @@ public:
     /// Tests whether the string ends with these bytes.
     bool endsWith(self, u8[] suffix) => endsWith(self[..], suffix);
     /// Returns the first matching byte offset or None. An empty part matches at zero.
+    ///
     /// Each candidate offset can require a comparison of the whole part.
     Option<usize> find(self, u8[] part) => find(self[..], part);
     /// Tests whether the string contains these bytes.
     bool contains(self, u8[] part) => contains(self[..], part);
     /// Borrows the bytes between leading and trailing ASCII whitespace.
+    ///
     /// The returned slice expires when the string is destroyed or grows.
     u8[] trim(self) => trim(self[..]);
     /// Yields borrowed segments at each separator, including empty segments.
+    ///
     /// Takes the separator descriptor. Keep its bytes and the string's bytes valid while using the iterator or its results.
+    ///
     /// Panics for an empty separator.
     ///
     /// ```aoo
@@ -162,9 +170,11 @@ public:
     /// ```
     u8[]~>void split(self, ~u8[] separator) => split(self[..], ~separator);
     /// Yields borrowed nonempty words separated by ASCII whitespace.
+    ///
     /// Keep the string's bytes valid while using the iterator or its results.
     u8[]~>void words(self) => words(self[..]);
     /// Yields borrowed lines and strips LF or CRLF, keeping lone CR and true empty lines.
+    ///
     /// Keep the string's bytes valid while using the iterator or its results.
     u8[]~>void lines(self) => lines(self[..]);
     /// Changes ASCII uppercase letters to lowercase in place.
@@ -175,6 +185,7 @@ public:
     }
 
     /// Hashes all bytes, including any embedded zeros, with the supplied seed.
+    ///
     /// Equal bytes in a string, byte slice or byte array give the same hash.
     trait Hash {
         u64 hash(self, u64 seed) => Hash:hash(self[..], seed);
@@ -184,7 +195,9 @@ public:
     trait Ordered {}
 
     /// Tests whether this string sorts before another string, byte slice or byte array.
+    ///
     /// The first differing byte decides the order. A shorter prefix sorts first.
+    ///
     /// Compares raw bytes in either operand order, including zeros and invalid UTF-8.
     bool op<<type U>(self, U other) if U == String || is_bytes<U> { return self.compareBytes(other[..] as u8[]) < 0; }
 

@@ -17,6 +17,7 @@ public:
 export type JsonMismatch {
 public:
     /// The field and zero-based index path from the root. The root itself has an empty path.
+    ///
     /// Non-identifier keys are written in brackets with JSON string quoting.
     String path;
     String message;

@@ -6,6 +6,7 @@ import std:io:{ByteSink, IoError};
 usize writerCapacity = 1024;
 
 /// Buffers writes to a file. The first error is retained and stops further writes.
+///
 /// Call [`Writer:close`] to flush and close while checking for errors.
 ///
 /// ```aoo
@@ -30,6 +31,7 @@ public:
     Writer new(~File file) => {file = Some(~file)};
 
     /// Appends bytes, flushing when the buffer fills. Does nothing after the first error.
+    ///
     /// Use [`Writer:flush`] or [`Writer:close`] to receive any stored error.
     void append(self!, u8[] bytes) {
         usize! start = 0;
@@ -70,6 +72,7 @@ public:
     }
 
     /// Consumes the writer, flushing and closing its file even if flushing fails.
+    ///
     /// If both operations fail, returns the first error.
     Result<void, IoError> close(~self) {
         Writer! owner = self;

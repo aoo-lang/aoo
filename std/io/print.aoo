@@ -17,9 +17,10 @@ type Stream {
 bool piecesLenValid<usize P, usize N> = P == 0 || P == N + 1;
 
 /// Writes to standard output without appending a newline.
-/// Ordinary arguments concatenate, with no separator. A formatted string interleaves its literal text and argument displays.
-/// The Windows console decodes UTF-8 across display fragments. Redirection keeps the byte stream and the standard stream's newline convention.
-/// Output errors are not reported to the caller.
+///
+/// - Ordinary arguments concatenate, with no separator. A formatted string interleaves its literal text and argument displays.
+/// - The Windows console decodes UTF-8 across display fragments. Redirection keeps the byte stream and the standard stream's newline convention.
+/// - Output errors are not reported to the caller.
 ///
 /// ```aoo
 /// import std:io:{print, println};
@@ -33,6 +34,7 @@ export void print<u8[auto]... Pieces, Printable... Ts>(Ts... args) if piecesLenV
 }
 
 /// Writes to standard output and appends a newline.
+///
 /// Follows the argument and error behavior of [`std:io:print`].
 ///
 /// ```aoo
@@ -47,6 +49,7 @@ export void println<u8[auto]... Pieces, Printable... Ts>(Ts... args) if piecesLe
 }
 
 /// Writes to standard error without appending a newline.
+///
 /// Follows the argument and error behavior of [`std:io:print`].
 ///
 /// ```aoo
@@ -61,6 +64,7 @@ export void eprint<u8[auto]... Pieces, Printable... Ts>(Ts... args) if piecesLen
 }
 
 /// Writes to standard error and appends a newline.
+///
 /// Follows the argument and error behavior of [`std:io:print`].
 ///
 /// ```aoo

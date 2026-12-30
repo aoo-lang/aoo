@@ -5,10 +5,11 @@ import std:Option;
 import std:internal:hash:randomWord;
 
 /// Computes a lookup hash using a caller-supplied seed.
-/// Values that compare equal must produce the same hash for the same seed.
-/// Implementations for composite values can pass the hash of one field as the
-/// seed for the next. Hashes can change between runs.
-/// The standard implementations panic if process entropy is unavailable.
+///
+/// - Values that compare equal must produce the same hash for the same seed.
+/// - Implementations for composite values can pass the hash of one field as the seed for the next.
+/// - Hashes can change between runs.
+/// - The standard implementations panic if process entropy is unavailable.
 ///
 /// ```aoo
 /// import std:Hash;
@@ -73,6 +74,7 @@ public:
     }
 
     /// Mixes the last bytes and finalizes the hash.
+    ///
     /// The high byte of tail is the total message length modulo 256.
     u64 finish(self!, u64 tail) {
         self.block(tail);
@@ -82,6 +84,7 @@ public:
     }
 
     /// Mixes the remaining message, after the given count of preceding bytes.
+    ///
     /// The preceding bytes must have been mixed as complete words.
     u64 finishBytes(self!, u8[] text, usize preceding) {
         usize length = text.len();

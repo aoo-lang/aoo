@@ -12,11 +12,10 @@ trait SlotHandleParts<type Tag> {
 }
 
 /// An implicitly copyable reference to a slot number and its generation, each stored in 32 bits.
-/// The default handle finds nothing. A removed value's handle never finds a
-/// subsequent value in the same table. Use distinct tag types to prevent
-/// accidental interchange between tables. Tables with the same tag share
-/// handle types and do not check table identity at runtime.
-/// Handles compare by slot number and then by generation.
+///
+/// - The default handle finds nothing. A removed value's handle never finds a subsequent value in the same table.
+/// - Tables with the same tag share handle types and do not check table identity at runtime. Use distinct tag types to prevent accidental interchange between tables.
+/// - Handles compare by slot number and then by generation.
 export type SlotHandle<type Tag> {
     u32 slot = !0u32, generation = 0;
     dup = auto;
@@ -64,12 +63,12 @@ u32 slotBlock(u32 index) {
 usize slotOffset(u32 index, u32 block) => (index - ((1u32 << block) - 1)) as usize;
 
 /// An owning table that gives each inserted value a [`SlotHandle`].
-/// Insertion, lookup and removal take constant time. Values stay at their
-/// original addresses across insertions and removal of other slots. Removing
-/// a value invalidates its handle and pointers. Clearing or destroying the
-/// table invalidates all its element pointers.
-/// Iteration is by slot number. Blocks retain space for past slots, including
-/// any permanently retired slots. Iteration scans the slots issued so far.
+///
+/// - Insertion, lookup and removal take constant time.
+/// - Values stay at their original addresses across insertions and removal of other slots.
+/// - Removing a value invalidates its handle and pointers. Clearing or destroying the table invalidates all its element pointers.
+/// - Iteration is by slot number and scans the slots issued so far.
+/// - Blocks retain space for past slots, including any permanently retired slots.
 ///
 /// ```aoo
 /// import std:container:{SlotHandle, SlotTable};
@@ -157,6 +156,7 @@ public:
     usize len(self) => self.live;
 
     /// Takes ownership of the value and returns a handle to its stable slot.
+    ///
     /// Panics on slot-number exhaustion, capacity overflow or allocation failure.
     SlotHandle<Tag> insert(self!, ~T value) {
         SlotHandle<Tag> handle = self.reserveSlot();
@@ -167,8 +167,10 @@ public:
     }
 
     /// Takes a factory, gives it the new handle and stores the value it returns.
-    /// The handle can be stored in that value. The slot is published when the
-    /// factory finishes. Panics on slot-number exhaustion, capacity overflow or allocation failure.
+    ///
+    /// The handle can be stored in that value. The slot is published when the factory finishes.
+    ///
+    /// Panics on slot-number exhaustion, capacity overflow or allocation failure.
     SlotHandle<Tag> insertWith<type F>(self!, ~F! make) if T(SlotHandle<Tag>) in F {
         SlotHandle<Tag> handle = self.reserveSlot();
         T value = make(handle);
@@ -205,8 +207,8 @@ public:
     }
 
     /// Transfers the value out and invalidates its handle, or returns `None`.
-    /// Other values and their addresses stay valid. A slot whose generation is
-    /// exhausted is retired permanently.
+    ///
+    /// Other values and their addresses stay valid. A slot whose generation is exhausted is retired permanently.
     Option<T> remove(self!, SlotHandle<Tag> handle) {
         u32 index = handle.number();
         if !self.current(handle, index) { return None; }
@@ -217,6 +219,7 @@ public:
     }
 
     /// Destroys all live values and invalidates their handles and pointers.
+    ///
     /// Keeps the allocated blocks and generation history for reuse.
     void clear(self!) {
         for u32 index in 0..self.nextSlot {
@@ -228,10 +231,9 @@ public:
         }
     }
 
-    /// Copies values using [`Clone`] where available and `dup` otherwise.
-    /// Copies the slot numbers and generations so that a live handle works in
-    /// both tables at the time of the copy. The two tables then change independently.
-    /// Pointers and slices stored as values are copied as views.
+    /// Copies values using [`Clone`] where available and `dup` otherwise. Pointers and slices stored as values are copied as views.
+    ///
+    /// Copies the slot numbers and generations so that a live handle works in both tables at the time of the copy. The two tables then change independently.
     SlotTable<T, Tag> clone(self) if canCopy<T> {
         SlotTable<T, Tag>! result = SlotTable<T, Tag>:new();
         for u32 index in 0..self.nextSlot {
@@ -253,8 +255,9 @@ public:
         SlotTable<T, Tag> clone(self) => self.clone();
     }
 
-    /// Yields live handles in slot order. The current handle may be removed in
-    /// the loop body. The traversal stops at the slot limit captured when it starts.
+    /// Yields live handles in slot order.
+    ///
+    /// The current handle may be removed in the loop body. The traversal stops at the slot limit captured when it starts.
     SlotHandle<Tag>~>void handles(self) {
         u32 stop = self.nextSlot;
         for u32 index in 0..stop {

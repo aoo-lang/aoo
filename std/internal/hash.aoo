@@ -22,8 +22,8 @@ public Option<u64> readHashSeed<type F>(F draw) if Option<u32>() in F {
 }
 
 /// Returns the shared seed for hash table lookups during this run.
-/// The first call obtains the seed from the operating system and panics if the
-/// operating system cannot supply it.
+///
+/// The first call obtains the seed from the operating system and panics if the operating system cannot supply it.
 ///
 /// ```aoo
 /// import std:internal:hash:hashSeed;

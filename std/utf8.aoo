@@ -1,4 +1,5 @@
 /// This module is for internal use by the standard library only and may change at any time.
+///
 /// Handles the same UTF-8 byte sequences in strings and standard streams.
 module std:internal:utf8;
 

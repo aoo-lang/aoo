@@ -1,4 +1,5 @@
 /// This module is for internal use by the standard library only and may change at any time.
+///
 /// Shared scans for strings and byte slices.
 module std:internal:text;
 

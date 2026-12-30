@@ -245,10 +245,10 @@ def hover_sections(compiler: Path, root: Path) -> None:
                    "if piecesLenValid<Pieces:len, Ts:len>")
     details = "Pieces = (pack)\nTs = (pack u8[14])\nargs:len = 1"
     print_docs = (
-        "Writes to standard output without appending a newline.\n"
-        "Ordinary arguments concatenate, with no separator. A formatted string interleaves its literal text and argument displays.\n"
-        "The Windows console decodes UTF-8 across display fragments. Redirection keeps the byte stream and the standard stream's newline convention.\n"
-        "Output errors are not reported to the caller.\n"
+        "Writes to standard output without appending a newline.\n\n"
+        "- Ordinary arguments concatenate, with no separator. A formatted string interleaves its literal text and argument displays.\n"
+        "- The Windows console decodes UTF-8 across display fragments. Redirection keeps the byte stream and the standard stream's newline convention.\n"
+        "- Output errors are not reported to the caller.\n"
         "\n"
         "```aoo\n"
         "import std:io:{print, println};\n"
@@ -259,7 +259,7 @@ def hover_sections(compiler: Path, root: Path) -> None:
     )
     io_docs = "Buffered byte input and output, standard streams, and byte sources and destinations."
     panic_docs = (
-        "Reports a fatal error to standard error and terminates the process.\n"
+        "Reports a fatal error to standard error and terminates the process.\n\n"
         "Flushes standard output and writes `panic: ` followed by the message and a newline. No stack unwinding occurs.\n"
         "\n"
         "```aoo\n"

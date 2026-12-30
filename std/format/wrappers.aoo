@@ -19,6 +19,7 @@ void writePadding<ByteSink S>(S! out, u8 byte, usize count) {
 }
 
 /// A floating-point value formatted with a fixed number of fractional digits.
+///
 /// Use [`fixed`] to create one.
 export type Fixed<Float T> {
     T value;
@@ -35,10 +36,11 @@ public:
 }
 
 /// Formats a floating-point value with exactly `digits` digits after the point.
-/// Zero digits omit the decimal point. Midpoints round to even.
-/// Infinities and NaNs use the ordinary spelling and have no fractional digits.
-/// Untyped numeric literals use `f64`. A typed value keeps its original precision.
-/// Writing takes time proportional to the digits written.
+///
+/// - Zero digits omit the decimal point. Midpoints round to even.
+/// - Infinities and NaNs use the ordinary spelling and have no fractional digits.
+/// - Untyped numeric literals use `f64`. A typed value keeps its original precision.
+/// - Writing takes time proportional to the digits written.
 ///
 /// ```aoo
 /// import std:{text:String, format:fixed};
@@ -48,6 +50,7 @@ public:
 export Fixed<T> fixed<Float T := f64>(T x, usize digits) => Fixed<T>:new(x, digits);
 
 /// An unsigned integer formatted in lower-case hexadecimal.
+///
 /// Use [`hex`] to create one.
 export type Hex<UnsignedInteger T> {
     T value;
@@ -78,9 +81,10 @@ public:
 }
 
 /// Formats an unsigned integer in lower-case hexadecimal, without a prefix.
-/// `width` is the minimum number of digits, padded with zeros on the left.
-/// Width zero adds no padding, and narrow widths keep all digits.
-/// Writing takes time proportional to the digits written.
+///
+/// - `width` is the minimum number of digits, padded with zeros on the left.
+/// - Width zero adds no padding, and narrow widths keep all digits.
+/// - Writing takes time proportional to the digits written.
 ///
 /// ```aoo
 /// import std:{text:String, format:hex};
@@ -90,6 +94,7 @@ public:
 export Hex<T> hex<UnsignedInteger T>(T x, usize width := 0) => Hex<T>:new(x, width);
 
 /// A Unicode scalar displayed as its UTF-8 bytes.
+///
 /// Use [`character`] to create one.
 export type Character {
     u32 codePoint;
@@ -132,6 +137,7 @@ public:
 }
 
 /// Displays a Unicode scalar in UTF-8 instead of displaying its numeric value.
+///
 /// Surrogates and values above U+10FFFF become U+FFFD.
 ///
 /// ```aoo
@@ -142,10 +148,11 @@ public:
 export Character character(u32 codePoint) => Character:new(codePoint);
 
 /// An owned copy of a display with optional spaces around it.
-/// The column width is the sum of the decoded code points' widths.
-/// Combining marks and U+200D take zero columns and Unicode wide and fullwidth characters take two.
-/// Alignment measures the rendered bytes in a single pass. Preparing the copy panics if allocation fails.
-/// Use [`alignLeft`], [`alignRight`] or [`alignCenter`] to create one.
+///
+/// - The column width is the sum of the decoded code points' widths.
+/// - Combining marks and U+200D take zero columns and Unicode wide and fullwidth characters take two.
+/// - Alignment measures the rendered bytes in a single pass. Preparing the copy panics if allocation fails.
+/// - Use [`alignLeft`], [`alignRight`] or [`alignCenter`] to create one.
 export type Aligned {
     String text;
     usize left;
@@ -173,6 +180,7 @@ usize alignmentPadding(String text, usize width) {
 }
 
 /// Renders the input now and pads on the right to at least `width` terminal columns.
+///
 /// The returned value keeps the rendered bytes. Width zero keeps the whole display.
 ///
 /// ```aoo
@@ -187,6 +195,7 @@ export Aligned alignLeft<Printable T>(T value, usize width) {
 }
 
 /// Renders the input now and pads on the left to at least `width` terminal columns.
+///
 /// The returned value keeps the rendered bytes. Width zero keeps the whole display.
 ///
 /// ```aoo
@@ -201,6 +210,7 @@ export Aligned alignRight<Printable T>(T value, usize width) {
 }
 
 /// Renders the input now and divides the padding between both sides.
+///
 /// An odd spare space goes on the right. Width zero keeps the whole display.
 ///
 /// ```aoo

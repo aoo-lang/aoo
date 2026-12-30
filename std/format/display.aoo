@@ -21,5 +21,6 @@ export trait Display {
 }
 
 /// A value that implements [`Display`], or a const or mutable pointer to that trait.
+///
 /// Trait pointers select the formatting implementation at runtime.
 export trait Printable = Display | Display* | Display!*;

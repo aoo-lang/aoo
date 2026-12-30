@@ -10,6 +10,7 @@ public trait JsonAccess {
 Json nullValue = Null;
 
 /// A JSON value. Object fields are kept in insertion order.
+///
 /// Cloning recursively copies the strings, arrays, and objects.
 ///
 /// ```aoo
@@ -36,6 +37,7 @@ export enum Json {
     Object(Map<String, Json>),
 
     /// Borrows an object field, or null if the key is absent or the value is not an object.
+    ///
     /// The borrowed value is valid until its owner is destroyed or the object is modified.
     Json* op[](self, u8[] key) {
         match self {

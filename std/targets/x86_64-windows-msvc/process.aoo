@@ -50,6 +50,7 @@ String argument(u16[] text, usize!* cursor, bool executable) {
 }
 
 /// Reads the Windows command line and returns independent UTF-8 argument strings.
+///
 /// The first item is the program name. Quotation and backslashes follow Windows C runtime rules.
 ///
 /// ```aoo
@@ -70,6 +71,7 @@ export Array<String> args() {
 }
 
 /// Looks up a Windows environment variable and returns an independent UTF-8 copy.
+///
 /// Returns None for a missing variable or invalid name. An empty value is still present.
 export Option<String> env(u8[] name) {
     Array<u16> wide = toWide(name) else return None;
