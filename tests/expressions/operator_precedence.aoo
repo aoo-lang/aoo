@@ -47,3 +47,12 @@ void postfixOperators(u8[4] items, u32 count, u64 limit) {
     c ++; // Error: `++` directly follows its operand. Write `c++`.
     bool below = count as u64 < limit; // OK: A comparison, because the `<` after `u64` follows trivia.
 }
+
+bool small<type T> = T:type:size < 4;
+
+u8 code<type T>(T value) if small<T> => 1; // OK: The matching `>` is followed by `=>`, so `small<T>` has comptime arguments.
+
+u8 named(usize n) => match n {
+    pick<true> => 2; // OK: The same in a pattern.
+    else => 3;
+};
