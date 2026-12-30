@@ -154,19 +154,26 @@ namespace AOO::Frontend {
                 if (branch->head.type) return Input::Always;
                 const auto condition = reads(branch->head.condition, true);
                 if (condition == Input::Always) return condition;
-                const auto* yes = std::get_if<ExprID>(&branch->thenBranch);
-                const auto* no = std::get_if<ExprID>(&branch->otherwise);
-                if (!yes || !no) return Input::Always;
+                const auto arm = [&](const BodySyntax& body) {
+                    const auto* expr = std::get_if<ExprID>(&body);
+                    return expr ? reads(*expr) : Input::Always;
+                };
                 if (condition == Input::None) {
-                    if (definition) if (const auto selected = definition->boolean(branch->head.condition))
-                        return reads(*selected ? *yes : *no);
-                    const auto* test = use(file, ungroup(file, branch->head.condition));
-                    if (test && test->target.kind == "literal" && test->name)
-                        return reads(interner.text(*test->name) == "true" ? *yes : *no);
+                    const auto test = branch->head.condition;
+                    auto selected = definition ? definition->boolean(test) : knownBranchTest(file, test);
+                    if (!selected && !definition && !current
+                        && (std::holds_alternative<StmtID>(branch->thenBranch) || std::holds_alternative<StmtID>(branch->otherwise))
+                        && checker().definitionConditionInput(file, test, checker())) {
+                        selected = checker().checkingTrial([&](Derived& trial) -> std::optional<bool> {
+                            if (trial.constantExpression(file, test, fixedType(deferred)) == error || !trial.result.diagnostics.empty()) return {};
+                            return trial.knownCondition(file, test);
+                        });
+                        if (selected) independentBranchTests.emplace(Site{file, ungroup(file, test).index}, *selected);
+                    }
+                    if (selected) return arm(*selected ? branch->thenBranch : branch->otherwise);
                 }
-                const auto left = reads(*yes);
-                if (!definition && left != Input::Always) return left;
-                const auto right = reads(*no);
+                const auto left = arm(branch->thenBranch);
+                const auto right = arm(branch->otherwise);
                 return left == right ? std::max(left, condition) : Input::Possible;
             }
             if (std::holds_alternative<MatchExpr>(syntax) || std::holds_alternative<UnwrapExpr>(syntax)
@@ -226,8 +233,10 @@ namespace AOO::Frontend {
             if (!generic) return invalidParameters(item.comptimeParameters) ? error : deferred;
             std::vector<ID> arguments(params.items.size(), deferred);
             std::vector<bool> supplied(arguments.size());
+            std::vector<ID> patterns(current ? arguments.size() : 0, deferred);
             ComptimeDefaultSites defaults;
-            if (auto issue = checker().explicitArguments(file, *args, params, *generic, arguments, supplied, defaults)) return *issue;
+            if (auto issue = checker().explicitArguments(file, *args, params, *generic, arguments, supplied, defaults, {}, {}, nullptr, &patterns))
+                return *issue;
             for (std::size_t i = 0; i < arguments.size(); ++i) {
                 if (arguments[i] != deferred) continue;
                 if (params.items[i].defaults.empty() && !params.items[i].pack)
@@ -243,7 +252,7 @@ namespace AOO::Frontend {
             if (fresh) {
                 if (invalidAtConstantDefinition(ref.file, vars.type, item.initializer)) {
                     cached->second.value = error;
-                    return invalidConstantInitializer(ast(ref.file).exprs[item.initializer.index].source);
+                    return invalidConstantInitializer(ref.file, item.initializer);
                 }
                 // A failed constant has a cache slot of its own. Propagate
                 // the error through its callers and keep checking other uses.
@@ -262,7 +271,8 @@ namespace AOO::Frontend {
                 if (lexical.instance) current->owner = lexical.instance->owner;
                 for (std::size_t i = 0; i < arguments.size(); ++i) bind(params.items[i].name, fixedType(arguments[i]));
                 const auto want = valueTypeAt(type(ref.file, vars.type), ast(ref.file).types[vars.type.index].source);
-                const auto actual = constantExpression(ref.file, item.initializer, {want, writtenPattern(ref.file, vars.type, want)});
+                cached->second.pattern = writtenPattern(ref.file, vars.type, want);
+                const auto actual = constantExpression(ref.file, item.initializer, {want, cached->second.pattern});
                 auto value = knownValue(ref.file, item.initializer, want);
                 if (actual == error || want == error) value = error;
                 else if (value != deferred && needsRelocation(value))
@@ -270,7 +280,7 @@ namespace AOO::Frontend {
                         {ast(ref.file).exprs[item.initializer.index].source, "The initializer produces an address constant."}
                     });
                 else if (value == deferred && !pendingConstant(ref.file, item.initializer))
-                    value = invalidConstantInitializer(ast(ref.file).exprs[item.initializer.index].source);
+                    value = invalidConstantInitializer(ref.file, item.initializer);
                 cached->second.value = value;
                 current->signature = value.index <= inferred.index ? value : result.table[value].parts.front();
                 current = constantCallers.back().instance;
@@ -293,6 +303,12 @@ namespace AOO::Frontend {
             setConstant(file, id, value);
             record(file, id).constantInstance = cached->second.index;
             record(file, id).builtin = "comptime-value";
+            // Callers sharing the constant value can still write different type arguments.
+            if (current && cached->second.pattern.index > inferred.index) {
+                for (std::size_t i = 0; i < patterns.size(); ++i) if (patterns[i] == deferred) patterns[i] = arguments[i];
+                if (patterns != arguments)
+                    local.expressionPatterns[patternSite(file, id.index)] = result.table.valueType(substitute(*generic, cached->second.pattern, patterns));
+            }
             return result.table[value].parts.front();
         }
 
@@ -426,7 +442,7 @@ namespace AOO::Frontend {
                     if (expression(file, *item.repeat, fixedType(result.table.primitive("usize"))) == error) return error;
                     const auto value = record(file, *item.repeat).constantBits;
                     if (!value && validatingDefault() && pendingConstant(file, *item.repeat)) return deferred;
-                    if (!value) return fail(item.at.source, "type.repeat-count", "A repetition count must be compile-time known.");
+                    if (!value) return failConstant(file, *item.repeat, {"type.repeat-count", "A repetition count must be compile-time known.", item.at.source});
                     if (!*value) return fail(item.at.source, "type.repeat-count", "A repetition count must be positive.");
                     count = *value;
                 }

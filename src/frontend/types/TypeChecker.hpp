@@ -401,7 +401,8 @@ namespace AOO::Frontend {
                                 return d.severity == DiagnosticSeverity::Error && d.range.file == at.file && at.begin <= d.range.begin && d.range.end <= at.end;
                             }
                         )
-                    ) fail(at, "type.global-initializer", "A global initializer must be compile-time known or contain only permitted address constants.");
+                    ) failConstant(ref->file, init, {"type.global-initializer",
+                        "A global initializer must be compile-time known or contain only permitted address constants.", at});
                 }
             }
             checkUninstantiatedConstantUses();
@@ -433,7 +434,9 @@ namespace AOO::Frontend {
                 result.expandedFields.emplace(type, members.fields);
             finishRequiredChecks();
             completeReflectionFacts();
-            std::erase_if(result.diagnostics, [&](const Diagnostic& diagnostic) { return result.discarded(diagnostic.range); });
+            std::erase_if(result.diagnostics, [&](const Diagnostic& diagnostic) {
+                return result.discarded(diagnostic.originalRange.value_or(diagnostic.range));
+            });
             std::erase_if(result.diagnostics, [&](const Diagnostic& diagnostic) {
                 return std::ranges::any_of(implementationDiagnostics, [&](const Diagnostic& definition) {
                     return diagnostic.range == definition.range && diagnostic.code == definition.code && diagnostic.message == definition.message;
@@ -605,6 +608,13 @@ namespace AOO::Frontend {
                 evaluation.checkDefinitions(definitions, definitionDependencies, independent);
                 GenericBodyChecks::publishIndependent(std::move(independent), result.diagnostics);
             }
+            if (!dependentShortNames.empty()) {
+                std::set<SourceRange> reported;
+                std::erase_if(result.diagnostics, [&](const Diagnostic& diagnostic) {
+                    const auto at = diagnostic.originalRange.value_or(diagnostic.range);
+                    return diagnostic.code == "type.unknown-name" && dependentShortNames.contains(at) && !reported.insert(at).second;
+                });
+            }
             finishInstantiationPaths();
             return std::move(result);
         } catch (const InstantiationLimit& limit) {
@@ -698,7 +708,8 @@ namespace AOO::Frontend {
 
         inline GenericBodyChecks::PackIterations definitionPackIterations(FileID file, ExprID iterable) {
             if (const auto pack = reflectionPack(file, iterable))
-                return {true, concreteType(pack->owner) ? std::optional{pack->length} : std::nullopt};
+                return {true, concreteType(pack->owner) ? std::optional{pack->length} : std::nullopt,
+                    dependentVariantContext(pack->variantPattern)};
             const auto* member = std::get_if<MemberExpr>(&ast(file).exprs[iterable.index].syntax);
             if (!member || !possibleFieldPack(use(file, iterable))) return {};
             const auto pack = memberPack(file, iterable);
@@ -1073,6 +1084,7 @@ namespace AOO::Frontend {
             const bool runtime = field || (!reflected && runtimePackBindings.contains({name->target.binding->file, name->target.binding->begin}));
             const auto& elements = result.table[pack].parts;
             const auto count = reflected ? reflected->length : elements.size();
+            const auto pattern = runtime && !field ? bindingPattern(name, pack) : pack;
             const bool mut = head.type && writtenMutableType(file, *head.type);
             // On an invalid pack loop, do not lower the whole pack as an ordinary iterator.
             if (field) statementRecord(file, id).packIterations = 0;
@@ -1120,7 +1132,9 @@ namespace AOO::Frontend {
                         loopHandles.erase(site);
                         return end;
                     }
-                    bind(head.name, runtime ? bindingType(fixedType(element), mut) : fixedType(element));
+                    const auto& patterns = result.table[pattern].parts;
+                    const auto written = i < patterns.size() ? patterns[i] : element;
+                    bind(head.name, runtime ? bindingType({element, written}, mut) : fixedType(element));
                     return statement(file, loop.body, returns);
                 });
                 local = std::move(savedScope);

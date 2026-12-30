@@ -307,15 +307,25 @@ namespace AOO::Frontend {
                         return checker.fail(at, "type.ambiguous-operator", "More than one visible trait supplies this comparison on an operand.");
                     if (!match.ref) return deferred;
                 }
+                const auto operandPattern = actual == deferred ? checker.operatorOperandPattern(file, self, owner, match, 0) : deferred;
+                if (checker.checkingDefinitions && checker.dependentVariantContext(operandPattern)) {
+                    auto expected = unboundOperand();
+                    expected.pattern = operandPattern;
+                    if (checker.expression(file, operand, expected) == error) return error;
+                }
                 ArgumentFailure failure;
                 const auto signature = checker.selectOperator(file, id, match, owner, 0, operand, actual, &failure, nullptr, deferred, probe);
                 if (failure.parameter) return checker.argumentFailure(at, failure);
+                // The declaration can supply a contextual type before the
+                // receiver has a concrete operator instance.
+                if (checker.checkingDefinitions && signature == deferred && operandPattern.index > inferred.index)
+                    return checker.expression(file, operand, fixedType(operandPattern), true);
                 if (signature.index <= inferred.index) return signature;
                 const auto& parts = checker.result.table[signature].parts;
                 if (parts.size() != 3 || !checker.result.table.accepts(parts[2], actual, true)) return deferred;
                 if (!checker.operatorDecl(*match.ref).comptimeParameters)
                     return actual == deferred
-                        ? checker.expression(file, operand, fixedType(parts[2]), true)
+                        ? checker.expression(file, operand, {parts[2], operandPattern == deferred ? parts[2] : operandPattern}, true)
                         : actual;
                 return checker.readRecord(file, operand).type;
             };
@@ -489,6 +499,16 @@ namespace AOO::Frontend {
             const bool simpleLeft = !a || leftKind == ArgumentKind::Contextual;
             const bool simpleRight = !b || rightKind == ArgumentKind::Contextual;
             const auto needsType = [&](ExprID operand) { return requiresOperandType(file, operand) || constants.matches(operand); };
+            if (checkingDefinitions) {
+                const auto checkContext = [&](ExprID operand, ExprID peer, std::optional<ID> actual, std::optional<ID> other) {
+                    if (actual || !other) return true;
+                    const auto pattern = expressionPattern(file, peer);
+                    return !dependentReceiverType(pattern) || expression(file, operand, {*other, pattern}) != error;
+                };
+                const bool leftOK = checkContext(*left, *right, a, b);
+                const bool rightOK = checkContext(*right, *left, b, a);
+                if (!leftOK || !rightOK) return error;
+            }
             const auto natural = [&](Derived& checker, bool fallback) {
                 const auto independently = [&](ExprID operand, std::optional<ID> type, bool simple) {
                     return type ? *type : simple ? deferred : checker.expression(file, operand);
@@ -537,18 +557,18 @@ namespace AOO::Frontend {
                 if (leftKind == ArgumentKind::Quoted && rightKind != ArgumentKind::Quoted) x = quote(*left, y);
                 if (rightKind == ArgumentKind::Quoted) y = quote(*right, x);
                 if (leftKind == ArgumentKind::Quoted && rightKind == ArgumentKind::Quoted) x = quote(*left, y);
-                const auto contextual = [&](ExprID operand, ArgumentKind kind, ID other) {
+                const auto contextual = [&](ExprID operand, ArgumentKind kind, ID other, ExprID peer) {
                     if (sequence(other)) {
                         auto context = fixedType(deferred);
                         if ((op == "==" || op == "!=") && branched(operand)) context.stringLiteral = stringArray(other);
                         return fallback || context.stringLiteral != deferred ? checker.expression(file, operand, context) : deferred;
                     }
                     if (builtinContext(other, operand) || (fallback && kind == ArgumentKind::Contextual))
-                        return checker.expression(file, operand, fixedType(other));
+                        return checker.expression(file, operand, {other, checker.expressionPattern(file, peer)});
                     return fallback ? checker.expression(file, operand) : deferred;
                 };
-                if (!a && leftKind != ArgumentKind::Quoted) x = contextual(*left, leftKind, y);
-                if (!b && rightKind != ArgumentKind::Quoted) y = contextual(*right, rightKind, x);
+                if (!a && leftKind != ArgumentKind::Quoted) x = contextual(*left, leftKind, y, *right);
+                if (!b && rightKind != ArgumentKind::Quoted) y = contextual(*right, rightKind, x, *left);
                 return std::pair{x, y};
             };
             const auto primary = op == "!=" ? std::string_view{"=="} : op == "<=" || op == ">=" ? op.substr(0, 1) : op;
@@ -842,6 +862,7 @@ namespace AOO::Frontend {
             } else if (result.table[pattern].form == TypeForm::Iterator) {
                 pattern = iterationElement(pattern, view);
             } else pattern = actual;
+            const bool writtenMutable = result.table[pattern].form == TypeForm::Mutable;
             pattern = result.table.valueType(pattern);
             const auto badBinding = [&](std::string_view code, std::string_view message) {
                 fail(head.at.source, std::string(code), std::string(message));
@@ -860,7 +881,8 @@ namespace AOO::Frontend {
                 badBinding("type.iteration-type", "This iterator produces no value to bind. Use for void in iterable.");
                 return;
             }
-            if (view && mut && result.table[element].form != TypeForm::Mutable) {
+            if (view && mut && result.table[element].form != TypeForm::Mutable
+                && !(result.table[actual].name == "void" && writtenMutable)) {
                 badBinding("own.loop-grant", "The iterable must grant access to mutable elements.");
                 return;
             }

@@ -3,6 +3,7 @@
 #include <bit>
 #include <cstdint>
 
+#include "ConstantBranch.hpp"
 #include "IntegerValue.hpp"
 #include "LiteralEvaluator.hpp"
 #include "TypeCheckingState.hpp"
@@ -477,6 +478,17 @@ namespace AOO::Frontend {
                 && std::ranges::all_of(type.captures, [&](ID capture) { return knownTypePattern(capture); });
         }
 
+        // A trait default can only call members declared by its own trait.
+        inline bool dependentReceiverType(ID pattern) const {
+            const auto form = result.table[result.table.valueType(pattern)].form;
+            return form == TypeForm::Parameter || form == TypeForm::DependentType
+                || form == TypeForm::PackElement;
+        }
+
+        inline bool dependentVariantContext(ID pattern) const {
+            return dependentReceiverType(pattern) || result.table[result.table.valueType(pattern)].form == TypeForm::TraitSelf;
+        }
+
         inline bool incompleteCType(ID id) const {
             const auto& shape = result.table[result.table.valueType(id)];
             if (!shape.declaration) return false;
@@ -594,14 +606,53 @@ namespace AOO::Frontend {
         };
         DefaultEvaluation* evaluatingDefault = nullptr;
 
-        inline ID rejectDefault(SourceRange at, std::optional<SourceRange> address = {}) {
+        inline std::optional<bool> knownCondition(FileID file, ExprID id) {
+            const auto& value = record(file, id);
+            const auto& type = result.table[value.type];
+            if (value.condition) return {};
+            if ((type.name == "bool" || type.form == TypeForm::TraitImplementation || type.form == TypeForm::Nullable) && value.constantBits)
+                return *value.constantBits != 0;
+            if (type.form == TypeForm::Nullable && value.constantValue && result.table[*value.constantValue].function) return true;
+            return {};
+        }
+
+        std::map<Site, bool> independentBranchTests;
+
+        inline std::optional<bool> knownBranchTest(FileID file, ExprID id) {
+            if (const auto known = knownCondition(file, id)) return known;
+            id = ungroup(file, id);
+            if (const auto known = independentBranchTests.find({file, id.index}); known != independentBranchTests.end())
+                return known->second;
+            if (const auto* test = use(file, id); test && test->target.kind == "literal" && test->name) {
+                const auto word = interner.text(*test->name);
+                if (word == "true" || word == "false") return word == "true";
+            }
+            return {};
+        }
+
+        inline std::optional<SourceRange> nonconstantBranch(FileID file, ExprID id) {
+            return constantBranch(ast(file), id, [&](ExprID test) { return knownBranchTest(file, test); });
+        }
+
+        inline ID failConstant(FileID file, ExprID id, Diagnostic diagnostic) {
+            const auto block = nonconstantBranch(file, id);
+            if ((block || diagnostic.code == "type.constant-initializer")
+                && compilerErrorIn(result.diagnostics, block.value_or(diagnostic.range))) {
+                explainFailure();
+                return error;
+            }
+            return fail(constantBranchDiagnostic(std::move(diagnostic), block));
+        }
+
+        inline ID rejectDefault(FileID file, ExprID id, SourceRange at, std::optional<SourceRange> address = {}) {
             explainFailure();
             const Site site{at.file, at.begin};
             if (defaultErrors.contains(site)) return error;
             if (address)
                 defaultDiagnostics.try_emplace(site, "type.default-address", "The default cannot use an address constant in a value computation.", *address);
             else
-                defaultDiagnostics.try_emplace(site, "type.default-constant", "A field or parameter default must be known at compile time.", at);
+                defaultDiagnostics.try_emplace(site, constantBranchDiagnostic(
+                    {"type.default-constant", "A field or parameter default must be known at compile time.", at}, nonconstantBranch(file, id)));
             return error;
         }
 
@@ -614,10 +665,11 @@ namespace AOO::Frontend {
 
         std::set<Site> invalidConstantSites;
 
-        inline ID invalidConstantInitializer(SourceRange at) {
+        inline ID invalidConstantInitializer(FileID file, ExprID initializer) {
+            const auto at = ast(file).exprs[initializer.index].source;
             explainFailure();
             if (!invalidConstantSites.emplace(at.file, at.begin).second) return error;
-            return fail(at, "type.constant-initializer", "A parametric constant needs a compile-time known initializer.");
+            return failConstant(file, initializer, {"type.constant-initializer", "A parametric constant needs a compile-time known initializer.", at});
         }
 
         inline std::optional<DeclarationRef> parametricConstant(const NameUse* name) const {

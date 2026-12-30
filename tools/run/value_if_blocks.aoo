@@ -1,0 +1,21 @@
+import std:io:println;
+
+u8 global = if (false) { break 10; } else if (false) { break 20; } else 30;
+usize pick<usize N> = if (N == 0) { #error("N must not be 0."); } else N;
+usize chain<usize N> = if (N == 0) { break 1; } else if (N == 1) { break 2; } else N;
+
+type Record<usize N> {
+    public usize value = if (N == 0) { break 1; } else N;
+}
+
+usize size<usize N>() {
+    type Bytes = u8[if (N == 0) { break 1; } else if (N == 1) { break 2; } else N];
+    Bytes bytes = [0; N];
+    return type(bytes):type:len;
+}
+
+i32 main() {
+    Record<6> record {};
+    println(f"{global} {pick<4>} {size<5>()} {record.value} {chain<7>}");
+    return 0;
+}

@@ -249,8 +249,8 @@ namespace AOO::Frontend {
             return actual;
         }
 
-        inline ID checkOperatorOperand(FileID file, ExprID expr, std::optional<ID> actual, ID want, ExpressionUse use) {
-            if (!actual) return expression(file, expr, fixedType(want), true, use);
+        inline ID checkOperatorOperand(FileID file, ExprID expr, std::optional<ID> actual, ID want, ExpressionUse use, ID pattern = deferred) {
+            if (!actual) return expression(file, expr, {want, pattern == deferred ? want : pattern}, true, use);
             const auto& checked = record(file, expr);
             if (checked.type == *actual && checked.expected == result.table.valueType(want)) return *actual;
             return finish(file, expr, *actual, want, true);
@@ -337,15 +337,22 @@ namespace AOO::Frontend {
             if (match.ambiguous) return fail(at, "type.ambiguous-operator", "More than one visible trait supplies this operator form.");
             if (!match.ref) return deferred;
             const bool generic = operatorDecl(*match.ref).comptimeParameters.has_value();
-            const auto sig = selectOperator(file, id, match, owner, receiver, other.expression, other.type.value_or(deferred),
+            const auto pattern = other.type ? deferred : withOperand(self, [&] {
+                return operatorOperandPattern(file, self.expression, owner, match, receiver);
+            });
+            auto sig = selectOperator(file, id, match, owner, receiver, other.expression, other.type.value_or(deferred),
                 &rejected, nullptr, deferred, nullptr, other.expansion);
+            if (sig == deferred && checkingDefinitions && !generic && pattern.index > inferred.index
+                && !match.trait && !operatorDecl(*match.ref).condition)
+                sig = traitSignature(*match.ref, owner, match.trait);
             if (sig.index <= inferred.index) return sig;
             if (!generic) {
                 const auto want = result.table[sig].parts[receiver ? 1 : 2];
-                if (withOperand(other, [&] { return checkOperatorOperand(file, other.expression, other.type, want, ExpressionUse::Value); }) == error)
+                if (withOperand(other, [&] { return checkOperatorOperand(file, other.expression, other.type, want, ExpressionUse::Value, pattern); }) == error)
                     return error;
             }
             record(file, id).target = match.ref;
+            record(file, id).trait = match.trait;
             record(file, id).instance = match.instance;
             return result.table[sig].parts.front();
         }
@@ -489,7 +496,7 @@ namespace AOO::Frontend {
             const auto pattern = inferTarget ? expected.pattern : writtenPattern(file, cast.target, target);
             if (current) local.expressionPatterns[patternSite(file, id.index)] = pattern;
             if (source == target && !literals(file).matches(cast.operand)
-                && knownTypePattern(pattern) && expressionPattern(file, cast.operand) == pattern)
+                && knownTypePattern(pattern) && expressionPattern(file, cast.operand, PatternUse::RedundantCast) == pattern)
                 result.diagnostics.push_back({"type.redundant-cast", "This value already has the target type.", at, {}, DiagnosticSeverity::Warning});
             const auto& from = result.table[source];
             const auto& to = result.table[target];
@@ -664,6 +671,18 @@ namespace AOO::Frontend {
                 return unknownHoleOperation();
             }
             if (rejected) return fail(std::move(*rejected));
+            if (checkingDefinitions) {
+                // A nominal specialization can gain a trait operator. Wait for
+                // selection before checking a bare name against its parameter.
+                const auto pending = [&](std::optional<ID> owner, ExprID other, std::size_t receiver) {
+                    if (!owner || result.table[*owner].form != TypeForm::Nominal || concreteType(*owner)) return false;
+                    const auto* name = operandName(file, other);
+                    return name && name->target.status == NameStatus::None && std::ranges::any_of(traits, [&](const auto& trait) {
+                        return findOperator(trait.second.operators, op, 2, receiver).has_value();
+                    });
+                };
+                if ((!rhsType && pending(lhsType, rhs, 0)) || (!lhsType && pending(rhsType, lhs, 1))) return deferred;
+            }
             auto left = lhsType ? *lhsType : leftLiteral ? deferred : inLeft([&] { return expression(file, lhs, unboundOperand()); });
             auto right = rhsType ? *rhsType : rightLiteral ? deferred : expression(file, rhs, unboundOperand());
             if (left == error || right == error) return error;

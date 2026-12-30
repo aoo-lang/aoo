@@ -89,6 +89,7 @@ UNREACHABLE = {
     "trait_query_order": (16, 17, 18),
     "type_aliases": (42, 43, 46, 51),
     "unwrap_blocks": (25,),
+    "value_if_blocks": (3, 3),
 }
 
 
@@ -973,13 +974,19 @@ def pack_and_format_runs(compiler: Path, cwd: Path) -> int:
         (CASES / "pack_folds.aoo", ("--no-std",), b"", b""),
         (CASES / "pack_reflection.aoo", ("--no-std",), b"", b""),
         (CASES / "dispatch_slots.aoo", ("--no-std",), b"", b""),
+        (CASES / "alias_pack_deduction.aoo", ("--no-std",), b"", b""),
+        (CASES / "value_if_blocks.aoo", (), b"30 4 5 6 7\n", b""),
+        (CASES / "void_mutable_views.aoo", ("--no-std",), b"", b""),
+        (CASES / "variant_operands.aoo", ("--no-std",), b"", b""),
+        (CASES / "nested_pack_aliases.aoo", ("--no-std",), b"", b""),
     )
     mir = cwd / "pack-format.jsonl"
     image = cwd / "pack-format.exe"
     for source, options, stdout, stderr in cases:
         for flags in ((), ("-O2",)):
             timeout = 240 if source == examples / "json.aoo" and flags == ("-O2",) else 60
-            compile_ok(compiler, cwd, source, *options, *flags, "--emit", f"mir={mir}", "--emit", f"exe={image}", timeout=timeout)
+            compile_ok(compiler, cwd, source, *options, *flags, "--emit", f"mir={mir}", "--emit", f"exe={image}",
+                       unreachable=UNREACHABLE.get(source.stem, ()), timeout=timeout)
             bodies = records("mir", mir.read_bytes())
             incomplete = [row["function"] for row in bodies if not row["complete"]]
             check(bodies and not incomplete, f"{source.name} {flags}: incomplete MIR {incomplete}")
@@ -987,6 +994,10 @@ def pack_and_format_runs(compiler: Path, cwd: Path) -> int:
                 for name in ("bytes", "wide", "scalar", "emptyScalar", "fixedWide"):
                     instances = [row for row in bodies if row["function"] == name and "instance" in row]
                     check(len(instances) == 1, f"{name}: explicit and formatted arguments used different instances")
+            if source.name == "alias_pack_deduction.aoo":
+                instances = [row["result"] for row in bodies if row["function"] == "of"]
+                check(sorted(instances) == ["Row<u16, u8>", "Row<u8, u16>", "Row<u8>"],
+                      f"Aliased and direct calls have different instances: {instances}")
             program = invoke(image, cwd=cwd)
             check(program.returncode == 0 and program.stdout.replace(b"\r\n", b"\n") == stdout
                   and program.stderr.replace(b"\r\n", b"\n") == stderr,

@@ -1,0 +1,37 @@
+type Row<type... Ts> {
+public:
+    usize count;
+    u32 digits;
+
+    Row<...Ts> of(Ts... values) {
+        u32! digits = 0;
+        for auto value in values { digits = 10 * digits + (value as u32); }
+        return {count = Ts:len, digits = digits};
+    }
+
+    Row<...Ts> take(~Ts... values) => Row<...Ts>:of(...values);
+}
+
+type Lead<type... Us> = Row<u8, ...Us>;
+type Front<type... Us> = Lead<u16, ...Us>;
+type Back<type... Us> = Lead<...Us, u16>;
+type Third<type... Us> = Front<u32, ...Us>;
+
+type Holder<type... Ts> {
+    public Lead<u16, ...Ts> row;
+}
+
+void take<type... Ts>(Lead<u16, ...Ts> row) {}
+Lead<u16, ...Ts> build<type... Ts>(Lead<u16, ...Ts> row) => dup row;
+
+i32 main() {
+    auto front = Front:of(1, 2, 3u32);
+    auto back = Back:of(1, 2u32, 3);
+    auto third = Third:of(1, 2, 3, 4u64);
+    #error_if(type(front) != Row<u8, u16, u32> || Front<u32> != type(front), "Wrong prefix.");
+    #error_if(type(back) != Row<u8, u32, u16> || Back<u32> != type(back), "Wrong suffix.");
+    #error_if(type(third) != Row<u8, u16, u32, u64> || Third<u64> != type(third), "Wrong nested alias.");
+    Holder<u32> holder {row = front};
+    take<u32>(holder.row);
+    return if (build<u32>(holder.row).digits == 123 && back.digits == 123 && third.digits == 1234) 0 else 1;
+}

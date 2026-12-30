@@ -1,0 +1,40 @@
+type Row<type... Ts> {
+public:
+    usize count;
+    u32 digits;
+
+    Row<...Ts> of(Ts... values) {
+        u32! digits = 0;
+        for auto value in values { digits = 10 * digits + (value as u32); }
+        return {count = Ts:len, digits = digits};
+    }
+
+    Row<...Ts> take(~Ts... values) => Row<...Ts>:of(...values);
+}
+
+type Lead<type... Us> = Row<u8, ...Us>;
+type Split<type A, type... Us> = Row<A, ...Us>;
+type Tail<type... Us> = Row<...Us, u8>;
+type Twice<type... Us> = Lead<...Us>;
+
+i32 main() {
+    auto single = Lead:of(1);
+    auto lead = Lead:of(1, 2u16);
+    auto split = Split:of(1u8, 2u16);
+    auto tail = Tail:of(1u16, 2);
+    auto twice = Twice:of(1, 2u16);
+    u8 first = 1;
+    u16 second = 2;
+    auto moved = Lead:take(~first, ~second);
+    auto named = Lead:of(values := 1; 2u16);
+    auto explicitLead = Lead<u16>:of(1, 2);
+    auto canonical = Row<u8, u16>:of(1, 2);
+    []Row<u8, u16>(u8, u16) build = Lead:of;
+    Row<u8, u16> contextual = Lead:of(1, 2);
+    #error_if(type(single) != Row<u8> || type(lead) != Row<u8, u16>, "Lead deduction changed.");
+    #error_if(type(split) != Row<u8, u16> || type(tail) != Row<u16, u8>, "Alias argument order changed.");
+    #error_if(type(twice) != Row<u8, u16> || type(moved) != Row<u8, u16>, "Alias pack deduction changed.");
+    return if (single.count == 1 && single.digits == 1 && lead.digits == 12 && split.digits == 12 && tail.digits == 12
+        && build(1, 2).digits == 12 && explicitLead.digits == 12 && contextual.digits == 12
+        && twice.digits == 12 && moved.digits == 12 && named.digits == 12 && canonical.digits == 12) 0 else 1;
+}

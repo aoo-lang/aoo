@@ -56,6 +56,7 @@ namespace AOO::Frontend {
             bool pointerForwarded = false;
             bool forwardsReadOnlyPointer = false;
             bool invalidForwardingForm = false;
+            std::optional<ID> writtenTrait{};
         };
         struct PendingRequirement {
             const ComptimeParameterList* parameters;
@@ -216,6 +217,8 @@ namespace AOO::Frontend {
             std::set<Key> initialized;
             std::map<Site, ID> bindingPatterns;
             std::map<std::tuple<FileID, std::size_t, ExpansionPath>, ID> expressionPatterns, applicationPatterns;
+            std::set<std::tuple<FileID, std::size_t, ExpansionPath>> variantOnlyExpressions;
+            std::set<Site> variantOnlyBindings;
         };
         Scope global, local;
         FunctionInstance* current = nullptr;
@@ -313,6 +316,7 @@ namespace AOO::Frontend {
         struct ConstantInstance {
             std::optional<ID> value;
             std::size_t index = 0;
+            ID pattern = deferred;
         };
         std::map<ConstantKey, ConstantInstance> constantInstances;
         std::optional<SourceRange> constantUse;
@@ -589,12 +593,13 @@ namespace AOO::Frontend {
             const auto at = diagnostic.range;
             if (!index.files.at(at.file)->hasError(at)) {
                 if (
-                    (!activeTypeAliases.empty() || (current && current->trait))
+                    (diagnostic.originalRange || !activeTypeAliases.empty() || (current && current->trait))
                     && std::ranges::any_of(
                         result.diagnostics,
                         [&](const Diagnostic& d) {
                             return d.range.file == at.file && d.range.begin == at.begin && d.range.end == at.end
                                 && d.code == diagnostic.code && d.message == diagnostic.message
+                                && (!diagnostic.originalRange || d.originalRange == diagnostic.originalRange)
                                 && (!current || !current->trait || !d.instantiation || *d.instantiation == currentID);
                         }
                     )
@@ -841,6 +846,7 @@ namespace AOO::Frontend {
             std::optional<bool> value;
             bool failedTraitQuery = false;
             bool invalid = false;
+            bool constantBranchFailure = false;
         };
         std::map<ConditionKey, EvaluatedCondition> evaluatedConditions;
         std::map<ConditionKey, std::size_t> activeConditions;

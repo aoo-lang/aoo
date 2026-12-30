@@ -7,6 +7,33 @@ from test_frontend import check, diagnostics, run, ROOT
 from .dump import Dump
 
 
+def check_alias_pack_distribution(executable: Path) -> None:
+    declaration = (ROOT / "tools/run/alias_pack_deduction.aoo").read_text(encoding="utf-8").split("i32 main()", 1)[0]
+    for call in ("Lead:of()", "Row<u8>:of()", "Tail:of()"):
+        source = declaration + f"void exercise() {{ auto result = {call}; }}"
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        check([row[-1] for row in diagnostics(result)] == ["type.argument-distribution"], result.stderr.decode())
+    nested = (ROOT / "tools/run/nested_pack_aliases.aoo").read_text(encoding="utf-8")
+    result = run(executable, "--emit", "mir", "--literal-code", nested)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+    mapped = ("type Row<type... Ts> {} type Pointers<type... Ts> = Row<u8, ...Ts*>; "
+              "type More<type... Us> = Pointers<u16, ...Us>; "
+              'void probe() { #error_if(More<u32> != Row<u8, u16*, u32*>, "Wrong mapped types."); }')
+    result = run(executable, "--emit", "mir", "--literal-code", mapped)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+    for suffix, code in (
+        ("void probe() { auto missing = Front:of(1); }", "type.argument-distribution"),
+        ("type Bad<type... Us> = Row<Us>;", "type.bare-pack"),
+    ):
+        result = run(executable, "--emit", "types", "--literal-code", nested.split("i32 main()", 1)[0] + suffix)
+        check([row[-1] for row in diagnostics(result)].count(code) == 1, result.stderr.decode())
+
+    defaulted = declaration.replace("of(Ts... values)", "of(Ts... values := 1u8; 2u16)")
+    source = defaulted + "void exercise() { auto one = Lead:of(); auto two = Lead:of(auto); auto three = Lead:of(values := auto); }"
+    result = run(executable, "--emit", "mir", "--literal-code", source)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+
 def check_parameter_packs(executable: Path) -> None:
     source = ("usize sum<type... Ts>(Ts... values) { usize! total = 0; "
               "for auto value in values { total += value as usize; } return total; } "

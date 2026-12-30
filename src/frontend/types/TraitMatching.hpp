@@ -238,7 +238,8 @@ namespace AOO::Frontend {
             if (!answer) {
                 const auto at = impl.condition->at.source;
                 if (conditionErrors.emplace(at.file, at.begin, at.file, at.begin).second)
-                    fail(at, "type.declaration-condition", "A trait implementation condition must be known at compile time.");
+                    fail(at, "type.declaration-condition", "A trait implementation condition must be known at compile time.",
+                        evaluated.constantBranchFailure ? constantBranchHelp : "");
             }
             return answer.value_or(false);
         }
@@ -269,7 +270,8 @@ namespace AOO::Frontend {
             const auto enabled = evaluated.value;
             if (!owner && !impl.forwarding) markBranch(impl.body.at.source, enabled.value_or(false));
             if (!enabled && !evaluated.invalid && result.diagnostics.size() == before)
-                fail(at, "type.declaration-condition", "A trait implementation condition must be known at compile time.");
+                fail(at, "type.declaration-condition", "A trait implementation condition must be known at compile time.",
+                    evaluated.constantBranchFailure ? constantBranchHelp : "");
             return enabled.value_or(false);
         }
 
@@ -852,6 +854,7 @@ namespace AOO::Frontend {
             const auto& segment = impl.trait.back();
             const auto at = segment.name->at.source;
             if (pattern) identity = substitute(*pattern, identity, arguments);
+            const auto written = identity;
             if (specialized) identity = specializeType(owner, identity);
             if (result.table[identity].form != TypeForm::Trait) {
                 if (identity != error) fail(at, "type.trait", "An implementation needs one concrete trait.");
@@ -867,6 +870,7 @@ namespace AOO::Frontend {
                 return;
             }
             auto& entry = implementations[owner].emplace_back(describeImplementation(ref, identity));
+            if (written != identity) entry.writtenTrait = written;
             if (impl.forwarding) {
                 entry.pointerForwarded = true;
                 entry.forwardsReadOnlyPointer = result.table[matchedTarget.value_or(owner)].parts.front() == identity;

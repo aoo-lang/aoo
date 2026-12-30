@@ -277,8 +277,16 @@ namespace AOO::Frontend {
                     if (arg.expansion) {
                         const auto selected = resolved.expansionUses.find(arg.at.source.begin);
                         if (selected != resolved.expansionUses.end() && selected->second.size() == 1) {
-                            const auto pack = packBinding(&resolved.uses[selected->second.front()], true);
-                            if (packParameters.contains(pack) && result.table[pack].form == TypeForm::Parameter) source = pack;
+                            const auto& use = resolved.uses[selected->second.front()];
+                            const auto pack = packBinding(&use, true);
+                            const auto& shape = result.table[pack];
+                            if (packParameters.contains(pack) && shape.form == TypeForm::Parameter) source = pack;
+                            // A forwarded alias can already have fixed elements on either
+                            // side of an expansion whose length is still unknown.
+                            else if (shape.form == TypeForm::Pack
+                                && (shape.packPatternParameter || std::ranges::any_of(shape.parts, [&](ID part) {
+                                    return result.table[part].packPatternParameter.has_value();
+                                }))) source = pack;
                         }
                     }
                     sources.push_back(source);
@@ -296,6 +304,29 @@ namespace AOO::Frontend {
                                 types[offset] = source;
                                 fixed[offset] = true;
                                 return {};
+                            }
+                            if (const auto& shape = result.table[source]; shape.form == TypeForm::Pack) {
+                                // Map each fixed type now and compose the remaining
+                                // pattern without treating it as a concrete type.
+                                const GenericFunction projection{deferred, {source}};
+                                const auto append = [&](ID item) {
+                                    if (pattern == source) {
+                                        elements.push_back(item);
+                                        return;
+                                    }
+                                    const auto& part = result.table[item];
+                                    const auto element = part.packPatternParameter ? part.parts.front() : item;
+                                    const auto projected = substitute(projection, pattern, {element});
+                                    if (!part.packPatternParameter) elements.push_back(projected);
+                                    else {
+                                        SemanticType mapped{TypeForm::Pack, {}, {projected}};
+                                        mapped.packPatternParameter = part.packPatternParameter;
+                                        elements.push_back(result.table.intern(std::move(mapped)));
+                                    }
+                                };
+                                if (shape.packPatternParameter) append(source);
+                                else for (const auto item : shape.parts) append(item);
+                                continue;
                             }
                             SemanticType mapped{TypeForm::Pack, {}, {pattern}};
                             mapped.packPatternParameter = source;

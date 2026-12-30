@@ -94,7 +94,10 @@ namespace AOO::Frontend {
                     if (t == error || t == deferred) { next.reset(); continue; }
                     if (!result.table[t].name.starts_with('u')) { fail(item->at.source, "type.enum-tag", "A discriminant must be unsigned."); continue; }
                     next = record(file, *item->tag).constantBits;
-                    if (!next) { fail(item->at.source, "type.enum-constant", "A discriminant must be compile-time known."); continue; }
+                    if (!next) {
+                        failConstant(file, *item->tag, {"type.enum-constant", "A discriminant must be compile-time known.", item->at.source});
+                        continue;
+                    }
                 }
                 if (!next) {
                     if (overflow) fail(item->at.source, "type.enum-overflow", "The discriminant exceeds the tag range.");
@@ -630,7 +633,7 @@ namespace AOO::Frontend {
                             )
                                 fail(expr.source, "type.trait-operand", "The trait expression needs grouping for the `in` query.", "Enclose the trait expression in parentheses.");
                             if (checker().invalidAtConstantDefinition(file, vars->type, item.initializer))
-                                invalidConstantInitializer(expr.source);
+                                invalidConstantInitializer(file, item.initializer);
                         }
                         continue;
                     }
@@ -639,6 +642,13 @@ namespace AOO::Frontend {
                     const bool deduced = current && body && result.table.valueType(type(file, vars->type)) == inferred;
                     const auto pattern = deduced ? expressionPattern(file, item.initializer) : writtenPattern(file, vars->type, declaredType);
                     bind(item.name, bindingType({declaredType, pattern}, writtenMutableType(file, vars->type)));
+                    if (deduced && item.name && (!local.variantOnlyExpressions.empty() || !local.variantOnlyBindings.empty())) {
+                        const auto at = item.name->at.source;
+                        auto& variantOnly = scope(at).variantOnlyBindings;
+                        if (expressionPattern(file, item.initializer, PatternUse::RedundantCast) != pattern)
+                            variantOnly.emplace(at.file, at.begin);
+                        else variantOnly.erase({at.file, at.begin});
+                    }
                     if (index.cImports.external(ref)) continue;
                     if (body && !checker().initializeGlobal({file, id, i}, *vars, {declaredType, pattern})) continue;
                     if (body && declaredType != error) {

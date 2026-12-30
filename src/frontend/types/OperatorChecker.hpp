@@ -772,6 +772,7 @@ namespace AOO::Frontend {
             if (sig == error) return error;
             if (sig.index <= inferred.index) return {};
             record(file, id).target = match.ref;
+            record(file, id).trait = match.trait;
             record(file, id).instance = match.instance;
             return result.table[sig].parts.front();
         }
@@ -1061,8 +1062,37 @@ namespace AOO::Frontend {
             return true;
         }
 
+        inline ID operatorSignaturePattern(DeclarationRef ref, ID owner, ID writtenOwner, std::optional<ID> trait, std::size_t receiver) {
+            if (trait) {
+                const auto& op = operatorDecl(ref);
+                if (!op.operation.spelling) return deferred;
+                const auto& members = traits.at(*result.table[*trait].declaration);
+                const auto requirement = findOperator(members.operators, interner.text(*op.operation.spelling),
+                    op.parameters.items.size(), receiver, deferred, owner, *trait);
+                if (!requirement) return deferred;
+                ref = *requirement;
+                trait = traitPattern(owner, writtenOwner, *trait);
+            }
+            const auto& declaration = operatorDecl(ref);
+            const auto parameters = declaration.comptimeParameters ? checker().methodPattern(ref) : std::nullopt;
+            if (declaration.comptimeParameters && !parameters) return deferred;
+            return traitSignature(ref, writtenOwner, trait, parameters ? parameters->parameters : std::vector<ID>{});
+        }
+
+        inline ID operatorOperandPattern(FileID file, ExprID self, ID owner, const OperatorMatch& match, std::size_t receiver) {
+            if (!current) return deferred;
+            const auto writtenOwner = checker().expressionPattern(file, self);
+            if (dependentReceiverType(writtenOwner)) return writtenOwner;
+            if (writtenOwner.index <= inferred.index || (writtenOwner == owner && concreteType(owner))) return deferred;
+            const auto written = operatorSignaturePattern(*match.ref, owner, writtenOwner, match.trait, receiver);
+            const auto& shape = result.table[written];
+            return shape.parts.size() == 3 ? shape.parts[receiver ? 1 : 2] : deferred;
+        }
+
         inline ID indexOperatorSignature(FileID file, ExprID id, OperatorMatch& match, ID owner, ExprID index,
                                          std::optional<ID> argument, bool slice = false) {
+            const auto pattern = slice || argument ? deferred : operatorOperandPattern(file,
+                std::get<IndexExpr>(ast(file).exprs[id.index].syntax).operand, owner, match, 0);
             ID sig;
             if (!checkingDefinitions || concreteType(owner) || result.table[owner].form == TypeForm::TraitSelf)
                 sig = selectOperator(file, id, match, owner, 0, index, argument.value_or(deferred));
@@ -1072,7 +1102,7 @@ namespace AOO::Frontend {
                 sig = specializeType(owner, memberSignature(*match.ref, *op.result, op.parameters, owner));
             }
             if (!slice && sig.index > inferred.index && result.table[sig].parts.size() == 3
-                && checker().checkOperatorOperand(file, index, argument, result.table[sig].parts[2], ExpressionUse::Index) == error) return error;
+                && checker().checkOperatorOperand(file, index, argument, result.table[sig].parts[2], ExpressionUse::Index, pattern) == error) return error;
             return sig;
         }
     };

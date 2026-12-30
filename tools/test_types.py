@@ -59,7 +59,10 @@ from type_checks.operators import (
     check_operator_paths,
     check_trait_operators,
 )
-from type_checks.packs import check_parameter_packs, check_pack_calls, check_field_packs
+from type_checks.packs import check_parameter_packs, check_pack_calls, check_field_packs, check_alias_pack_distribution
+from type_checks.dependent_variants import check_dependent_variants, check_pack_variant_names, check_variant_operands
+from type_checks.value_if_blocks import check_value_if_blocks, check_value_if_diagnostics, check_selected_compiler_errors
+from type_checks.void_mutable_views import check_void_mutable_views
 from type_checks.reflection import check_reflection_errors, check_reflection_records
 from type_checks.rules import (
     type_cases,
@@ -131,6 +134,14 @@ def main() -> None:
         task(check_comptime_value_spelling, executable),
         task(check_parameter_packs, executable),
         task(check_pack_calls, executable),
+        task(check_alias_pack_distribution, executable),
+        task(check_dependent_variants, executable),
+        task(check_variant_operands, executable),
+        task(check_pack_variant_names, executable),
+        task(check_selected_compiler_errors, executable),
+        task(check_value_if_blocks, executable),
+        task(check_value_if_diagnostics, executable),
+        task(check_void_mutable_views, executable),
         task(check_field_packs, executable),
         *type_cases(executable),
         task(check_type_depth, executable),

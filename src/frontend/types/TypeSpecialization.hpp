@@ -128,6 +128,7 @@ namespace AOO::Frontend {
             }
             if (shape.form == TypeForm::DependentType) {
                 auto& expression = *shape.dependentExpression;
+                if (expression.kind == DependentExpression::Kind::BranchType) return pattern;
                 if (expression.kind == DependentExpression::Kind::Element) {
                     auto& subject = shape.parts.front();
                     subject = substitute(generic, subject, arguments, expansion, true);
@@ -351,7 +352,13 @@ namespace AOO::Frontend {
                 if (const auto* s = std::get_if<SliceType>(&node.syntax)) element = s->element;
                 if (const auto* n = std::get_if<NamedType>(&node.syntax); n && n->arguments) args = &*n->arguments;
                 if (const auto* p = std::get_if<PathType>(&node.syntax); p && p->segment.arguments) args = &*p->segment.arguments;
-                if (const auto* of = std::get_if<TypeOf>(&node.syntax)) return expressionPattern(file, of->expression);
+                if (const auto* of = std::get_if<TypeOf>(&node.syntax)) {
+                    // In a trait signature type(self) is resolved without
+                    // checking a separate expression for the receiver.
+                    const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[of->expression.index].syntax);
+                    if (literal && interner.text(literal->spelling) == "self" && current->trait) return selfPattern(actual);
+                    return expressionPattern(file, of->expression);
+                }
                 entry = use(file, *id);
             }
             else {
@@ -392,26 +399,68 @@ namespace AOO::Frontend {
             return bindingPattern(entry, actual);
         }
 
-        inline ID expressionPattern(FileID file, ExprID id) {
+        // Keep the arguments written on an implementation. Specializing its
+        // concrete identity again cannot distinguish Into<T> from Into<E>.
+        inline ID traitPattern(ID concrete, ID owner, ID trait) {
+            if (owner == concrete || result.table[trait].parts.empty()) return trait;
+            const auto found = implementations.find(concrete);
+            if (found == implementations.end()) return trait;
+            for (const auto& impl : found->second)
+                if (impl.identity == trait && impl.writtenTrait) return specializeType(owner, *impl.writtenTrait);
+            return trait;
+        }
+
+        enum struct PatternUse { Context, RedundantCast };
+
+        inline ID operatorResultPattern(FileID file, const TypedExpression& checked, ExprID self, PatternUse purpose, std::size_t receiver = 0) {
+            const auto owner = expressionPattern(file, self, purpose);
+            if (owner.index <= inferred.index || dependentReceiverType(owner)) return deferred;
+            const auto sig = checker().operatorSignaturePattern(*checked.target, record(file, self).type, owner, checked.trait, receiver);
+            const auto& parts = result.table[sig].parts;
+            return parts.empty() ? deferred : parts.front();
+        }
+
+        inline ID expressionPattern(FileID file, ExprID id, PatternUse purpose = PatternUse::Context) {
+            const auto original = id;
             id = ungroup(file, id);
             const auto& checked = record(file, id);
             const auto actual = checked.type;
-            if (!current || actual.index <= inferred.index) return actual;
-            if (const auto it = local.expressionPatterns.find(patternSite(file, id.index)); it != local.expressionPatterns.end()) return it->second;
+            if (!current || actual == error) return actual;
+            const auto site = patternSite(file, id.index);
+            if (purpose == PatternUse::RedundantCast && local.variantOnlyExpressions.contains(site)) return deferred;
+            // A grouped variant handle is constructed by checking the group,
+            // while the written enum is recorded on its inner designator.
+            const bool groupedResult = actual == deferred && original != id && record(file, original).type.index > inferred.index;
+            if (actual.index > inferred.index || groupedResult || (checkingDefinitions && actual == deferred)) {
+                if (const auto it = local.expressionPatterns.find(site); it != local.expressionPatterns.end()) return it->second;
+            }
+            if (actual.index <= inferred.index && !(checkingDefinitions && actual == deferred)) return actual;
+            if (actual == deferred) return checker().deferredBranchUse(file, id);
             const auto& syntax = ast(file).exprs[id.index].syntax;
             if (const auto* member = std::get_if<MemberExpr>(&syntax)) {
                 const auto receiver = checked.traitReceiver.value_or(member->operand);
-                auto owner = expressionPattern(file, receiver);
+                auto owner = expressionPattern(file, receiver, purpose);
                 auto concrete = record(file, receiver).type;
                 if (member->dereference) {
                     owner = elementPattern(owner);
                     concrete = elementPattern(concrete);
                 }
+                if (checked.traitReceiver && checked.traitDeclaration && checked.trait)
+                    return checker().traitSignature(*checked.traitDeclaration, owner, checked.trait);
                 if (result.table[owner].form != result.table[concrete].form
                     || result.table[owner].declaration != result.table[concrete].declaration) return deferred;
+                if (checked.traitDeclaration && checked.trait && !dependentReceiverType(owner))
+                    return checker().traitSignature(*checked.traitDeclaration, owner, traitPattern(concrete, owner, *checked.trait));
                 if (checked.target && checked.receiver.empty()) {
                     if (const auto* field = std::get_if<FieldDecl>(&syntaxOf(*checked.target))) {
-                        if (field->pack) return actual;
+                        if (field->pack) {
+                            const auto pack = fieldPackType(owner, fieldBinding(*checked.target).name->symbol);
+                            if (!checked.target->fieldElement) return pack;
+                            const auto& types = result.table[pack];
+                            const auto i = *checked.target->fieldElement;
+                            if (types.form != TypeForm::Pack || i >= types.parts.size()) return deferred;
+                            return result.table.valueType(types.parts[i]);
+                        }
                         return specializeType(owner, checker().type(checked.target->file, field->type));
                     }
                     if (std::holds_alternative<EnumDecl>(syntaxOf(*checked.target))) {
@@ -439,14 +488,19 @@ namespace AOO::Frontend {
                 }
             }
             if (const auto* index = std::get_if<IndexExpr>(&syntax)) {
-                auto owner = expressionPattern(file, index->operand);
-                const auto key = expressionPattern(file, index->index);
-                if (!index->slice && (key == deferred || result.table[key].form == TypeForm::Parameter)) return deferred;
-                if (checked.target && std::holds_alternative<OperatorDecl>(syntaxOf(*checked.target))) {
-                    const auto& value = operatorDecl(*checked.target).result;
-                    if (owner != record(file, index->operand).type) return deferred;
-                    if (value) owner = specializeType(owner, checker().type(checked.target->file, *value));
+                if (checked.packElement) {
+                    const auto pack = bindingPattern(operandName(file, index->operand), actual);
+                    if (result.table[pack].form == TypeForm::ValueParameter)
+                        return result.table.valueType(result.table[pack].parts.front());
                 }
+                auto owner = expressionPattern(file, index->operand, purpose);
+                if (checked.builtin == "field-element") return owner;
+                if (checked.target && std::holds_alternative<OperatorDecl>(syntaxOf(*checked.target))) {
+                    const auto ret = operatorResultPattern(file, checked, index->operand, purpose);
+                    return index->slice || checked.rangeType != deferred ? ret : elementPattern(ret);
+                }
+                const auto key = expressionPattern(file, index->index, purpose);
+                if (!index->slice && (key == deferred || result.table[key].form == TypeForm::Parameter)) return deferred;
                 const auto form = result.table[record(file, index->index).type].form;
                 if (index->slice || checked.rangeType != deferred || form == TypeForm::Range || form == TypeForm::InclusiveRange) {
                     const auto& slice = result.table[actual];
@@ -458,36 +512,53 @@ namespace AOO::Frontend {
                 return elementPattern(owner);
             }
             if (const auto* post = std::get_if<PostfixExpr>(&syntax)) {
-                const auto operand = expressionPattern(file, post->operand);
+                if (checked.target && std::holds_alternative<OperatorDecl>(syntaxOf(*checked.target)))
+                    return operatorResultPattern(file, checked, post->operand, purpose);
+                const auto operand = expressionPattern(file, post->operand, purpose);
                 const auto op = interner.text(post->operation);
                 if (op == "??") return elementPattern(operand);
                 if (op == "!") return operand;
                 return operand == record(file, post->operand).type ? actual : deferred;
             }
             if (const auto* pre = std::get_if<PrefixExpr>(&syntax)) {
+                if (checked.target && std::holds_alternative<OperatorDecl>(syntaxOf(*checked.target)))
+                    return operatorResultPattern(file, checked, pre->operand, purpose);
                 const auto op = interner.text(pre->operation);
-                if (op == "*") return elementPattern(expressionPattern(file, pre->operand));
+                if (op == "*") return elementPattern(expressionPattern(file, pre->operand, purpose));
                 if (op == "&" && result.table[actual].form == TypeForm::Pointer) {
-                    auto element = expressionPattern(file, pre->operand);
+                    auto element = expressionPattern(file, pre->operand, purpose);
                     const auto* access = std::get_if<PostfixExpr>(&ast(file).exprs[ungroup(file, pre->operand).index].syntax);
                     if (access && interner.text(access->operation) == "!") element = result.table.wrap(TypeForm::Mutable, element);
                     return result.table.wrap(TypeForm::Pointer, element);
                 }
-                const auto operand = expressionPattern(file, pre->operand);
+                const auto operand = expressionPattern(file, pre->operand, purpose);
                 if (op == "dup") return operand;
                 return operand == record(file, pre->operand).type ? actual : deferred;
             }
             if (const auto* binary = std::get_if<BinaryExpr>(&syntax)) {
                 const auto op = interner.text(binary->operation);
                 if (op == "&&" || op == "||") return actual;
-                // Built-in arithmetic and overload selection can both change
-                // when a concrete operand happens to have a numeric type.
-                if (expressionPattern(file, binary->left) != record(file, binary->left).type
-                    || expressionPattern(file, binary->right) != record(file, binary->right).type) return deferred;
+                if (checked.target && std::holds_alternative<OperatorDecl>(syntaxOf(*checked.target))) {
+                    const auto& parameters = operatorDecl(*checked.target).parameters.items;
+                    const bool left = parameters.front().receiver;
+                    return operatorResultPattern(file, checked, left ? binary->left : binary->right, purpose, left ? 0 : 1);
+                }
+                // Built-in arithmetic can change with the concrete operand type.
+                if (expressionPattern(file, binary->left, purpose) != record(file, binary->left).type
+                    || expressionPattern(file, binary->right, purpose) != record(file, binary->right).type) return deferred;
                 return actual;
             }
             if (const auto* ctor = std::get_if<ConstructionExpr>(&syntax)) return writtenPattern(file, ctor->constructor, actual);
-            return result.table.valueType(bindingPattern(use(file, id), actual));
+            const auto* entry = use(file, id);
+            if (purpose == PatternUse::RedundantCast && entry && entry->target.binding) {
+                const auto at = *entry->target.binding;
+                if (scope(at).variantOnlyBindings.contains({at.file, at.begin})) return deferred;
+            }
+            const auto pattern = bindingPattern(entry, actual);
+            // A value parameter denotes its declared type in an expression.
+            // Type arguments and array bounds still need the parameter itself.
+            const auto& written = result.table[pattern];
+            return result.table.valueType(written.form == TypeForm::ValueParameter ? written.parts.front() : pattern);
         }
 
         inline ID receiverPattern(FileID file, ExprID callee, ID owner) {

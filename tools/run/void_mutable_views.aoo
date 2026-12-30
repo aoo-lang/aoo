@@ -1,0 +1,62 @@
+u16! drops = 0;
+
+type Tracked {
+    dup = void;
+    ~self { drops++; }
+}
+
+void set<type T>(T! place, ~T value) { place = value; }
+void argument<type T>(~T a, ~T b) { T! x = a; set<T>(x!, ~b); }
+void element<type T>(T![] items, ~T value) { items[0] = value; }
+void loop<type T>(T![] items, T value) {
+    for auto! x in items {
+        if T:type:needs_destroy { x = T {}; }
+        else { x = value; }
+    }
+}
+
+type Box<type T> {
+public:
+    T value;
+}
+
+type Methods<type T> {
+public:
+    void put(self, T! place, ~T value) { set<T>(place!, ~value); }
+}
+
+void viewPack<type... Ts>(Ts!... values) {}
+
+void callables<type T>(~T a, ~T b, ~T c, ~T d) {
+    Box<T>! box {value = a};
+    Methods<T> methods {};
+    methods.put(box.value!, ~b);
+    []void(T!, ~T) closure = [] void (T! place, ~T value) { set<T>(place!, ~value); };
+    closure(box.value!, ~c);
+    void(T!, ~T) function = closure as void(T!, ~T);
+    function(box.value!, ~d);
+    viewPack<T>(box.value!);
+}
+
+void sliceViews<type T>(~T a, ~T b, T value) {
+    T[1]! backing = [a];
+    T![] items = backing[..];
+    element<T>(items, ~b);
+    loop<T>(items, value);
+}
+
+i32 main() {
+    argument<void>(void, void);
+    argument<u8>(1, 2);
+    callables<void>(void, void, void, void);
+    callables<u8>(1, 2, 3, 4);
+    sliceViews<void>(void, void, void);
+    sliceViews<u8>(1, 2, 3);
+    if drops != 0 { return 1; }
+    argument<Tracked>(Tracked {}, Tracked {});
+    if drops != 2 { return 2; }
+    callables<Tracked>(Tracked {}, Tracked {}, Tracked {}, Tracked {});
+    if drops != 6 { return 3; }
+    sliceViews<Tracked>(Tracked {}, Tracked {}, Tracked {});
+    return if (drops == 10) 0 else 4;
+}

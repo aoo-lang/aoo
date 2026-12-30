@@ -60,8 +60,10 @@ namespace AOO::Frontend {
             entry->second.invalid = checked == error || entry->second.failedTraitQuery || dupCycles != dupCycleFailures
                 || (duplication && std::ranges::any_of(result.diagnostics | std::views::drop(firstDiagnostic),
                     [](const Diagnostic& issue) { return issue.severity == DiagnosticSeverity::Error; }));
-            if (!entry->second.invalid)
+            if (!entry->second.invalid) {
                 entry->second.value = knownCondition(ref.file, expr);
+                if (!entry->second.value) entry->second.constantBranchFailure = nonconstantBranch(ref.file, expr).has_value();
+            }
             constantCallers.pop_back();
             local = std::move(callerScope);
             current = caller;
@@ -96,7 +98,8 @@ namespace AOO::Frontend {
                     "type.declaration-condition",
                     subject + (answer ? " is false for these arguments." : " must be known at compile time."),
                     site,
-                    {{at, "Declaration condition", true}}
+                    {{at, "Declaration condition", true}},
+                    DiagnosticSeverity::Error, {}, evaluated.constantBranchFailure ? constantBranchHelp : ""
                 });
             }
             return false;

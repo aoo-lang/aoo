@@ -461,11 +461,13 @@ namespace AOO::Frontend {
             if (type == error) return error;
             if (type == deferred || type == inferred) return record(file, bound).explainedError ? error : deferred;
             const auto at = ast(file).exprs[bound.index].source;
+            if (result.table[type].name == "^" && nonconstantBranch(file, bound))
+                return failConstant(file, bound, {"type.array-length", "An array length must be known at compile time.", at});
             if (!integerType(type) || !result.table[type].name.starts_with('u'))
                 return fail(at, "type.array-length", "An array length must be an unsigned integer.");
             if (const auto bits = record(file, bound).constantBits) return result.table.valueArgument(type, *bits);
             if (checker().pendingConstant(file, bound)) return deferred;
-            return fail(at, "type.array-length", "An array length must be known at compile time.");
+            return failConstant(file, bound, {"type.array-length", "An array length must be known at compile time.", at});
         }
 
         inline ID evaluateDependent(const DependentExpression& bound, ID want = deferred) {
@@ -508,12 +510,13 @@ namespace AOO::Frontend {
                     const auto expr = std::get<ExprID>(operand);
                     if (want == deferred) {
                         if (checker().runtimeInput(bound.file, expr))
-                            return fail(at, "type.array-length", "An array length must be known at compile time.");
+                            return failConstant(bound.file, expr, {"type.array-length", "An array length must be known at compile time.", at});
                         return arrayLengthValue(bound.file, expr);
                     }
                     const auto actual = constantExpression(bound.file, expr, fixedType(want), true);
                     const auto value = actual == error ? error : knownValue(bound.file, expr, want);
-                    return value == deferred ? fail(at, "type.comptime-value", "The argument must be known at compile time.") : value;
+                    return value == deferred
+                        ? failConstant(bound.file, expr, {"type.comptime-value", "The argument must be known at compile time.", at}) : value;
                 });
             };
             const auto firstDiagnostic = result.diagnostics.size();
@@ -672,6 +675,8 @@ namespace AOO::Frontend {
             const auto* entry = use(file, id);
             const auto at = entry ? entry->range : ast(file).exprs[id.index].source;
             const auto access = selectedVariantSyntax(file, original) ? reflectionHandle(file, id) : std::nullopt;
+            if (current && access && access->kind == HandleKind::Variant && access->owner != error)
+                local.expressionPatterns[patternSite(file, id.index)] = access->variantPattern;
             if (access && access->owner.index <= inferred.index) return access->owner;
             if (access && access->kind != HandleKind::Variant) return reflectionValueError(at);
             if (!access && (!entry || !entry->name)) return {};
@@ -721,7 +726,7 @@ namespace AOO::Frontend {
             }
             const auto& enumeration = std::get<EnumDecl>(ast(ref->file).decls[ref->declaration.index].syntax);
             auto owner = access ? access->owner : declarationType({ref->file, ref->declaration});
-            auto pattern = deferred;
+            auto pattern = current && access ? access->variantPattern : deferred;
             if (enumeration.parameters && !access) {
                 const Site key{ref->file, ref->declaration.index};
                 if (!typeParameters.contains(key)) return deferred;
@@ -816,7 +821,7 @@ namespace AOO::Frontend {
                 if (!membersOf(owner) || result.table[owner].declaration != Site{ref->file, ref->declaration.index}) return deferred;
             }
             const auto& item = std::get<Variant>(enumeration.body.variants[ref->declarator]);
-            if (pattern == deferred) {
+            if (pattern == deferred && !(current && access)) {
                 pattern = owner == expected ? context.pattern : owner;
                 if (const auto* path = std::get_if<PathExpr>(&ast(file).exprs[id.index].syntax))
                     pattern = writtenPattern(file, path->base, owner);

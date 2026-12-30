@@ -182,13 +182,12 @@ namespace AOO::Frontend {
             }
             if (std::holds_alternative<NameExpr>(syntax)) {
                 const auto* entry = use(file, id);
-                const auto form = result.table[targetType.pattern].form;
-                if (entry && entry->target.status == NameStatus::None && (form == TypeForm::Parameter || form == TypeForm::DependentType)) {
+                if (entry && entry->target.status == NameStatus::None && dependentVariantContext(targetType.pattern)) {
                     // This spelling is an ordinary name in every instance. An
                     // expected type gained by substitution cannot make it a variant.
                     const auto before = result.diagnostics.size();
                     const auto value = resolved(entry, false, deferred);
-                    if (checkingDefinitions) dependentShortNames.insert(entry->range);
+                    dependentShortNames.insert(entry->range);
                     markDefinitionOperation(before, entry->range);
                     return value;
                 }
@@ -324,6 +323,9 @@ namespace AOO::Frontend {
                 const auto index = packIndex(file, subscript, pack);
                 if (!index) return error;
                 record(file, id).packElement = *index;
+                const auto pattern = bindingPattern(base, pack);
+                if (result.table[pattern].form == TypeForm::Pack && *index < result.table[pattern].parts.size())
+                    local.expressionPatterns[patternSite(file, id.index)] = result.table.valueType(result.table[pattern].parts[*index]);
                 const auto element = result.table[pack].parts[*index];
                 if (result.table[element].form == TypeForm::ValueArgument) {
                     setConstant(file, id, element);
@@ -355,7 +357,14 @@ namespace AOO::Frontend {
             if (shape.form == TypeForm::Nullable) return fail(node.source, "type.nullable-pointer", "Unwrap the nullable pointer before indexing.");
             if (shape.form != TypeForm::Array && shape.form != TypeForm::Slice && shape.form != TypeForm::Pointer) {
                 if (shape.name == "^") return container;
-                if (container == deferred || shape.form == TypeForm::Parameter) return deferred;
+                if (container == deferred || shape.form == TypeForm::Parameter) {
+                    if (checkingDefinitions && shape.form == TypeForm::Parameter && !subscript.slice) {
+                        auto argument = unboundOperand();
+                        argument.pattern = container;
+                        if (expression(file, subscript.index, argument) == error) return error;
+                    }
+                    return deferred;
+                }
                 const auto usize = result.table.primitive("usize");
                 const auto key = !subscript.slice && argumentKind(file, subscript.index) == ArgumentKind::Typed
                     ? probeOperand(file, subscript.index, ExpressionUse::Index) : std::nullopt;
@@ -417,6 +426,7 @@ namespace AOO::Frontend {
                         }
                     }
                     record(file, id).target = match.ref;
+                    record(file, id).trait = match.trait;
                     record(file, id).instance = match.instance;
                     record(file, id).provisionalIndex = checkingDefinitions && !slice && context == ExpressionUse::Projection;
                     if (!targetType.operandProbe && context != ExpressionUse::Projection)
@@ -493,6 +503,11 @@ namespace AOO::Frontend {
                 setConstant(file, id, result.table[*array].elements.at(*value));
             if (array && record(file, subscript.index).unevaluatedConstant)
                 record(file, id).unevaluatedConstant = true;
+            if ((shape.form == TypeForm::Slice || pointer) && result.table[element].name == "void") {
+                const auto& written = result.table[expressionPattern(file, subscript.operand)];
+                record(file, id).writableVoidPointee = written.form == shape.form
+                    && result.table[written.parts.front()].form == TypeForm::Mutable;
+            }
             return element;
         }
 

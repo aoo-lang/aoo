@@ -627,7 +627,8 @@ namespace AOO::Frontend {
                 const auto actual = constantExpression(file, *condition, fixedType(deferred));
                 if (this->condition(file, *condition, actual) == error) return error;
                 const auto selected = knownCondition(file, *condition);
-                if (!selected) return fail(operandRange(file, *condition), "type.compiler-condition", "The condition must be known at compile time.");
+                if (!selected) return failConstant(file, *condition, {"type.compiler-condition",
+                    "The condition must be known at compile time.", operandRange(file, *condition)});
                 for (const auto& item : arguments.items | std::views::drop(1)) if (item.value) markBranch(operandRange(file, *item.value), *selected);
                 if (!*selected) return returns;
             }
@@ -783,6 +784,7 @@ namespace AOO::Frontend {
             }
             const auto& syntax = ast(file).exprs[calleeID.index].syntax;
             const auto* path = std::get_if<PathExpr>(&syntax);
+            const auto* unqualified = std::get_if<MemberExpr>(&syntax);
             std::optional<NormalizedCall> normalized;
             ID callee;
             if (path && path->segment.operation && path->segment.operation->spelling) {
@@ -798,6 +800,12 @@ namespace AOO::Frontend {
                 recordGroupedCallee(file, call.callee, calleeID);
             }
             else callee = expression(file, call.callee, fixedType(deferred), false, ExpressionUse::Callee);
+            auto dependentReceiver = deferred;
+            if (current && unqualified && !record(file, calleeID).traitReceiver) {
+                auto owner = expressionPattern(file, unqualified->operand);
+                if (unqualified->dereference) owner = elementPattern(owner);
+                if (dependentReceiverType(owner)) dependentReceiver = owner;
+            }
             if (path && path->segment.name && !identity(entry) && record(file, calleeID).target && !record(file, calleeID).trait) {
                 const auto ref = *record(file, calleeID).target;
                 const auto* fn = std::get_if<FunctionDecl>(&ast(ref.file).decls[ref.declaration.index].syntax);
@@ -854,6 +862,14 @@ namespace AOO::Frontend {
                     for (const auto& arg : call.arguments.items)
                         if (arg.value) expression(file, *arg.value, unboundOperand());
                     return callee;
+                }
+                if (checkingDefinitions && dependentReceiver != deferred && callee == deferred) {
+                    auto context = unboundOperand();
+                    context.pattern = dependentReceiver;
+                    bool valid = true;
+                    for (const auto& arg : call.arguments.items)
+                        if (arg.value && expression(file, *arg.value, context) == error) valid = false;
+                    if (!valid) return error;
                 }
                 if (!normalized) for (const auto& arg : call.arguments.items)
                     if (arg.value && std::holds_alternative<CallExpr>(ast(file).exprs[arg.value->index].syntax)) expression(file, *arg.value);
@@ -924,6 +940,7 @@ namespace AOO::Frontend {
             if (!distribute(normalized->arguments, parameters, shape.parts.size() - 1, slots, bound)) return error;
             checked.argumentSlots = slots;
             checked.arguments.emplace();
+            checked.mutableVoidParameters.clear();
             const auto signature = current ? expressionPattern(file, calleeID) : callee;
             const auto& patterns = result.table[signature].parts;
             const bool knownSignature = result.table[signature].form == shape.form && patterns.size() == shape.parts.size();
@@ -937,7 +954,12 @@ namespace AOO::Frontend {
                     checked.arguments->push_back({*value, arg.at.source, slots[i], normalized->frames[i].path});
                     const auto slot = slots[i] + 1;
                     const auto pattern = tagSubject ? writtenPattern(file, *tagSubject, shape.parts[slot])
-                        : knownSignature ? patterns[slot] : inferred;
+                        : dependentReceiver != deferred ? dependentReceiver : knownSignature ? patterns[slot] : inferred;
+                    const auto declaration = selected.traitDeclaration ? selected.traitDeclaration : selected.target;
+                    if (result.table[shape.parts[slot]].name == "void"
+                        && ((knownSignature && result.table[patterns[slot]].form == TypeForm::Mutable)
+                            || (function && declaration && mutableParameter(declaration->file, function->parameters.items[slots[i]]))))
+                        checked.markMutableVoidParameter(slots[i]);
                     if (inExpansion(normalized->frames[i], [&] {
                         if (checkingDefinitions && mode == DeductionMode::Final && !speculative && selected.traitDeclaration
                             && !concreteType(result.table.valueType(shape.parts[slot]))) {

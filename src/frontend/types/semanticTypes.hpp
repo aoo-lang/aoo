@@ -105,7 +105,7 @@ namespace AOO::Frontend {
             std::vector<SemanticTypeID> packs;
             inline auto operator<=>(const CallableExpansion&) const = default;
         };
-        enum struct Kind { Value, Type, TypePath, Element };
+        enum struct Kind { Value, Type, TypePath, Element, BranchType };
         FileID file;
         std::size_t node;
         std::map<std::pair<FileID, std::size_t>, SemanticTypeID> bindings;
@@ -792,6 +792,7 @@ namespace AOO::Frontend {
         SemanticTypeID rangeType{};
         std::optional<std::vector<TypedArgument>> arguments{};
         std::vector<std::size_t> parameterSlots{};
+        std::vector<bool> mutableVoidParameters{};
         std::map<std::size_t, ExprID> runtimeDefaults{};
         std::optional<std::vector<TypedInitializer>> initializers{};
         std::optional<std::size_t> packElement{};
@@ -810,6 +811,15 @@ namespace AOO::Frontend {
         bool explainedError = false;
         std::optional<IndexExpr> recoveredIndex{};
         bool writableVoidPointee = false;
+
+        inline void markMutableVoidParameter(std::size_t slot) {
+            if (mutableVoidParameters.size() <= slot) mutableVoidParameters.resize(slot + 1);
+            mutableVoidParameters[slot] = true;
+        }
+
+        inline bool mutableVoidParameter(std::size_t slot) const {
+            return slot < mutableVoidParameters.size() && mutableVoidParameters[slot];
+        }
     };
 
     struct TypedBinding {

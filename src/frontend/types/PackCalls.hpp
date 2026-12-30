@@ -10,46 +10,134 @@ namespace AOO::Frontend {
     protected:
         inline Derived& checker() { return static_cast<Derived&>(*this); }
 
+        struct RuntimePack {
+            bool sequence = false;
+            std::optional<std::size_t> binding;
+            std::vector<ID> fixed;
+            std::size_t prefix = 0;
+
+            inline std::optional<std::size_t> length(const TypeTable& table, const Deduction& deduction) const {
+                if (binding) {
+                    const auto& pack = table[deduction.types[*binding]];
+                    if (pack.form == TypeForm::Pack && !pack.packPatternParameter)
+                        return fixed.size() + pack.parts.size();
+                    return {};
+                }
+                if (sequence) return fixed.size();
+                return {};
+            }
+
+            inline std::optional<std::size_t> deducedElement(std::size_t element, std::size_t count) const {
+                if (binding && element >= prefix && element < count - (fixed.size() - prefix))
+                    return element - prefix;
+                return {};
+            }
+
+            inline ID fixedElement(std::size_t element, std::size_t count, ID uniform) const {
+                if (!sequence) return uniform;
+                return fixed[element < prefix ? element : element - (count - fixed.size())];
+            }
+        };
+
+        inline RuntimePack runtimePack(ID written, const GenericFunction& generic) {
+            const auto& table = result.table;
+            const auto binding = [&](ID parameter) -> std::optional<std::size_t> {
+                const auto found = std::ranges::find(generic.parameters, parameter);
+                if (found == generic.parameters.end() || !packParameters.contains(parameter)) return {};
+                return found - generic.parameters.begin();
+            };
+            const auto& shape = table[written];
+            if (shape.form != TypeForm::Pack) return {.binding = binding(written)};
+            if (const auto parameter = table.identityPackExpansion(written)) return {.binding = binding(*parameter)};
+            RuntimePack pack{.sequence = true};
+            for (const auto part : shape.parts) {
+                const auto parameter = table.identityPackExpansion(part);
+                const auto slot = parameter ? binding(*parameter) : std::nullopt;
+                if (slot) {
+                    pack.binding = slot;
+                    pack.prefix = pack.fixed.size();
+                } else pack.fixed.push_back(table.valueType(part));
+            }
+            return pack;
+        }
+
+        struct DistributionSlot {
+            std::size_t parameter;
+            std::optional<ID> fixed;
+            bool expansion = false;
+        };
+
+        inline void addRuntimeSlots(std::vector<ArgumentSlot>& available, std::vector<DistributionSlot>& slots,
+            std::size_t parameter, bool pack, bool optional, const RuntimePack& pattern, const Deduction& deduction) {
+            const auto length = pattern.length(result.table, deduction);
+            if (!length && pattern.binding && !pattern.fixed.empty()) {
+                const auto first = available.size();
+                for (std::size_t i = 0; i <= pattern.fixed.size(); ++i) {
+                    if (i == pattern.prefix) {
+                        available.push_back({true, false});
+                        slots.push_back({parameter, {}, true});
+                    }
+                    if (i < pattern.fixed.size()) {
+                        available.push_back({false, false});
+                        slots.push_back({parameter, pattern.fixed[i]});
+                    }
+                }
+                if (optional) {
+                    available[first].optional = true;
+                    available[first].defaultSpan = available.size() - first;
+                }
+            } else {
+                available.push_back({pack, optional, length});
+                slots.push_back({parameter});
+            }
+        }
+
+        inline ID runtimeParameterPattern(const RuntimePack& pack, const DistributionSlot& slot, std::size_t element,
+            const Deduction& deduction, ID uniform) {
+            if (slot.fixed) return *slot.fixed;
+            if (slot.expansion) return deduction.generic.parameters[*pack.binding];
+            const auto& table = result.table;
+            const auto length = pack.length(table, deduction);
+            if (!length) return uniform;
+            if (element >= *length) return error;
+            if (const auto index = pack.deducedElement(element, *length))
+                return table.valueType(table[deduction.types[*pack.binding]].parts[*index]);
+            return pack.fixedElement(element, *length, uniform);
+        }
+
         inline ID packedCallable(const Parameters& params, SourceRange at, Deduction& deduction, ID expected, std::vector<std::size_t>& slots) {
             const auto& generic = deduction.generic;
             auto& table = result.table;
             const auto pattern = table[generic.signature];
             const auto context = table[expected];
             std::vector<ArgumentSlot> available;
-            std::vector<std::optional<std::size_t>> packSlots;
+            std::vector<DistributionSlot> distribution;
+            std::vector<RuntimePack> packs(params.items.size());
             for (std::size_t i = 0; i < params.items.size(); ++i) {
                 const auto written = table.valueType(pattern.parts[i + 1]);
-                const auto found = std::ranges::find(generic.parameters, written);
-                const auto pack = params.items[i].pack;
-                std::optional<std::size_t> binding;
-                std::optional<std::size_t> length;
-                if (pack && found != generic.parameters.end() && packParameters.contains(written)) {
-                    binding = static_cast<std::size_t>(found - generic.parameters.begin());
-                    const auto& value = table[deduction.types[*binding]];
-                    if (value.form == TypeForm::Pack) length = value.parts.size();
-                }
-                available.push_back({pack, false, length});
-                packSlots.push_back(binding);
+                if (params.items[i].pack) packs[i] = runtimePack(written, generic);
+                addRuntimeSlots(available, distribution, i, params.items[i].pack, false, packs[i], deduction);
             }
             if (expected == deferred) {
                 for (std::size_t i = 0; i < available.size(); ++i) {
                     const auto& slot = available[i];
                     if (slot.pack && !slot.length)
                         return fail(at, "type.callable-signature", "Supply an expected closure type to determine the runtime pack length.");
-                    slots.insert(slots.end(), slot.length.value_or(1), i);
+                    slots.insert(slots.end(), slot.length.value_or(1), distribution[i].parameter);
                 }
             } else {
                 const auto count = context.parts.size() - 1;
                 const auto plan = distributePrefix(available, count, std::vector<bool>(count),
                     [&](std::size_t slot, std::size_t parameter, std::size_t element, bool) {
+                        const auto& distributed = distribution[slot];
+                        slot = distributed.parameter;
                         if (pattern.transfers[slot] != context.transfers[parameter]) return false;
-                        const auto written = table.valueType(pattern.parts[slot + 1]);
+                        const auto& pack = packs[slot];
+                        const auto written = runtimeParameterPattern(pack, distributed, element, deduction, table.valueType(pattern.parts[slot + 1]));
                         const auto actual = table.valueType(context.parts[parameter + 1]);
                         if ((table[pattern.parts[slot + 1]].form == TypeForm::Mutable) != (table[context.parts[parameter + 1]].form == TypeForm::Mutable)) return false;
-                        if (const auto binding = packSlots[slot]) {
-                            const auto& value = table[deduction.types[*binding]];
-                            return value.form != TypeForm::Pack || (element < value.parts.size() && table.valueType(value.parts[element]) == actual);
-                        }
+                        if (written == error) return false;
+                        if (pack.binding && written == generic.parameters[*pack.binding]) return true;
                         auto trial = deduction.types;
                         return generic.match(table, written, actual, trial, deduction.fixed) == GenericFunction::Match::Success;
                     });
@@ -57,7 +145,7 @@ namespace AOO::Frontend {
                     return fail(at, "type.callable-signature", plan.result == ArgumentDistribution::Ambiguous
                         ? "The closure parameters have more than one distribution among the runtime packs."
                         : "The closure parameters cannot be distributed among the function's parameters.");
-                slots = plan.slots;
+                for (const auto slot : plan.slots) slots.push_back(distribution[slot].parameter);
             }
             auto shape = pattern;
             shape.parts.resize(1);
@@ -66,19 +154,23 @@ namespace AOO::Frontend {
             for (std::size_t i = 0; i < params.items.size(); ++i) {
                 const auto end = std::ranges::upper_bound(slots, i) - slots.begin();
                 const auto count = static_cast<std::size_t>(end) - index;
-                if (const auto binding = packSlots[i]) {
+                const auto& pack = packs[i];
+                if (const auto binding = pack.binding) {
                     std::vector<ID> elements;
                     if (expected != deferred) {
-                        for (std::size_t j = 0; j < count; ++j) elements.push_back(table.valueType(context.parts[index + j + 1]));
-                        const auto pack = table.pack(elements);
-                        if (deduction.types[*binding] != deferred && deduction.types[*binding] != pack)
+                        for (std::size_t j = pack.prefix; j < count - (pack.fixed.size() - pack.prefix); ++j)
+                            elements.push_back(table.valueType(context.parts[index + j + 1]));
+                        const auto typePack = table.pack(elements);
+                        if (deduction.types[*binding] != deferred && deduction.types[*binding] != typePack)
                             return fail(at, "type.deduction-conflict", "The closure parameters deduce different elements for the same type pack.");
-                        deduction.types[*binding] = pack;
+                        deduction.types[*binding] = typePack;
                         deduction.fixed[*binding] = true;
-                    } else elements = table[deduction.types[*binding]].parts;
-                    const bool writable = table[pattern.parts[i + 1]].form == TypeForm::Mutable;
-                    for (auto element : elements) shape.parts.push_back(bindingType(element, writable));
-                } else shape.parts.insert(shape.parts.end(), count, pattern.parts[i + 1]);
+                    }
+                }
+                const bool writable = table[pattern.parts[i + 1]].form == TypeForm::Mutable;
+                for (std::size_t j = 0; j < count; ++j)
+                    shape.parts.push_back(bindingType(runtimeParameterPattern(pack, {i}, j, deduction,
+                        table.valueType(pattern.parts[i + 1])), writable));
                 shape.transfers.insert(shape.transfers.end(), count, pattern.transfers[i]);
                 index += count;
             }
@@ -258,13 +350,10 @@ namespace AOO::Frontend {
 
             const auto count = static_cast<std::size_t>(std::ranges::find_if(arguments, [](const Argument& a) { return a.name.has_value(); }) - arguments.begin());
             const auto first = static_cast<std::size_t>(receiver);
-            std::vector<std::optional<std::size_t>> typePacks(params.items.size());
+            std::vector<RuntimePack> packs(params.items.size());
             for (std::size_t slot = first; slot < params.items.size(); ++slot) {
                 if (!params.items[slot].pack) continue;
-                const auto element = table.valueType(pattern.parts[slot + 1]);
-                const auto found = std::ranges::find(generic.parameters, element);
-                if (found != generic.parameters.end() && packParameters.contains(element))
-                    typePacks[slot] = static_cast<std::size_t>(found - generic.parameters.begin());
+                packs[slot] = runtimePack(table.valueType(pattern.parts[slot + 1]), generic);
             }
             for (std::size_t i = count; i < arguments.size(); ++i) {
                 if (arguments[i].useDefault && params.items[result.slots[i]].defaults.empty()) {
@@ -281,14 +370,10 @@ namespace AOO::Frontend {
                 if (deduction.types[slot] == error) return result;
             }
             std::vector<ArgumentSlot> available;
+            std::vector<DistributionSlot> distribution;
             for (std::size_t slot = first; slot < *limit; ++slot) {
                 const auto& param = params.items[slot];
-                std::optional<std::size_t> length;
-                if (typePacks[slot]) {
-                    const auto& pack = table[deduction.types[*typePacks[slot]]];
-                    if (pack.form == TypeForm::Pack) length = pack.parts.size();
-                }
-                available.push_back({param.pack, !param.defaults.empty(), length});
+                addRuntimeSlots(available, distribution, slot, param.pack, !param.defaults.empty(), packs[slot], deduction);
             }
             std::vector<bool> defaults;
             std::vector<ArgumentKind> kinds(arguments.size(), ArgumentKind::Contextual);
@@ -317,16 +402,16 @@ namespace AOO::Frontend {
             for (std::size_t slot = 0; slot < params.items.size(); ++slot)
                 patterns.push_back(substitute(generic, table.valueType(pattern.parts[slot + 1]), known));
             std::map<std::pair<std::size_t, ID>, bool> compatibility;
-            const auto accept = [&](std::size_t slot, std::size_t argument, std::size_t element, bool started) {
+            const auto accept = [&](std::size_t index, std::size_t argument, std::size_t element, bool started) {
+                const auto& distributed = distribution[index];
+                const auto slot = distributed.parameter;
                 const auto& arg = arguments[argument];
                 const auto& param = params.items[slot];
-                if (arg.useDefault) return !started && !param.defaults.empty();
-                auto want = patterns[slot];
-                if (typePacks[slot] && table[want].form == TypeForm::Pack) {
-                    const auto& parts = table[want].parts;
-                    if (element >= parts.size()) return false;
-                    want = table.valueType(parts[element]);
-                }
+                if (arg.useDefault) return !started && available[index].optional;
+                const auto& pack = packs[slot];
+                auto want = runtimeParameterPattern(pack, distributed, element, deduction, patterns[slot]);
+                if (want == error) return false;
+                if (distributed.fixed || pack.sequence) want = substitute(generic, want, known);
                 if (!result.actual[argument]) {
                     if (!arg.value) return false;
                     const auto known = concreteType(want);
@@ -353,13 +438,11 @@ namespace AOO::Frontend {
                 }
                 const auto actual = *result.actual[argument];
                 if (concreteType(want)) return table.accepts(want, actual, true) || table[actual].name == "^";
-                if (typePacks[slot]) return true;
+                if (pack.binding && want == generic.parameters[*pack.binding]) return true;
                 auto inferredTypes = deduction.types;
                 return generic.match(table, want, actual, inferredTypes, deduction.fixed) == GenericFunction::Match::Success;
             };
-            const auto plan = distributePrefix(available, count, defaults, [&](std::size_t slot, std::size_t arg, std::size_t element, bool started) {
-                return accept(slot + first, arg, element, started);
-            });
+            const auto plan = distributePrefix(available, count, defaults, accept);
             if (plan.result != ArgumentDistribution::Unique) {
                 const auto at = count ? arguments[plan.conflict].at.source : call.arguments.at.source;
                 if (plan.result == ArgumentDistribution::None && count && defaults[plan.conflict]
@@ -374,7 +457,7 @@ namespace AOO::Frontend {
             }
             std::vector<std::vector<std::size_t>> received(params.items.size());
             for (std::size_t i = 0; i < arguments.size(); ++i) {
-                if (i < count) result.slots[i] = plan.slots[i] + first;
+                if (i < count) result.slots[i] = distribution[plan.slots[i]].parameter;
                 received[result.slots[i]].push_back(i);
             }
             const auto useDefaults = [&](std::size_t slot) {
@@ -393,30 +476,37 @@ namespace AOO::Frontend {
             // each element's type before supplying context or taking defaults.
             std::vector<std::optional<std::vector<ID>>> elements(deduction.types.size());
             for (std::size_t slot = first; slot < params.items.size(); ++slot) {
-                if (!typePacks[slot]) continue;
-                const auto binding = *typePacks[slot];
+                const auto& pattern = packs[slot];
+                const auto count = countOf(slot);
+                if (count < pattern.fixed.size() || (pattern.sequence && !pattern.binding && count != pattern.fixed.size())) {
+                    fail(call.arguments.at.source, "type.argument-distribution", "These arguments cannot be assigned to the parameters.");
+                    return result;
+                }
+                if (!pattern.binding) continue;
+                const auto binding = *pattern.binding;
+                const auto length = count - pattern.fixed.size();
                 auto& types = elements[binding];
                 if (!types) {
                     const auto& pack = table[deduction.types[binding]];
-                    types = pack.form == TypeForm::Pack ? pack.parts : std::vector<ID>(countOf(slot), deferred);
+                    types = pack.form == TypeForm::Pack ? pack.parts : std::vector<ID>(length, deferred);
                 }
-                if (types->size() != countOf(slot)) {
+                if (types->size() != length) {
                     const auto at = countOf(slot) ? atElement(slot, std::min(countOf(slot) - 1, types->size())) : call.arguments.at.source;
                     fail(at, "type.pack-length", "The number of arguments must equal the number of types in the parameter pack.");
                     return result;
                 }
             }
             std::set<std::pair<std::size_t, std::size_t>> divergingElements;
-            const auto acceptElement = [&](std::size_t slot, std::size_t i, ID actual) {
+            const auto acceptElement = [&](std::size_t slot, std::size_t i, std::size_t position, ID actual) {
                 if (actual == error) return false;
                 if (actual.index <= inferred.index) return true;
+                const auto binding = *packs[slot].binding;
                 if (table[actual].name == "^") {
-                    divergingElements.emplace(*typePacks[slot], i);
+                    divergingElements.emplace(binding, position);
                     return true;
                 }
                 actual = table.valueType(actual);
-                const auto binding = *typePacks[slot];
-                auto& element = (*elements[binding])[i];
+                auto& element = (*elements[binding])[position];
                 if (element == deferred) element = actual;
                 if (table.accepts(element, actual, true)) return true;
                 const auto at = useDefaults(slot) ? ast(ref.file).exprs[params.items[slot].defaults[i].index].source
@@ -447,14 +537,16 @@ namespace AOO::Frontend {
             };
             const auto collect = [&](bool contextual) {
                 for (std::size_t slot = first; slot < params.items.size(); ++slot) {
-                    if (!typePacks[slot]) continue;
-                    const auto binding = *typePacks[slot];
+                    const auto& pack = packs[slot];
+                    if (!pack.binding) continue;
+                    const auto binding = *pack.binding;
                     for (std::size_t i = 0; i < countOf(slot); ++i) {
-                        if (contextual && (*elements[binding])[i] != deferred) continue;
+                        const auto position = pack.deducedElement(i, countOf(slot));
+                        if (!position || (contextual && (*elements[binding])[*position] != deferred)) continue;
                         const auto nestedMode = contextual ? DeductionMode::WithDefaults : DeductionMode::Independent;
                         if (useDefaults(slot)) {
                             if (!deduction.fixed[binding]
-                                && !acceptElement(slot, i, defaultElement(params.items[slot].defaults[i], nestedMode))) return false;
+                                && !acceptElement(slot, i, *position, defaultElement(params.items[slot].defaults[i], nestedMode))) return false;
                             continue;
                         }
                         const auto arg = received[slot][i];
@@ -466,7 +558,7 @@ namespace AOO::Frontend {
                             else if (contextual && kinds[arg] == ArgumentKind::Quoted)
                                 actual = inExpansion(call.frames[arg], [&] { return expression(file, expr); });
                         }
-                        if (!acceptElement(slot, i, actual)) return false;
+                        if (!acceptElement(slot, i, *position, actual)) return false;
                         if (actual.index > inferred.index) result.actual[arg] = actual;
                     }
                 }
@@ -499,8 +591,8 @@ namespace AOO::Frontend {
                 if (const auto missing = std::ranges::find(*types, deferred); missing != types->end()) {
                     if (mode != DeductionMode::Final) result.signature = deferred;
                     else {
-                        const auto slot = static_cast<std::size_t>(std::ranges::find(typePacks, std::optional{binding}) - typePacks.begin());
-                        fail(atElement(slot, missing - types->begin()), "type.deduction-missing", "The type of this pack element cannot be deduced.");
+                        const auto pack = std::ranges::find(packs, std::optional{binding}, &RuntimePack::binding);
+                        fail(atElement(pack - packs.begin(), pack->prefix + (missing - types->begin())), "type.deduction-missing", "The type of this pack element cannot be deduced.");
                     }
                     return result;
                 }
@@ -523,7 +615,9 @@ namespace AOO::Frontend {
                 const auto count = param.pack ? countOf(slot) : 1;
                 for (std::size_t i = 0; i < count; ++i) {
                     const auto index = shape.transfers.size();
-                    const auto element = typePacks[slot] ? (*elements[*typePacks[slot]])[i] : written;
+                    const auto& pack = packs[slot];
+                    const auto position = pack.deducedElement(i, count);
+                    const auto element = position ? (*elements[*pack.binding])[*position] : pack.fixedElement(i, count, written);
                     shape.parts.push_back(bindingType(element, table[pattern.parts[slot + 1]].form == TypeForm::Mutable));
                     shape.transfers.push_back(param.transfer);
                     result.parameterSlots.push_back(slot);
@@ -531,8 +625,8 @@ namespace AOO::Frontend {
                     else if (!incoming.empty()) {
                         const auto arg = incoming[i];
                         result.slots[arg] = index;
-                        if (typePacks[slot] && arguments[arg].value)
-                            result.deductions.try_emplace(std::pair{*typePacks[slot], i}, ast(file).exprs[arguments[arg].value->index].source);
+                        if (position && arguments[arg].value)
+                            result.deductions.try_emplace(std::pair{*pack.binding, *position}, ast(file).exprs[arguments[arg].value->index].source);
                     }
                 }
             }
@@ -598,6 +692,16 @@ namespace AOO::Frontend {
             RuntimeDistribution distribution;
             const bool packed = runtimePacks(fn.parameters);
             if (packed) {
+                if (aliasParameters && concreteType(expected.type)) {
+                    auto contextual = types;
+                    const auto returns = result.table.valueType(result.table[shaped.signature].parts.front());
+                    if (generic.match(result.table, returns, expected.type, contextual, deduction.fixed, true) == GenericFunction::Match::Success) {
+                        for (std::size_t i = 0; i < *aliasParameters; ++i)
+                            if (!deduction.fixed[i] && packParameters.contains(generic.parameters[i])
+                                && result.table[contextual[i]].form == TypeForm::Pack)
+                                types[i] = contextual[i];
+                    }
+                }
                 const auto& selection = record(file, callee);
                 distribution = packCall(file, ref, fn, *normalized, deduction, mode, !receiver.empty(),
                     explicitOwner == deferred ? selection.traitOwner : std::optional{explicitOwner}, selection.trait);
@@ -613,6 +717,7 @@ namespace AOO::Frontend {
             checkedCall.argumentSlots = distribution.slots;
             checkedCall.parameterSlots = distribution.parameterSlots;
             checkedCall.runtimeDefaults.clear();
+            checkedCall.mutableVoidParameters.clear();
             for (const auto& [slot, value] : distribution.defaults) checkedCall.runtimeDefaults.emplace(slot, value);
             const auto& patterns = result.table[shaped.signature].parts;
             for (std::size_t i = 0; i < distribution.slots.size(); ++i) {
@@ -708,6 +813,12 @@ namespace AOO::Frontend {
             const auto firstNewInstance = result.instances.size();
             const auto traitReceiver = selection.traitReceiver;
             TypedExpression calleeInfo{signature};
+            const auto& parts = result.table[signature].parts;
+            for (std::size_t slot = 0; slot + 1 < parts.size(); ++slot) {
+                const auto parameter = packed ? distribution.parameterSlots[slot] : slot;
+                if (result.table[parts[slot + 1]].name == "void" && mutableParameter(ref.file, fn.parameters.items[parameter]))
+                    checkedCall.markMutableVoidParameter(slot);
+            }
             if (checkingDefinitions) calleeInfo.symbolicArguments = types;
             if (selection.traitOwner && selection.trait) {
                 const auto concrete = runtimeType(*selection.traitOwner);

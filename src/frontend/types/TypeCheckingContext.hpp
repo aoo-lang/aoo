@@ -433,16 +433,6 @@ namespace AOO::Frontend {
             if (current && current->contains(at)) current->checkedBranches[{at.begin, at.end}] = checked;
         }
 
-        inline std::optional<bool> knownCondition(FileID file, ExprID id) {
-            const auto& value = record(file, id);
-            const auto& type = result.table[value.type];
-            if (value.condition) return {};
-            if ((type.name == "bool" || type.form == TypeForm::TraitImplementation || type.form == TypeForm::Nullable) && value.constantBits)
-                return *value.constantBits != 0;
-            if (type.form == TypeForm::Nullable && value.constantValue && result.table[*value.constantValue].function) return true;
-            return {};
-        }
-
         inline ID canonicalDefinitionType(ID id, std::map<ID, ID>& checked) {
             if (id.index <= inferred.index) return id;
             if (const auto known = checked.find(id); known != checked.end()) return known->second;

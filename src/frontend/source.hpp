@@ -185,6 +185,7 @@ namespace AOO::Frontend {
         std::optional<SourceRange> definitionOperation = {};
         std::optional<std::size_t> instantiation = {};
         std::optional<SourceRange> outerInstantiation = {};
+        std::optional<SourceRange> originalRange = {};
     };
 
     inline Diagnostic postfixAdjacency(std::string_view source, SourceRange gap, std::string_view postfix) {

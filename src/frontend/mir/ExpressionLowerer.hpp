@@ -406,7 +406,8 @@ namespace AOO::Frontend::MIR {
                     check(slice ? "slice-bounds" : "index-bounds", at, {{base, Access::Address}, {idx}});
                 if (slice) return value(type, "slice", at, {{base, Access::Address}, {idx}});
                 if (shape.form == TypeForm::Slice || shape.form == TypeForm::Pointer)
-                    base = project(base, {ProjectionKind::Dereference, shape.parts.front()});
+                    base = project(base, {.kind = ProjectionKind::Dereference, .type = shape.parts.front(),
+                        .writableVoidPointee = t.writableVoidPointee});
                 return project(base, {ProjectionKind::Element, type, {}, idx.local, info(i->index).constantBits});
             }
             if (const auto* p = std::get_if<PrefixExpr>(&s)) {
@@ -901,7 +902,8 @@ namespace AOO::Frontend::MIR {
                 auto p = iteratorArgument(operand, callable && !consume && !partialSlot);
                 const auto dup = duplication(p.type);
                 const bool acceptsMove = consume && (info(argument).category != ValueCategory::Place || dup == DupMode::Implicit);
-                const bool mutableView = callable && slot + 1 < sig.parts.size() && types.table[sig.parts[slot + 1]].form == TypeForm::Mutable && !consume;
+                const bool mutableView = callable && slot + 1 < sig.parts.size() && !consume
+                    && (types.table[sig.parts[slot + 1]].form == TypeForm::Mutable || t.mutableVoidParameter(slot));
                 const bool place = info(operand).category == ValueCategory::Place || (!fn.locals[p.local].temporary && !consumeMarker);
                 const bool needsCopy = (consume || partialSlot) && place && !marked;
                 const bool dependentCopy = definition && needsCopy && !mutableView && dup == DupMode::Dependent;

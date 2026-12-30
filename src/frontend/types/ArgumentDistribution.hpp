@@ -11,6 +11,8 @@ namespace AOO::Frontend {
         bool pack = false;
         bool optional = false;
         std::optional<std::size_t> length{};
+        // An expanded runtime parameter takes its defaults as a whole.
+        std::size_t defaultSpan = 0;
     };
 
     struct ArgumentDistribution {
@@ -38,7 +40,14 @@ namespace AOO::Frontend {
             row[count].taken = 0;
             std::vector<State> continued(slot.pack && !slot.length ? count + 1 : 0);
             if (!continued.empty()) continued[count] = row[count];
+            if (slot.defaultSpan) row[count] = {rows[i + slot.defaultSpan][count].ways,
+                rows[i + slot.defaultSpan][count].conflict, 0};
             for (std::size_t j = count; j-- > 0;) {
+                if (slot.defaultSpan && defaults[j]) {
+                    const auto tail = rows[i + slot.defaultSpan][j + 1];
+                    row[j] = {tail.ways, tail.conflict, 1};
+                    continue;
+                }
                 if (slot.pack && !slot.length) {
                     const auto stop = next[j];
                     auto take = [&](bool started) {
@@ -86,10 +95,12 @@ namespace AOO::Frontend {
         }
         if (decision.ways > 1) return {ArgumentDistribution::Ambiguous, {}, decision.conflict};
         ArgumentDistribution result{ArgumentDistribution::Unique};
-        for (std::size_t i = 0, j = 0; i < slots.size(); ++i) {
-            const auto take = rows[i][j].taken;
-            result.slots.insert(result.slots.end(), take, i);
-            j += take;
+        for (std::size_t i = 0, j = 0; i < slots.size();) {
+            const auto& choice = rows[i][j];
+            const auto defaultSpan = slots[i].defaultSpan;
+            result.slots.insert(result.slots.end(), choice.taken, i);
+            i += defaultSpan && (j == count || defaults[j]) ? defaultSpan : 1;
+            j += choice.taken;
         }
         return result;
     }

@@ -1,0 +1,126 @@
+enum E { One, Two }
+enum Maybe<type T> { Some(T), None }
+
+trait Q {
+    u8 put(self, E value);
+    u8 maybe(self, Maybe<u8> value);
+    bool op==(self, E value);
+    bool op<(self, E value);
+
+    u8 a(self) => self.put(One);
+    u8 b(self) => self.put(value := One);
+    u8 c(self, bool flag) => self.put(if (flag) One else Two);
+    u8 d(self) => (&self)->put(One);
+    u8 e(self) => self.maybe(None);
+    u8 f(self) => self.maybe(Some(1));
+    bool g(self) => self == One;
+    bool h(self) => self != One;
+    bool i(self) => One == self;
+    bool j(self) => self < One;
+    bool k(self) => One > self;
+}
+
+type Impl {
+    public u8 put(self, u8[] text) => 99;
+
+    trait Q {
+        u8 put(self, E value) => if (value == E:One) 1 else 2;
+        u8 maybe(self, Maybe<u8> value) => match value { Some(n) => n; None => 0; };
+        bool op==(self, E value) => value == E:One;
+        bool op<(self, E value) => value == E:One;
+    }
+}
+
+type X<type T> {
+    public E* pointer;
+    u8 op+(self, E value) => 1;
+    u8 op-(self, Maybe<T> value) => 1;
+    u8 op<<(self, E value) => 1;
+    E* op[](self, E value) => self.pointer;
+
+    u8 op+(E value, self) => 4;
+
+    public u8 inside(self) => self + One;
+}
+
+u8 add<type T>(X<T> x) => x + One;
+u8 subtract<type T>(X<T> x) => x - None;
+u8 shift<type T>(X<T> x) => x << One;
+E at<type T>(X<T> x) => dup x[One];
+
+trait Add {
+    u8 op+(self, E value);
+    u8 twice(self) => self + One;
+}
+
+type Counter<type T> {
+    public u8 count;
+    Counter<T> op+(self, E value) => {count = self.count + 1};
+}
+
+bool operators<type T>(X<T> x) {
+    Counter<T>! c {count = 0};
+    c += One;
+    return add(x) == 1 && subtract(x) == 1 && shift(x) == 1 && at(x) == E:Two
+        && x.inside() == 1 && One + x == 4 && c.count == 1;
+}
+
+bool a<E V>() => V == One;
+type Writer<E V> {
+    public u8 step(self) => if (V == One) 4 else 1;
+}
+
+type Tuple<type... Ts> [ public Ts... items; ]
+bool fixed(E... values) => values[0] == One;
+bool tupleFixed<type T>(Tuple<E, T> tuple) => tuple.items[0] == One;
+
+type Box<type T> {
+    public E e;
+    E op+(self, u8 n) => dup self.e;
+    E* op[](self, u8 n) => &self.e;
+}
+
+bool boxAdd<type T>(Box<T> box) => (box + 1) == One;
+bool index<type T>(Box<T> box) => box[1] == One;
+
+trait Put {
+    bool put(self, E value);
+    bool op+(self, E value);
+}
+
+type Cell<type T> { public E e; }
+trait Put in Cell<type T> {
+    bool put(self, E value) => self.e == value;
+    bool op+(self, E value) => self.put(One) && value == E:One;
+}
+
+bool method<type T>(Cell<T> cell) => cell.put(One);
+bool operation<type T>(Cell<T> cell) => cell + One;
+
+bool boundValue<E V>(E One) => V == One;
+bool boundPack(E One, E... values) => values[0] == One;
+bool boundBox<type T>(Box<T> box, E One) => (box + 1) == One;
+
+bool variants<type T, E V>(T other, bool expected) {
+    Writer<V> writer {};
+    Tuple<E, T> tuple = [V, dup other];
+    Box<T> box {e = V};
+    Cell<T> cell {e = V};
+    if a<V>() != expected || writer.step() != (if (expected) 4 else 1) { return false; }
+    if fixed(V) != expected || tupleFixed<T>(tuple) != expected { return false; }
+    if boxAdd(box) != expected || index(box) != expected { return false; }
+    if method(cell) != expected || operation(cell) != expected { return false; }
+    return boundValue<V>(V) && boundPack(V, V) && boundBox(box, V);
+}
+
+i32 main() {
+    if !variants<E, E:One>(E:Two, true) || !variants<u8, E:Two>(3, false) { return 5; }
+    Impl obj {};
+    if obj.a() != 1 || obj.b() != 1 || obj.c(true) != 1 || obj.c(false) != 2 || obj.d() != 1 { return 1; }
+    if obj.e() != 0 || obj.f() != 1 { return 2; }
+    if !obj.g() || obj.h() || !obj.i() || !obj.j() || !obj.k() { return 3; }
+    E value = E:Two;
+    X<u8> first {pointer = &value};
+    X<E> second {pointer = &value};
+    return if (operators(first) && operators(second)) 0 else 4;
+}

@@ -2,9 +2,50 @@ from __future__ import annotations
 from pathlib import Path
 
 import check_process
-from test_frontend import check
+from test_frontend import ROOT, check
 
 from .client import Message, server, units, compare
+
+
+def trait_variant_names(compiler: Path, root: Path) -> None:
+    path = root / "trait-variants.aoo"
+    source = (ROOT / "tools/run/variant_operands.aoo").read_text(encoding="utf-8")
+    trait = source.split("type Impl", 1)[0]
+    path.write_bytes(trait.encode())
+    program: Message = {"name": "trait-variants", "arguments": [path.name, "--no-std"]}
+    with server(compiler, root, [program]) as client:
+        client.open(path, trait)
+        issues = client.diagnostics(path)
+        check(not issues, repr(issues))
+        client.edit(path, 2, source)
+        issues = client.diagnostics(path, 2)
+        check(not issues, repr(issues))
+
+
+def value_if_blocks(compiler: Path, root: Path) -> None:
+    path = root / "value-if.aoo"
+    selected = "{ break 20; }"
+    discarded = "break 10;"
+    source = f"u8 global = if (false) {{ {discarded} }} else {selected};"
+    path.write_bytes(source.encode())
+    program: Message = {"name": "value-if", "arguments": [path.name, "--no-std"]}
+    with server(compiler, root, [program]) as client:
+        client.open(path, source)
+        issues = client.diagnostics(path)
+        compare(compiler, path, issues, "--no-std")
+        check(len(issues) == 2, repr(issues))
+        by_code = {issue["code"]: issue for issue in issues}
+        for code, marked, severity in (("type.global-initializer", selected, 1), ("flow.unreachable", discarded, 2)):
+            issue = by_code[code]
+            start = source.index(marked)
+            check(issue["severity"] == severity and issue["range"] == {
+                "start": {"line": 0, "character": start},
+                "end": {"line": 0, "character": start + len(marked)},
+            }, repr(issue))
+        check(by_code["flow.unreachable"].get("tags") == [1], repr(issues))
+        client.edit(path, 2, source.replace(selected, "20"))
+        check([issue["code"] for issue in client.diagnostics(path, 2)] == ["flow.unreachable"],
+              "The diagnostic about the selected block survived the edit.")
 
 
 def unreachable(compiler: Path, root: Path) -> None:

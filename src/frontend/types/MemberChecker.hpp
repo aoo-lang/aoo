@@ -263,6 +263,7 @@ namespace AOO::Frontend {
                 return deferred;
             }
             if (actual == error || std::any_of(begin, result.diagnostics.end(), inside)) {
+                if (compilerErrorIn(result.diagnostics, at)) explainFailure();
                 defaultDiagnostics.erase(site);
                 if (!defaultErrors.insert(site).second)
                     result.diagnostics.erase(std::remove_if(begin, result.diagnostics.end(), inside), result.diagnostics.end());
@@ -274,7 +275,7 @@ namespace AOO::Frontend {
             if (value != deferred) return value;
             if (hasValueLayoutHole(actual) || hasValueLayoutHole(expected)) return deferred;
             if (std::ranges::any_of(names.at(file).diagnostics, inside)) return error;
-            return rejectDefault(at, evaluation.address);
+            return rejectDefault(file, id, at, evaluation.address);
         }
 
         inline std::optional<DependentExpression> captureDependent(FileID file, TypeOrExpr syntax, DependentExpression::Kind kind,

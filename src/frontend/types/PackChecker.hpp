@@ -530,7 +530,7 @@ namespace AOO::Frontend {
                     return result.table.intern(std::move(value));
                 }
             }
-            return fail(ast(file).exprs[expr->index].source, "type.comptime-value", "The argument must be known at compile time.");
+            return failConstant(file, *expr, {"type.comptime-value", "The argument must be known at compile time.", ast(file).exprs[expr->index].source});
         }
 
         inline ID defaultArgument(const ComptimeParameterList& list, const GenericFunction& generic, const std::vector<ID>& arguments, std::size_t slot, std::optional<ID> owner = {}, std::optional<ID> trait = {}, ValueSpelling* spelling = nullptr) {

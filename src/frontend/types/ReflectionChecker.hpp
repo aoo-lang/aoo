@@ -46,14 +46,16 @@ namespace AOO::Frontend {
             std::size_t index = 0;
             std::optional<SourceRange> binding{};
             std::optional<SourceRange> origin{};
+            ID variantPattern = deferred;
         };
 
         struct HandlePack {
             HandleKind kind;
             ID owner;
             std::size_t length = 0;
+            ID variantPattern = deferred;
 
-            inline Handle operator[](std::size_t index) const { return {kind, owner, index}; }
+            inline Handle operator[](std::size_t index) const { return {kind, owner, index, {}, {}, variantPattern}; }
         };
 
         struct Reflection {
@@ -423,7 +425,14 @@ namespace AOO::Frontend {
                     if (!path) return {};
                     for (const auto ns : {"type", "enum", "trait"}) if (const auto base = reflectionBase(file, path->base, ns)) {
                         const auto item = namespaceItem(file, *base, path->segment, *reflectionSpace(ns));
-                        return item.pack.value_or(HandlePack{*kind, item.type});
+                        auto pack = item.pack.value_or(HandlePack{*kind, item.type});
+                        if (*kind == HandleKind::Variant && pack.owner != error) {
+                            const auto subject = item.dependentSubject ? item.dependentSubject->second : pack.owner;
+                            const auto* expr = std::get_if<ExprID>(&*base);
+                            pack.variantPattern = current && expr && !checker().namesType(file, *expr)
+                                ? checker().expressionPattern(file, *expr) : checker().writtenPattern(file, *base, subject);
+                        }
+                        return pack;
                     }
                     return {};
                 };
