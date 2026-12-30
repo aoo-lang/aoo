@@ -739,6 +739,10 @@ namespace AOO::Frontend::detail {
 
         inline Shape postfix(Context context, std::optional<Cursor> end = {}, TypePathProbe* probe = nullptr) {
             const auto start = mark();
+            auto role = CompilerArguments::None;
+            if (kind() == TokenKind::CompilerIdentifier && text(1) == "(")
+                if (const auto directive = compilerPath(); directive.definition && directive.end == 1)
+                    role = directive.definition->arguments;
             auto left = primary(context);
             left.valuePathBase |= !left.canBeType;
             while (!eof() && (!end || position() != *end)) {
@@ -751,7 +755,7 @@ namespace AOO::Frontend::detail {
                     if (probe && !probe->allowCalls) return left;
                     if (!adjacent()) postfixSpacing();
                     auto nesting = nest(start);
-                    const auto arguments = callArguments();
+                    const auto arguments = callArguments(std::exchange(role, CompilerArguments::None));
                     if (!left.canBeType) value(arguments);
                     left = {left.canBeType && arguments.canBeType, left.canBeType && (left.typeOnly || arguments.typeOnly),
                         false, false, true};
@@ -996,17 +1000,21 @@ namespace AOO::Frontend::detail {
             finish(start, CSTKind::Capture);
         }
 
-        inline Shape callArguments() {
+        inline Shape callArguments(CompilerArguments role) {
             const auto start = mark();
             bool canBeType = true;
             bool typeOnly = false;
+            bool first = true;
             expect("(");
             if (!at(")")) {
                 list(
-                    [this, &canBeType, &typeOnly] {
+                    [this, role, &first, &canBeType, &typeOnly] {
+                        const bool condition = std::exchange(first, false);
+                        const bool message = role == CompilerArguments::Message
+                            || (role == CompilerArguments::ConditionAndMessage && !condition);
                         const auto argument = mark();
                         if (kind() == TokenKind::FormatStart) {
-                            formatArgument();
+                            formatArgument(message);
                             canBeType = false;
                             return;
                         }
@@ -1019,7 +1027,7 @@ namespace AOO::Frontend::detail {
                         if (!eat("auto")) shape = parseExpression(If, {});
                         oldExpansion();
                         canBeType = canBeType && !named && shape.canBeType;
-                        typeOnly = typeOnly || shape.typeOnly;
+                        typeOnly = typeOnly || (!message && shape.typeOnly);
                         finish(argument, named ? CSTKind::NamedArgument : CSTKind::Argument);
                         while (named && at(";")) {
                             const auto next = mark();
@@ -1037,7 +1045,7 @@ namespace AOO::Frontend::detail {
             return {canBeType, typeOnly};
         }
 
-        inline void formatArgument() {
+        inline void formatArgument(bool message = false) {
             auto nesting = nest();
             bump();
             while (kind() == TokenKind::FormatText || kind() == TokenKind::InterpolationStart) {
@@ -1049,7 +1057,10 @@ namespace AOO::Frontend::detail {
                 }
                 const auto interpolation = mark();
                 bump();
-                if (kind() != TokenKind::InterpolationEnd) expression();
+                if (kind() != TokenKind::InterpolationEnd) {
+                    if (message) parseExpression(Assignment, {});
+                    else expression();
+                }
                 while (kind() != TokenKind::InterpolationEnd && kind() != TokenKind::FormatEnd && !eof()) {
                     if (oneOf(text(), {")", ";", "]"})) break;
                     const auto bad = mark();

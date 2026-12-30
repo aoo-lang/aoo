@@ -248,6 +248,7 @@ def compiler_identifiers(compiler: Path, root: Path) -> None:
         'u8[0] option = #build:option("trace");\n'
         'u8 wrap(u8 n) => #arith:wrapping(n + 1);\n'
         'void unused<type T>() { #error("message"); #error_if(false); }\n'
+        'void typed(u8 datum) { #error_if(false, type(datum)); #error_if(false, f"{type(datum)}"); }\n'
     )
     members = (
         ('#target:os;', 'os', '#target:Os', 'The target operating system.'),
@@ -276,6 +277,14 @@ def compiler_identifiers(compiler: Path, root: Path) -> None:
               "Describes the platform that the program is compiled for.")
         exact(client, path, source, "#arith:wrapping(", "#arith", "(compiler module) #arith")
         exact(client, path, source, "#build:flag(", "#build", "(compiler module) #build")
+        parameter = source.index('u8 datum') + len('u8 ')
+        first = source.index('type(datum)') + len('type(')
+        second = source.rindex('type(datum)') + len('type(')
+        for offset in (first, second):
+            hover(client, path.as_uri(), source, offset, 'datum', '(view) u8 datum')
+            check(definition(client, path.as_uri(), source, offset) == {
+                'uri': path.as_uri(), 'range': span(source, parameter, 'datum'),
+            }, 'The message type must refer to its parameter')
         source += '#error_if(1 == 1);\n#error(f"caught {3} errors");\n'
         client.edit(path, 2, source)
         diagnostics = client.diagnostics(path, 2)

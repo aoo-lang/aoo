@@ -666,6 +666,67 @@ def check_corpus(executable: Path, details: bool) -> None:
     check(not unexpected, "unexpected syntax diagnostics on design lines marked OK:\n" + "\n".join(unexpected))
 
 
+def check_compiler_message_types(executable: Path) -> None:
+    generic = (
+        ('void a<type T>(T r) { #error("unsupported: ", type(r)); }', 'a(1u8);', 'unsupported: u8'),
+        ('void b<type T>(T r) { #error(u8*, T[], []void(u8)); }', 'b(1u8);', 'u8*u8[][]void(u8)'),
+        ('void c<type T>(T r) { #error(f"{type(r)} is unsupported"); }', 'c(1u8);', 'u8 is unsupported'),
+        ('void d<type... Ts>(Ts... rs) { #error(...type(rs)); }', 'd(1u8, 2u16);', 'u8u16'),
+    )
+
+    def expect(source: str, stage: str, issues: list[tuple[int, str, str, str]]) -> None:
+        result = run(executable, '--emit', stage, '--literal-code', source)
+        actual = [(int(match[3]), match[6], match[7], message.splitlines()[0])
+                  for match, message in diagnostic_messages(result)]
+        check(result.returncode == int(any(issue[1] == 'error' for issue in issues)) and actual == issues,
+              source + '\n' + result.stderr.decode())
+
+    for definition, call, message in generic:
+        expect(definition, 'mir', [])
+        source = f'{definition} void use() {{ {call} }}'
+        expect(source, 'mir', [(source.index('#error') + 1, 'error', 'type.compiler-error', message)])
+
+    for source in ('void d(u8 q) { #error_if(false, type(q)); }',
+                   'void d(u8 q) { #error_if(false, f"{type(q)}"); }',
+                   '#error_if(false, u8*, f"{u16*}");'):
+        expect(source, 'mir', [])
+
+    for source, message in (
+        ('void f(u8 q) { #error_if(true, f"{type(q)}:", type(q)); }', 'u8:u8'),
+        ('type Box<type T> {} void f(u8 r) { #error(Box<type(r)>, ",", u8[4], ",", type(r):type:name); }',
+         'Box<u8>,u8[4],u8'),
+        ('#error_if(true, []void(u8*));', '[]void(u8*)'),
+        ('#error_if(true, u8(u8*));', 'u8(u8*)'),
+    ):
+        expect(source, 'mir', [(source.index('#error') + 1, 'error', 'type.compiler-error', message)])
+
+    discarded = 'void f() { if (false) { #error(u8*, f"{u16[]}"); } }'
+    expect(discarded, 'mir', [(discarded.index('#error') + 1, 'warning', 'flow.unreachable',
+                              'Unreachable code. The condition is always false.')])
+
+    message = 'A type expression requires a type-bearing context.'
+    for source, mark in (
+        ('void f() { #error_if(u8*, "a"); }', ';'),
+        ('void sink(u8 n) {} void f() { sink(u8*); }', ';'),
+        ('void print(u8 n) {} void f(u8 r) { print(f"{type(r)}"); }', '}'),
+        ('void print(u8 n) {} void f(u8 r) { #error_if(false, print(f"{type(r)}")); }', '}'),
+        ('type A { void sink(self, u8 n) {} void f(self) { #error_if(false, self.sink(u8*)); } }', ');'),
+    ):
+        location = source.index(mark, source.index('u8*') if 'u8*' in source else source.index('type(r)'))
+        expect(source, 'cst', [(location + 1, 'error', 'parse.type-as-value', message)])
+
+    # At the message boundary a syntactically valid function type is allowed.
+    # Once the name resolves to a function, its type-only argument is still invalid.
+    for message in ('sink(type(q))', 'f"{sink(u8*)}"'):
+        source = f'void sink(u8 n) {{}} void p(u8 q) {{ #error_if(true, {message}); }}'
+        expect(source, 'mir', [
+            (source.rindex('sink') + 1, 'error', 'type.compiler-message',
+             'Each diagnostic piece must denote a type, a trait or supported compile-time value.'),
+            (source.rindex('sink') + len('sink(') + 1, 'error', 'type.unresolved-check',
+             'The compiler could not determine the type of this expression.'),
+        ])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -684,6 +745,7 @@ def main() -> int:
         task(check_prior_deferrals, executable),
         task(check_module_imports_and_enum_members, executable),
         task(check_revised_syntax, executable),
+        task(check_compiler_message_types, executable),
         task(check_nesting_recovery, executable),
     ]
     if not options.probes_only:
