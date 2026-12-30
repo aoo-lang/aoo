@@ -21,12 +21,10 @@ else:
     None,
 
     trait Clone if canCopy<T> {
-        Option<T> clone(self) {
-            return match self {
-                Some(value) => Some(copyValue(value));
-                None => None;
-            };
-        }
+        Option<T> clone(self) => match self {
+            Some(value) => Some(copyValue(value));
+            None => None;
+        };
     }
 }
 
@@ -48,12 +46,10 @@ else:
     Err(E),
 
     trait Clone if canCopy<T> && canCopy<E> {
-        Result<T, E> clone(self) {
-            return match self {
-                Ok(value) => Ok(copyValue(value));
-                Err(error) => Err(copyValue(error));
-            };
-        }
+        Result<T, E> clone(self) => match self {
+            Ok(value) => Ok(copyValue(value));
+            Err(error) => Err(copyValue(error));
+        };
     }
 }
 

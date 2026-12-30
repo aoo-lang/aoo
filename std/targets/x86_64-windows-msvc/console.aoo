@@ -68,8 +68,8 @@ export void flushPendingConsoleOutput(bool error) {
     _unlock_file(file);
 }
 
-void finishStdout() { flushPendingConsoleOutput(false); }
-void finishStderr() { flushPendingConsoleOutput(true); }
+void finishStdout() => flushPendingConsoleOutput(false);
+void finishStderr() => flushPendingConsoleOutput(true);
 
 usize appendWide(u16![] text, usize index, u32 scalar) {
     if scalar > 0xFFFFu32 {
@@ -103,8 +103,8 @@ void writeConsole(void* handle, Decoder! decoder, u8[] bytes) {
     for offset < bytes.len() {
         match decoder.feed(bytes[offset]) {
             Scalar(value) { offset++; used += appendWide(text[..], used, value); }
-            Waiting { offset++; }
-            RejectedPrefix { used += appendWide(text[..], used, 0xFFFD); }
+            Waiting => offset++;
+            RejectedPrefix => used += appendWide(text[..], used, 0xFFFD);
         };
         if used >= 255 {
             if !writeWide(handle, text[..used]) { return; }

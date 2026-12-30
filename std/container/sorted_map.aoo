@@ -50,7 +50,7 @@ void attach<type K, type V>(TreeNode<K, V>!* parent, usize index, TreeNode<K, V>
 
 TreeNode<K, V>!* createNode<type K, type V>(TreeNode<K, V>!*? parent) {
     TreeNode<K, V> node = {
-        parent = parent,
+        parent,
         items = Array<TreeSlot<K, V>>:new(),
         branches = Array<TreeNode<K, V>!*>:new()
     };
@@ -94,7 +94,7 @@ TreeCursor<K, V> following<type K, type V>(TreeCursor<K, V> cursor) {
     TreeNode<K, V>!*! live = cursor.node else return {};
     usize index = cursor.index + 1;
     if live->branches.len() != 0 { return leading<K, V>(live->branches[index] as TreeNode<K, V>!*?); }
-    if index < live->items.len() { return {node = live, index = index}; }
+    if index < live->items.len() { return {node = live, index}; }
     for auto parent = live->parent {
         usize branch = branchIndex<K, V>(*parent, live as TreeNode<K, V>*);
         if branch < parent->items.len() { return {node = parent, index = branch}; }
@@ -349,7 +349,7 @@ public:
     usize len(self) => self.tree.count;
 
     /// Destroys all stored values and frees every node.
-    void clear(self!) { self.tree.clear(); }
+    void clear(self!) => self.tree.clear();
 
     /// Borrows the value under a comparable key and returns null if it is absent.
     V*? get<type Q := K>(self, Q key) {
@@ -455,7 +455,7 @@ public:
     usize len(self) => self.tree.count;
 
     /// Destroys all stored values and frees every node.
-    void clear(self!) { self.tree.clear(); }
+    void clear(self!) => self.tree.clear();
 
     /// Borrows the stored key equal to a supplied comparable key. Returns null if it is absent.
     K*? get<type Q := K>(self, Q key) {

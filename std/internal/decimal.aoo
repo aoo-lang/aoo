@@ -229,9 +229,9 @@ ShortestDecimal shortestDecimal<Float T>(Decimal exact, FloatLayout encoding, u6
             nearest = prefix + 1;
             alternate = prefix;
         }
-        if roundsTo(nearest, power, lower, upper, even) { return {coefficient = nearest, power = power}; }
+        if roundsTo(nearest, power, lower, upper, even) { return {coefficient = nearest, power}; }
         // The interval of a power of two can extend farther above than below.
-        if roundsTo(alternate, power, lower, upper, even) { return {coefficient = alternate, power = power}; }
+        if roundsTo(alternate, power, lower, upper, even) { return {coefficient = alternate, power}; }
     }
     panic("finite floating-point number did not round trip");
 }

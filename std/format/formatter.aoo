@@ -19,7 +19,7 @@ export type Formatter {
 
 public:
     /// Borrows a sink that must stay alive while the formatter is in use.
-    Formatter new(ByteSink!* sink) => {sink = sink};
+    Formatter new(ByteSink!* sink) => {sink};
 
     /// Forwards appended bytes to the borrowed sink.
     trait ByteSink {

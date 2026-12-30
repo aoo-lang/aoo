@@ -55,7 +55,7 @@ public:
 
     /// Appends bytes, including embedded zero bytes. The source may be a slice into this string.
     /// Growth invalidates pointers and slices into the string.
-    void append(self!, u8[] text) { self.bytes.append(text); }
+    void append(self!, u8[] text) => self.bytes.append(text);
 
     /// Creates a string by formatting arguments as in [`std:io:ByteSink:appendFormat`].
     ///
@@ -72,14 +72,12 @@ public:
 
     /// Appends formatted arguments as in [`std:io:ByteSink:appendFormat`].
     /// Growth invalidates pointers and slices into the string.
-    void appendFormat<u8[auto]... Pieces, Printable... Ts>(self!, Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
-        ByteSink:appendFormat<...Pieces>(self!, ...args);
-    }
+    void appendFormat<u8[auto]... Pieces, Printable... Ts>(self!, Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 => ByteSink:appendFormat<...Pieces>(self!, ...args);
 
     /// Copies the bytes into independent storage.
     String clone(self) => {bytes = self.bytes.clone()};
     /// Removes all bytes and keeps the allocated storage.
-    void clear(self!) { self.bytes.clear(); }
+    void clear(self!) => self.bytes.clear();
 
     trait Clone {
         /// Copies the bytes into independent storage.
@@ -129,7 +127,7 @@ public:
         for offset < text.len() {
             match decoder.feed(text[offset]) {
                 Scalar(value) { offset++; yield value; }
-                Waiting { offset++; }
+                Waiting => offset++;
                 RejectedPrefix { yield 0xFFFD; }
             };
         }

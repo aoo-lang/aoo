@@ -62,15 +62,15 @@ public:
             match self.cells[index].state {
                 ProbeState:Vacant {
                     if firstDeleted != capacity { return {index = firstDeleted, count = if (Measure) distance + 1 else 0, state = ProbeState:Reusable}; }
-                    return {index = index, count = if (Measure) distance + 1 else 0, state = ProbeState:Vacant};
+                    return {index, count = if (Measure) distance + 1 else 0, state = ProbeState:Vacant};
                 }
                 ProbeState:Reusable { if firstDeleted == capacity { firstDeleted = index; } }
                 ProbeState:Hit {
                     if self.cells[index].hash == hash && accepts(self.cells[index].item, key) {
-                        return {index = index, count = if (Measure) distance + 1 else 0, state = ProbeState:Hit};
+                        return {index, count = if (Measure) distance + 1 else 0, state = ProbeState:Hit};
                     }
                 }
-                else { panic("invalid hash cell"); }
+                else => panic("invalid hash cell");
             };
             index = (index + 1) & mask;
         }
@@ -115,7 +115,7 @@ public:
         self.cells[index].state = ProbeState:Reusable;
         self.used--;
         self.tombs++;
-        return {hash = hash, item = item};
+        return {hash, item};
     }
 
     void rebuild(self!, usize capacity) {

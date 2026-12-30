@@ -52,7 +52,7 @@ export T replace<type T>(T!* place, ~T value) {
 /// Releases a live heap allocation at its original address.
 /// Destroy any values in the allocation first. All pointers and slices into the allocation become invalid.
 /// See the example for [`std:memory:alloc`].
-export void free<type T>(T!* p) { release(p as void*); }
+export void free<type T>(T!* p) => release(p as void*);
 
 /// Exchanges the values at two initialized locations without copying or destroying them.
 /// If both pointers address the same location, the value stays in place.

@@ -11,27 +11,25 @@ public:
 
     JsonBuilder new(bool object) {
         Json items = if (object) Json:Object(Map<String, Json>:new()) else Json:List(Array<Json>:new());
-        return {container = items, object = object};
+        return {container = items, object};
     }
 
     u8 closing(self) => if (self.object) '}' else ']';
 
-    bool contains(self, u8[] name) {
-        match self.container {
-            Object(fields) { return fields.get(name) != void; }
-            else { return false; }
-        };
-    }
+    bool contains(self, u8[] name) => match self.container {
+        Object(fields) => fields.get(name) != void;
+        else => false;
+    };
 
     void add(self!, ~Json item) {
         self.fresh = false;
         match self.container! {
-            List(items) { items.push(~item); }
+            List(items) => items.push(~item);
             Object(fields) {
                 String name = replace(&self.key!, None) else panic("JSON parser has no key");
                 fields.insert(~name, ~item);
             }
-            else { panic("JSON parser has no container"); }
+            else => panic("JSON parser has no container");
         };
     }
 
@@ -87,17 +85,15 @@ public Visit~>void walk(~Json* value) {
     }
 }
 
-Json cloneLeaf(Json value) {
-    match value {
-        Null { return Null; }
-        Boolean(item) { return Boolean(item); }
-        Integer(item) { return Integer(item); }
-        Unsigned(item) { return Unsigned(item); }
-        Float(item) { return Float(item); }
-        Text(item) { return Text(item.clone()); }
-        else { panic("expected a JSON leaf"); }
-    };
-}
+Json cloneLeaf(Json value) => match value {
+    Null => Null;
+    Boolean(item) => Boolean(item);
+    Integer(item) => Integer(item);
+    Unsigned(item) => Unsigned(item);
+    Float(item) => Float(item);
+    Text(item) => Text(item.clone());
+    else => panic("expected a JSON leaf");
+};
 
 Option<Json> attach(Array<JsonBuilder>! branches, ~Json value) {
     if branches.len() == 0 { return Some(~value); }
@@ -110,8 +106,8 @@ public Json cloneValue(Json* value) {
     Array<JsonBuilder>! branches = Array<JsonBuilder>:new();
     for Visit event in walk(value) {
         match event {
-            BeginList { branches.push(JsonBuilder:new(false)); }
-            BeginObject { branches.push(JsonBuilder:new(true)); }
+            BeginList => branches.push(JsonBuilder:new(false));
+            BeginObject => branches.push(JsonBuilder:new(true));
             Key(text) {
                 JsonBuilder!* current = &branches[branches.len() - 1]!;
                 current->key! = Some(text->clone());

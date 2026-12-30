@@ -36,7 +36,7 @@ export type SlotHandle<type Tag> {
     trait Ordered {}
 
     trait SlotHandleParts<Tag> {
-        SlotHandle<Tag> make(u32 slot, u32 generation) => {slot = slot, generation = generation};
+        SlotHandle<Tag> make(u32 slot, u32 generation) => {slot, generation};
         u32 number(self) => self.slot;
         u32 revision(self) => self.generation;
     }

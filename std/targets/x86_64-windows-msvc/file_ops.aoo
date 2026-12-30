@@ -45,7 +45,7 @@ export Result<String, IoError> read(u8[] path) {
     u8[4096]! buffer = [0; 4096];
     for {
         match file.read(buffer[..]) {
-            Data(count) { text.append(buffer[..count]); }
+            Data(count) => text.append(buffer[..count]);
             End { break; }
             Failed(error) { return Err(~error); }
         };

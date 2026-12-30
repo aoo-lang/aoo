@@ -26,7 +26,7 @@ export type Fixed<Float T> {
 
 public:
     /// Stores the value and precision used by [`fixed`].
-    Fixed<T> new(T value, usize digits) => {value = value, digits = digits};
+    Fixed<T> new(T value, usize digits) => {value, digits};
 
     /// Writes fixed-point text, rounding midpoint values to the even digit.
     trait Display {
@@ -55,7 +55,7 @@ export type Hex<UnsignedInteger T> {
 
 public:
     /// Stores the value and minimum width used by [`hex`].
-    Hex<T> new(T value, usize width) => {value = value, width = width};
+    Hex<T> new(T value, usize width) => {value, width};
 
     /// Writes the hexadecimal digits, left-padded with zeros when needed.
     trait Display {
@@ -153,7 +153,7 @@ export type Aligned {
 
 public:
     /// Takes ownership of the display bytes and stores the number of spaces on each side.
-    Aligned new(~String text, usize left, usize right) => {text = text, left = left, right = right};
+    Aligned new(~String text, usize left, usize right) => {text, left, right};
 
     /// Writes the stored display bytes with their left and right padding.
     trait Display {

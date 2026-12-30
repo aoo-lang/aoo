@@ -148,9 +148,7 @@ public:
     /// scores.sort();
     /// if scores[0] != 3 || scores[1] != 8 { return 1; }
     /// ```
-    void sort(self!) {
-        self.sortBy([] bool (T left, T right) => left < right);
-    }
+    void sort(self!) => self.sortBy([] bool (T left, T right) => left < right);
 
     /// Stably sorts the elements using a comparator that says whether its first argument goes first.
     /// Takes ownership of the comparator, which must define a strict weak ordering.

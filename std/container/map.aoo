@@ -35,9 +35,7 @@ export type Map<Hash K, type V> {
     usize tail = 0;
     u64 seedValue;
 
-    module:Probe find<Hash Q, bool Measure := false>(self, Q key, u64 hash) {
-        return self.indexTable.find<Measure := Measure>(hash, key, [module:ProbeTable<Entry<K, V>>* entries = &self.rows] bool(usize position, Q wanted) => *entries->entry(position)->key() == wanted);
-    }
+    module:Probe find<Hash Q, bool Measure := false>(self, Q key, u64 hash) => self.indexTable.find<Measure := Measure>(hash, key, [module:ProbeTable<Entry<K, V>>* entries = &self.rows] bool(usize position, Q wanted) => *entries->entry(position)->key() == wanted);
 
     Entry<K, V>* entryAt(self, usize slot) => self.rows.entry(*self.indexTable.entry(slot));
 
@@ -265,7 +263,7 @@ public:
     bool remove<Hash Q := K>(self!, Q key) => self.items.remove(key) != None;
 
     /// Destroys all keys and releases their storage.
-    void clear(self!) { self.items.clear(); }
+    void clear(self!) => self.items.clear();
 
     /// Copies the keys using [`std:Clone`] where available and `dup` otherwise.
     /// Pointers and slices are copied as views.

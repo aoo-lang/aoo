@@ -10,9 +10,7 @@ type Stream {
     public Stream new(bool error) => {error};
 
     trait ByteSink {
-        void append(self!, u8[] bytes) {
-            writeStandardStream(self.error, bytes);
-        }
+        void append(self!, u8[] bytes) => writeStandardStream(self.error, bytes);
     }
 }
 

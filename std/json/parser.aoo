@@ -64,7 +64,7 @@ public:
             if byte == 10 { line++; column = 1; }
             else if ((byte & 0xC0) != 0x80) { column++; }
         }
-        return Syntax(JsonSyntaxError {line = line, column = column, message = message});
+        return Syntax(JsonSyntaxError {line, column, message});
     }
 
     JsonError problem(self, u8[] message) => self.problemAt(self.offset, String:new(message));
@@ -116,14 +116,14 @@ public:
         u8 byte = self.byte();
         self.offset++;
         match byte {
-            '"' { text.append("\""); }
-            '\\' { text.append("\\"); }
-            '/' { text.append("/"); }
-            'b' { text.append("\x08"); }
-            'f' { text.append("\x0C"); }
-            'n' { text.append("\n"); }
-            'r' { text.append("\r"); }
-            't' { text.append("\t"); }
+            '"' => text.append("\"");
+            '\\' => text.append("\\");
+            '/' => text.append("/");
+            'b' => text.append("\x08");
+            'f' => text.append("\x0C");
+            'n' => text.append("\n");
+            'r' => text.append("\r");
+            't' => text.append("\t");
             'u' {
                 u32! scalar = self.hexQuad() else return auto;
                 if scalar >= 0xD800 && scalar <= 0xDBFF {
@@ -283,7 +283,7 @@ public:
 }
 
 public Result<Json, JsonError> readText(u8[] text, bool allowComments, usize maxDepth) {
-    Parser! parser = {bytes = text, allowComments = allowComments, maxDepth = maxDepth};
+    Parser! parser = {bytes = text, allowComments, maxDepth};
     Json parsed = parser.value() else return auto;
     parser.space() else return auto;
     if parser.offset != text.len() {

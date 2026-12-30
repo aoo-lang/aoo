@@ -34,9 +34,7 @@ export type File {
 public:
     /// Opens an existing file for reads, optionally allowing writes.
     /// Returns an error for invalid UTF-8, embedded zeroes or a system failure.
-    Result<File, IoError> open(u8[] path, bool writable := false) {
-        return (FileInternals in File):openHandle(path, if (writable) 0xC0000000 else 0x80000000, 3);
-    }
+    Result<File, IoError> open(u8[] path, bool writable := false) => (FileInternals in File):openHandle(path, if (writable) 0xC0000000 else 0x80000000, 3);
 
     /// Creates or truncates a file and opens it for reads and writes.
     Result<File, IoError> create(u8[] path) => (FileInternals in File):openHandle(path, 0xC0000000, 2);

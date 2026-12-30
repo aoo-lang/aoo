@@ -23,14 +23,12 @@ public:
     K* key(self) => &self.storedKey;
 
     trait EntryParts<K, V> {
-        Entry<K, V> make(~K key, ~V value) => {storedKey = key, value = value};
+        Entry<K, V> make(~K key, ~V value) => {storedKey = key, value};
         Pair<K, V> take(~self) => {first = self.storedKey, second = self.value};
     }
 }
 
 public:
-Entry<K, V> makeEntry<type K, type V>(~K key, ~V value) {
-    return (EntryParts<K, V> in Entry<K, V>):make(~key, ~value);
-}
+Entry<K, V> makeEntry<type K, type V>(~K key, ~V value) => (EntryParts<K, V> in Entry<K, V>):make(~key, ~value);
 
 Pair<K, V> takeEntry<type K, type V>(~Entry<K, V> entry) => entry.take();

@@ -81,7 +81,7 @@ public:
     }
 
     trait ByteSink {
-        void append(self!, u8[] bytes) { self.append(bytes); }
+        void append(self!, u8[] bytes) => self.append(bytes);
     }
 
     ~self! { self.flush(); }

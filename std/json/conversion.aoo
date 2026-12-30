@@ -63,23 +63,23 @@ public:
         }
         else if T == Json { return Ok(value.clone()); }
         else if T == void {
-            match value {
-                Null { return Ok; }
-                else { return Err(self.expected(value, "null")); }
+            return match value {
+                Null => Ok;
+                else => Err(self.expected(value, "null"));
             };
         }
         else if T == bool {
-            match value {
-                Boolean(flag) { return Ok(flag); }
-                else { return Err(self.expected(value, "a boolean")); }
+            return match value {
+                Boolean(flag) => Ok(flag);
+                else => Err(self.expected(value, "a boolean"));
             };
         }
         else if Integer in T { return self.integer<T>(value); }
         else if Float in T { return self.floating<T>(value); }
         else if T == String {
-            match value {
-                Text(text) { return Ok(text.clone()); }
-                else { return Err(self.expected(value, "text")); }
+            return match value {
+                Text(text) => Ok(text.clone());
+                else => Err(self.expected(value, "text"));
             };
         }
         else if Option in T {
@@ -129,9 +129,7 @@ private:
         return {path = next, rejectUnknown = self.rejectUnknown, requireAll = self.requireAll};
     }
 
-    JsonReadOptions indexed(self, usize index) {
-        return {path = String:fromFormat(f"{self.path}[{index}]"), rejectUnknown = self.rejectUnknown, requireAll = self.requireAll};
-    }
+    JsonReadOptions indexed(self, usize index) => {path = String:fromFormat(f"{self.path}[{index}]"), rejectUnknown = self.rejectUnknown, requireAll = self.requireAll};
 
     Result<T, JsonError> outOfRange<type T, type N>(self, N number) {
         u8[] target = T:type:name;
@@ -362,18 +360,16 @@ bool fieldIdentifier(u8[] key) {
     return true;
 }
 
-u8[] description(Json value) {
-    match value {
-        Null { return "null"; }
-        Boolean(flag) { return "a boolean"; }
-        Integer(number) { return "an integer"; }
-        Unsigned(number) { return "an integer"; }
-        Float(number) { return "a floating-point number"; }
-        Text(text) { return "text"; }
-        List(items) { return "an array"; }
-        Object(fields) { return "an object"; }
-    };
-}
+u8[] description(Json value) => match value {
+    Null => "null";
+    Boolean(flag) => "a boolean";
+    Integer(number) => "an integer";
+    Unsigned(number) => "an integer";
+    Float(number) => "a floating-point number";
+    Text(text) => "text";
+    List(items) => "an array";
+    Object(fields) => "an object";
+};
 
 void destroyAt<type E>(u8!* data, usize offset) {
     if E != void {
@@ -382,9 +378,7 @@ void destroyAt<type E>(u8!* data, usize offset) {
     }
 }
 
-void destroyMember<type T, usize Index>(u8!* data) {
-    destroyAt<T:type:fields[Index]:Type>(data, T:type:fields[Index]:offset);
-}
+void destroyMember<type T, usize Index>(u8!* data) => destroyAt<T:type:fields[Index]:Type>(data, T:type:fields[Index]:offset);
 
 type Construction<type T> {
 public:
@@ -452,11 +446,9 @@ Json encode<type T>(T value, JsonWriteOptions options) {
     else if T == String { return Text(value.clone()); }
     else if T == u8[] || T == u8![] { return Text(String:new(value as u8[])); }
     else if Option in T {
-        match value {
-            Some(item) {
-                return encode<T:type:args[0]:Type>(item, options);
-            }
-            None { return Null; }
+        return match value {
+            Some(item) => encode<T:type:args[0]:Type>(item, options);
+            None => Null;
         };
     }
     else if T:type:is_array || Array in T {
@@ -547,9 +539,7 @@ export Result<T, JsonError> parse<type T := Json>(u8[] text, bool rejectUnknown 
 /// A NaN in an existing Json value remains NaN when converted to f32.
 /// Sets read from arrays and reject duplicate elements. Tuples read from arrays of their exact length.
 /// A compound with fields but no public named fields needs a custom FromJson unless it has a built-in representation.
-export Result<T, JsonError> to<type T>(Json value, bool rejectUnknown := false, bool requireAll := false) {
-    return (ReadOptionsInternals in JsonReadOptions):root(rejectUnknown, requireAll).to<T>(value);
-}
+export Result<T, JsonError> to<type T>(Json value, bool rejectUnknown := false, bool requireAll := false) => (ReadOptionsInternals in JsonReadOptions):root(rejectUnknown, requireAll).to<T>(value);
 
 /// Converts a value to JSON. Unless writeNone is true, absent optional fields are omitted.
 /// Sets and tuples write arrays. Set elements follow the set's iteration order.
@@ -562,7 +552,7 @@ export Result<T, JsonError> to<type T>(Json value, bool rejectUnknown := false, 
 /// Tuple<bool, u8> pair = [true, 7];
 /// if json:format(json:from(values)) != "[1,2]" || json:format(json:from(pair)) != "[true,7]" { return 2; }
 /// ```
-export Json from<type T>(T value, bool writeNone := false) => encode<T>(value, {writeNone = writeNone});
+export Json from<type T>(T value, bool writeNone := false) => encode<T>(value, {writeNone});
 
 /// Writes compact JSON by default. With multiline, indents each nesting level by indent spaces.
 /// Always panics for invalid UTF-8 in a string or object key.
@@ -576,7 +566,7 @@ export Json from<type T>(T value, bool writeNone := false) => encode<T>(value, {
 export String format<type T>(T value, bool multiline := false, usize indent := 2, bool writeNone := false, bool nanAsNull := false) {
     if T == Json { return module:render(module:JsonAccess:pointer(value), multiline, indent, nanAsNull); }
     else {
-        Json intermediate = encode<T>(value, {writeNone = writeNone});
+        Json intermediate = encode<T>(value, {writeNone});
         return module:render(&intermediate, multiline, indent, nanAsNull);
     }
 }

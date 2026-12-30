@@ -94,7 +94,7 @@ StandardInput nativeInput() {
     if handle == (!0usize as void*?) { handle = void; }
     u32! mode = 0;
     bool console = handle != void && GetConsoleMode(handle, &mode!) != 0;
-    return {handle = handle, console = console};
+    return {handle, console};
 }
 
 /// Returns the same buffered reader for every call.
