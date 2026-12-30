@@ -21,7 +21,7 @@ Option<T> parseInteger<Integer T>(u8[] text, usize start, bool negative) {
         if magnitude > (limit - digit) / 10 { return None; }
         magnitude = magnitude * 10 + digit;
     }
-    if negative && magnitude != 0 { return Some((!(magnitude - 1)) as T); }
+    if negative && magnitude != 0 { return Some(!(magnitude - 1) as T); }
     return Some(magnitude as T);
 }
 
@@ -49,7 +49,7 @@ i32 adjustedPoint(usize whole, usize leadingZeros, Magnitude exponent, bool nega
     bool negativePoint = whole < leadingZeros;
     usize! places = 0;
     if negativePoint { places = leadingZeros - whole; }
-    else { places = whole - leadingZeros; }
+    else places = whole - leadingZeros;
     Magnitude point = {high = (places / 1000000000) as u64, low = (places % 1000000000) as u64};
     if negativePoint == negativeExponent {
         u64! sum = limited(point) + limited(exponent);
@@ -112,7 +112,7 @@ Option<T> parseFloat<Float T>(u8[] text, usize start, bool negative) {
             // The bound exceeds every possible byte count in a usize.
             // Beyond it, cancellation cannot bring the point into either float's range.
             if exponent.high < 100000000000 {
-                u64 low = exponent.low * 10 + (byte - '0') as u64;
+                u64 low = exponent.low * 10 + ((byte - '0') as u64);
                 exponent.high = exponent.high * 10 + low / 1000000000;
                 exponent.low = low % 1000000000;
             }
@@ -133,5 +133,5 @@ export Option<T> parseNumber<Number T>(u8[] text) {
     if start == text.len() { return None; }
 
     if Float in T { return parseFloat<T>(text, start, negative); }
-    else { return parseInteger<T>(text, start, negative); }
+    else return parseInteger<T>(text, start, negative);
 }

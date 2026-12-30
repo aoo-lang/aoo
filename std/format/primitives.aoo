@@ -20,22 +20,20 @@ void writeUnsigned<ByteSink S>(S! out, u64 value) {
     u64! remaining = value;
     for {
         start--;
-        digits[start] = (remaining % 10) as u8 + '0';
+        digits[start] = ((remaining % 10) as u8) + '0';
         remaining /= 10;
         if remaining == 0 { break; }
     }
-    (ByteSink in out).append(digits[start..]);
+    ByteSink:append(out!, digits[start..]);
 }
 
 void writeSigned<ByteSink S>(S! out, i64 value) {
     if value < 0 {
-        (ByteSink in out).append("-");
+        ByteSink:append(out!, "-");
         // Add one before negating so the minimum signed value fits as well.
-        writeUnsigned(out!, (-(value + 1)) as u64 + 1);
+        writeUnsigned(out!, (-(value + 1) as u64) + 1);
     }
-    else {
-        writeUnsigned(out!, value as u64);
-    }
+    else writeUnsigned(out!, value as u64);
 }
 
 trait Display in u8 {
@@ -88,19 +86,19 @@ trait Display in f64 {
 
 trait Display in bool {
     void format<ByteSink S>(self, S! out) {
-        if self { (ByteSink in out).append("true"); }
-        else { (ByteSink in out).append("false"); }
+        if self { ByteSink:append(out!, "true"); }
+        else ByteSink:append(out!, "false");
     }
 }
 
 trait Display in u8[] {
-    void format<ByteSink S>(self, S! out) => (ByteSink in out).append(self);
+    void format<ByteSink S>(self, S! out) => ByteSink:append(out!, self);
 }
 
 trait Display in u8![] {
-    void format<ByteSink S>(self, S! out) => (ByteSink in out).append(self as u8[]);
+    void format<ByteSink S>(self, S! out) => ByteSink:append(out!, self as u8[]);
 }
 
 trait Display in u8[usize N] {
-    void format<ByteSink S>(self, S! out) => (ByteSink in out).append(self[..]);
+    void format<ByteSink S>(self, S! out) => ByteSink:append(out!, self[..]);
 }

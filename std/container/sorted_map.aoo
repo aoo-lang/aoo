@@ -8,8 +8,6 @@ import std:memory:{alloc, free, replace};
 usize minimum = 3;
 usize maximum = 2 * minimum + 1;
 
-type SetUnit {}
-
 // Keep arrays of entries addressable even when both the key and value are empty.
 usize slotPadding<type K, type V> = if (Entry<K, V>:type:size == 0) 1 else 0;
 
@@ -38,7 +36,7 @@ public:
         for low < high {
             usize middle = (low + high) / 2;
             if *self.items[middle].item.key() < key { low = middle + 1; }
-            else { high = middle; }
+            else high = middle;
         }
         return low;
     }
@@ -97,7 +95,7 @@ TreeCursor<K, V> following<type K, type V>(TreeCursor<K, V> cursor) {
     usize index = cursor.index + 1;
     if live->branches.len() != 0 { return leading<K, V>(live->branches[index] as TreeNode<K, V>!*?); }
     if index < live->items.len() { return {node = live, index = index}; }
-    for (auto parent = live->parent) {
+    for auto parent = live->parent {
         usize branch = branchIndex<K, V>(*parent, live as TreeNode<K, V>*);
         if branch < parent->items.len() { return {node = parent, index = branch}; }
         live = parent;
@@ -114,12 +112,12 @@ P~>void entriesBetween<type K, type V, type P>(~TreeCursor<K, V> start, ~TreeCur
     }
 }
 
-K*~>void readKeys<type K>(~TreeCursor<K, SetUnit> start, ~TreeCursor<K, SetUnit> stop) {
-    TreeCursor<K, SetUnit>! cursor = start;
+K*~>void readKeys<type K>(~TreeCursor<K, void> start, ~TreeCursor<K, void> stop) {
+    TreeCursor<K, void>! cursor = start;
     for !cursor.same(stop) {
-        Entry<K, SetUnit>!* entry = cursor.item() else return;
+        Entry<K, void>!* entry = cursor.item() else return;
         yield entry->key();
-        cursor = following<K, SetUnit>(cursor);
+        cursor = following<K, void>(cursor);
     }
 }
 
@@ -220,7 +218,7 @@ public:
     TreeCursor<K, V> lowerBound<type Q>(self, Q key) {
         TreeCursor<K, V>! result = {};
         TreeNode<K, V>!*?! node = self.root;
-        for (auto live = node) {
+        for auto live = node {
             usize at = live->position(key);
             if at < live->items.len() { result = {node = live, index = at}; }
             if live->branches.len() == 0 { return result; }
@@ -286,15 +284,8 @@ TreeNode<K, V>!* cloneNode<type K, type V>(TreeNode<K, V>* source, TreeNode<K, V
     TreeNode<K, V>!* node = createNode<K, V>(parent);
     for auto slot in source->items {
         K key = copyValue(*slot.item.key());
-        if V == void {
-            TreeSlot<K, V> cloned = {item = module:makeEntry<K, V>(~key, void)};
-            node->items.push(~cloned);
-        }
-        else {
-            V value = copyValue(slot.item.value);
-            TreeSlot<K, V> cloned = {item = module:makeEntry<K, V>(~key, ~value)};
-            node->items.push(~cloned);
-        }
+        V value = copyValue(slot.item.value);
+        node->items.push({item = module:makeEntry<K, V>(~key, ~value)});
     }
     for auto child in source->branches {
         TreeNode<K, V>!* next = cloneNode<K, V>(child as TreeNode<K, V>*, node as TreeNode<K, V>!*?);
@@ -326,8 +317,8 @@ Pair<K, V>~>void consumeTree<type K, type V>(~OrderedTree<K, V> tree) {
     }
 }
 
-K~>void consumeKeys<type K>(~OrderedTree<K, SetUnit> tree) {
-    for auto item in consumeTree<K, SetUnit>(~tree) { yield item.first; }
+K~>void consumeKeys<type K>(~OrderedTree<K, void> tree) {
+    for auto item in consumeTree<K, void>(~tree) { yield item.first; }
 }
 
 TreeCursor<K, V> beginRange<type K, type V, type Q>(OrderedTree<K, V> tree, Q from, Q to) {
@@ -387,34 +378,24 @@ public:
     /// Takes the key and value. Replacing a value retains the stored key and returns the previous value.
     /// The unused incoming key is destroyed. Adding a new key returns None and may panic on allocation failure.
     Option<V> insert(self!, ~K key, ~V value) {
-        if (auto existing = self.tree.find(key)) {
-            if V == void { return Some(void); }
-            else { return Some(replace(&existing->value!, ~value)); }
+        if auto existing = self.tree.find(key) {
+            return Some(replace(&existing->value!, ~value));
         }
-        if V == void { self.tree.add({item = module:makeEntry<K, V>(~key, void)}); }
-        else { self.tree.add({item = module:makeEntry<K, V>(~key, ~value)}); }
+        self.tree.add({item = module:makeEntry<K, V>(~key, ~value)});
         return None;
     }
 
     /// Destroys a comparable key and gives its value to the caller. An absent key gives None.
     Option<V> remove<type Q := K>(self!, Q key) {
         Pair<K, V> item = self.tree.remove(key) else return None;
-        if V == void { return Some(void); }
-        else { return Some(~item.second); }
+        return Some(~item.second);
     }
 
     /// Takes the key and fallback value. If the key exists, destroys both arguments and borrows the existing value.
     /// Otherwise inserts the entry and borrows the inserted value. May panic on allocation failure.
     V!* getOrInsert(self!, ~K key, ~V value) {
-        if (auto entry = self.tree.find(key)) { return &entry->value!; }
-        if V == void {
-            Entry<K, V>!* entry = self.tree.add({item = module:makeEntry<K, V>(~key, void)});
-            return &entry->value!;
-        }
-        else {
-            Entry<K, V>!* entry = self.tree.add({item = module:makeEntry<K, V>(~key, ~value)});
-            return &entry->value!;
-        }
+        if auto entry = self.tree.find(key) { return &entry->value!; }
+        return &self.tree.add({item = module:makeEntry<K, V>(~key, ~value)})->value!;
     }
 
     /// Borrows the smallest entry, or returns null if empty.
@@ -444,7 +425,7 @@ public:
     /// Implements [`std:Clone`] under the same condition and prefers that trait over `dup` for each type.
     SortedMap<K, V> clone(self) if canCopy<K> && canCopy<V> {
         SortedMap<K, V>! result = SortedMap<K, V>:new();
-        if (auto root = self.tree.root) {
+        if auto root = self.tree.root {
             result.tree.root = cloneNode<K, V>(root as TreeNode<K, V>*, void);
             result.tree.count = self.tree.count;
         }
@@ -466,7 +447,7 @@ public:
 /// if *keys.first()?? != 3 || !keys.contains(7u32) { return 2; }
 /// ```
 export type SortedSet<Ordered K> {
-    OrderedTree<K, SetUnit> tree;
+    OrderedTree<K, void> tree;
 
 public:
     /// Creates an empty set without allocating nodes.
@@ -478,7 +459,7 @@ public:
 
     /// Borrows the stored key equal to a supplied comparable key. Returns null if it is absent.
     K*? get<type Q := K>(self, Q key) {
-        Entry<K, SetUnit>!* item = self.tree.find(key) else return void;
+        Entry<K, void>!* item = self.tree.find(key) else return void;
         return item->key();
     }
 
@@ -489,38 +470,38 @@ public:
     /// May panic on allocation failure.
     bool insert(self!, ~K key) {
         if self.tree.find(key) != void { return false; }
-        self.tree.add({item = module:makeEntry<K, SetUnit>(~key, SetUnit {})});
+        self.tree.add({item = module:makeEntry<K, void>(~key, void)});
         return true;
     }
 
     /// Destroys the matching key and returns true. Returns false when the key is absent.
     bool remove<type Q := K>(self!, Q key) {
-        Pair<K, SetUnit> removed = self.tree.remove(key) else return false;
+        Pair<K, void> removed = self.tree.remove(key) else return false;
         return true;
     }
 
     /// Borrows the smallest key, or returns null if empty.
     K*? first(self) {
-        Entry<K, SetUnit>!* item = leading<K, SetUnit>(self.tree.root).item() else return void;
+        Entry<K, void>!* item = leading<K, void>(self.tree.root).item() else return void;
         return item->key();
     }
 
     /// Borrows the largest key, or returns null if empty.
     K*? last(self) {
-        Entry<K, SetUnit>!* item = trailing<K, SetUnit>(self.tree.root).item() else return void;
+        Entry<K, void>!* item = trailing<K, void>(self.tree.root).item() else return void;
         return item->key();
     }
 
     /// Borrows keys from the lower bound through the keys strictly below the upper bound.
     /// The bounds are used during the call. The returned iterator holds positions in the tree.
     K*~>void range<type Q := K>(self, Q from, Q to) {
-        TreeCursor<K, SetUnit> start = beginRange<K, SetUnit, Q>(self.tree, from, to);
-        TreeCursor<K, SetUnit> stop = self.tree.lowerBound(to);
+        TreeCursor<K, void> start = beginRange<K, void, Q>(self.tree, from, to);
+        TreeCursor<K, void> stop = self.tree.lowerBound(to);
         return readKeys<K>(~start, ~stop);
     }
 
     /// Borrows keys in ascending order.
-    K*~>void op in(self) => readKeys<K>(leading<K, SetUnit>(self.tree.root), {});
+    K*~>void op in(self) => readKeys<K>(leading<K, void>(self.tree.root), {});
 
     /// Takes the set apart and yields owned keys in ascending order.
     /// Destroying the iterator before exhaustion destroys its remaining keys.
@@ -530,8 +511,8 @@ public:
     /// Implements [`std:Clone`] under the same condition and prefers that trait over `dup` for keys.
     SortedSet<K> clone(self) if canCopy<K> {
         SortedSet<K>! result = SortedSet<K>:new();
-        if (auto root = self.tree.root) {
-            result.tree.root = cloneNode<K, SetUnit>(root as TreeNode<K, SetUnit>*, void);
+        if auto root = self.tree.root {
+            result.tree.root = cloneNode<K, void>(root as TreeNode<K, void>*, void);
             result.tree.count = self.tree.count;
         }
         return result;

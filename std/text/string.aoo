@@ -91,7 +91,7 @@ public:
     }
 
     trait Display {
-        void format<ByteSink S>(self, S! out) => (ByteSink in out).append(self[..]);
+        void format<ByteSink S>(self, S! out) => ByteSink:append(out!, self[..]);
     }
 
     /// Borrows a byte at a zero-based index. Panics on an index outside the byte length.
@@ -194,12 +194,5 @@ public:
     bool op><type U>(self, U other) if is_bytes<U> { return self.compareBytes(other[..] as u8[]) > 0; }
 
     /// Compares bytes with a string, a byte slice or a byte array.
-    bool op==<type U>(self, U other) if U == String || is_bytes<U> {
-        u8[] text = other[..] as u8[];
-        if self.len() != text.len() { return false; }
-        for usize i in 0..text.len() {
-            if self.bytes[i] != text[i] { return false; }
-        }
-        return true;
-    }
+    bool op==<type U>(self, U other) if U == String || is_bytes<U> { return self[..] == (other[..] as u8[]); }
 }

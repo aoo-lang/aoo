@@ -64,10 +64,8 @@ export void free<type T>(T!* p) { release(p as void*); }
 /// if left != 2 || right != 1 { return 1; }
 /// ```
 export void swap<type T>(T!* left, T!* right) {
-    if T != void {
-        if left == right { return; }
-        T old := *left;
-        *left := *right;
-        *right := old;
-    }
+    if left == right { return; }
+    T old := *left;
+    *left := *right;
+    *right := old;
 }

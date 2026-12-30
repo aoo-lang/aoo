@@ -38,18 +38,14 @@ public:
     T into(~self!) {
         T!* pointer = self.cell??;
         self.cell = void;
-        if T != void {
-            T value := *pointer;
-            free(pointer);
-            return value;
-        }
-        else { free(pointer); }
+        T value := *pointer;
+        free(pointer);
+        return value;
     }
 
     /// Allocates independent storage and copies the value with [`std:Clone`] or `dup`.
     Box<T> clone(self) if canCopy<T> {
-        if T == void { return self:adopt(void); }
-        else { return self:adopt(copyValue(*self.get())); }
+        return self:adopt(copyValue(*self.get()));
     }
 
     trait Clone if canCopy<T> {
@@ -58,7 +54,7 @@ public:
 
     ~self! {
         T!* pointer = self.cell else return;
-        if T != void { ~*pointer; }
+        ~*pointer;
         free(pointer);
     }
 }

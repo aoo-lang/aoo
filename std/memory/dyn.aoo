@@ -4,7 +4,7 @@ import std:{panic, memory:{alloc, free}};
 
 void destroyDyn<type T>(void* address) {
     T!* pointer = address as T!*;
-    if T != void { ~*pointer; }
+    ~*pointer;
     free(pointer);
 }
 

@@ -92,7 +92,7 @@ public:
             self.block(word);
             offset += 8;
         }
-        u64! tail = (((length & 0xFFusize) + (preceding & 0xFFusize)) & 0xFFusize) as u64 << 56u32;
+        u64! tail = ((((length & 0xFFusize) + (preceding & 0xFFusize)) & 0xFFusize) as u64) << 56u32;
         for usize i in 0..(length - offset) { tail |= (text[offset + i] as u64) << ((i as u32) * 8u32); }
         return self.finish(tail);
     }

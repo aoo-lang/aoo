@@ -24,10 +24,7 @@ export Option<usize> find(u8[] text, u8[] part) {
 }
 
 /// Tests whether an exact byte sequence occurs in the input.
-export bool contains(u8[] text, u8[] part) {
-    usize offset = find(text, part) else return false;
-    return true;
-}
+export bool contains(u8[] text, u8[] part) => find(text, part) != None;
 
 /// Borrows the bytes between leading and trailing ASCII whitespace.
 export u8[] trim(u8[] text) {

@@ -17,7 +17,7 @@ export trait Display {
     void format<ByteSink S>(self, S! out);
 
     /// Formats the value through a trait pointer.
-    void format_dyn(self, Formatter! out) => (Display in self).format(out!);
+    void format_dyn(self, Formatter! out) => Display:format(self, out!);
 }
 
 /// A value that implements [`Display`], or a const or mutable pointer to that trait.

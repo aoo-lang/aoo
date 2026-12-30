@@ -96,11 +96,8 @@ public:
 
     /// Reports the next byte without consuming it.
     ReadResult<u8> peekByte(self!) {
-        match self.fill() {
-            Data { return Data(self.buffer[self.start]); }
-            End { return End; }
-            Failed(error) { return Failed(~error); }
-        };
+        self.fill() else return auto;
+        return Data(self.buffer[self.start]);
     }
 
     /// Consumes and returns the next byte.

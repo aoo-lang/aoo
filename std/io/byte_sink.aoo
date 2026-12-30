@@ -47,10 +47,10 @@ void appendValue<ByteSink S, Printable T>(S!* out, T value) {
 
 void appendPair<u8[auto] Piece, ByteSink S, Printable T>(S!* out, T value) {
     appendValue(out, value);
-    (ByteSink in *out).append(Piece[..]);
+    ByteSink:append((*out)!, Piece[..]);
 }
 
 void appendPieces<u8[auto] First, u8[auto]... Rest, ByteSink S, Printable... Ts>(S!* out, Ts... args) {
-    (ByteSink in *out).append(First[..]);
+    ByteSink:append((*out)!, First[..]);
     ...appendPair<Rest>(out, args);
 }

@@ -1,17 +1,15 @@
 module std:json;
 
-import std:{Hash, Option, Ordered, Result, Tuple, container:{Array, Entry, HashMap, HashSet, Map, Set, SortedMap, SortedSet}, text:String, memory:{allocRaw, free}, panic};
+import std:{Option, Result, Tuple, container:{Array, Entry, HashMap, HashSet, Map, Set, SortedMap, SortedSet}, text:String, memory:{allocRaw, free}, panic};
 import std:primitive:{Float, Integer, SignedInteger, UnsignedInteger};
 import std:json:{Json, JsonError, JsonMismatch};
 
-bool argumentType<type T, usize Index> = if (T:type:args:len > Index) T:type:args[Index]:is_type else false;
-bool isOption<type T> = if (T:type:is_enum) (if (argumentType<T, 0>) T == Option<T:type:args[0]:Type> else false) else false;
-bool isArray<type T> = if (T:type:is_compound) (if (argumentType<T, 0>) T == Array<T:type:args[0]:Type> else false) else false;
-bool isMap<type T> = if (T:type:is_compound) (if (argumentType<T, 1>) (T == Map<String, T:type:args[1]:Type> || T == HashMap<String, T:type:args[1]:Type> || T == SortedMap<String, T:type:args[1]:Type>) else false) else false;
-bool isHashSet<type T, type K> = if (Hash in K) (T == Set<K> || T == HashSet<K>) else false;
-bool isSortedSet<type T, type K> = if (Ordered in K) T == SortedSet<K> else false;
-bool isSet<type T> = if (T:type:is_compound) (if (argumentType<T, 0>) (isHashSet<T, T:type:args[0]:Type> || isSortedSet<T, T:type:args[0]:Type>) else false) else false;
-bool isTuple<type T> = if (T:type:is_compound) (if (...&&'a(T:type:args'a:is_type)) T == Tuple<...'a(T:type:args'a:Type)> else false) else false;
+type TextMap<type V> = Map<String, V>;
+type TextHashMap<type V> = HashMap<String, V>;
+type TextSortedMap<type V> = SortedMap<String, V>;
+
+bool isMap<type T> = (TextMap | TextHashMap | TextSortedMap) in T;
+bool isSet<type T> = (Set | HashSet | SortedSet) in T;
 bool isRecord<type T> = if (T:type:is_compound) (T:type:fields:len == 0 || ...||'f(T:type:fields'f:is_public && T:type:fields'f:is_named)) else false;
 bool namedEnum<type T> = ...&&'v(T:enum:variants'v:PayloadType == void);
 
@@ -51,8 +49,7 @@ public:
         if FromJson in T {
             match (FromJson in T):fromJson(value, self) {
                 Ok(result) {
-                    if T == void { return Ok; }
-                    else { return Ok(~result); }
+                    return Ok(~result);
                 }
                 Err(error) {
                     JsonError! failure = error;
@@ -85,7 +82,7 @@ public:
                 else { return Err(self.expected(value, "text")); }
             };
         }
-        else if isOption<T> {
+        else if Option in T {
             type E = T:type:args[0]:Type;
             match value {
                 Null { return Ok(T:None); }
@@ -95,14 +92,14 @@ public:
                 return Err(self.expected(value, "null"));
             }
             else {
-                E content = self.to<E>(value) else match { Err(error) { return Err(~error); } };
+                E content = self.to<E>(value) else return auto;
                 return Ok(T:Some(~content));
             }
         }
         else if T:type:is_array { return self.fixedArray<T>(value); }
-        else if isArray<T> { return self.variableArray<T>(value); }
+        else if Array in T { return self.variableArray<T>(value); }
         else if isSet<T> { return self.set<T>(value); }
-        else if isTuple<T> { return self.tuple<T>(value); }
+        else if Tuple in T { return self.tuple<T>(value); }
         else if isMap<T> { return self.map<T>(value); }
         else if T:type:is_enum { return self.enumeration<T>(value); }
         else if isRecord<T> { return self.record<T>(value); }
@@ -150,9 +147,7 @@ private:
                     i64 limit = maximum as i64;
                     if signed < (-limit - 1) || signed > limit { return self.outOfRange<T>(signed); }
                 }
-                else {
-                    if signed < 0 || signed as u64 > maximum { return self.outOfRange<T>(signed); }
-                }
+                else if signed < 0 || (signed as u64) > maximum { return self.outOfRange<T>(signed); }
                 return Ok(signed as T);
             }
             Unsigned(unsigned) {
@@ -190,7 +185,7 @@ private:
                 Construction<T>! made = Construction<T>:new();
                 for usize index in 0..items.len() {
                     JsonReadOptions child = self.indexed(index);
-                    E entry = child.to<E>(items[index]) else match { Err(error) { return Err(~error); } };
+                    E entry = child.to<E>(items[index]) else return auto;
                     made.put<E>(index * E:type:size, ~entry);
                 }
                 return Ok(made.finish());
@@ -207,7 +202,7 @@ private:
                 result.reserve(items.len());
                 for usize index in 0..items.len() {
                     JsonReadOptions child = self.indexed(index);
-                    E entry = child.to<E>(items[index]) else match { Err(error) { return Err(~error); } };
+                    E entry = child.to<E>(items[index]) else return auto;
                     result.push(~entry);
                 }
                 return Ok(~result);
@@ -223,14 +218,8 @@ private:
                 T! result = T:new();
                 for usize index in 0..items.len() {
                     JsonReadOptions child = self.indexed(index);
-                    if E == void {
-                        child.to<void>(items[index]) else match { Err(error) { return Err(~error); } };
-                        if !result.insert(void) { return Err(child.failure(String:new("duplicate set element"))); }
-                    }
-                    else {
-                        E entry = child.to<E>(items[index]) else match { Err(error) { return Err(~error); } };
-                        if !result.insert(~entry) { return Err(child.failure(String:new("duplicate set element"))); }
-                    }
+                    E entry = child.to<E>(items[index]) else return auto;
+                    if !result.insert(~entry) { return Err(child.failure(String:new("duplicate set element"))); }
                 }
                 return Ok(~result);
             }
@@ -247,7 +236,7 @@ private:
                 Construction<T>! made = Construction<T>:new();
                 for auto member in T:type:fields {
                     JsonReadOptions child = self.indexed(member:index);
-                    member:Type entry = child.to<member:Type>(items[member:index]) else match { Err(error) { return Err(~error); } };
+                    member:Type entry = child.to<member:Type>(items[member:index]) else return auto;
                     made.put<member:Type>(member:offset, ~entry);
                 }
                 return Ok(made.finish());
@@ -261,17 +250,11 @@ private:
         match value {
             Object(fields) {
                 T! result = T:new();
-                for Entry<String, Json>* entry in (in fields) {
-                    String* key = entry->key();
+                for auto entry in fields {
+                    String* key = entry.key();
                     JsonReadOptions child = self.field((*key)[..]);
-                    if E == void {
-                        child.to<void>(entry->value) else match { Err(error) { return Err(~error); } };
-                        result.insert(key->clone(), void);
-                    }
-                    else {
-                        E content = child.to<E>(entry->value) else match { Err(error) { return Err(~error); } };
-                        result.insert(key->clone(), ~content);
-                    }
+                    E content = child.to<E>(entry.value) else return auto;
+                    result.insert(key->clone(), ~content);
                 }
                 return Ok(~result);
             }
@@ -298,16 +281,14 @@ private:
                 if variant:tag == selected {
                     if variant:PayloadType == void { return Ok((variant)); }
                     else {
-                        variant:PayloadType item = self.to<variant:PayloadType>(value) else match { Err(error) { return Err(~error); } };
+                        variant:PayloadType item = self.to<variant:PayloadType>(value) else return auto;
                         return Ok((variant)(~item));
                     }
                 }
             }
             return Err(self.failure(String:new("unknown enum variant tag")));
         }
-        else {
-            #error("Cannot choose a variant of ", T, ". Implement JsonVariant or FromJson.");
-        }
+        else #error("Cannot choose a variant of ", T, ". Implement JsonVariant or FromJson.");
     }
 
     Result<T:type:fields[Index]:Type, JsonError> recordField<type T, usize Index>(self, Map<String, Json> fields) {
@@ -318,18 +299,18 @@ private:
         if self.requireAll { return Err(child.failure(String:new("missing field"))); }
         if T:type:fields[Index]:has_default {
             if Member == void { return Ok; }
-            else { return Ok(T:type:fields[Index]:default_value); }
+            else return Ok(T:type:fields[Index]:default_value);
         }
-        else if isOption<Member> { return Ok(Member:None); }
-        else { return Err(child.failure(String:new("missing field"))); }
+        else if Option in Member { return Ok(Member:None); }
+        else return Err(child.failure(String:new("missing field")));
     }
 
     Result<T, JsonError> record<type T>(self, Json value) {
         match value {
             Object(fields) {
                 if self.rejectUnknown {
-                    for Entry<String, Json>* entry in (in fields) {
-                        u8[] key = (*entry->key())[..];
+                    for auto entry in fields {
+                        u8[] key = (*entry.key())[..];
                         bool! found = false;
                         for auto member in T:type:fields {
                             if member:is_public && member:is_named {
@@ -352,7 +333,7 @@ private:
                     Construction<T>! made = Construction<T>:new();
                     for auto member in T:type:fields {
                         if member:is_public && member:is_named {
-                            member:Type fieldValue = self.recordField<T, member:index>(fields) else match { Err(error) { return Err(~error); } };
+                            member:Type fieldValue = self.recordField<T, member:index>(fields) else return auto;
                             made.put<member:Type>(member:offset, ~fieldValue);
                         }
                         else if member:has_default { made.put<member:Type>(member:offset, member:default_value); }
@@ -415,7 +396,7 @@ public:
         #error_if(T:type:size > !0usize - T:type:align, "JSON construction allocation exceeds the native size range.");
         usize alignment = T:type:align;
         void* block = allocRaw(T:type:size + alignment) else panic("allocation failed");
-        usize address = (block as usize + alignment - 1) & !(alignment - 1);
+        usize address = ((block as usize) + alignment - 1) & !(alignment - 1);
         return {allocation = block, data = (address as void*?)?? as u8!*};
     }
 
@@ -470,16 +451,15 @@ Json encode<type T>(T value, JsonWriteOptions options) {
     else if Float in T { return Json:Float(value as f64); }
     else if T == String { return Text(value.clone()); }
     else if T == u8[] || T == u8![] { return Text(String:new(value as u8[])); }
-    else if isOption<T> {
+    else if Option in T {
         match value {
             Some(item) {
-                if T:type:args[0]:Type == void { return Null; }
-                else { return encode(item, options); }
+                return encode<T:type:args[0]:Type>(item, options);
             }
             None { return Null; }
         };
     }
-    else if T:type:is_array || isArray<T> {
+    else if T:type:is_array || Array in T {
         Array<Json>! items = Array<Json>:new();
         for auto item in value { items.push(encode(item, options)); }
         return List(~items);
@@ -488,27 +468,24 @@ Json encode<type T>(T value, JsonWriteOptions options) {
         type E = T:type:args[0]:Type;
         Array<Json>! items = Array<Json>:new();
         items.reserve(value.len());
-        for E* item in (in value) {
-            if E == void { items.push(Json:Null); }
-            else { items.push(encode<E>(*item, options)); }
+        for auto item in value {
+            items.push(encode<E>(item, options));
         }
         return List(~items);
     }
-    else if isTuple<T> {
+    else if Tuple in T {
         Array<Json>! items = Array<Json>:new();
         items.reserve(T:type:fields:len);
         for auto member in T:type:fields {
-            if member:Type == void { items.push(Json:Null); }
-            else { items.push(encode<member:Type>(value.(member), options)); }
+            items.push(encode<member:Type>(value.(member), options));
         }
         return List(~items);
     }
     else if isMap<T> {
         type E = T:type:args[1]:Type;
         Map<String, Json>! fields = Map<String, Json>:new();
-        for Entry<String, E>* entry in (in value) {
-            if E == void { fields.insert(entry->key()->clone(), Json:Null); }
-            else { fields.insert(entry->key()->clone(), encode(entry->value, options)); }
+        for auto entry in value {
+            fields.insert(entry.key()->clone(), encode<E>(entry.value, options));
         }
         return Object(~fields);
     }
@@ -526,16 +503,16 @@ Json encode<type T>(T value, JsonWriteOptions options) {
         for auto member in T:type:fields {
             if member:is_public && member:is_named {
                 u8[] key = member:name;
-                if isOption<member:Type> {
+                if Option in member:Type {
                     match value.(member) {
                         None { if options.writeNone { fields.insert(String:new(key), Json:Null); } }
                         Some(item) {
                             if member:Type:type:args[0]:Type == void { fields.insert(String:new(key), Json:Null); }
-                            else { fields.insert(String:new(key), encode(item, options)); }
+                            else fields.insert(String:new(key), encode(item, options));
                         }
                     };
                 }
-                else { fields.insert(String:new(key), encode<member:Type>(value.(member), options)); }
+                else fields.insert(String:new(key), encode<member:Type>(value.(member), options));
             }
         }
         return Object(~fields);
@@ -556,9 +533,9 @@ Json encode<type T>(T value, JsonWriteOptions options) {
 /// if count != 42 { return 3; }
 /// ```
 export Result<T, JsonError> parse<type T := Json>(u8[] text, bool rejectUnknown := false, bool requireAll := false, bool allowComments := false, usize maxDepth := 256) {
-    Json value = module:readText(text, allowComments, maxDepth) else match { Err(error) { return Err(~error); } };
+    Json value = module:readText(text, allowComments, maxDepth) else return auto;
     if T == Json { return Ok(~value); }
-    else { return (ReadOptionsInternals in JsonReadOptions):root(rejectUnknown, requireAll).to<T>(value); }
+    else return (ReadOptionsInternals in JsonReadOptions):root(rejectUnknown, requireAll).to<T>(value);
 }
 
 /// Converts an existing JSON value to the requested type.
@@ -597,7 +574,7 @@ export Json from<type T>(T value, bool writeNone := false) => encode<T>(value, {
 /// if json:format(reply) != "true" { return 1; }
 /// ```
 export String format<type T>(T value, bool multiline := false, usize indent := 2, bool writeNone := false, bool nanAsNull := false) {
-    if T == Json { return module:render((module:JsonAccess in Json):pointer(value), multiline, indent, nanAsNull); }
+    if T == Json { return module:render(module:JsonAccess:pointer(value), multiline, indent, nanAsNull); }
     else {
         Json intermediate = encode<T>(value, {writeNone = writeNone});
         return module:render(&intermediate, multiline, indent, nanAsNull);

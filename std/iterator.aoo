@@ -53,7 +53,7 @@ export trait Iterator<type Y, type R> {
 
     /// Yields the items for which the predicate returns true.
     /// Takes the predicate and returns the source's final result when exhausted.
-    Y~>R filter<type F>(~self, ~F! f) if (bool(Y) in F);
+    Y~>R filter<type F>(~self, ~F! f) if bool(Y) in F;
 
     /// Yields at most the given number of items and returns void.
     /// A zero count consumes no items. Any final result received from the source is destroyed.
@@ -77,11 +77,11 @@ export trait Iterator<type Y, type R> {
 
     /// Consumes items until the predicate is true and returns whether a match was found.
     /// Returns false for an empty iterator.
-    bool any<type F>(~self, ~F! f) if (bool(Y) in F);
+    bool any<type F>(~self, ~F! f) if bool(Y) in F;
 
     /// Consumes items until the predicate is false and returns whether every item passed.
     /// Returns true for an empty iterator.
-    bool all<type F>(~self, ~F! f) if (bool(Y) in F);
+    bool all<type F>(~self, ~F! f) if bool(Y) in F;
 
     /// Adds all items in source order and returns zero for an empty iterator.
     Y sum(~self) if Number in Y;
@@ -98,9 +98,9 @@ trait Iterator<Y, R> in type Y~>type R {
     F:type:ReturnType~>R map<type F>(~self, ~F! f) {
         for {
             Y item = self() else match { Returned(last) { return last; } };
-            if (F:type:ReturnType(Y) in F) { yield f(item); }
+            if F:type:ReturnType(Y) in F { yield f(item); }
             else if Y == void { yield f(void); }
-            else { yield f(~item); }
+            else yield f(~item);
         }
     }
 

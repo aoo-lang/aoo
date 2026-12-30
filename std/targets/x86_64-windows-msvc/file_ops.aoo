@@ -19,13 +19,13 @@ import "C":{
 
 /// Opens an existing file as a buffered reader.
 export Result<Reader, IoError> open(u8[] path) {
-    File file = File:open(path) else match { Err(error) { return Err(~error); } };
+    File file = File:open(path) else return auto;
     return Ok(Reader:new(~file));
 }
 
 /// Creates or truncates a file and returns a buffered writer.
 export Result<Writer, IoError> create(u8[] path) {
-    File file = File:create(path) else match { Err(error) { return Err(~error); } };
+    File file = File:create(path) else return auto;
     return Ok(Writer:new(~file));
 }
 
@@ -40,7 +40,7 @@ export Result<Writer, IoError> create(u8[] path) {
 /// file:remove("note.txt") else return 4;
 /// ```
 export Result<String, IoError> read(u8[] path) {
-    File! file = File:open(path) else match { Err(error) { return Err(~error); } };
+    File! file = File:open(path) else return auto;
     String! text = String:new("");
     u8[4096]! buffer = [0; 4096];
     for {
@@ -50,13 +50,13 @@ export Result<String, IoError> read(u8[] path) {
             Failed(error) { return Err(~error); }
         };
     }
-    file.close() else match { Err(error) { return Err(~error); } };
+    file.close() else return auto;
     return Ok(~text);
 }
 
 /// Creates or truncates a file, writes all bytes, and reports errors from writing or closing.
 export Result<void, IoError> write(u8[] path, u8[] bytes) {
-    Writer! writer = module:create(path) else match { Err(error) { return Err(~error); } };
+    Writer! writer = module:create(path) else return auto;
     writer.append(bytes);
     return writer.close();
 }
@@ -64,9 +64,9 @@ export Result<void, IoError> write(u8[] path, u8[] bytes) {
 /// Opens or creates a file and writes all bytes at its end.
 /// Other handles can change the file between finding its end and writing.
 export Result<void, IoError> append(u8[] path, u8[] bytes) {
-    File! file = (module:FileInternals in File):openHandle(path, 0xC0000000, 4) else match { Err(error) { return Err(~error); } };
-    u64 end = file.size() else match { Err(error) { return Err(~error); } };
-    file.seek(end) else match { Err(error) { return Err(~error); } };
+    File! file = (module:FileInternals in File):openHandle(path, 0xC0000000, 4) else return auto;
+    u64 end = file.size() else return auto;
+    file.seek(end) else return auto;
     Writer! writer = Writer:new(~file);
     writer.append(bytes);
     return writer.close();
@@ -142,7 +142,7 @@ export Result<Array<String>, IoError> entries(u8[] path) {
         for length < 260 && data.name[length] != 0 { length++; }
         String name = fromWide(data.name[..length]);
         if name == "." || name == ".." { ~name; }
-        else { names.push(~name); }
+        else names.push(~name);
         if FindNextFileW(search.get(), &data!) == 0 {
             u32 error = GetLastError();
             if error == 18 { return Ok(~names); }

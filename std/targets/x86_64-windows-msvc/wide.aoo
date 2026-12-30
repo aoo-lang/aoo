@@ -16,7 +16,7 @@ export Option<Array<u16>> toWide(u8[] text) {
     }
     i32 count = MultiByteToWideChar(65001, 8, text.ptr(), text.len() as i32, void, 0);
     if count <= 0 { return None; }
-    wide.reserve(count as usize + 1);
+    wide.reserve((count as usize) + 1);
     for void in 0..=(count as usize) { wide.push(0); }
     u16![] units = wide![..];
     i32 converted = MultiByteToWideChar(65001, 8, text.ptr(), text.len() as i32, units.ptr(), count);
@@ -32,7 +32,7 @@ u32 nextScalar(u16[] text, usize!* offset) {
         u16 second = text[*offset];
         if second >= 0xDC00 && second <= 0xDFFF {
             (*offset)++;
-            return 0x10000 + ((first as u32 - 0xD800) << 10u32) + (second as u32 - 0xDC00);
+            return 0x10000 + (((first as u32) - 0xD800) << 10u32) + ((second as u32) - 0xDC00);
         }
     }
     return 0xFFFD;

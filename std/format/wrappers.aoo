@@ -12,10 +12,10 @@ void writePadding<ByteSink S>(S! out, u8 byte, usize count) {
     for usize i in 0..64 { block[i] = byte; }
     usize! remaining = count;
     for remaining >= 64 {
-        (ByteSink in out).append(block[..]);
+        ByteSink:append(out!, block[..]);
         remaining -= 64;
     }
-    if remaining != 0 { (ByteSink in out).append(block[..remaining]); }
+    if remaining != 0 { ByteSink:append(out!, block[..remaining]); }
 }
 
 /// A floating-point value formatted with a fixed number of fractional digits.
@@ -72,7 +72,7 @@ public:
             }
             usize used = 16 - start;
             if self.width > used { writePadding(out!, '0', self.width - used); }
-            (ByteSink in out).append(digits[start..]);
+            ByteSink:append(out!, digits[start..]);
         }
     }
 }
@@ -112,21 +112,21 @@ public:
             }
             else if codePoint < 0x800 {
                 length = 2;
-                bytes[0] = 0xC0 | (codePoint >> 6) as u8;
+                bytes[0] = 0xC0 | ((codePoint >> 6) as u8);
             }
             else if codePoint < 0x10000 {
                 length = 3;
-                bytes[0] = 0xE0 | (codePoint >> 12) as u8;
+                bytes[0] = 0xE0 | ((codePoint >> 12) as u8);
             }
             else {
                 length = 4;
-                bytes[0] = 0xF0 | (codePoint >> 18) as u8;
+                bytes[0] = 0xF0 | ((codePoint >> 18) as u8);
             }
             for usize i in 1..length {
                 usize shift = (length - i - 1) * 6;
-                bytes[i] = 0x80 | ((codePoint >> shift) & 0x3F) as u8;
+                bytes[i] = 0x80 | (((codePoint >> shift) & 0x3F) as u8);
             }
-            (ByteSink in out).append(bytes[..length]);
+            ByteSink:append(out!, bytes[..length]);
         }
     }
 }
@@ -159,7 +159,7 @@ public:
     trait Display {
         void format<ByteSink S>(self, S! out) {
             writePadding(out!, ' ', self.left);
-            (ByteSink in out).append(self.text[..]);
+            ByteSink:append(out!, self.text[..]);
             writePadding(out!, ' ', self.right);
         }
     }

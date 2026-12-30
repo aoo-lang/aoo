@@ -4,7 +4,7 @@ import std:Pair;
 
 public trait EntryParts<type K, type V> {
     Entry<K, V> make(~K key, ~V value);
-    Pair<K, V> take(~Entry<K, V> entry);
+    Pair<K, V> take(~self);
 }
 
 /// An entry owned by a map, with a read-only key and a value.
@@ -24,14 +24,13 @@ public:
 
     trait EntryParts<K, V> {
         Entry<K, V> make(~K key, ~V value) => {storedKey = key, value = value};
-        Pair<K, V> take(~Entry<K, V> entry) => {first = entry.storedKey, second = entry.value};
+        Pair<K, V> take(~self) => {first = self.storedKey, second = self.value};
     }
 }
 
 public:
 Entry<K, V> makeEntry<type K, type V>(~K key, ~V value) {
-    if V == void { return (EntryParts<K, V> in Entry<K, V>):make(~key, void); }
-    else { return (EntryParts<K, V> in Entry<K, V>):make(~key, ~value); }
+    return (EntryParts<K, V> in Entry<K, V>):make(~key, ~value);
 }
 
-Pair<K, V> takeEntry<type K, type V>(~Entry<K, V> entry) => (EntryParts<K, V> in Entry<K, V>):take(~entry);
+Pair<K, V> takeEntry<type K, type V>(~Entry<K, V> entry) => entry.take();

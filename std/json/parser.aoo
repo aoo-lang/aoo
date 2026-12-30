@@ -105,7 +105,7 @@ public:
         for void in 0..4usize {
             u8 nibble = hex(self.byte());
             if nibble > 15 { return Err(self.problem("expected four hexadecimal digits")); }
-            number = (number << 4u32) | nibble as u32;
+            number = (number << 4u32) | (nibble as u32);
             self.offset++;
         }
         return Ok(number);
@@ -125,11 +125,11 @@ public:
             'r' { text.append("\r"); }
             't' { text.append("\t"); }
             'u' {
-                u32! scalar = self.hexQuad() else match { Err(error) { return Err(~error); } };
+                u32! scalar = self.hexQuad() else return auto;
                 if scalar >= 0xD800 && scalar <= 0xDBFF {
                     if !self.starts("\\u") { return Err(self.problem("expected a low surrogate")); }
                     self.offset += 2;
-                    u32 second = self.hexQuad() else match { Err(error) { return Err(~error); } };
+                    u32 second = self.hexQuad() else return auto;
                     if second < 0xDC00 || second > 0xDFFF { return Err(self.problem("expected a low surrogate")); }
                     scalar = 0x10000 + ((scalar - 0xD800) << 10u32) + second - 0xDC00;
                 }
@@ -157,7 +157,7 @@ public:
             if byte == '\\' {
                 text.append(self.bytes[first..self.offset]);
                 self.offset++;
-                self.escaped(text!) else match { Err(error) { return Err(~error); } };
+                self.escaped(text!) else return auto;
                 first = self.offset;
                 continue;
             }
@@ -212,7 +212,7 @@ public:
     Result<Json, JsonError> atom(self!) {
         u8 byte = self.byte();
         if byte == '"' {
-            String text = self.string() else match { Err(error) { return Err(~error); } };
+            String text = self.string() else return auto;
             return Ok(Json:Text(~text));
         }
         if byte == '-' || digit(byte) { return self.number(); }
@@ -223,7 +223,7 @@ public:
         return Err(self.problem("expected a JSON value"));
     }
     Result<Option<Json>, JsonError> next(self!, Array<module:JsonBuilder>! frames) {
-        self.space() else match { Err(error) { return Err(~error); } };
+        self.space() else return auto;
         if frames.len() != 0 {
             usize top = frames.len() - 1;
             if frames[top].fresh && self.byte() == frames[top].closing() {
@@ -233,15 +233,15 @@ public:
             if frames[top].object {
                 if self.byte() != '"' { return Err(self.problem("expected an object key")); }
                 usize first = self.offset;
-                String key = self.string() else match { Err(error) { return Err(~error); } };
+                String key = self.string() else return auto;
                 if frames[top].contains(key[..]) {
                     return Err(self.problemAt(first, String:fromFormat(f"duplicate key {key}")));
                 }
-                self.space() else match { Err(error) { return Err(~error); } };
+                self.space() else return auto;
                 if self.byte() != ':' { return Err(self.problem("expected \":\"")); }
                 self.offset++;
                 frames[top]!.key = Some(~key);
-                self.space() else match { Err(error) { return Err(~error); } };
+                self.space() else return auto;
             }
         }
         u8 byte = self.byte();
@@ -251,14 +251,14 @@ public:
             frames.push(module:JsonBuilder:new(byte == '{'));
             return Ok(None);
         }
-        Json value = self.atom() else match { Err(error) { return Err(~error); } };
+        Json value = self.atom() else return auto;
         return Ok(Some(~value));
     }
 
     Result<Json, JsonError> value(self!) {
         Array<module:JsonBuilder>! frames = Array<module:JsonBuilder>:new();
         for {
-            Option<Json> next = self.next(frames!) else match { Err(error) { return Err(~error); } };
+            Option<Json> next = self.next(frames!) else return auto;
             Json! item = next else continue;
             for {
                 usize count = frames.len();
@@ -266,7 +266,7 @@ public:
                 module:JsonBuilder!* frame = &frames[count - 1]!;
                 frame->add(~item);
                 u8 closing = frame->closing();
-                self.space() else match { Err(error) { return Err(~error); } };
+                self.space() else return auto;
                 if self.byte() == closing {
                     self.offset++;
                     item = frames.pop().take();
@@ -284,8 +284,8 @@ public:
 
 public Result<Json, JsonError> readText(u8[] text, bool allowComments, usize maxDepth) {
     Parser! parser = {bytes = text, allowComments = allowComments, maxDepth = maxDepth};
-    Json parsed = parser.value() else match { Err(error) { return Err(~error); } };
-    parser.space() else match { Err(error) { return Err(~error); } };
+    Json parsed = parser.value() else return auto;
+    parser.space() else return auto;
     if parser.offset != text.len() {
         if utf8Width(text, parser.offset) == 0 { return Err(parser.problem("invalid UTF-8")); }
         return Err(parser.problem("unexpected text after the JSON value"));

@@ -21,7 +21,7 @@ String argument(u16[] text, usize!* cursor, bool executable) {
         if !quoted && argumentSpace(unit) { break; }
         if executable {
             if unit == 34 { quoted = !quoted; }
-            else { units.push(unit); }
+            else units.push(unit);
             (*cursor)++;
             continue;
         }
@@ -38,7 +38,7 @@ String argument(u16[] text, usize!* cursor, bool executable) {
                 units.push(34);
                 (*cursor)++;
             }
-            else { quoted = !quoted; }
+            else quoted = !quoted;
             continue;
         }
         for void in 0..backslashes { units.push(92); }

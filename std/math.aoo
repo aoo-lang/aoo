@@ -55,9 +55,7 @@ export Option<T> checkedAdd<Integer T>(T a, T b) {
     if SignedInteger in T {
         if ((b > 0 && a > maximum<T> - b) || (b < 0 && a < minimum<T> - b)) { return None; }
     }
-    else {
-        if a > maximum<T> - b { return None; }
-    }
+    else if a > maximum<T> - b { return None; }
     return Some(a + b);
 }
 
@@ -66,9 +64,7 @@ export Option<T> checkedSub<Integer T>(T a, T b) {
     if SignedInteger in T {
         if ((b > 0 && a < minimum<T> + b) || (b < 0 && a > maximum<T> + b)) { return None; }
     }
-    else {
-        if a < b { return None; }
-    }
+    else if a < b { return None; }
     return Some(a - b);
 }
 
@@ -79,13 +75,9 @@ export Option<T> checkedMul<Integer T>(T a, T b) {
         if a > 0 {
             if ((b > 0 && a > maximum<T> / b) || (b < 0 && b < minimum<T> / a)) { return None; }
         }
-        else {
-            if ((b > 0 && a < minimum<T> / b) || (b < 0 && a < maximum<T> / b)) { return None; }
-        }
+        else if ((b > 0 && a < minimum<T> / b) || (b < 0 && a < maximum<T> / b)) { return None; }
     }
-    else {
-        if a > maximum<T> / b { return None; }
-    }
+    else if a > maximum<T> / b { return None; }
     return Some(a * b);
 }
 

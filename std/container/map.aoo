@@ -6,7 +6,7 @@ import std:container:Entry;
 import std:internal:hash:hashSeed;
 
 trait MapAccess<Hash K, type V> {
-    Entry<K, V>*? findEntry<Hash Q>(Map<K, V> map, Q key);
+    Entry<K, V>*? findEntry<Hash Q>(self, Q key);
 }
 
 /// An insertion-ordered map that owns its keys and values.
@@ -108,10 +108,10 @@ export type Map<Hash K, type V> {
     }
 
     trait MapAccess<K, V> {
-        Entry<K, V>*? findEntry<Hash Q>(Map<K, V> map, Q key) {
-            module:Probe probe = map.find(key, Hash:hash(key, map.seedValue));
+        Entry<K, V>*? findEntry<Hash Q>(self, Q key) {
+            module:Probe probe = self.find(key, Hash:hash(key, self.seedValue));
             if probe.state != module:ProbeState:Hit { return void; }
-            return map.entryAt(probe.index);
+            return self.entryAt(probe.index);
         }
     }
 
@@ -124,7 +124,7 @@ public:
 
     /// Borrows the value for an equal key, or returns null when the key is absent.
     V*? get<Hash Q := K>(self, Q key) {
-        auto entry = (MapAccess<K, V> in Map<K, V>):findEntry(self, key) else return void;
+        auto entry = self.findEntry(key) else return void;
         return &entry->value;
     }
 
@@ -148,11 +148,9 @@ public:
         u64 hash = Hash:hash(key, self.seedValue);
         module:Probe probe = self.find(key, hash);
         if probe.state == module:ProbeState:Hit {
-            if V == void { return Some(void); }
-            else { return Some(replace(&self.entryAtMut(probe.index)->value!, ~value)); }
+            return Some(replace(&self.entryAtMut(probe.index)->value!, ~value));
         }
-        if V == void { self.add(probe, hash, module:makeEntry<K, V>(~key, void)); }
-        else { self.add(probe, hash, module:makeEntry<K, V>(~key, ~value)); }
+        self.add(probe, hash, module:makeEntry<K, V>(~key, ~value));
         return None;
     }
 
@@ -163,14 +161,8 @@ public:
         u64 hash = Hash:hash(key, self.seedValue);
         module:Probe probe = self.find(key, hash);
         if probe.state == module:ProbeState:Hit { return &self.entryAtMut(probe.index)->value!; }
-        if V == void {
-            usize index = self.add(probe, hash, module:makeEntry<K, V>(~key, void));
-            return &self.entryAtMut(index)->value!;
-        }
-        else {
-            usize index = self.add(probe, hash, module:makeEntry<K, V>(~key, ~value));
-            return &self.entryAtMut(index)->value!;
-        }
+        usize index = self.add(probe, hash, module:makeEntry<K, V>(~key, ~value));
+        return &self.entryAtMut(index)->value!;
     }
 
     /// Destroys an equal stored key and returns its value, or returns `None`.
@@ -180,8 +172,7 @@ public:
         usize position = self.indexTable.remove(probe.index).item;
         auto removed = self.rows.remove(position);
         Pair<K, V> parts = module:takeEntry(~removed.item);
-        if V == void { return Some(void); }
-        else { return Some(~parts.second); }
+        return Some(~parts.second);
     }
 
     /// Destroys all entries and releases their storage.
@@ -195,9 +186,8 @@ public:
     /// Pointers and slices are copied as views.
     Map<K, V> clone(self) if canCopy<K> && canCopy<V> {
         Map<K, V>! result = {rows = module:ProbeTable<Entry<K, V>>:new(), indexTable = module:ProbeTable<usize>:new(), seedValue = self.seedValue};
-        for Entry<K, V>* entry in (in self) {
-            if V == void { result.insert(copyValue(*entry->key()), void); }
-            else { result.insert(copyValue(*entry->key()), copyValue(entry->value)); }
+        for auto entry in self {
+            result.insert(copyValue(*entry.key()), copyValue(entry.value));
         }
         return result;
     }
@@ -234,8 +224,6 @@ public:
     }
 }
 
-type SetUnit {}
-
 /// An insertion-ordered set that owns unique keys.
 /// Lookup and removal take expected constant time, and insertion takes
 /// amortized expected constant time. Inserting a new key may invalidate pointers,
@@ -250,31 +238,31 @@ type SetUnit {}
 /// if !selected.insert(4) || selected.insert(4) || !selected.contains(4u8) { return 1; }
 /// ```
 export type Set<Hash K> {
-    Map<K, SetUnit> items;
+    Map<K, void> items;
 
 public:
     /// Creates an empty set using the process hash seed. Panics if entropy is unavailable.
-    Set<K> new() => {items = Map<K, SetUnit>:new()};
+    Set<K> new() => {items = Map<K, void>:new()};
 
     /// Returns the number of live keys.
     usize len(self) => self.items.len();
 
     /// Reports whether an equal key exists.
-    bool contains<Hash Q := K>(self, Q key) { if self.get<Q>(key) { return true; } return false; }
+    bool contains<Hash Q := K>(self, Q key) => self.get(key) != void;
 
     /// Borrows an equal stored key, or returns null when it is absent.
     K*? get<Hash Q := K>(self, Q key) {
-        auto entry = (MapAccess<K, SetUnit> in Map<K, SetUnit>):findEntry(self.items, key) else return void;
+        auto entry = self.items.findEntry(key) else return void;
         return entry->key();
     }
 
     /// Takes the key and returns whether it was added. An equal stored key stays
     /// in place and the supplied key is destroyed.
     /// Panics on capacity overflow or allocation failure.
-    bool insert(self!, ~K key) { if SetUnit previous = self.items.insert(~key, {}) { return false; } return true; }
+    bool insert(self!, ~K key) => self.items.insert(~key, void) == None;
 
     /// Destroys an equal stored key and reports whether it was removed.
-    bool remove<Hash Q := K>(self!, Q key) { if SetUnit previous = self.items.remove<Q>(key) { return true; } return false; }
+    bool remove<Hash Q := K>(self!, Q key) => self.items.remove(key) != None;
 
     /// Destroys all keys and releases their storage.
     void clear(self!) { self.items.clear(); }
@@ -289,12 +277,12 @@ public:
 
     /// Yields read-only pointers to the live keys.
     K*~>void op in(self) {
-        for Entry<K, SetUnit>* entry in (in self.items) { yield entry->key(); }
+        for auto entry in self.items { yield entry.key(); }
     }
 
     /// Takes the set and yields its owned keys in insertion order.
     /// Destroying the iterator also destroys any keys that have not been yielded.
     K~>void intoEntries(~self) {
-        for Pair<K, SetUnit> entry in self.items.intoEntries() { yield entry.first; }
+        for Pair<K, void> entry in self.items.intoEntries() { yield entry.first; }
     }
 }

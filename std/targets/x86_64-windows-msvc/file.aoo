@@ -53,7 +53,7 @@ public:
     /// Reads at an absolute byte position without moving the logical sequential position.
     ReadResult<usize> readAt(self!, u64 offset, u8![] buffer) {
         if buffer.len() == 0 { return Data(0); }
-        match (FileInternals in self).select(offset) {
+        match self.select(offset) {
             Err(error) { return Failed(~error); }
             Ok {}
         };
@@ -74,7 +74,7 @@ public:
     Result<void, IoError> write(self!, u8[] bytes) {
         if bytes.len() == 0 { return Ok; }
         u64 start = self.offset;
-        (FileInternals in self).select(start) else match { Err(error) { return Err(~error); } };
+        self.select(start) else return auto;
         Result<void, IoError> result = self.writeAt(start, bytes);
         if self.physical >= self.offset { self.offset = self.physical; }
         return result;
@@ -83,7 +83,7 @@ public:
     /// Writes every byte at an absolute offset while preserving the logical sequential position.
     Result<void, IoError> writeAt(self!, u64 offset, u8[] bytes) {
         if bytes.len() == 0 { return Ok; }
-        (FileInternals in self).select(offset) else match { Err(error) { return Err(~error); } };
+        self.select(offset) else return auto;
         usize! start = 0;
         for start < bytes.len() {
             u32! transferred = 0;
@@ -113,7 +113,7 @@ public:
     /// Sets the logical sequential position to an absolute byte offset.
     /// An error leaves the logical position unchanged.
     Result<void, IoError> seek(self!, u64 offset) {
-        (FileInternals in self).select(offset) else match { Err(error) { return Err(~error); } };
+        self.select(offset) else return auto;
         self.offset = offset;
         return Ok;
     }

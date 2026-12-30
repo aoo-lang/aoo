@@ -76,10 +76,8 @@ public:
         Result<void, IoError> flushed = owner.flush();
         File file = replace(&owner.file!, None) else return flushed;
         Result<void, IoError> closed = file.close();
-        match ~flushed {
-            Ok { return closed; }
-            Err(error) { return Err(~error); }
-        };
+        flushed else return auto;
+        return closed;
     }
 
     trait ByteSink {

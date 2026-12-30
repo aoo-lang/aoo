@@ -51,7 +51,7 @@ public:
         ControlBlock<T>!* block = self.cb else return;
         block->strongCount--;
         if block->strongCount == 0 {
-            if T != void { ~block->value; }
+            ~block->value;
             free(block);
         }
     }

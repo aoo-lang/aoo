@@ -7,8 +7,8 @@ u32 unavailableSlot = !0u32;
 
 trait SlotHandleParts<type Tag> {
     SlotHandle<Tag> make(u32 slot, u32 generation);
-    u32 number(SlotHandle<Tag> handle);
-    u32 revision(SlotHandle<Tag> handle);
+    u32 number(self);
+    u32 revision(self);
 }
 
 /// An implicitly copyable reference to a slot number and its generation, each stored in 32 bits.
@@ -37,8 +37,8 @@ export type SlotHandle<type Tag> {
 
     trait SlotHandleParts<Tag> {
         SlotHandle<Tag> make(u32 slot, u32 generation) => {slot = slot, generation = generation};
-        u32 number(SlotHandle<Tag> handle) => handle.slot;
-        u32 revision(SlotHandle<Tag> handle) => handle.generation;
+        u32 number(self) => self.slot;
+        u32 revision(self) => self.generation;
     }
 }
 
@@ -135,7 +135,7 @@ export type SlotTable<type T, type Tag := T> {
     bool current(self, SlotHandle<Tag> handle, u32 index) {
         if index >= self.nextSlot { return false; }
         Slot<T>* place = self.slotAt(index);
-        return place->state == SlotState:Live && place->generation == (SlotHandleParts<Tag> in SlotHandle<Tag>):revision(handle);
+        return place->state == SlotState:Live && place->generation == handle.revision();
     }
 
     void release(self!, Slot<T>!* place, u32 index) {
@@ -160,8 +160,8 @@ public:
     /// Panics on slot-number exhaustion, capacity overflow or allocation failure.
     SlotHandle<Tag> insert(self!, ~T value) {
         SlotHandle<Tag> handle = self.reserveSlot();
-        Slot<T>!* place = self.slotAtMut((SlotHandleParts<Tag> in SlotHandle<Tag>):number(handle));
-        if T != void { place->value := value; }
+        Slot<T>!* place = self.slotAtMut(handle.number());
+        place->value := value;
         self.publish(place);
         return handle;
     }
@@ -172,22 +172,22 @@ public:
     SlotHandle<Tag> insertWith<type F>(self!, ~F! make) if T(SlotHandle<Tag>) in F {
         SlotHandle<Tag> handle = self.reserveSlot();
         T value = make(handle);
-        Slot<T>!* place = self.slotAtMut((SlotHandleParts<Tag> in SlotHandle<Tag>):number(handle));
-        if T != void { place->value := value; }
+        Slot<T>!* place = self.slotAtMut(handle.number());
+        place->value := value;
         self.publish(place);
         return handle;
     }
 
     /// Borrows a live value, or returns null for a default or stale handle.
     T*? get(self, SlotHandle<Tag> handle) {
-        u32 index = (SlotHandleParts<Tag> in SlotHandle<Tag>):number(handle);
+        u32 index = handle.number();
         if !self.current(handle, index) { return void; }
         return &self.slotAt(index)->value;
     }
 
     /// Borrows a live value mutably, or returns null for a default or stale handle.
     T!*? getMut(self!, SlotHandle<Tag> handle) {
-        u32 index = (SlotHandleParts<Tag> in SlotHandle<Tag>):number(handle);
+        u32 index = handle.number();
         if !self.current(handle, index) { return void; }
         return &self.slotAtMut(index)->value!;
     }
@@ -208,18 +208,12 @@ public:
     /// Other values and their addresses stay valid. A slot whose generation is
     /// exhausted is retired permanently.
     Option<T> remove(self!, SlotHandle<Tag> handle) {
-        u32 index = (SlotHandleParts<Tag> in SlotHandle<Tag>):number(handle);
+        u32 index = handle.number();
         if !self.current(handle, index) { return None; }
         Slot<T>!* place = self.slotAtMut(index);
-        if T == void {
-            self.release(place, index);
-            return Some(void);
-        }
-        else {
-            T value := place->value;
-            self.release(place, index);
-            return Some(~value);
-        }
+        T value := place->value;
+        self.release(place, index);
+        return Some(~value);
     }
 
     /// Destroys all live values and invalidates their handles and pointers.
@@ -228,7 +222,7 @@ public:
         for u32 index in 0..self.nextSlot {
             Slot<T>!* place = self.slotAtMut(index);
             if place->state == SlotState:Live {
-                if T != void { ~place->value; }
+                ~place->value;
                 self.release(place, index);
             }
         }
@@ -247,11 +241,7 @@ public:
             place->state := source->state;
             place->generation := source->generation;
             place->nextFree := source->nextFree;
-            if T != void {
-                if source->state == SlotState:Live {
-                    place->value := copyValue(source->value);
-                }
-            }
+            if source->state == SlotState:Live { place->value := copyValue(source->value); }
         }
         result.nextSlot = self.nextSlot;
         result.freeHead = self.freeHead;
