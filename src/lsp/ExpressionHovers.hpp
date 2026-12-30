@@ -53,31 +53,22 @@ namespace AOO::LSP {
 
         inline void packAccess(Frontend::ExprID id) {
             const auto& node = ast.exprs[id.index];
+            const auto& index = std::get<Frontend::IndexExpr>(node.syntax);
             Results lines;
-            std::optional<Frontend::SourceRange> at;
+            const auto at = token(ast.exprs[index.operand.index].source.end, node.source.end, "[");
+            if (!at) return;
             if (const auto* definition = definitionFacts[id.index]) {
-                if (const auto* index = std::get_if<Frontend::IndexExpr>(&node.syntax); index && definition->packElement) {
-                    at = token(ast.exprs[index->operand.index].source.end, node.source.end, "[");
+                if (definition->packElement) {
                     lines.add(declarations.text(node.source), symbolicArgument(definition->constantValue.value_or(definition->type)), nullptr);
                 }
-                else if (const auto* path = std::get_if<Frontend::PathExpr>(&node.syntax); path && path->segment.name
-                    && definition->builtin == "pack-length" && definition->constantBits) {
-                    at = path->segment.name->at.source;
-                    lines.add(declarations.text(node.source), std::to_string(*definition->constantBits), nullptr);
-                }
-                if (at && !lines.groups.empty()) return show(*at, lines, {});
+                if (!lines.groups.empty()) return show(*at, lines, {});
             }
             each(id, [&](Instance instance, const Frontend::TypedExpression& value) {
-                if (const auto* index = std::get_if<Frontend::IndexExpr>(&node.syntax); index && value.packElement) {
-                    at = token(ast.exprs[index->operand.index].source.end, node.source.end, "[");
+                if (value.packElement) {
                     lines.add(declarations.text(node.source), hover.argumentSpelling(value.constantValue.value_or(value.type)), instance);
-                } else if (const auto* path = std::get_if<Frontend::PathExpr>(&node.syntax); path && path->segment.name
-                    && value.builtin == "pack-length" && value.constantBits) {
-                    at = path->segment.name->at.source;
-                    lines.add(declarations.text(node.source), std::to_string(*value.constantBits), instance);
                 }
             });
-            if (at) show(*at, lines, {});
+            show(*at, lines, {});
         }
 
         inline void packExpansion(const Frontend::Argument& arg) {
@@ -374,7 +365,7 @@ namespace AOO::LSP {
         }
 
         inline void member(Frontend::ExprID id, const Frontend::MemberExpr& access) {
-            if (!access.member.name || resolved[id.index] || instanceMembers.contains(id.index)) return;
+            if (!access.member.name || resolved[id.index] || instanceMembers.contains(id.index) || narrowedMembers.contains(id.index)) return;
             const auto at = access.member.name->at.source;
             const auto name = declarations.text(at);
             const bool method = name == "len" || name == "ptr";
@@ -720,7 +711,7 @@ namespace AOO::LSP {
                 else if (const auto* postfix = std::get_if<Frontend::PostfixExpr>(&syntax); postfix && session.names.text(postfix->operation) == "??")
                     conversion(id, postfix->operand, {}, evaluator);
                 else literal(id, evaluator);
-                if (std::holds_alternative<Frontend::IndexExpr>(syntax) || std::holds_alternative<Frontend::PathExpr>(syntax)) packAccess(id);
+                if (std::holds_alternative<Frontend::IndexExpr>(syntax)) packAccess(id);
             }
         }
     };

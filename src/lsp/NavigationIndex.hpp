@@ -82,6 +82,11 @@ namespace AOO::LSP {
         std::vector<PendingHover> pending;
         std::map<std::size_t, Frontend::TypeOrExpr> constructors;
         std::set<std::size_t> potentialVoidMarkers;
+        struct ShortPattern {
+            Frontend::ExprID subject;
+            Target checked, defined;
+        };
+        std::map<std::size_t, ShortPattern> shortPatternNames;
 
         // Navigation can only follow a common target. Hover keeps the individual
         // checked bindings and calls as well, including disagreeing instances.
@@ -120,6 +125,28 @@ namespace AOO::LSP {
         }
 
         inline void types() {
+            shortPatterns(ast, [&](auto callee, auto subject, auto) { shortPatternNames.try_emplace(callee.index, subject); });
+            auto recordPatterns = [&](const Frontend::TypedExpression& value, bool definition) {
+                // Pattern selections are recorded on the match or unwrap.
+                for (const auto& pattern : value.patterns) {
+                    if (!pattern.variant) continue;
+                    const auto* operand = std::get_if<Frontend::OperandPattern>(&ast.patterns[pattern.pattern.index].syntax);
+                    if (!operand) continue;
+                    const auto outer = details.ungroup(operand->expression);
+                    const auto* call = std::get_if<Frontend::CallExpr>(&ast.exprs[outer.index].syntax);
+                    const auto id = call ? call->callee : operand->expression;
+                    if (const auto name = shortPatternNames.find(id.index); name != shortPatternNames.end()) {
+                        auto& selection = definition ? name->second.defined : name->second.checked;
+                        selection.record(pattern.variant);
+                    }
+                    if (!definition) {
+                        // Keep the existing expression route for paths and handles.
+                        const auto* direct = std::get_if<Frontend::CallExpr>(&ast.exprs[operand->expression.index].syntax);
+                        expressions[(direct ? direct->callee : operand->expression).index].target.record(pattern.variant);
+                        if (pattern.binding) merge(bindings[pattern.binding->begin], pattern.payload);
+                    }
+                }
+            };
             auto bind = [&](const auto& entries) {
                 for (const auto& entry : entries)
                     if (entry.site.file == ast.file) merge(bindings[entry.site.begin], entry.type);
@@ -146,18 +173,7 @@ namespace AOO::LSP {
                 if (value.trait) merge(slot.trait, *value.trait);
                 slot.target.record(value.target);
                 slot.requirement.record(value.traitDeclaration);
-                // The checker records unqualified variants on the match or
-                // unwrap, not on the pattern's name expression.
-                for (const auto& pattern : value.patterns) {
-                    if (!pattern.variant) continue;
-                    const auto& syntax = ast.patterns[pattern.pattern.index].syntax;
-                    const auto* operand = std::get_if<Frontend::OperandPattern>(&syntax);
-                    if (!operand) continue;
-                    auto id = operand->expression;
-                    if (const auto* call = std::get_if<Frontend::CallExpr>(&ast.exprs[id.index].syntax)) id = call->callee;
-                    expressions[id.index].target.record(pattern.variant);
-                    if (pattern.binding) merge(bindings[pattern.binding->begin], pattern.payload);
-                }
+                recordPatterns(value, false);
                 if (!value.builtin.empty()) slot.builtin = value.builtin;
             };
             const auto& file = session.types.files.at(ast.file);
@@ -180,6 +196,12 @@ namespace AOO::LSP {
             }
             if (session.genericDefinitions) {
                 const auto& definitions = *session.genericDefinitions;
+                auto shortVariant = [&](std::size_t i, const Frontend::TypedExpression& value) {
+                    if (!value.target || value.provisionalIndex || !std::holds_alternative<Frontend::NameExpr>(ast.exprs[i].syntax)) return;
+                    const auto* use = declarations.primary(ast.file, Frontend::ExprID{i});
+                    if (use && use->target.status == Frontend::NameStatus::None && declarations.find(*value.target, true))
+                        expressions[i].definitionTarget.record(value.target);
+                };
                 for (auto id : definitions.bodies) {
                     const auto& body = definitions.types.instances[id];
                     if (body.source.file != ast.file) continue;
@@ -188,9 +210,17 @@ namespace AOO::LSP {
                         if (const auto* iteration = std::get_if<Frontend::IterationExpr>(&ast.exprs[i].syntax))
                             recordIteration(iteration->operand, value.type, false, &body, nullptr, true);
                         details.definitionFacts[i] = &value;
-                        if (value.type == Frontend::TypeTable::error) expressions[i].definitionError = true;
-                        else if (!value.provisionalIndex) expressions[i].definitionTarget.record(value.target);
+                        if (value.type == Frontend::TypeTable::error) {
+                            expressions[i].definitionError = true;
+                            // Payload checking can fail after the variant has been selected.
+                            shortVariant(i, value);
+                        } else if (!value.provisionalIndex) expressions[i].definitionTarget.record(value.target);
+                        recordPatterns(value, true);
                         if (!value.symbolicArguments.empty()) details.symbolicCalls[i] = &value.symbolicArguments;
+                    }
+                    for (const auto& [path, expansion] : body.expansions) for (const auto& [i, value] : expansion.expressions) {
+                        shortVariant(i, value);
+                        recordPatterns(value, true);
                     }
                 }
             }
@@ -341,7 +371,7 @@ namespace AOO::LSP {
             return true;
         }
 
-        inline bool observedMember(Frontend::SourceRange at, Frontend::ExprID id, const Frontend::MemberExpr* access) {
+        inline bool observedMember(Frontend::SourceRange at, Frontend::ExprID id, const Frontend::MemberExpr* access, bool publish = true) {
             if (details.instances[id.index].empty()) return false;
             const auto& table = session.types.table;
             if (access) {
@@ -384,20 +414,21 @@ namespace AOO::LSP {
                 if (method) signature += name == "fromBits" ? "(" + hover.spelling(type.parts.back()) + " bits)" : "(self)";
                 candidates.add(instance, std::move(signature), method ? "Built-in method." : "Built-in field.", method ? Kind::Method : Kind::Property);
             }
+            if (!publish) return candidates.kind.has_value();
             if (const auto alias = details.memberAlias(id)) hover.addAlias(candidates.rows, *alias);
             if (!observed(at, candidates, Kind::Property)) return false;
             if (candidates.builtinOnly || candidates.hasBuiltin)
                 result.referenceSites.try_emplace(at.begin, Navigation::ReferenceSite{at, {}});
             else for (auto ref : candidates.targets.definitions)
                 if (const auto* entry = expressionTarget(ref)) referenceTarget(at, entry->name);
-            details.instanceMembers.insert(id.index);
             return true;
         }
 
         inline void insert(Frontend::SourceRange at, const Entry& entry, Frontend::SemanticTypeID type, bool declaration = false, const std::vector<HoverBuilder::Call>& calls = {},
             std::optional<Frontend::ExprID> ref = {}, std::optional<Frontend::SourceRange> hoverAt = {}) {
             if (!addItem(at, entry, declaration)) return;
-            if (entry.topLevel) referenceTarget(at, entry.name, true);
+            if (entry.topLevel || entry.implementationParameter || entry.kind == Kind::EnumMember)
+                referenceTarget(at, entry.name, entry.topLevel);
             else result.referenceBindings.try_emplace(at.begin, Navigation::ReferenceSite{at, {entry.name}});
             auto pattern = payloads.find(entry.name.begin);
             const auto& actual = entry.name.file == ast.file && pattern != payloads.end() ? pattern->second : entry;
@@ -503,7 +534,7 @@ namespace AOO::LSP {
                 const auto* use = declarations.primary(ast.file, base);
                 if (!use) return nullptr;
                 if (use->target.kind == "receiver" && use->target.binding) return selfMember(*use->target.binding, name);
-                const auto* entry = expressions[base.index].resolved;
+                const auto* entry = details.resolved[base.index];
                 if (!entry) entry = declarations.find(use->target);
                 if (!entry || !entry->type) return nullptr;
                 const auto file = entry->name.file;

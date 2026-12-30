@@ -1,8 +1,10 @@
 #pragma once
 
+#include "BranchMembers.hpp"
 #include "DocumentSyntax.hpp"
 #include "ImplicitHints.hpp"
 #include "NavigationIndex.hpp"
+#include "ReflectionHovers.hpp"
 
 namespace AOO::LSP {
     struct NavigationBuilder : private NavigationIndex {
@@ -12,9 +14,31 @@ namespace AOO::LSP {
             ImplicitHints{details}.build(output);
         }
 
+        // Unopened inputs contribute references without building editor hovers.
+        template<class Interested, class Record>
+        static inline void patternReferences(const Declarations& declarations, SourceLocations& locations,
+            const Boot::AnalysisSession::Syntax& syntax, unsigned pointerBits, Interested interested, Record record) {
+            const auto file = syntax.source.id();
+            const auto& ast = declarations.session.index->files.at(file)->ast;
+            std::vector<const Frontend::NameUse*> uses;
+            shortPatterns(ast, [&](auto callee, auto, auto) {
+                const auto* use = declarations.primary(file, callee);
+                if (use && use->name && interested(*use)) uses.push_back(use);
+            });
+            if (uses.empty()) return;
+            if (!locations.uris.contains(file)) locations.location(uses.front()->range);
+            NavigationBuilder builder(declarations, locations, syntax, false, pointerBits);
+            builder.types();
+            for (const auto* use : uses) {
+                const auto selection = builder.patternSelection(*use);
+                if (selection.refined) record(use->range, selection.variant);
+            }
+        }
+
         inline Navigation build(const Navigation& resolved) {
             result.folds = resolved.folds;
             types();
+            branchMembers.build();
             std::map<std::size_t, Frontend::SourceRange> declarationOperatorHovers;
             for (std::size_t i = 0; i < ast.decls.size(); ++i) {
                 if (const auto* op = std::get_if<Frontend::OperatorDecl>(&ast.decls[i].syntax)) {
@@ -40,6 +64,12 @@ namespace AOO::LSP {
             aliases(scope.imports, scope.importSites);
             aliases(scope.names, scope.nameSites);
             for (const auto& use : names.uses) reference(use);
+            // A local binding normally uses spelling-based highlighting. Its
+            // same-spelled variant must be excluded once the pattern wins.
+            if (!shadowedPatternBindings.empty())
+                for (const auto& [offset, site] : result.referenceBindings)
+                    for (const auto target : site.targets)
+                        if (shadowedPatternBindings.contains(target)) referenceTarget(site.range, target);
             details.sourceOperandTypes.resize(ast.exprs.size());
             // Initializers and arguments may point at names later in the file.
             for (const auto& [at, entry, type, ref] : pending) {
@@ -54,11 +84,11 @@ namespace AOO::LSP {
                 if (const auto* unpack = std::get_if<Frontend::DestructuringStmt>(&node.syntax)) destructuring(*unpack);
             for (std::size_t i = 0; i < expressions.size(); ++i) {
                 const auto& syntax = ast.exprs[i].syntax;
-                if (const auto* match = std::get_if<Frontend::MatchExpr>(&syntax)) patterns(match->scrutinee, match->body);
+                if (const auto* match = std::get_if<Frontend::MatchExpr>(&syntax)) patternBindings(match->body);
                 if (const auto* unwrap = std::get_if<Frontend::UnwrapExpr>(&syntax); unwrap && unwrap->handler.match)
-                    patterns(unwrap->operand, *unwrap->handler.match);
+                    patternBindings(*unwrap->handler.match);
                 const auto& checked = expressions[i];
-                if (auto type = hover.spelling(checked.type); !type.empty()) {
+                if (auto type = hover.spelling(checked.type); !type.empty() && !details.narrowedMembers.contains(i)) {
                     // Only the final name denotes the value of a path or member.
                     const auto id = Frontend::ExprID{i};
                     const auto& value = ast.exprs[id.index].syntax;
@@ -86,20 +116,66 @@ namespace AOO::LSP {
         }
 
     private:
-        inline void reflectionItemHover(Frontend::SourceRange at, const Frontend::ReflectionFact& fact,
-                                        const Frontend::HandleItem* knownHandleItem = nullptr) {
+        BranchMembers branchMembers{declarations, ast};
+        ReflectionHovers reflectionDisplay{details};
+        std::set<Frontend::SourceRange> shadowedPatternBindings;
+
+        inline bool branchMember(Frontend::ExprID id, Frontend::SourceRange at, Frontend::Symbol name,
+                                 const Frontend::MemberExpr* access, const Frontend::PathExpr* path) {
+            auto match = access ? branchMembers.access(*access, name, at, {details.initializers, details.conditionalBindings}) :
+                path ? branchMembers.path(*path, name, at) : BranchMembers::Match{};
+            if (!match.narrowed) return false;
+            details.narrowedMembers.try_emplace(id.index, std::move(match.owners));
+            if (match.disagree && observedMember(at, id, access)) return true;
+            expressions[id.index].resolved = match.entry;
+            if (match.entry) {
+                if (access) referenceTarget(at, match.entry->name);
+                insert(at, *match.entry, {}, false, {}, id);
+            }
+            else if (access) result.referenceSites.try_emplace(at.begin, Navigation::ReferenceSite{at, {}});
+            return true;
+        }
+
+        inline void reflectionItemHover(Frontend::SourceRange at, std::span<const Frontend::ReflectionFact> facts,
+                                        const ReflectionHovers::Path* path = nullptr, const Frontend::HandleItem* knownHandleItem = nullptr,
+                                        std::string owner = {}) {
             using enum Frontend::ReflectionKind;
+            const auto& fact = facts.front();
             Kind kind = Kind::Property;
             if (fact.kind == Type) kind = Kind::Type;
             else if (fact.kind == Trait) kind = Kind::Interface;
             else if (fact.kind == Function) kind = Kind::Function;
             const auto* item = fact.space ? Frontend::reflectionItem(*fact.space, fact.item) : nullptr;
             const auto* handleItem = fact.selection ? Frontend::reflectionHandleItem(fact.selection->kind, fact.item) : knownHandleItem;
-            const auto produces = item ? item->produces : handleItem ? handleItem->produces : std::string_view{"usize"};
             const auto meaning = item ? item->meaning : handleItem ? handleItem->meaning : std::string_view{"The number of elements in the pack."};
-            result.hovers.insert_or_assign(at.begin, Navigation::Hover{at, "(reflection item) " + std::string(fact.item)
-                + "\nProduces " + std::string(produces), std::string(meaning)});
+            const auto written = declarations.text(path ? path->range : at);
+            const auto base = path ? declarations.text(source(path->base)) : std::string{};
+            if (owner.empty() && path) {
+                if (const auto subject = reflectionDisplay.subjectOf(path->base)) {
+                    owner = declarations.text(source(*subject));
+                    if (fact.kind == Function) if (const auto* use = declarations.primary(ast.file, *subject)) {
+                        if (const auto* entry = declarations.find(use->target); entry && entry->type && entry->kind != Kind::TypeParameter) {
+                            const auto& tree = session.index->files.at(entry->name.file)->ast;
+                            owner = declarations.text(tree.types[entry->type->index].source);
+                        }
+                    }
+                }
+                else if (fact.item == "tag") if (const auto origin = reflectionOrigin(path->base); origin && origin->kind == Frontend::HandleKind::Variant)
+                    owner = enumReflectionSubject(origin->pack);
+            }
+            result.hovers.insert_or_assign(at.begin, Navigation::Hover{at,
+                reflectionDisplay.item(at, written, base, std::move(owner), facts, path, handleItem), std::string(meaning)});
             result.highlights.insert_or_assign(at.begin, Navigation::Highlight{at, kind});
+        }
+
+        inline std::string unknownHandle(Frontend::SourceRange at, Frontend::SourceRange pack,
+                                         std::optional<Frontend::SourceRange> binding) const {
+            if (binding) return "auto " + declarations.text(*binding) + " in " + declarations.text(pack);
+            Frontend::SourceRange written{at.file, std::min(at.begin, pack.begin), std::max(at.end, pack.end)};
+            const auto label = std::ranges::lower_bound(result.tokens, written.end, {}, &Frontend::SourceRange::begin);
+            if (label != result.tokens.end() && label->begin == written.end && label->kind == Frontend::TokenKind::Label)
+                written.end = label->end;
+            return "auto " + declarations.text(written);
         }
 
         inline void reflectionHandleHover(Frontend::SourceRange at, const std::vector<Frontend::ReflectionFact>& facts) {
@@ -118,8 +194,7 @@ namespace AOO::LSP {
             std::string display, docs;
             Kind kind = Kind::Constant;
             if (varying && selected.origin) {
-                display = "(" + std::string(kindName) + " handle) " + std::string(declarations.text(selected.binding.value_or(at)))
-                    + ", from " + std::string(declarations.text(*selected.origin));
+                display = unknownHandle(at, *selected.origin, selected.binding);
             } else if (!varying) {
                 if (selected.kind == Field || selected.kind == Variant) {
                     kind = selected.kind == Field ? Kind::Property : Kind::EnumMember;
@@ -129,12 +204,7 @@ namespace AOO::LSP {
                     if (selected.kind == Field) display = "(field) " + type + " " + name;
                     else display = "(variant) " + name + (type.empty() || type == "void" ? "" : "(" + type + ")");
                 } else if (selected.kind == Argument && selected.argument) {
-                    const auto& argument = session.types.table[*selected.argument];
-                    if (argument.form == Frontend::TypeForm::ValueArgument)
-                        display = "(value argument) " + type + " " + session.types.table.spelling(*selected.argument, true);
-                    else if (argument.form == Frontend::TypeForm::Trait || argument.form == Frontend::TypeForm::TraitCombination)
-                        display = "(trait argument) " + type;
-                    else display = "(type argument) " + type;
+                    display = reflectionDisplay.argumentHandle(fact);
                 } else {
                     display = "(" + std::string(kindName) + ") " + (selected.voidContract ? "~" : "") + type;
                 }
@@ -202,8 +272,53 @@ namespace AOO::LSP {
             }
             if (name->target.reflection && name->expansion)
                 if (const auto kind = reflectionPackKind(name->target.reflection->name))
-                    return ReflectionOrigin{*kind, name->range, name->range};
+                    return ReflectionOrigin{*kind, name->range, source(operand)};
             return {};
+        }
+
+        inline std::string enumReflectionSubject(Frontend::SourceRange pack) const {
+            const auto qualifier = details.token(pack.begin, pack.end, "enum");
+            if (!qualifier) return {};
+            const auto it = std::ranges::lower_bound(result.tokens, qualifier->begin, {}, &Frontend::SourceRange::begin);
+            if (it == result.tokens.begin() || declarations.text(*std::prev(it)) != ":") return {};
+            const auto subject = declarations.text({pack.file, pack.begin, std::prev(it)->begin});
+            return llvm::StringRef(subject).rtrim().str();
+        }
+
+        inline void packLengthHover(const ReflectionHovers::Path& path, Frontend::SourceRange at) {
+            using namespace Frontend;
+            const auto* base = declarations.primary(ast.file, path.base);
+            if (!base || base->expansion || base->target.status == NameStatus::Error) return;
+            const auto* member = std::get_if<ExprID>(&path.base);
+            const auto* entry = member ? details.resolved[member->index] : nullptr;
+            const bool pack = base->target.kind == "pack" || base->target.kind == "reflection-pack" || base->target.kind == "field-pack"
+                || (entry && entry->fieldPack);
+            HoverBuilder::Results lines;
+            const auto written = declarations.text(path.range);
+            if (const auto* id = std::get_if<ExprID>(&path.node)) {
+                const auto* definition = details.definitionFacts[id->index];
+                if (definition && definition->builtin == "pack-length" && definition->constantBits)
+                    lines.add(written, std::to_string(*definition->constantBits), nullptr);
+                else details.each(*id, [&](ExpressionHovers::Instance instance, const TypedExpression& value) {
+                    if (value.builtin == "pack-length" && value.constantBits)
+                        lines.add(written, std::to_string(*value.constantBits), instance);
+                });
+            }
+            if (!pack && lines.groups.empty()) return;
+            const bool missing = lines.groups.empty();
+            if (missing && base->target.kind == "pack") {
+                // Declaration conditions need not leave a typed expression.
+                // Their instances still own the actual pack arguments.
+                for (const auto& instance : session.types.instances) {
+                    if (!instance.contains(path.range)) continue;
+                    if (const auto length = reflectionDisplay.parameterPackLength(path.base, *base, &instance))
+                        lines.add(written, std::to_string(*length), &instance);
+                }
+            }
+            auto code = "usize " + written;
+            if (auto values = hover.format(lines); !values.empty()) code += "\n" + values;
+            if (missing) result.highlights.try_emplace(at.begin, Navigation::Highlight{at, Kind::Property});
+            result.hovers.insert_or_assign(at.begin, Navigation::Hover{at, std::move(code), "The number of elements in the pack."});
         }
 
         inline void reflections() {
@@ -219,56 +334,59 @@ namespace AOO::LSP {
                     referenceTarget(at, *origin.binding);
                     result.items.insert_or_assign(at.begin, Navigation::Item{at, Kind::Constant, *origin.binding});
                 }
-                const auto handle = std::string(handleKindName(origin.kind));
-                result.hovers.insert_or_assign(at.begin, Navigation::Hover{at, "(" + handle + " handle) "
-                    + std::string(declarations.text(origin.binding.value_or(at))) + ", from "
-                    + std::string(declarations.text(origin.pack))});
+                result.hovers.insert_or_assign(at.begin, Navigation::Hover{at, unknownHandle(at, origin.pack, origin.binding)});
                 result.highlights.insert_or_assign(at.begin, Navigation::Highlight{at, Kind::Constant, false, false, origin.binding == at});
             };
             for (const auto& [begin, binding] : names.reflectionBindings)
                 fallback({binding.kind, binding.binding, binding.pack, binding.binding});
-            for (const auto& use : names.uses)
-                if (const auto* item = use.target.reflection) reflectionItemHover(use.range, {item->space, item->name, item->kind});
-            const auto path = [&](const auto* node) {
+            for (const auto& use : names.uses) {
+                const auto* item = use.target.reflection;
+                if (!item || typed(use.range)) continue;
+                const auto path = reflectionDisplay.path(use);
+                const ReflectionFact fact{item->space, item->name, item->kind};
+                reflectionItemHover(use.range, {&fact, 1}, path ? &*path : nullptr);
+            }
+            std::map<SourceRange, ReflectionHovers::Path> paths;
+            const auto path = [&](const auto* node, TypeOrExpr id) {
                 if (!node || !node->segment.name) return;
-                const auto origin = reflectionOrigin(node->base);
-                if (!origin) return;
                 const auto at = node->segment.name->at.source;
                 const auto word = session.names.text(node->segment.name->symbol);
-                if (const auto* item = reflectionHandleItem(origin->kind, word); item && !typed(at))
-                    reflectionItemHover(at, {.item = word, .kind = item->kind}, item);
+                const auto written = reflectionDisplay.path(id, at);
+                if (!written) return;
+                if (typed(at)) { paths.insert_or_assign(at, *written); return; }
+                if (const auto origin = reflectionOrigin(node->base)) {
+                    if (const auto* item = reflectionHandleItem(origin->kind, word)) {
+                        const ReflectionFact fact{.item = word, .kind = item->kind};
+                        reflectionItemHover(at, {&fact, 1}, &*written, item,
+                            origin->kind == HandleKind::Variant ? enumReflectionSubject(origin->pack) : std::string{});
+                    }
+                }
+                else if (word == "len" && !node->segment.arguments) packLengthHover(*written, at);
             };
             for (std::size_t i = 0; i < ast.exprs.size(); ++i) {
                 if (const auto origin = reflectionOrigin(ExprID{i})) fallback(*origin);
-                path(std::get_if<PathExpr>(&ast.exprs[i].syntax));
+                path(std::get_if<PathExpr>(&ast.exprs[i].syntax), ExprID{i});
             }
             for (std::size_t i = 0; i < ast.types.size(); ++i) {
                 if (const auto origin = reflectionOrigin(TypeID{i})) fallback(*origin);
-                path(std::get_if<PathType>(&ast.types[i].syntax));
+                path(std::get_if<PathType>(&ast.types[i].syntax), TypeID{i});
             }
             if (found != session.types.reflections.end()) for (const auto& [at, facts] : found->second) {
                 if (facts.front().item.empty()) reflectionHandleHover(at, facts);
-                else reflectionItemHover(at, facts.front());
+                else {
+                    const auto written = paths.find(at);
+                    reflectionItemHover(at, facts, written == paths.end() ? nullptr : &written->second);
+                }
             }
         }
 
-        inline void patterns(Frontend::ExprID subject, const Frontend::MatchBody& body) {
+        inline void patternBindings(const Frontend::MatchBody& body) {
             for (const auto& arm : body.arms) {
                 const Frontend::SpelledName* binding = nullptr;
                 for (const auto id : arm.patterns) {
                     const auto* operand = std::get_if<Frontend::OperandPattern>(&ast.patterns[id.index].syntax);
                     if (!operand) continue;
                     const auto* call = std::get_if<Frontend::CallExpr>(&ast.exprs[operand->expression.index].syntax);
-                    const auto callee = call ? call->callee : operand->expression;
-                    const auto& checked = expressions[callee.index];
-                    // Without a checked instance, only the declared type of
-                    // the scrutinee can identify an unqualified variant.
-                    const auto* variant = std::get_if<Frontend::NameExpr>(&ast.exprs[callee.index].syntax);
-                    if (variant && variant->name && !checked.resolved && !checked.target.ambiguous) {
-                        const auto* entry = receiverMember(subject, variant->name->symbol);
-                        if (entry && entry->kind == Kind::EnumMember) insert(variant->name->at.source, *entry, {});
-                    }
-
                     // The resolver binds the first payload for the entire arm.
                     // Later alternatives spell that same binding again.
                     if (!call || call->arguments.items.size() != 1) continue;
@@ -284,6 +402,63 @@ namespace AOO::LSP {
                     insert(name.at.source, variable, bindings[site.begin], binding == &name);
                 }
             }
+        }
+
+        struct PatternSelection {
+            const Entry* variant = nullptr;
+            bool refined = false;
+        };
+
+        inline PatternSelection patternSelection(const Frontend::NameUse& use) const {
+            const auto* id = std::get_if<Frontend::ExprID>(&use.node);
+            if (!id || !use.name) return {};
+            const auto it = shortPatternNames.find(id->index);
+            if (it == shortPatternNames.end() || declarations.primary(ast.file, *id) != &use) return {};
+            const auto& pattern = it->second;
+            const auto subject = details.origin(pattern.subject);
+            const Entry* variant = nullptr;
+            if (pattern.checked.ref) variant = declarations.find(*pattern.checked.ref, true);
+            if (!variant && pattern.defined.ref) variant = declarations.find(*pattern.defined.ref, true);
+            if (!variant && !pattern.checked.ambiguous && !pattern.defined.ambiguous) {
+                const auto* written = receiverMember(subject, *use.name);
+                if (written && written->kind == Kind::EnumMember) variant = written;
+            }
+            if (variant) return {variant, true};
+            const auto knownNonVariant = [&](const Frontend::TypeTable& table, Frontend::SemanticTypeID type) {
+                const auto& shape = table[table.valueType(type)];
+                if (shape.form == Frontend::TypeForm::Primitive || shape.form == Frontend::TypeForm::Literal) return true;
+                if (shape.form != Frontend::TypeForm::Nominal || !shape.declaration) return false;
+                const auto owner = session.index->members.find(*shape.declaration);
+                if (owner == session.index->members.end() || !owner->second.completeBody) return false;
+                const auto name = owner->second.names.find(*use.name);
+                return name == owner->second.names.end() || name->second.kind != "variant";
+            };
+            if (knownNonVariant(session.types.table, expressions[subject.index].type)) return {};
+            if (const auto* definition = details.definitionFacts[subject.index];
+                definition && knownNonVariant(session.genericDefinitions->types.table, definition->type)) return {};
+            const auto* lexical = declarations.find(use.target);
+            if (!lexical) return {};
+            switch (lexical->kind) {
+                case Kind::Interface: case Kind::Struct: case Kind::Enum: case Kind::Type: case Kind::TypeParameter:
+                case Kind::Namespace: case Kind::Function: case Kind::Method: return {nullptr, true};
+                default: return {};
+            }
+        }
+
+        inline bool patternReference(const Frontend::NameUse& use) {
+            const auto [variant, refined] = patternSelection(use);
+            if (!refined) return false;
+            if (variant) {
+                const auto id = std::get<Frontend::ExprID>(use.node);
+                auto& checked = expressions[id.index];
+                checked.resolved = details.resolved[id.index] = variant;
+                insert(use.range, *variant, checked.type, false, {}, id);
+            } else result.referenceSites.try_emplace(use.range.begin, Navigation::ReferenceSite{use.range, {}});
+            if (const auto* lexical = declarations.find(use.target); lexical && lexical != variant
+                && !lexical->topLevel && !lexical->implementationParameter)
+                shadowedPatternBindings.insert(lexical->name);
+            result.refinedPatternNames.insert(use.range.begin);
+            return true;
         }
 
         inline const Entry* argument(const Frontend::NameUse& use) {
@@ -353,10 +528,37 @@ namespace AOO::LSP {
             const auto* item = compilerIdentifier(root, member);
             const bool module = member.empty() && compilerModule(root);
             if (!item && !module) return;
-            std::string code = module ? "(compiler module) " : "(compiler identifier) ";
-            code += root;
-            if (!member.empty()) code += ':' + std::string(member);
-            if (item && !item->produces.empty()) code += "\nProduces " + std::string(item->produces);
+            auto written = std::string(root);
+            if (!member.empty()) {
+                if (const auto path = reflectionDisplay.path(use)) written = declarations.text(path->range);
+                else written += ':' + std::string(member);
+            }
+            std::string code;
+            using enum CompilerIdentifierForm;
+            if (module) code = "module " + written;
+            else if (item->form == Type) code = "enum " + written;
+            else {
+                code = std::string(item->produces) + " " + written;
+                using enum CompilerArguments;
+                switch (item->arguments) {
+                    case Expression: code += "(expr)"; break;
+                    case OptionName: code += "(name)"; break;
+                    case Message: code += "(pieces...)"; break;
+                    case ConditionAndMessage: code += "(condition, pieces...)"; break;
+                    case None: break;
+                }
+                if (item->form == Value && use.target.identity) {
+                    if (const auto* ref = std::get_if<DeclarationRef>(&*use.target.identity)) {
+                        const auto found = session.types.globalConstants.find({ref->file, ref->declaration.index, ref->declarator});
+                        const auto& names = session.types.table.constantNames;
+                        if (names && found != session.types.globalConstants.end()) {
+                            const auto& value = session.types.table[found->second];
+                            if (value.variant) if (const auto variant = names->variants.find(*value.variant); variant != names->variants.end())
+                                code += "\n" + written + " = " + variant->second;
+                        }
+                    }
+                }
+            }
             result.hovers.try_emplace(use.range.begin, Navigation::Hover{use.range, std::move(code),
                 item ? std::string(item->meaning) : std::string{}});
         }
@@ -364,7 +566,15 @@ namespace AOO::LSP {
         inline void reference(const Frontend::NameUse& use) {
             auto at = use.range;
             const auto& target = use.target;
-            if (at.begin >= at.end || target.status == Frontend::NameStatus::Error || target.kind == "literal") return;
+            if (at.begin >= at.end || target.kind == "literal") return;
+            if (patternReference(use) || target.status == Frontend::NameStatus::Error) return;
+            if (const auto self = declarations.implicitTraitSelf(use)) {
+                if (addItem(at, *self)) {
+                    result.highlights.emplace(at.begin, Navigation::Highlight{at, Kind::Self});
+                    result.hovers.emplace(at.begin, Navigation::Hover{at, self->signature});
+                }
+                return;
+            }
             compilerHover(use);
             if (target.kind == "current-module") {
                 const auto* entry = declarations.find(target);
@@ -411,13 +621,22 @@ namespace AOO::LSP {
                 auto& expr = expressions[id->index];
                 const auto& syntax = ast.exprs[id->index].syntax;
                 if (!entry && target.kind == "field" && use.name && std::holds_alternative<Frontend::InitializerExpr>(syntax)) {
+                    if (const auto* definition = details.definitionFacts[id->index]) {
+                        const auto& table = session.genericDefinitions->types.table;
+                        const auto& shape = table[table.valueType(definition->type)];
+                        if (shape.declaration) entry = member(*shape.declaration, *use.name);
+                    }
                     const auto& shape = session.types.table[session.types.table.valueType(expr.type)];
-                    if (shape.declaration) entry = member(*shape.declaration, *use.name);
+                    if (!entry && shape.declaration) entry = member(*shape.declaration, *use.name);
                     if (auto it = constructors.find(id->index); !entry && it != constructors.end()) entry = declaredMember(ast.file, it->second, *use.name);
                 }
                 else if (declarations.primary(ast.file, *id) == &use) {
                     type = expr.type;
                     const auto* access = std::get_if<Frontend::MemberExpr>(&syntax);
+                    const auto* path = std::get_if<Frontend::PathExpr>(&syntax);
+                    // Publish the branch member first. Keep the ordinary type
+                    // context for other hovers, including inferred locals.
+                    const bool narrowed = use.name && branchMember(*id, at, *use.name, access, path);
                     if (access && use.name) {
                         if (expr.definitionTarget.ref) entry = expressionTarget(*expr.definitionTarget.ref);
                         if (!entry && details.instances[id->index].empty() && expr.target.ref
@@ -426,7 +645,7 @@ namespace AOO::LSP {
                         if (!entry && !expr.definitionTarget.ambiguous && !expr.definitionError)
                             entry = receiverMember(access->operand, *use.name);
                     }
-                    if (!entry && !access) if (const auto* path = std::get_if<Frontend::PathExpr>(&syntax)) {
+                    if (!entry && path) {
                         if (expr.definitionTarget.ref) entry = expressionTarget(*expr.definitionTarget.ref);
                         if (const auto* requirement = declaredTraitPath(*path); requirement && use.name) {
                             const auto call = details.calls.find(id->index);
@@ -436,13 +655,20 @@ namespace AOO::LSP {
                             }
                         }
                     }
-                    if (!entry && !expr.definitionError && (access || std::holds_alternative<Frontend::PathExpr>(syntax)) && observedMember(at, *id, access)) return;
+                    if (!entry && target.status == Frontend::NameStatus::None && expr.definitionTarget.ref
+                        && std::holds_alternative<Frontend::NameExpr>(syntax))
+                        entry = declarations.find(*expr.definitionTarget.ref, true);
+                    if (!entry && !expr.definitionError && (access || path) && observedMember(at, *id, access, !narrowed)) {
+                        details.instanceMembers.insert(id->index);
+                        return;
+                    }
                     if (!entry && expr.target.ref && !(access && expr.definitionError)) {
                         entry = expressionTarget(*expr.target.ref);
                         if (access && use.name && entry && !details.instances[id->index].empty() && receiverMember(details.origin(access->operand), *use.name) != entry)
                             details.instanceMembers.insert(id->index);
                     }
                     if (!entry && (expr.builtin == "fromBits" || expr.builtin == "toBits" || expr.builtin == "inf" || expr.builtin == "nan")) {
+                        if (narrowed) return;
                         const bool method = expr.builtin == "fromBits" || expr.builtin == "toBits";
                         const auto& parts = session.types.table[type].parts;
                         if (method && !parts.empty()) {
@@ -459,19 +685,19 @@ namespace AOO::LSP {
                         const auto& trait = session.types.table[expr.trait];
                         if (trait.declaration) entry = member(*trait.declaration, *use.name, true);
                         if (!entry && !expr.builtin.empty()) {
+                            if (narrowed) return;
                             const auto kind = expr.builtin == "ptr" || expr.builtin == "len" ? Kind::Method : Kind::Property;
                             builtin(at, kind, hover.spelling(type));
                             return;
                         }
                     }
-                    if (!entry && !expr.target.ambiguous) {
-                        if (const auto* path = std::get_if<Frontend::PathExpr>(&syntax)) {
-                            entry = declaredTraitPath(*path);
-                            if (const auto* base = std::get_if<Frontend::ExprID>(&path->base); !entry && use.name && base) entry = receiverMember(*base, *use.name);
-                        }
+                    if (!entry && !expr.target.ambiguous && path) {
+                        entry = declaredTraitPath(*path);
+                        if (const auto* base = std::get_if<Frontend::ExprID>(&path->base); !entry && use.name && base) entry = receiverMember(*base, *use.name);
                     }
-                    expr.resolved = entry;
                     details.resolved[id->index] = entry;
+                    if (narrowed) return;
+                    expr.resolved = entry;
                     if (access) {
                         if (entry) referenceTarget(at, entry->name);
                         else result.referenceSites.try_emplace(at.begin, Navigation::ReferenceSite{at, {}});

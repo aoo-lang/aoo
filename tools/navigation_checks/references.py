@@ -251,32 +251,30 @@ def compiler_identifiers(compiler: Path, root: Path) -> None:
         'void typed(u8 datum) { #error_if(false, type(datum)); #error_if(false, f"{type(datum)}"); }\n'
     )
     members = (
-        ('#target:os;', 'os', '#target:Os', 'The target operating system.'),
-        ('#target:arch;', 'arch', '#target:Arch', 'The target processor architecture.'),
-        ('#target:c_library;', 'c_library', '#target:CLibrary', 'The target C library.'),
-        ('#target:Os;', 'Os', '', 'The enum of target operating systems.'),
-        ('#target:Arch;', 'Arch', '', 'The enum of target processor architectures.'),
-        ('#target:CLibrary;', 'CLibrary', '', 'The enum of target C libraries.'),
-        ('#build:flag(', 'flag', 'bool', '`#build:flag(name)` is a compile-time known `bool` that tells whether the build sets the flag `name`.'),
-        ('#build:option(', 'option', 'u8[N]', '`#build:option(name)` is the text that the build gives to the option `name`.'),
-        ('#arith:wrapping(', 'wrapping', 'the type of its argument',
+        ('#target:os;', 'os', '#target:Os #target:os\n#target:os = Windows', 'The target operating system.'),
+        ('#target:arch;', 'arch', '#target:Arch #target:arch\n#target:arch = X86_64', 'The target processor architecture.'),
+        ('#target:c_library;', 'c_library', '#target:CLibrary #target:c_library\n#target:c_library = Ucrt', 'The target C library.'),
+        ('#target:Os;', 'Os', 'enum #target:Os', 'The enum of target operating systems.'),
+        ('#target:Arch;', 'Arch', 'enum #target:Arch', 'The enum of target processor architectures.'),
+        ('#target:CLibrary;', 'CLibrary', 'enum #target:CLibrary', 'The enum of target C libraries.'),
+        ('#build:flag(', 'flag', 'bool #build:flag(name)', '`#build:flag(name)` is a compile-time known `bool` that tells whether the build sets the flag `name`.'),
+        ('#build:option(', 'option', 'u8[auto] #build:option(name)', '`#build:option(name)` is the text that the build gives to the option `name`.'),
+        ('#arith:wrapping(', 'wrapping', 'type(expr) #arith:wrapping(expr)',
          'Evaluates the argument with wrapping arithmetic for every wrappable operation.'),
-        ('#error(', '#error', '^', 'Reports a compile error with a message supplied by the program.'),
-        ('#error_if(', '#error_if', 'void', 'Reports a compile error if the condition is `true`.'),
+        ('#error(', '#error', '^ #error(pieces...)', 'Reports a compile error with a message supplied by the program.'),
+        ('#error_if(', '#error_if', 'void #error_if(condition, pieces...)', 'Reports a compile error if the condition is `true`.'),
     )
-    with server(compiler, root, capabilities=MARKDOWN, stdio=True) as client:
+    path.write_text(source, encoding="utf8")
+    program = {"name": "compiler identifiers", "arguments": ["--no-std", "--target", "x86_64-windows-msvc", path.name]}
+    with server(compiler, root, [program], capabilities=MARKDOWN, stdio=True) as client:
         client.open(path, source)
         check(not client.diagnostics(path, 1), source)
-        for snippet, token, produces, docs in members:
-            full_path = snippet.rstrip(';(')
-            display = "(compiler identifier) " + full_path
-            if produces:
-                display += "\nProduces " + produces
+        for snippet, token, display, docs in members:
             exact(client, path, source, snippet, token, display, docs)
-        exact(client, path, source, "#target:Os;", "#target", "(compiler module) #target",
+        exact(client, path, source, "#target:Os;", "#target", "module #target",
               "Describes the platform that the program is compiled for.")
-        exact(client, path, source, "#arith:wrapping(", "#arith", "(compiler module) #arith")
-        exact(client, path, source, "#build:flag(", "#build", "(compiler module) #build")
+        exact(client, path, source, "#arith:wrapping(", "#arith", "module #arith")
+        exact(client, path, source, "#build:flag(", "#build", "module #build")
         parameter = source.index('u8 datum') + len('u8 ')
         first = source.index('type(datum)') + len('type(')
         second = source.rindex('type(datum)') + len('type(')
@@ -324,7 +322,7 @@ def construction_handles(compiler: Path, root: Path) -> None:
                 check({"uri": uri, "range": span(code, offset, "x")} in locations, repr(locations))
             item = "parameter_index"
             offset = code.index(item)
-            hover(client, uri, code, offset, item, "(reflection item) parameter_index\nProduces usize")
+            hover(client, uri, code, offset, item, "usize Zip<B := u16>:type:args[0]:parameter_index\nZip<B := u16>:type:args[0]:parameter_index = 1")
             check(definition(client, uri, code, offset) is None, "Unexpected declaration for a reflection item")
 
 
@@ -367,24 +365,24 @@ def reflection(compiler: Path, root: Path) -> None:
                 client.edit(path, version, code)
             issues = client.diagnostics(path, version)
             check(all(issue["severity"] == 2 and issue["code"] == "flow.unreachable" for issue in issues), repr(issues))
-            for word, produces, meaning in (
-                ("size", "usize", "size in bytes"),
-                ("tag_of", "function", "discriminant value"),
-                ("fields", "pack of field handles", "declaration order"),
-                ("ElementTrait", "trait", "trait that the pointer points to"),
-                ("PayloadType", "type", "payload type"),
+            for word, declaration, meaning in (
+                ("size", "usize P:type:size\nP:type:size = 8", "size in bytes"),
+                ("tag_of", "u16 E:enum:tag_of(E value)", "discriminant value"),
+                ("fields", "Tup<u16, u32>:type:fields = (pack Tup<u16, u32>[0], Tup<u16, u32>[1])", "declaration order"),
+                ("ElementTrait", "trait Draw*:type:ElementTrait\nDraw*:type:ElementTrait = Draw", "trait that the pointer points to"),
+                ("PayloadType", "type v:PayloadType", "payload type"),
             ):
                 start = code.index(":" + word) + 1
                 for offset in (start, start + len(word) - 1):
                     answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, offset))
                     check(answer and answer["range"] == span(code, start, word), f"{word}: {answer}")
                     value = hover_text(answer)
-                    check(value.startswith(f"(reflection item) {word}\nProduces {produces}") and meaning in value, repr(answer))
+                    check(value.startswith(declaration) and meaning in value, repr(answer))
                     check(definition(client, uri, code, offset) is None, f"unexpected declaration of {word}")
             for snippet, index, expected in (
-                (":args[0]", "[0]", "(type argument) u8"),
-                (":args[1]", "[1]", "(value argument) usize 16"),
-                (":args[2]", "[2]", "(trait argument) Draw"),
+                (":args[0]", "[0]", "type T\nT = u8"),
+                (":args[1]", "[1]", "(comptime) usize N\nN = 16"),
+                (":args[2]", "[2]", "trait Tr\nTr = Draw"),
                 (":captures[0]", "[0]", "(capture) u64!"),
                 (":params[0]", "[0]", "(parameter) ~u32"),
                 (":fields[1]", "[1]", "(field) u32 Tup<u16, u32>[1]"),
@@ -401,7 +399,7 @@ def reflection(compiler: Path, root: Path) -> None:
                 check_use(client, path, code, marked, use, "id", "u64 id", "property", "(field) u64 P:id")
             use = code.index("obj.(f)") + len("obj.(")
             binding = code.index("auto f in") + len("auto ")
-            hover(client, uri, code, use, "f", "(field handle) f, from T:type:fields")
+            hover(client, uri, code, use, "f", "auto f in T:type:fields")
             check(definition(client, uri, code, use) == {"uri": uri, "range": span(code, binding, "f")}, "loop binding")
             references = client.request("textDocument/references", textDocument={"uri": uri}, position=point(code, use),
                                         context={"includeDeclaration": True})
@@ -418,7 +416,7 @@ def reflection(compiler: Path, root: Path) -> None:
         client.edit(path, 4, incomplete)
         check(client.diagnostics(path, 4), "missing malformed-path diagnostics")
         start = incomplete.rindex(":fields") + 1
-        hover(client, uri, incomplete, start, "fields", "(reflection item) fields")
+        hover(client, uri, incomplete, start, "fields", "P:type:fields")
         check(definition(client, uri, incomplete, start) is None, "definition for an incomplete reflection path")
         changed = source.replace("u64 id;", "u32 id;", 1).replace("u64 a =", "u32 a =")
         client.edit(path, 5, changed)
@@ -461,7 +459,7 @@ def reflected_field_default_edits(compiler: Path, root: Path) -> None:
             uses: list[int] = []
             for item, result, meaning in (
                 ("has_default", "bool", "Whether a value construction may omit this field."),
-                ("default_value", "field type", "Creates a new value from the field's declared default."),
+                ("default_value", field_type, "Creates a new value from the field's declared default."),
             ):
                 use = f"Settings:port:{item}"
                 field = code.index(use) + len("Settings:")
@@ -471,7 +469,8 @@ def reflected_field_default_edits(compiler: Path, root: Path) -> None:
                 start = field + len("port:")
                 if item == "default_value" and version == 2:
                     continue
-                hover(client, uri, code, start, item, f"(reflection item) {item}\nProduces {result}\n\n{meaning}")
+                hover(client, uri, code, start, item, f"{result} Settings:port:{item}")
+                hover(client, uri, code, start, item, meaning)
                 check(definition(client, uri, code, start) is None, f"unexpected declaration for {item}")
             position = point(code, uses[0])
             references = client.request("textDocument/references", textDocument={"uri": uri}, position=position,
@@ -509,7 +508,7 @@ def reflection_value_path_edits(compiler: Path, root: Path) -> None:
                 check(definition(client, uri, text, at) == expected, f"missing definition for {use}")
             at = text.index(":x:Type") + 1
             check(definition(client, uri, text, at) == {"uri": uri, "range": span(text, text.index("x;"), "x")}, "call path field")
-            hover(client, uri, text, at + len("x:"), "Type", "(reflection item) Type")
+            hover(client, uri, text, at + len("x:"), "Type", "type ((make(2))):x:Type")
 
         scoped = ("enum E { A, B }\nvoid f<type T>() {\n    usize n = 1;\n"
                   "    { usize i = n + 1; auto tag = E:enum:variants[i]:tag; }\n}\n")
@@ -553,40 +552,41 @@ def reflection_edits(compiler: Path, root: Path) -> None:
             binding = code.index("auto f in") + len("auto ")
             for snippet in ("f:name", "obj.(f)"):
                 at = code.index(snippet) + snippet.index("f")
-                hover(client, uri, code, at, "f", "(field) u8 P:first" if specific else "(field handle) f, from T:type:fields")
+                hover(client, uri, code, at, "f", "(field) u8 P:first" if specific else "auto f in T:type:fields")
                 check(definition(client, uri, code, at) == {"uri": uri, "range": span(code, binding, "f")}, snippet)
             index = code.index("fields[0]") + len("fields")
-            hover(client, uri, code, index, "[0]", "(field) u8 P:first" if specific else "(field handle) [0], from T:type:fields")
+            hover(client, uri, code, index, "[0]", "(field) u8 P:first" if specific else "auto T:type:fields[0]")
             expected: Message | None = {"uri": uri, "range": span(code, code.index("first;"), "first")} if specific else None
             check(definition(client, uri, code, index) == expected, f"index definition in reflection edit {version}")
             if specific:
                 hover(client, uri, code, index, "[0]", "The first field.")
-            for snippet in ("f:name", "fields[0]:name"):
+            for snippet in ("f:name", "T:type:fields[0]:name"):
                 at = code.index(snippet) + snippet.index("name")
-                hover(client, uri, code, at, "name", "(reflection item) name\nProduces u8[N]")
+                hover(client, uri, code, at, "name", f"u8[auto] {snippet}")
                 hover(client, uri, code, at, "name", "The name of the field.")
                 check(definition(client, uri, code, at) is None, snippet)
             for pack, kind, item in (("args", "argument", "Type"), ("params", "parameter", "Type"),
                                      ("captures", "capture", "Type"), ("variants", "variant", "name")):
                 prefix = f"E:enum:{pack}" if kind == "variant" else f"T:type:{pack}"
                 at = code.index(prefix + "[0]") + len(prefix)
-                hover(client, uri, code, at, "[0]", f"({kind} handle) [0], from {prefix}")
+                hover(client, uri, code, at, "[0]", f"auto {prefix}[0]")
                 check(definition(client, uri, code, at) is None, prefix)
                 item_at = at + len("[0]:")
-                hover(client, uri, code, item_at, item, f"(reflection item) {item}")
+                ty = "u8[auto]" if item == "name" else "type"
+                hover(client, uri, code, item_at, item, f"{ty} {prefix}[0]:{item}")
                 check(definition(client, uri, code, item_at) is None, item)
 
         malformed = source.replace("T:type:fields[0]:name", "T:type:fields[")
         client.edit(path, 6, malformed)
         check(client.diagnostics(path, 6), "missing diagnostics after malformed reflection edit")
         start = malformed.rindex(":fields") + 1
-        hover(client, uri, malformed, start, "fields", "(reflection item) fields")
+        hover(client, uri, malformed, start, "fields", "auto... T:type:fields")
         check(definition(client, uri, malformed, start) is None, "invented definition after malformed reflection edit")
         client.edit(path, 7, source)
         check(not client.diagnostics(path, 7), "diagnostics persisted after restoring reflection path")
         index = source.index("fields[0]") + len("fields")
-        hover(client, uri, source, index, "[0]", "(field handle) [0], from T:type:fields")
-        hover(client, uri, source, index + len("[0]:"), "name", "(reflection item) name")
+        hover(client, uri, source, index, "[0]", "auto T:type:fields[0]")
+        hover(client, uri, source, index + len("[0]:"), "name", "u8[auto] T:type:fields[0]:name")
 
         broken = ("enum E { A, B }\n"
                   "void f<type T>() { auto n = E:enum:variants[1 + 2]:tag; }\n"

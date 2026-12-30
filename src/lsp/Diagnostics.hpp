@@ -140,6 +140,7 @@ namespace AOO::LSP {
             std::optional<Declarations> index;
             std::map<std::string, std::unique_ptr<NavigationBuilder>> builders;
             std::shared_ptr<const NavigationMap> names;
+            const auto pointerBits = llvm::Triple(program.options.target).getArchPointerBitWidth();
             auto ready = [&](Boot::Stage stage) {
                 check();
                 auto snapshot = std::make_shared<NavigationMap>();
@@ -147,7 +148,6 @@ namespace AOO::LSP {
                     phase("name navigation");
                     index.emplace(session);
                 } else phase("typed navigation");
-                const auto pointerBits = llvm::Triple(program.options.target).getArchPointerBitWidth();
                 for (const auto& syntax : session.syntax) {
                     if (obsolete()) throw AnalysisObsolete{};
                     const auto path = syntax.source.path();
@@ -196,7 +196,9 @@ namespace AOO::LSP {
                 builders.clear();
                 phase("editor references");
                 std::map<Frontend::SourceRange, std::set<Frontend::SourceRange>> sites;
-                for (const auto& [uri, navigation] : *result.navigation)
+                std::map<Frontend::FileID, const std::set<std::size_t>*> refinedPatterns;
+                for (const auto& [uri, navigation] : *result.navigation) {
+                    refinedPatterns.try_emplace(navigation.source.id(), &navigation.refinedPatternNames);
                     for (const auto* indexed : {&navigation.referenceSites, &navigation.referenceBindings})
                         for (const auto& [offset, occurrence] : *indexed)
                             for (auto target : occurrence.targets) {
@@ -204,6 +206,13 @@ namespace AOO::LSP {
                                 matches.insert(target);
                                 matches.insert(occurrence.range);
                             }
+                }
+                std::set<std::string, std::less<>> variantNames;
+                for (const auto& [target, uses] : sites)
+                    if (const auto* entry = declarations.find(target); entry && entry->kind == SymbolKind::EnumMember)
+                        variantNames.insert(declarations.text(target));
+                std::map<Frontend::FileID, const Boot::AnalysisSession::Syntax*> syntaxByFile;
+                for (const auto& syntax : session.syntax) syntaxByFile.try_emplace(syntax.source.id(), &syntax);
                 for (const auto& [file, resolved] : session.resolved) {
                     check();
                     const auto path = session.sources.file(file).path();
@@ -212,8 +221,23 @@ namespace AOO::LSP {
                         if (entry)
                             if (auto found = sites.find(entry->name); found != sites.end()) found->second.insert(at);
                     };
+                    std::set<std::size_t> unopenedPatterns;
+                    const auto typed = refinedPatterns.find(file);
+                    if (typed == refinedPatterns.end()) {
+                        if (const auto input = syntaxByFile.find(file); input != syntaxByFile.end()) {
+                            auto interested = [&](const Frontend::NameUse& use) {
+                                if (variantNames.contains(session.names.text(*use.name))) return true;
+                                const auto* lexical = declarations.find(use.target);
+                                return lexical && sites.contains(lexical->name);
+                            };
+                            NavigationBuilder::patternReferences(declarations, locations, *input->second, pointerBits, interested,
+                                [&](auto at, const auto* entry) { unopenedPatterns.insert(at.begin); add(entry, at); });
+                        }
+                    }
+                    const auto& refined = typed == refinedPatterns.end() ? unopenedPatterns : *typed->second;
                     for (const auto& use : resolved.uses) {
                         if (use.target.status == Frontend::NameStatus::Error || use.target.kind == "current-module") continue;
+                        if (refined.contains(use.range.begin)) continue;
                         add(declarations.find(use.target), use.range);
                     }
                     const auto& scope = session.graph.files.at(file);

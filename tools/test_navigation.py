@@ -9,6 +9,17 @@ from check_runner import CheckRunner, add_jobs, isolated, task
 from test_frontend import RunnerOptions
 
 from navigation_checks.aliases import type_aliases, alias_hover_relationships
+from navigation_checks.branch_members import (
+    branch_member_parity,
+    branch_member_conditions,
+    branch_member_disagreement,
+    branch_parameter_candidates,
+    branch_projected_receivers,
+    branch_other_receivers,
+    branch_if_declaration_receivers,
+    branch_if_declaration_fallback,
+    standard_branch_members,
+)
 from navigation_checks.requirements import requirement_navigation
 from navigation_checks.documentation import (
     documentation,
@@ -33,6 +44,11 @@ from navigation_checks.generics import (
     generic_contexts,
     dependent_members,
     generic_subscripts,
+)
+from navigation_checks.implementation_parameters import (
+    implementation_target_parameters,
+    implicit_trait_self,
+    standard_implementation_parameters,
 )
 from navigation_checks.inlays import (
     inlay_hints,
@@ -89,6 +105,14 @@ from navigation_checks.references import (
     requirements,
     incomplete_types,
 )
+from navigation_checks.reflection_hovers import (
+    reflection_conditions,
+    reflection_declarations,
+    reflection_instances,
+    reflection_pack_lengths,
+    reflection_type_results,
+    standard_reflection_lengths,
+)
 from navigation_checks.tokens import angle_brackets, colors, control_labels, formatted_delimiters
 from navigation_checks.types import (
     field_defaults,
@@ -98,6 +122,13 @@ from navigation_checks.types import (
     default_placeholders,
     expanded_defaults,
     container_contexts,
+)
+from navigation_checks.variant_names import (
+    colliding_patterns,
+    dependent_variant_contexts,
+    staged_pattern_names,
+    unopened_pattern_references,
+    variant_contexts,
 )
 
 
@@ -112,11 +143,34 @@ def main() -> None:
         task(repository, compiler),
         isolated(edits, compiler),
         isolated(members, compiler),
+        isolated(branch_member_parity, compiler),
+        isolated(branch_member_conditions, compiler),
+        isolated(branch_member_disagreement, compiler),
+        isolated(branch_parameter_candidates, compiler),
+        isolated(branch_projected_receivers, compiler),
+        isolated(branch_other_receivers, compiler),
+        isolated(branch_if_declaration_receivers, compiler),
+        isolated(branch_if_declaration_fallback, compiler),
+        isolated(standard_branch_members, compiler),
+        isolated(implementation_target_parameters, compiler),
+        isolated(implicit_trait_self, compiler),
+        isolated(standard_implementation_parameters, compiler),
         isolated(grouped_call_hovers, compiler),
         isolated(trait_path_calls, compiler),
         isolated(boundaries, compiler),
         isolated(patterns_and_fields, compiler),
+        isolated(variant_contexts, compiler),
+        isolated(dependent_variant_contexts, compiler),
+        isolated(colliding_patterns, compiler),
+        isolated(staged_pattern_names, compiler),
+        isolated(unopened_pattern_references, compiler),
         isolated(reflection, compiler),
+        isolated(reflection_declarations, compiler),
+        isolated(reflection_instances, compiler),
+        isolated(reflection_conditions, compiler),
+        isolated(reflection_pack_lengths, compiler),
+        isolated(reflection_type_results, compiler),
+        isolated(standard_reflection_lengths, compiler),
         isolated(compiler_identifiers, compiler),
         isolated(generic_patterns, compiler),
         isolated(shared_bindings, compiler),

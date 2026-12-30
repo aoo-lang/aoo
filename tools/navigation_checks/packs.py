@@ -270,13 +270,16 @@ void offset<type T>(T x) { auto next = x + 1; }
                 if word == "[" and nonempty in extra:
                     assert answer
                     check(hover_sections_text(answer).startswith("inputs[0] = u8 if ("), repr(answer))
-                elif word == "len" and extra:
+                elif word == "len":
                     assert answer
                     display = hover_sections_text(answer)
-                    check((f"{site} = 2 if (" in display) == (nonempty in extra), display)
-                    check((f"{site} = 0 if (" in display) == (empty in extra or inactive in extra), display)
-                    check(all(" if (" in line for line in display.splitlines()), display)
-                    check(all("inputs:len" not in line.partition(" if (")[2] for line in display.splitlines()), display)
+                    shown, _, docs = display.rpartition("\n\n")
+                    signature, *cases = shown.splitlines()
+                    check(signature == f"usize {site}" and docs == "The number of elements in the pack.", display)
+                    check((f"{site} = 2 if (" in shown) == (nonempty in extra), display)
+                    check((f"{site} = 0 if (" in shown) == (empty in extra or inactive in extra), display)
+                    check(all(" if (" in line for line in cases), display)
+                    check(all("inputs:len" not in line.partition(" if (")[2] for line in cases), display)
                 else:
                     check(answer is None, repr(answer))
             if extra:

@@ -131,6 +131,8 @@ namespace AOO::LSP {
         };
         std::map<std::size_t, ReferenceSite> referenceSites{};
         std::map<std::size_t, ReferenceSite> referenceBindings{};
+        // These patterns already have a typed decision for reference collection.
+        std::set<std::size_t> refinedPatternNames{};
         std::map<Frontend::SourceRange, std::set<Frontend::SourceRange>> referencesByDefinition{};
         std::map<std::size_t, std::size_t> folds{};
         // Syntax colors can span several tokens or sit directly after a name.

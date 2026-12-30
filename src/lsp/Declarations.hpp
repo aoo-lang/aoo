@@ -49,6 +49,8 @@ namespace AOO::LSP {
             const Frontend::AliasDecl* typeAlias = nullptr;
             bool topLevel = false;
             std::optional<std::pair<std::size_t, std::size_t>> implementedReceiver;
+            bool implementationParameter = false;
+            bool fieldPack = false;
         };
 
         struct ImportBinding {
@@ -109,6 +111,25 @@ namespace AOO::LSP {
             if (target.identity) return find(*target.identity, target.kind == "variant");
             if (target.binding) return find(*target.binding);
             return nullptr;
+        }
+
+        inline std::optional<Entry> implicitTraitSelf(const Frontend::NameUse& use) const {
+            if (use.target.status != Frontend::NameStatus::Deferred || use.target.kind != "type-dependent" || use.target.binding
+                || !use.name || session.names.text(*use.name) != "self") return {};
+            const auto* id = std::get_if<Frontend::ExprID>(&use.node);
+            const auto& ast = session.index->files.at(use.range.file)->ast;
+            // The resolver marks the literal inside type(self) this way when
+            // it is in a trait and there is no receiver binding in scope.
+            if (!id || !std::holds_alternative<Frontend::LiteralExpr>(ast.exprs[id->index].syntax)) return {};
+            const Frontend::TraitDecl* owner = nullptr;
+            for (auto it = traits.lower_bound({ast.file, 0}); it != traits.end() && it->first.first == ast.file; ++it) {
+                const auto& trait = std::get<Frontend::TraitDecl>(ast.decls[it->first.second].syntax);
+                const auto body = trait.body.at.source;
+                if (trait.name && body.begin <= use.range.begin && use.range.end <= body.end
+                    && (!owner || body.begin > owner->body.at.source.begin)) owner = &trait;
+            }
+            if (!owner) return {};
+            return Entry{owner->name->at.source, Kind::Self, ownerName(*owner) + " type(self)"};
         }
 
         inline const Frontend::NameUse* primary(Frontend::FileID file, Frontend::TypeOrExpr id) const {
@@ -176,16 +197,20 @@ namespace AOO::LSP {
             return qualifier && session.names.text(qualifier->qualifier) == "!" ? Kind::Mutable : Kind::Constant;
         }
 
+        inline void comptimeParameter(const Frontend::ComptimeParameter& param, bool implementation = false) {
+            if (!param.name) return;
+            const auto name = param.name->at.source;
+            auto* entry = add(name, param.category ? Kind::TypeParameter : Kind::Constant, text(param.at.source), param.constraint);
+            if (!entry) return;
+            entry->implementationParameter |= implementation;
+            if (param.category && session.names.text(*param.category) == "trait") traitParameters.emplace(name.file, name.begin);
+            if (param.constraint) constrained.push_back(entry);
+        }
+
         inline void parameters(const std::optional<Frontend::ComptimeParameterList>& list, Entry* owner) {
             if (!list) return;
             if (owner) owner->comptime = &*list;
-            for (const auto& param : list->items) {
-                if (!param.name) continue;
-                const auto name = param.name->at.source;
-                auto* entry = add(name, param.category ? Kind::TypeParameter : Kind::Constant, text(param.at.source), param.constraint);
-                if (param.category && session.names.text(*param.category) == "trait") traitParameters.emplace(name.file, name.begin);
-                if (entry && param.constraint) constrained.push_back(entry);
-            }
+            for (const auto& param : list->items) comptimeParameter(param);
         }
 
         inline void parameters(const Frontend::Parameters& list, Entry* owner = nullptr, const std::string& receiver = {}) {
@@ -315,6 +340,7 @@ namespace AOO::LSP {
             std::set<std::size_t> top;
             std::map<std::size_t, std::string_view> exports;
             std::map<std::size_t, Owner> owners;
+            std::map<std::size_t, std::size_t> implementationTargets;
             for (auto id : ast.declarations) {
                 if (auto* wrapper = std::get_if<Frontend::ExportDecl>(&ast.decls[id.index].syntax)) {
                     id = wrapper->declaration;
@@ -335,6 +361,10 @@ namespace AOO::LSP {
             }
             for (std::size_t i = 0; i < ast.decls.size(); ++i) {
                 const auto& node = ast.decls[i];
+                if (const auto* impl = std::get_if<Frontend::TraitImplementationDecl>(&node.syntax); impl && impl->target) {
+                    const auto at = ast.types[impl->target->index].source;
+                    implementationTargets.emplace(at.begin, at.end);
+                }
                 const auto found = owners.find(i);
                 const auto owner = found == owners.end() ? std::string{} : found->second.name;
                 const auto prefix = owner.empty() ? std::string{} : owner + ":";
@@ -476,7 +506,7 @@ namespace AOO::LSP {
                             const auto preview = defaultPreview(ast.exprs[field.initializer->index].source);
                             if (!preview.empty()) description += " = " + preview;
                         }
-                        declare(name, Kind::Property, std::move(description), slot, fields->type);
+                        if (auto* entry = declare(name, Kind::Property, std::move(description), slot, fields->type)) entry->fieldPack = fields->pack;
                     }
                 }
                 else if (const auto* field = std::get_if<Frontend::FieldRequirementDecl>(&node.syntax)) {
@@ -504,6 +534,16 @@ namespace AOO::LSP {
                         if (const auto* name = unpack->names(slot).first) variable(ast, *name, {}, false, unpack->mutableBindings);
                 }
             }
+            const auto targetParameter = [&](const Frontend::ComptimeParameter& param) {
+                const auto at = param.at.source;
+                const auto after = implementationTargets.upper_bound(at.begin);
+                if (after != implementationTargets.begin() && at.end <= std::prev(after)->second) comptimeParameter(param, true);
+            };
+            const auto targetArguments = [&](const std::optional<Frontend::ComptimeArgumentList>& args) {
+                if (!args || implementationTargets.empty()) return;
+                for (const auto& item : args->items)
+                    if (const auto* param = std::get_if<Frontend::ComptimeParameter>(&item)) targetParameter(*param);
+            };
             for (const auto& node : ast.exprs) {
                 if (const auto* branch = std::get_if<Frontend::IfExpr>(&node.syntax)) {
                     label(branch->label);
@@ -514,10 +554,17 @@ namespace AOO::LSP {
                     parameters(lambda->parameters);
                     for (const auto& item : lambda->captures.items) variable(ast, item.name, item.type, false, false, true);
                 }
+                else if (const auto* name = std::get_if<Frontend::NameExpr>(&node.syntax)) targetArguments(name->arguments);
+                else if (const auto* path = std::get_if<Frontend::PathExpr>(&node.syntax)) targetArguments(path->segment.arguments);
+                else if (const auto* member = std::get_if<Frontend::MemberExpr>(&node.syntax)) targetArguments(member->member.arguments);
             }
             for (const auto& node : ast.types) {
                 if (const auto* fn = std::get_if<Frontend::FunctionType>(&node.syntax)) parameters(fn->parameters);
-                if (const auto* fn = std::get_if<Frontend::ClosureType>(&node.syntax)) parameters(fn->parameters);
+                else if (const auto* fn = std::get_if<Frontend::ClosureType>(&node.syntax)) parameters(fn->parameters);
+                else if (const auto* param = std::get_if<Frontend::ImplementationParameterType>(&node.syntax)) targetParameter(param->parameter);
+                else if (const auto* array = std::get_if<Frontend::ArrayType>(&node.syntax); array && array->lengthParameter) targetParameter(*array->lengthParameter);
+                else if (const auto* name = std::get_if<Frontend::NamedType>(&node.syntax)) targetArguments(name->arguments);
+                else if (const auto* path = std::get_if<Frontend::PathType>(&node.syntax)) targetArguments(path->segment.arguments);
             }
             // Pattern bindings can be expressions syntactically.
             for (const auto& use : session.resolved.at(ast.file).uses) {

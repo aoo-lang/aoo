@@ -34,6 +34,30 @@ namespace AOO::LSP {
         const Frontend::FileNames& names;
         Navigation result;
 
+    public:
+        template<class Visit>
+        static inline void shortPatterns(const Frontend::AST& ast, Visit visit) {
+            auto patterns = [&](Frontend::ExprID subject, const Frontend::MatchBody& body) {
+                for (const auto& arm : body.arms) for (auto id : arm.patterns) {
+                    const auto* operand = std::get_if<Frontend::OperandPattern>(&ast.patterns[id.index].syntax);
+                    if (!operand) continue;
+                    auto outer = operand->expression;
+                    while (const auto* group = std::get_if<Frontend::GroupExpr>(&ast.exprs[outer.index].syntax)) outer = group->expression;
+                    const auto* call = std::get_if<Frontend::CallExpr>(&ast.exprs[outer.index].syntax);
+                    const auto callee = call ? call->callee : operand->expression;
+                    // Parentheses around the callee can select a variant handle.
+                    if (const auto* name = std::get_if<Frontend::NameExpr>(&ast.exprs[callee.index].syntax); name && name->name && !name->compiler)
+                        visit(callee, subject, name->name->at.source);
+                }
+            };
+            for (const auto& node : ast.exprs) {
+                if (const auto* match = std::get_if<Frontend::MatchExpr>(&node.syntax)) patterns(match->scrutinee, match->body);
+                if (const auto* unwrap = std::get_if<Frontend::UnwrapExpr>(&node.syntax); unwrap && unwrap->handler.match)
+                    patterns(unwrap->operand, *unwrap->handler.match);
+            }
+        }
+
+    protected:
         inline bool addItem(Frontend::SourceRange at, const Entry& entry, bool declaration = false) {
             if (at.begin >= at.end) return false;
             Navigation::Item item{at, entry.kind};
@@ -77,13 +101,18 @@ namespace AOO::LSP {
             // range with the field, and in obj.(field) with a member handle.
             // Neither the winning definition nor its highlight group is final.
             std::set<std::size_t> deferred;
+            std::set<Frontend::SourceRange> incomplete;
             for (const auto& use : names.uses)
                 if (use.target.status == Frontend::NameStatus::Deferred) deferred.insert(use.range.begin);
+            shortPatterns(ast, [&](auto callee, auto, auto range) {
+                deferred.insert(range.begin);
+                if (const auto* use = declarations.primary(ast.file, callee))
+                    if (const auto* entry = declarations.find(use->target)) incomplete.insert(entry->name);
+            });
             for (const auto& node : ast.exprs)
                 if (const auto* lambda = std::get_if<Frontend::LambdaExpr>(&node.syntax))
                     for (const auto& capture : lambda->captures.items)
                         if (!capture.initializer && capture.name) deferred.insert(capture.name->at.source.begin);
-            std::set<Frontend::SourceRange> incomplete;
             if (!deferred.empty()) {
                 for (const auto& use : names.uses) {
                     if (!deferred.contains(use.range.begin)) continue;
@@ -100,7 +129,7 @@ namespace AOO::LSP {
                     default: return;
                 }
                 if (!addItem(at, *entry, declaration)) return;
-                if (entry->topLevel) referenceTarget(at, entry->name, true);
+                if (entry->topLevel || entry->implementationParameter) referenceTarget(at, entry->name, entry->topLevel);
                 // A match payload can acquire its mutability from the scrutinee.
                 if (!entry->type && (entry->kind == Kind::Constant || entry->kind == Kind::Mutable)) return;
                 result.highlights.emplace(at.begin, Navigation::Highlight{at, entry->kind, false, false, declaration});

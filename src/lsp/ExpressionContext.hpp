@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "BranchMembers.hpp"
 #include "HoverBuilder.hpp"
 #include "types/LiteralEvaluator.hpp"
 
@@ -27,6 +28,7 @@ namespace AOO::LSP {
         std::map<std::size_t, Frontend::ExprID> initializers;
         std::set<std::size_t> conditionalBindings;
         std::set<std::size_t> instanceMembers;
+        std::map<std::size_t, std::vector<BranchMembers::Type>> narrowedMembers;
         std::set<std::size_t> ambiguousTypeConstructors;
         std::map<std::size_t, std::vector<Instance>> emptyExpansions;
         std::map<std::size_t, std::vector<std::pair<Instance, ID>>> comptimeTypeExpansions;
@@ -359,13 +361,35 @@ namespace AOO::LSP {
         inline HoverBuilder::Context describe(const Entry& entry, std::optional<Frontend::ExprID> reference) {
             HoverBuilder::Context context;
             if (reference && !entry.typeAlias) {
-                context.relatedAlias = memberAlias(*reference);
+                const auto found = narrowedMembers.find(reference->index);
+                const auto* narrowed = found == narrowedMembers.end() ? nullptr : &found->second;
+                if (!narrowed) context.relatedAlias = memberAlias(*reference);
+                else if (narrowed->size() == 1) context.relatedAlias = hover.aliasApplication(narrowed->front().file, narrowed->front().node);
                 for (const auto* list : {entry.owner, entry.comptime}) {
                     if (!list) continue;
                     for (const auto& param : list->items) {
                         if (!param.name) continue;
                         const auto binding = param.name->at.source;
-                        auto value = substitution(*reference, entry, binding);
+                        std::string value;
+                        if (!narrowed || list == entry.comptime) value = substitution(*reference, entry, binding);
+                        else {
+                            const auto argument = [&](const BranchMembers::Type& type) {
+                                if (!type.arguments) return typeArgument(type.file, type.node, binding);
+                                const auto actual = BranchMembers::writtenArgument(declarations, type, binding);
+                                if (!actual) return std::string{};
+                                const auto render = [&](this const auto& render, const BranchMembers::Type& value) -> std::string {
+                                    const auto at = source(session.index->files.at(value.file)->ast, value.node);
+                                    if (!value.arguments) return declarations.text(at);
+                                    return substituteType(at, [&](Frontend::SourceRange name) {
+                                        const auto next = value.arguments->values.find({name.file, name.begin});
+                                        return next == value.arguments->values.end() ? declarations.text(name) : render(next->second);
+                                    });
+                                };
+                                return render(*actual);
+                            };
+                            value = argument(narrowed->front());
+                            if (!std::ranges::all_of(*narrowed, [&](const auto& owner) { return argument(owner) == value; })) value.clear();
+                        }
                         if (!value.empty()) context.supplied.emplace_back(declarations.text(binding), std::move(value));
                     }
                 }
