@@ -166,5 +166,4 @@ public:
             if stop < self.end { return Data(~text); }
         }
     }
-
 }

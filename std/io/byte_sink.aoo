@@ -28,9 +28,7 @@ export trait ByteSink {
         if Pieces:len == 0 {
             for auto arg in args { appendValue(&self!, arg); }
         }
-        else {
-            appendPieces<...Pieces>(&self!, ...args);
-        }
+        else appendPieces<...Pieces>(&self!, ...args);
     }
 }
 
@@ -44,9 +42,7 @@ void appendValue<ByteSink S, Printable T>(S!* out, T value) {
             value->format_dyn(formatter!);
         }
     }
-    else {
-        Display:format(value, (*out)!);
-    }
+    else Display:format(value, (*out)!);
 }
 
 void appendPair<u8[auto] Piece, ByteSink S, Printable T>(S!* out, T value) {

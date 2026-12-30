@@ -140,19 +140,19 @@ u64 hashBytes(u8[] text, u64 seed) {
 }
 
 trait Hash in i8 {
-    u64 hash(self, u64 seed) => hashInteger((self as i64) as u64, seed);
+    u64 hash(self, u64 seed) => hashInteger(self as i64 as u64, seed);
 }
 trait Hash in i16 {
-    u64 hash(self, u64 seed) => hashInteger((self as i64) as u64, seed);
+    u64 hash(self, u64 seed) => hashInteger(self as i64 as u64, seed);
 }
 trait Hash in i32 {
-    u64 hash(self, u64 seed) => hashInteger((self as i64) as u64, seed);
+    u64 hash(self, u64 seed) => hashInteger(self as i64 as u64, seed);
 }
 trait Hash in i64 {
     u64 hash(self, u64 seed) => hashInteger(self as u64, seed);
 }
 trait Hash in isize {
-    u64 hash(self, u64 seed) => hashInteger((self as i64) as u64, seed);
+    u64 hash(self, u64 seed) => hashInteger(self as i64 as u64, seed);
 }
 
 trait Hash in u8 {
