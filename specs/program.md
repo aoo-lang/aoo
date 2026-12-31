@@ -444,6 +444,88 @@ void handle() {
 }
 ```
 
+## Unused names
+
+The compiler emits a warning for a name that a program declares or imports but never uses. It does so for:
+
+1. A local variable, which here includes a loop variable, a `match` binding, a variable of a destructuring and a capture, and a local alias.
+2. A runtime parameter.
+3. A name that an import binds ([Imports](#imports)). Each name in braces counts on its own, and an import with `*` is unused if none of the names it binds is used.
+4. A top-level declaration that isn't exported ([Visibility of top-level declarations](#visibility-of-top-level-declarations)).
+
+Receivers, comptime parameters, fields, member functions and enum variants are never reported.
+
+### What counts as a use
+
+Every mention of a name is a use of it, also in code that is never evaluated, such as `type(x)`, or never reached, with these exceptions:
+
+1. Changing a local or global variable that owns its value, or a part of it, with a built-in assignment, `++` or `--` isn't a use of the variable. So a variable that is only assigned and never read is unused. A mutable view doesn't own its value, so assigning to it is a use.
+2. A mention of a top-level declaration inside itself isn't a use, such as the recursive call of a function. The declaration blocks of a type or an enum and the trait implementations for it count as parts of it.
+3. A link in a documentation comment is a use of an imported name, but not of a top-level declaration ([Documentation comments](lexical.md#documentation-comments)).
+
+Some code uses a name without mentioning it, or can't show which names it uses:
+
+1. A call, an operator or a field access that finds its member through a trait in scope uses the name of that trait ([Method resolution](traits.md#method-resolution)).
+2. A name written in code that is discarded at compile time counts as a use of whatever has that name there. This applies to a compile-time `if` or `match` and to a top-level `if` ([Compile-time `if`](compile-time.md#compile-time-if), [Compile-time `match`](compile-time.md#compile-time-match), [Top-level `if`](#top-level-if)). So an import that only the code for another target needs isn't reported.
+3. A hole uses every name that code written in its place could use ([Holes](#holes)). The same applies to code with a compile error that leaves unknown what its names stand for.
+
+If several imports bind the same name to the same declaration, a use of the name is a use of all of them.
+
+### Names that aren't reported
+
+Some names are needed even though nothing uses them, so there's no warning for:
+
+1. A variable or a parameter that owns its value if destroying the value runs code, as the reflection item `needs_destroy` tells ([`type` items](reflection.md#type-items)), because it can be there for its destructor. In a parametric declaration, this includes a value whose type depends on a comptime parameter, unless no argument can make its destruction run code.
+2. A name that begins with `_`, such as `_width`, which shows that it's unused on purpose. It's an ordinary name in every other way, so it can still be used. This doesn't apply to a name that an import binds, because an unused import can always be removed.
+3. A parameter of a function whose signature is decided elsewhere: a function of a trait or of a trait implementation, an operator function, a function exported to C ([Exporting functions to C](c-interop.md#exporting-functions-to-c)), a lambda, and a function that the program uses as a value.
+4. A parameter of an exported function or of a public member function of an exported type or enum, because code outside the program can pass it, also by name ([Named arguments](functions.md#named-arguments)).
+5. The function `main` of the file without a module declaration ([Entry point](#entry-point)).
+
+Trait implementations have no name and are never reported.
+
+```aoo
+import std:io:println; // OK
+import std:io:print; // OK: The compiler emits a warning, because `print` is never used.
+import std:text:String; // OK
+
+type Pair {
+public:
+    u64 left;
+    u64 right;
+}
+
+u64 countdown(u64 n) => if (n == 0) 0 else countdown(n - 1); // OK: The compiler emits a warning. Only `countdown` itself mentions it.
+
+enum Half {
+    Even(u64),
+else:
+    Odd,
+}
+
+Half halve(u64 n) => if (n % 2 == 0) Even(n / 2) else Odd; // OK
+
+void report(Pair pair, u64 width) { // OK: The compiler emits a warning about `width`.
+    u64! steps = 0; // OK: The compiler emits a warning, because `steps` is only assigned.
+    steps += 1;
+    String title = String:new("report"); // OK: No warning, because destroying a `String` runs code.
+    for u64 i in 0..3 { println("tick"); } // OK: The compiler emits a warning about `i`. Write `for 0..3`.
+    auto [left, right] = pair; // OK: The compiler emits a warning about `right`. Write `auto [left, void]`.
+    if (auto _half = halve(left)) println("even"); // OK: No warning, because the name begins with `_`.
+    println(left);
+}
+
+void clear(Pair! pair) { // OK: No warning, because the assignment changes the caller's `Pair`.
+    pair.left = 0;
+}
+
+i32 main() {
+    Pair! pair = {left = 1, right = 2};
+    clear(pair!);
+    report(pair, 80);
+    return 0;
+}
+```
+
 ## Holes
 
 `...` written as the whole content of a body marks a hole: a part of the program that is elided, such as a function that isn't written yet or a declaration whose details don't matter to the surrounding code. Whitespace and comments around the `...` are allowed. A hole can be written in these places:

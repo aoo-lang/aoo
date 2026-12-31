@@ -27,7 +27,7 @@ The rules of the specification follow these principles:
 
 A program that "is a compile error" is rejected by the compiler, which reports why. Nothing of it is run.
 
-The compiler "emits a warning" for code that is valid but probably wrong. The program still compiles.
+The compiler "emits a warning" for code that is valid but probably wrong. The program still compiles, unless the build asks the compiler to reject programs with warnings. The build can also turn warnings off.
 
 A program that "panics" stops at runtime because an operation can't be completed, for example when a checked operation fails ([Built-in operators](expressions.md#built-in-operators)). A panic aborts the program immediately ([Destruction](ownership.md#destruction)). If the operation is in a compile-time known expression, it's a compile error instead ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)).
 

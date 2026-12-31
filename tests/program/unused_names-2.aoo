@@ -1,0 +1,11 @@
+import std:io:print; // OK: No warning, because the hole can use every name of the file.
+
+u64 limit = 10; // OK: No warning.
+
+void unfinished(u64 a) { // OK: No warning.
+    u64 b = a; // OK: No warning.
+    if (a == 1) {
+        u64 inner = 1; // OK: The compiler emits a warning, because `inner` isn't in scope at the hole.
+    }
+    {...} // OK
+}

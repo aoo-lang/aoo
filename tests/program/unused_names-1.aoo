@@ -1,0 +1,151 @@
+import std:io:print; // OK
+import std:io:readLine; // OK: The compiler emits a warning.
+import std:text:String; // OK: No warning, because only a discarded branch mentions it.
+import std:container:Array; // OK: No warning, because the documentation of `Point` links to it.
+
+/// See [`Array`] and [`linked`].
+type Point {
+public:
+    u64 x;
+    u64 y;
+}
+
+type Guard {
+    public u64 id;
+
+    ~self { print("released"); }
+}
+
+enum Lookup {
+    Found(u64),
+else:
+    Missing,
+}
+
+Lookup find(u64 key) => if (key == 3) Found(1) else Missing;
+
+// Top-level declarations
+
+u64 limit = 10; // OK
+u64 maximum = 20; // OK: The compiler emits a warning.
+u64! requests = 0; // OK: The compiler emits a warning, because it's only assigned.
+u64 _reserved = 0; // OK: No warning, because the name begins with `_`.
+export u64 version = 1; // OK: No warning, because it's exported.
+type Id = u64; // OK: The compiler emits a warning.
+u64 linked() => 1; // OK: The compiler emits a warning, because a link in a documentation comment isn't a use of it.
+u64 countdown(u64 n) => if (n == 0) 0 else countdown(n - 1); // OK: The compiler emits a warning, because only the function itself mentions it.
+u64 even(u64 n) => if (n == 0) 1 else odd(n - 1); // OK: No warning, because `odd` mentions it.
+u64 odd(u64 n) => if (n == 0) 0 else even(n - 1); // OK: No warning, because `even` mentions it.
+
+type Cache { // OK: The compiler emits a warning, because only an implementation for it mentions it.
+    public u64 size;
+}
+
+trait Sized { // OK: No warning, because an implementation mentions it.
+    u64 size(self);
+}
+
+trait Sized in Cache {
+    u64 size(self) => 1;
+}
+
+trait Area {
+    u64 area(self, u64 scale); // OK: No warning about `scale`.
+}
+
+trait Area in Point {
+    u64 area(self, u64 scale) => self.x * self.y; // OK: No warning, because the trait decides the signature.
+}
+
+// Local variables
+
+void variables(Point point) {
+    u64 size = point.x; // OK: The compiler emits a warning.
+    u64 _size = point.x; // OK: No warning.
+    u64! steps = 0; // OK: The compiler emits a warning, because it's only assigned.
+    steps += 1;
+    steps++;
+    Point! moved = {x = 1, y = 2}; // OK: The compiler emits a warning, because only a part of it is assigned.
+    moved.x = 3;
+    u64 measured = 1; // OK: No warning, because `type(measured)` mentions it.
+    type(measured) other = limit; // OK: The compiler emits a warning.
+    Guard guard = {id = 1}; // OK: No warning, because destroying a `Guard` runs code.
+    type Local = u64; // OK: The compiler emits a warning.
+    requests += 1;
+}
+
+void bindings(Point point) {
+    for u64 i in 0..3 { print("tick"); } // OK: The compiler emits a warning about `i`.
+    for 0..3 { print("tick"); } // OK
+    auto [x, y] = point; // OK: The compiler emits a warning about `y`.
+    auto [first, void] = point; // OK
+    print(x, first);
+    if (auto found = find(3)) print("found"); // OK: The compiler emits a warning about `found`.
+    if (auto _found = find(3)) print("found"); // OK: No warning.
+    match find(3) {
+        Found(where) { print("found"); } // OK: The compiler emits a warning about `where`.
+        Missing { print("missing"); }
+    };
+    match find(3) {
+        Found { print("found"); } // OK: No binding is created.
+        Missing { print("missing"); }
+    };
+}
+
+void lambdas() {
+    u64 base = 10, extra = 5; // OK: No warning, because the captures mention both.
+    auto add = [base, extra] u64 (u64 n) => base + n; // OK: The compiler emits a warning about the capture `extra`.
+    auto one = [] u64 (u64 n) => 1; // OK: No warning about a parameter of a lambda.
+    print(add(1), one(2));
+}
+
+// Parameters
+
+void parameters(u64 used, u64 unused, u64 _ignored) => print(used); // OK: The compiler emits a warning about `unused`.
+void clear(Point! point) => point.x = 0; // OK: No warning, because the assignment changes the caller's `Point`.
+void release(~Guard guard) {} // OK: No warning, because the function destroys the `Guard`.
+void drop(~u64 n) {} // OK: The compiler emits a warning, because destroying a `u64` runs no code.
+void dropAny<type T>(~T value) {} // OK: No warning, because destroying a `T` can run code.
+void ignore<type T>(T value) {} // OK: The compiler emits a warning, because the parameter is a view.
+u64 constant(u64 n) => 1; // OK: No warning about `n`, because the function is used as a value.
+export "C" i32 callback(~i32 code) => 0; // OK: No warning, because the function is exported to C.
+
+export void exported(u64 n) {} // OK: No warning, because code outside the program can pass `n`.
+public void shared(u64 n) {} // OK: The compiler emits a warning about `n`, because only this program can call the function.
+
+export type Canvas {
+    public void draw(self, u64 flags) {} // OK: No warning about `flags`.
+    private void reset(self, u64 flags) {} // OK: The compiler emits a warning about `flags`.
+}
+
+type Brush {
+    public void paint(self, u64 flags) {} // OK: The compiler emits a warning about `flags`, because `Brush` isn't exported.
+}
+
+void apply(u64(u64) f) => print(f(1));
+
+// Discarded code
+
+void discarded<type T>(u64 a, u64 b) {
+    if T == u8 { print(a); } // OK
+    else { String text = String:new(""); print(b); } // OK: No warning about `b`, although no instance uses it.
+}
+
+i32 main() { // OK
+    Point! point = {x = 1, y = 2};
+    variables(point);
+    bindings(point);
+    lambdas();
+    parameters(1, 2, 3);
+    clear(point!);
+    release({id = 2});
+    drop(1);
+    dropAny(1u8);
+    ignore(1u8);
+    apply(constant as u64(u64));
+    shared(1);
+    (Brush {}).paint(1);
+    discarded<u8>(1, 2);
+    print(point.area(2));
+    return 0;
+}
