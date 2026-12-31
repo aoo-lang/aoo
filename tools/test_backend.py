@@ -1360,8 +1360,8 @@ def reflection_runs(compiler: Path, cwd: Path) -> int:
             warnings = {
                 runtime: (("factory():type:size", "type.unevaluated-path"), ("result = match input", "flow.unreachable")),
                 fixes: (("point():x:name", "type.unevaluated-path"), ("return false;", "flow.unreachable"),
-                        ("match e { (v)", "flow.unreachable"), ("if !plainType", "flow.unreachable"),
-                        ("if !indexValue", "flow.unreachable")),
+                        ("match e { (v)", "flow.unreachable"), ("if (!plainType", "flow.unreachable"),
+                        ("if (!indexValue", "flow.unreachable")),
                 paths: (("make(7):x:Type;", "type.unevaluated-path"), ("make(7):x:Type(u8)", "type.unevaluated-path"),
                         ("get().point:x:Type", "type.unevaluated-path"), ("((make(n))):x:Type", "type.unevaluated-path"),
                         ("make(7):x:Type ==", "type.unevaluated-path"), ("return 4;", "flow.unreachable")),
