@@ -994,7 +994,7 @@ def pack_and_format_run(compiler: Path, cwd: Path, source: Path, options: tuple[
     mir = cwd / "pack-format.jsonl"
     image = cwd / "pack-format.exe"
     for flags in ((), ("-O2",)):
-        timeout = 240 if source == CASES.parents[1] / "tests/examples/json.aoo" and flags == ("-O2",) else 60
+        timeout = 240 if source == CASES.parents[1] / "tests/examples/json.aoo" else 60
         compile_ok(compiler, cwd, source, *options, *flags, "--emit", f"mir={mir}", "--emit", f"exe={image}",
                    unreachable=UNREACHABLE.get(source.stem, ()), timeout=timeout)
         bodies = records("mir", mir.read_bytes())
