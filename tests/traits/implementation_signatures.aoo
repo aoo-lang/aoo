@@ -93,3 +93,82 @@ type Slot<type T> {
         void reset(self!) if T:type:size > 0 {} // Error: A function in an implementation can't have a condition. Write it on the implementation.
     }
 }
+
+trait Sink<type... Ts> {
+    void put(self, Ts... values);
+    void keep(self, ~Ts... values);
+    void edit(self, Ts!... values);
+}
+
+type Printer {
+    trait Sink<u8, u16> {
+        void put(self, u8 small, u16 large) {} // OK: `Ts... values` stands for a `u8` and a `u16`.
+        void keep(self, ~u8! small, ~u16 large) {} // OK
+        void edit(self, u8! small, u16! large) {} // OK
+    }
+
+    trait Sink<u8> {
+        void put(self, u8 value) {} // OK: `Sink<u8>` is another trait.
+        void keep(self, ~u8 value) {} // OK
+        void edit(self, u8! value) {} // OK
+    }
+
+    trait Sink<> {
+        void put(self) {} // OK: `Ts` is empty.
+        void keep(self) {} // OK
+        void edit(self) {} // OK
+    }
+}
+
+type Tee<type... Us> {
+    trait Sink<u8, ...Us> {
+        void put(self, u8 first, Us... rest) {} // OK: The parameters are a `u8` and one for each type in `Us`.
+        void keep(self, ~u8 first, ~Us... rest) {} // OK
+        void edit(self, u8! first, Us!... rest) {} // OK
+    }
+}
+
+type Mismatched {
+    trait Sink<u8, u16> {
+        void put(self, u16 large, u8 small) {} // Error: The first parameter is a `u8`.
+        void keep(self, u8 small, u16 large) {} // Error: `Sink` declares the values as `~Ts`.
+        void edit(self, u8! small) {} // Error: The second parameter is missing.
+    }
+
+    trait Sink<u8> {
+        void put(self, u8... values) {} // Error: `Sink<u8>` declares exactly one parameter.
+        void keep(self, ~u8 value) {} // OK
+        void edit(self, u8 value) {} // Error: `Sink` declares the values as mutable views.
+    }
+}
+
+trait Blocks<usize... Ns> {
+    void store(self, u8[Ns]... blocks);
+    void mark(self, bool... flags);
+    void visit<type... Vs>(self, Vs... values);
+}
+
+type Disk {
+    trait Blocks<2, 3> {
+        void store(self, u8[2] head, u8[3] tail) {} // OK
+        void mark(self, bool... flags) {} // OK
+        void visit<type... Ws>(self, Ws... values) {} // OK
+    }
+
+    trait Blocks<4> {
+        void store(self, u8[4] block) {} // OK
+        void mark(self, bool flag) {} // Error: The caller decides how many `flags` there are.
+        void visit<type... Ws>(self, u8 value) {} // Error: The caller decides what `Vs` is.
+    }
+}
+
+void sinks(Printer printer, Tee<u16, bool> tee) {
+    Sink<u8, u16>:put(printer, 1, 2); // OK
+    (Sink<u8> in printer).put(1); // OK
+    (Sink<u8, u16> in printer).put(values := 1; 2); // OK: The name comes from `Sink`.
+    (Sink<u8, u16> in printer).put(small := 1, large := 2); // Error: `Sink` doesn't declare these names.
+    printer.put(1); // Error: `Printer` implements several `Sink` traits with a `put`.
+    tee.put(1, 2, true); // OK
+    Sink<u8, u16>* pointer = &printer as Sink<u8, u16>*;
+    pointer->put(1, 2); // OK
+}

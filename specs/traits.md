@@ -127,6 +127,8 @@ A function in an implementation must have the signature that the trait declares,
 
 Only what a caller can't observe can differ: the names of the parameters, and whether the function can modify a parameter or a receiver that it owns, so `~Text! text` implements `~Text text` and `~self!` implements `~self`. A function in an implementation can't have a condition of its own ([Conditional declarations](compile-time.md#conditional-declarations)). If the trait declares one for the function, it applies without being repeated.
 
+A value pack in the runtime parameter list ([Parameter packs](compile-time.md#parameter-packs)) stands for one parameter per element. If the replaced comptime parameters decide the number of its elements, an implementation can declare these parameters separately, as a pack or partly as both, because the signature is the same. So for `trait Sink<type... Ts>` with `void put(self, Ts... values);`, an implementation of `Sink<u8, u16>` can declare `void put(self, u8 small, u16 large)`, and one of `Sink<u8, ...Us>` for a type with the parameter `type... Us` can declare `void put(self, u8 first, Us... rest)`. Each separate parameter needs the marker of the pack, so `~Ts... values` becomes `~u8 small, ~u16 large`. If the caller decides the number of elements, as for `bool... flags` or for `Vs... values` with a comptime parameter `type... Vs` of the function itself, the implementation has to declare a pack too. A call isn't affected by this choice, because it uses the parameters of the trait's declaration, such as `values`.
+
 A required function whose condition is `false` for the comptime arguments of the trait and the implementing type doesn't exist for that type, so an implementation doesn't have to define it. An implementation can still define it, for example because it covers other types for which the condition is `true`, and the body then isn't type-checked for the types for which it's `false`. A condition that uses comptime parameters of the function itself doesn't make the function optional, because its value isn't known until the function is called.
 
 ```aoo
@@ -149,6 +151,15 @@ trait Gate<type T> {
 type Door {
     trait Gate<u8> { void open(self) {} } // `open` is required.
     trait Gate<u16> {} // OK: `open` doesn't exist for `Gate<u16>`.
+}
+
+trait Sink<type... Ts> {
+    void put(self, Ts... values);
+}
+
+type Printer {
+    trait Sink<u8, u16> { void put(self, u8 small, u16 large) {} } // OK: `Ts... values` stands for a `u8` and a `u16`.
+    trait Sink<u8> { void put(self, u8... values) {} } // Error: `Sink<u8>` declares exactly one parameter.
 }
 ```
 

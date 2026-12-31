@@ -34,6 +34,7 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 DEFERRED: dict[str, dict[int, set[int]]] = {
     "compile-time/packs_in_element_types.aoo": {16: {17, 21, 25, 33, 36, 37, 40, 42, 46, 47, 71, 79, 84, 90}},
     "program/standard_library-2.aoo": {16: {17}},
+    "traits/implementation_signatures.aoo": {16: {105, 106, 107, 111, 112, 113, 117, 118, 119, 125, 126, 127, 140, 153, 159}},
     "types/noreturn_type.aoo": {16: {44, 45, 93}},
 }
 # Generator/iteration diagnostics are checked as exact sets to catch errors on nearby positive cases
