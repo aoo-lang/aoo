@@ -266,6 +266,7 @@ namespace AOO::Frontend::detail {
                         "->",
                         ";",
                         ",",
+                        "=>",
                         "!",
                         "?",
                         "??",

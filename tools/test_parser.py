@@ -225,6 +225,30 @@ def check_precedence(executable: Path) -> None:
         check(source.encode()[slice(*leaf.span)] == operator, f"incorrect grouping for {operator!r}")
 
 
+def check_arrow_after_arguments(executable: Path) -> None:
+    for source, expected, argument_lists in (
+        ("u8 code<type T>(T value) if small<T> => 1;", {"DeclCondition", "ExpressionBody"}, 1),
+        ("u8 code(usize n) => match n { pick<true> => 2; else => 3; };", {"MatchArm"}, 1),
+        ("u8 code<type T>(T value) if small<Box<T>> => 1;", {"DeclCondition", "ExpressionBody"}, 2),
+        ("type N { bool op<<type U>(self, U other) if valid<U> => true; }",
+         {"OperatorDecl", "DeclCondition", "ExpressionBody"}, 1),
+        ("bool code() if a<b => 1 > -d;", {"DeclCondition", "ExpressionBody", "ComparisonExpression"}, 0),
+        ("void code() { auto less = [] bool (u8 a, u8 b) => a < b; }",
+         {"LambdaExpression", "ComparisonExpression"}, 0),
+        ("void code() { f(a<b, c>-d); }", {"CallExpression", "BinaryExpression"}, 1),
+    ):
+        tree, codes, _ = literal(executable, source)
+        check(not codes, f"{source}: unexpected diagnostics {codes}")
+        kinds = [node.kind for node in tree.nodes]
+        check(expected <= set(kinds) and kinds.count("ComptimeArguments") == argument_lists,
+              f"{source}: unexpected syntax {kinds}")
+
+    for expression in ("a < b > c", "max <u32>(a, b)"):
+        source = f"void code() {{ {expression}; }}"
+        _, codes, _ = literal(executable, source)
+        check("parse.chained-operator" in codes, f"{source}: expected a chained operator diagnostic, got {codes}")
+
+
 def check_cli(executable: Path) -> None:
     for source in ("", " /* comment */\r\n// final trivia"):
         tree, codes, leaves = literal(executable, source)
@@ -740,6 +764,7 @@ def main() -> int:
     checks = CheckRunner(options.jobs)
     tasks = [
         task(check_precedence, executable),
+        task(check_arrow_after_arguments, executable),
         task(check_cli, executable),
         task(check_disambiguation, executable),
         task(check_prior_deferrals, executable),
