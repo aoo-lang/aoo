@@ -16,21 +16,21 @@ public:
 
     trait ByteSource {
         ReadResult<usize> read(self!, u8![] destination) {
-            if destination.len() == 0 { return Data(0); }
+            if (destination.len() == 0) return Data(0);
             void* handle = self.handle else return Failed(Other(6));
             if !self.console {
                 u32 limit = if (destination.len() > 0xFFFFFFFFusize) 0xFFFFFFFF else destination.len() as u32;
                 u32! count = 0;
                 if ReadFile(handle, destination.ptr() as void*, limit, &count!, void) == 0 {
                     u32 error = GetLastError();
-                    if error == 38 || error == 109 { return End; }
+                    if (error == 38 || error == 109) return End;
                     return Failed(systemError(error));
                 }
-                if count == 0 { return End; }
+                if (count == 0) return End;
                 return Data(count as usize);
             }
             for self.start == self.end {
-                if self.ended { return End; }
+                if (self.ended) return End;
                 u16[257]! wide = [0; 257];
                 usize! prefix = 0;
                 if self.high != 0 {
@@ -80,7 +80,7 @@ public:
             }
             usize available = self.end - self.start;
             usize count = if (available < destination.len()) available else destination.len();
-            for usize i in 0..count { destination[i]! = self.bytes[self.start + i]; }
+            for (usize i in 0..count) destination[i]! = self.bytes[self.start + i];
             self.start += count;
             return Data(count);
         }
@@ -91,7 +91,7 @@ Reader!*?! standardInput = void;
 
 StandardInput nativeInput() {
     void*?! handle = GetStdHandle(!9u32);
-    if handle == (!0usize as void*?) { handle = void; }
+    if (handle == (!0usize as void*?)) handle = void;
     u32! mode = 0;
     bool console = handle != void && GetConsoleMode(handle, &mode!) != 0;
     return {handle, console};
@@ -103,7 +103,7 @@ StandardInput nativeInput() {
 ///
 /// Redirected input retains its original bytes.
 export Reader!* input() {
-    if Reader!* reader = standardInput { return reader; }
+    if (Reader!* reader = standardInput) return reader;
     Reader!* reader = alloc(Reader:new(nativeInput())) else panic("allocation failed");
     standardInput = reader;
     return reader;

@@ -57,14 +57,14 @@ public:
                 Err(error) {
                     JsonError! failure = error;
                     match failure! {
-                        Mismatch(details) { if details.path.len() == 0 { details.path = self.path.clone(); } }
+                        Mismatch(details) { if (details.path.len() == 0) details.path = self.path.clone(); }
                         Syntax(details) {}
                     };
                     return Err(~failure);
                 }
             };
         }
-        else if T == Json { return Ok(value.clone()); }
+        else if (T == Json) return Ok(value.clone());
         else if T == void {
             return match value {
                 Null => Ok;
@@ -77,8 +77,8 @@ public:
                 else => Err(self.expected(value, "a boolean"));
             };
         }
-        else if Integer in T { return self.integer<T>(value); }
-        else if Float in T { return self.floating<T>(value); }
+        else if (Integer in T) return self.integer<T>(value);
+        else if (Float in T) return self.floating<T>(value);
         else if T == String {
             return match value {
                 Text(text) => Ok(text.clone());
@@ -91,21 +91,19 @@ public:
                 Null { return Ok(T:None); }
                 else {}
             };
-            if E == void {
-                return Err(self.expected(value, "null"));
-            }
+            if (E == void) return Err(self.expected(value, "null"));
             else {
                 E content = self.to<E>(value) else return auto;
                 return Ok(T:Some(~content));
             }
         }
-        else if T:type:is_array { return self.fixedArray<T>(value); }
-        else if Array in T { return self.variableArray<T>(value); }
-        else if isSet<T> { return self.set<T>(value); }
-        else if Tuple in T { return self.tuple<T>(value); }
-        else if isMap<T> { return self.map<T>(value); }
-        else if T:type:is_enum { return self.enumeration<T>(value); }
-        else if isRecord<T> { return self.record<T>(value); }
+        else if (T:type:is_array) return self.fixedArray<T>(value);
+        else if (Array in T) return self.variableArray<T>(value);
+        else if (isSet<T>) return self.set<T>(value);
+        else if (Tuple in T) return self.tuple<T>(value);
+        else if (isMap<T>) return self.map<T>(value);
+        else if (T:type:is_enum) return self.enumeration<T>(value);
+        else if (isRecord<T>) return self.record<T>(value);
         else #error("Cannot read ", T, " from JSON. Implement FromJson for a custom representation.");
     }
 
@@ -121,7 +119,7 @@ private:
     JsonReadOptions field(self, u8[] key) {
         String! next = self.path.clone();
         if fieldIdentifier(key) {
-            if next.len() != 0 { next.append("."); }
+            if (next.len() != 0) next.append(".");
             next.append(key);
         }
         else {
@@ -146,13 +144,13 @@ private:
             Integer(signed) {
                 if SignedInteger in T {
                     i64 limit = maximum as i64;
-                    if signed < (-limit - 1) || signed > limit { return self.outOfRange<T>(signed); }
+                    if (signed < (-limit - 1) || signed > limit) return self.outOfRange<T>(signed);
                 }
-                else if signed < 0 || (signed as u64) > maximum { return self.outOfRange<T>(signed); }
+                else if (signed < 0 || (signed as u64) > maximum) return self.outOfRange<T>(signed);
                 return Ok(signed as T);
             }
             Unsigned(unsigned) {
-                if unsigned > maximum { return self.outOfRange<T>(unsigned); }
+                if (unsigned > maximum) return self.outOfRange<T>(unsigned);
                 return Ok(unsigned as T);
             }
             else { return Err(self.expected(value, "an integer")); }
@@ -166,10 +164,10 @@ private:
             Float(number) {
                 if T == f32 {
                     f32 narrowed = number as f32;
-                    if ((narrowed.toBits() & 0x7FFFFFFFu32) == 0x7F800000u32) { return self.outOfRange<T>(number); }
+                    if ((narrowed.toBits() & 0x7FFFFFFFu32) == 0x7F800000u32) return self.outOfRange<T>(number);
                     return Ok(narrowed);
                 }
-                if ((number.toBits() & 0x7FF0000000000000u64) == 0x7FF0000000000000u64) { return self.outOfRange<T>(number); }
+                if ((number.toBits() & 0x7FF0000000000000u64) == 0x7FF0000000000000u64) return self.outOfRange<T>(number);
                 return Ok(number as T);
             }
             else { return Err(self.expected(value, "a number")); }
@@ -180,9 +178,7 @@ private:
         type E = T:type:ElementType;
         match value {
             List(items) {
-                if items.len() != T:type:len {
-                    return Err(self.failure(String:fromFormat(f"expected {T:type:len} elements, found {items.len()}")));
-                }
+                if (items.len() != T:type:len) return Err(self.failure(String:fromFormat(f"expected {T:type:len} elements, found {items.len()}")));
                 Construction<T>! made = Construction<T>:new();
                 for usize index in 0..items.len() {
                     JsonReadOptions child = self.indexed(index);
@@ -220,7 +216,7 @@ private:
                 for usize index in 0..items.len() {
                     JsonReadOptions child = self.indexed(index);
                     E entry = child.to<E>(items[index]) else return auto;
-                    if !result.insert(~entry) { return Err(child.failure(String:new("duplicate set element"))); }
+                    if (!result.insert(~entry)) return Err(child.failure(String:new("duplicate set element")));
                 }
                 return Ok(~result);
             }
@@ -231,9 +227,7 @@ private:
     Result<T, JsonError> tuple<type T>(self, Json value) {
         match value {
             List(items) {
-                if items.len() != T:type:fields:len {
-                    return Err(self.failure(String:fromFormat(f"expected {T:type:fields:len} elements, found {items.len()}")));
-                }
+                if (items.len() != T:type:fields:len) return Err(self.failure(String:fromFormat(f"expected {T:type:fields:len} elements, found {items.len()}")));
                 Construction<T>! made = Construction<T>:new();
                 for auto member in T:type:fields {
                     JsonReadOptions child = self.indexed(member:index);
@@ -269,7 +263,7 @@ private:
                 Text(text) {
                     for auto variant in T:enum:variants {
                         u8[] name = variant:name;
-                        if text == name { return Ok((variant)); }
+                        if (text == name) return Ok((variant));
                     }
                     return Err(self.failure(String:fromFormat(f"unknown {T:type:name} variant {text}")));
                 }
@@ -280,7 +274,7 @@ private:
             T:enum:TagType selected = (JsonVariant in T):choose(value) else return Err(self.failure(String:new("no enum variant matches")));
             for auto variant in T:enum:variants {
                 if variant:tag == selected {
-                    if variant:PayloadType == void { return Ok((variant)); }
+                    if (variant:PayloadType == void) return Ok((variant));
                     else {
                         variant:PayloadType item = self.to<variant:PayloadType>(value) else return auto;
                         return Ok((variant)(~item));
@@ -296,13 +290,13 @@ private:
         type Member = T:type:fields[Index]:Type;
         u8[] key = T:type:fields[Index]:name;
         JsonReadOptions child = self.field(key);
-        if Json* input = fields.get(key) { return child.to<Member>(*input); }
-        if self.requireAll { return Err(child.failure(String:new("missing field"))); }
+        if (Json* input = fields.get(key)) return child.to<Member>(*input);
+        if (self.requireAll) return Err(child.failure(String:new("missing field")));
         if T:type:fields[Index]:has_default {
-            if Member == void { return Ok; }
+            if (Member == void) return Ok;
             else return Ok(T:type:fields[Index]:default_value);
         }
-        else if Option in Member { return Ok(Member:None); }
+        else if (Option in Member) return Ok(Member:None);
         else return Err(child.failure(String:new("missing field")));
     }
 
@@ -316,10 +310,10 @@ private:
                         for auto member in T:type:fields {
                             if member:is_public && member:is_named {
                                 u8[] name = member:name;
-                                if key == name { found = true; }
+                                if (key == name) found = true;
                             }
                         }
-                        if !found { return Err(self.field(key).failure(String:new("unknown field"))); }
+                        if (!found) return Err(self.field(key).failure(String:new("unknown field")));
                     }
                 }
                 if ...&&'f(T:type:fields'f:is_public && T:type:fields'f:is_named && T:type:fields'f:Type != void) {
@@ -337,7 +331,7 @@ private:
                             member:Type fieldValue = self.recordField<T, member:index>(fields) else return auto;
                             made.put<member:Type>(member:offset, ~fieldValue);
                         }
-                        else if member:has_default { made.put<member:Type>(member:offset, member:default_value); }
+                        else if (member:has_default) made.put<member:Type>(member:offset, member:default_value);
                         else #error("Cannot construct a private or unnamed field of ", T, " without a default. Implement FromJson.");
                     }
                     return Ok(made.finish());
@@ -355,10 +349,10 @@ trait ReadOptionsInternals {
 bool identifierStart(u8 byte) => byte == '_' || (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
 
 bool fieldIdentifier(u8[] key) {
-    if key.len() == 0 || !identifierStart(key[0]) { return false; }
+    if (key.len() == 0 || !identifierStart(key[0])) return false;
     for usize index in 1..key.len() {
         u8 byte = key[index];
-        if !identifierStart(byte) && (byte < '0' || byte > '9') { return false; }
+        if (!identifierStart(byte) && (byte < '0' || byte > '9')) return false;
     }
     return true;
 }
@@ -419,9 +413,7 @@ public:
             }
         }
         else for auto ordinal in T:type:fields {
-            if T:type:fields:len - 1 - ordinal:index < self.completed {
-                destroyMember<T, T:type:fields:len - 1 - ordinal:index>(self.data);
-            }
+            if (T:type:fields:len - 1 - ordinal:index < self.completed) destroyMember<T, T:type:fields:len - 1 - ordinal:index>(self.data);
         }
         free(self.allocation);
     }
@@ -435,19 +427,19 @@ public:
 }
 
 Json encode<type T>(T value, JsonWriteOptions options) {
-    if ToJson in T { return ToJson:toJson(value, options); }
-    else if T == Json { return value.clone(); }
-    else if T == void { return Null; }
-    else if T == bool { return Boolean(value); }
-    else if SignedInteger in T { return Json:Integer(value as i64); }
+    if (ToJson in T) return ToJson:toJson(value, options);
+    else if (T == Json) return value.clone();
+    else if (T == void) return Null;
+    else if (T == bool) return Boolean(value);
+    else if (SignedInteger in T) return Json:Integer(value as i64);
     else if UnsignedInteger in T {
         u64 number = value as u64;
-        if number <= 0x7FFFFFFFFFFFFFFFu64 { return Json:Integer(number as i64); }
+        if (number <= 0x7FFFFFFFFFFFFFFFu64) return Json:Integer(number as i64);
         return Unsigned(number);
     }
-    else if Float in T { return Json:Float(value as f64); }
-    else if T == String { return Text(value.clone()); }
-    else if T == u8[] || T == u8![] { return Text(String:new(value as u8[])); }
+    else if (Float in T) return Json:Float(value as f64);
+    else if (T == String) return Text(value.clone());
+    else if (T == u8[] || T == u8![]) return Text(String:new(value as u8[]));
     else if Option in T {
         return match value {
             Some(item) => encode<T:type:args[0]:Type>(item, options);
@@ -456,38 +448,32 @@ Json encode<type T>(T value, JsonWriteOptions options) {
     }
     else if T:type:is_array || Array in T {
         Array<Json>! items = Array<Json>:new();
-        for auto item in value { items.push(encode(item, options)); }
+        for (auto item in value) items.push(encode(item, options));
         return List(~items);
     }
     else if isSet<T> {
         type E = T:type:args[0]:Type;
         Array<Json>! items = Array<Json>:new();
         items.reserve(value.len());
-        for auto item in value {
-            items.push(encode<E>(item, options));
-        }
+        for (auto item in value) items.push(encode<E>(item, options));
         return List(~items);
     }
     else if Tuple in T {
         Array<Json>! items = Array<Json>:new();
         items.reserve(T:type:fields:len);
-        for auto member in T:type:fields {
-            items.push(encode<member:Type>(value.(member), options));
-        }
+        for (auto member in T:type:fields) items.push(encode<member:Type>(value.(member), options));
         return List(~items);
     }
     else if isMap<T> {
         type E = T:type:args[1]:Type;
         Map<String, Json>! fields = Map<String, Json>:new();
-        for auto entry in value {
-            fields.insert(entry.key()->clone(), encode<E>(entry.value, options));
-        }
+        for (auto entry in value) fields.insert(entry.key()->clone(), encode<E>(entry.value, options));
         return Object(~fields);
     }
     else if T:type:is_enum {
         if namedEnum<T> {
             for auto variant in T:enum:variants {
-                if T:enum:tag_of(value) == variant:tag { return Text(String:new(variant:name)); }
+                if (T:enum:tag_of(value) == variant:tag) return Text(String:new(variant:name));
             }
             panic("invalid enum tag");
         }
@@ -500,9 +486,9 @@ Json encode<type T>(T value, JsonWriteOptions options) {
                 u8[] key = member:name;
                 if Option in member:Type {
                     match value.(member) {
-                        None { if options.writeNone { fields.insert(String:new(key), Json:Null); } }
+                        None { if (options.writeNone) fields.insert(String:new(key), Json:Null); }
                         Some(item) {
-                            if member:Type:type:args[0]:Type == void { fields.insert(String:new(key), Json:Null); }
+                            if (member:Type:type:args[0]:Type == void) fields.insert(String:new(key), Json:Null);
                             else fields.insert(String:new(key), encode(item, options));
                         }
                     };
@@ -526,11 +512,11 @@ Json encode<type T>(T value, JsonWriteOptions options) {
 /// import module std:json;
 /// auto reply = json:parse("{\"oak\":42}") else return 1;
 /// u8 count = json:to<u8>(reply["oak"]) else return 2;
-/// if count != 42 { return 3; }
+/// if (count != 42) return 3;
 /// ```
 export Result<T, JsonError> parse<type T := Json>(u8[] text, bool rejectUnknown := false, bool requireAll := false, bool allowComments := false, usize maxDepth := 256) {
     Json value = module:readText(text, allowComments, maxDepth) else return auto;
-    if T == Json { return Ok(~value); }
+    if (T == Json) return Ok(~value);
     else return (ReadOptionsInternals in JsonReadOptions):root(rejectUnknown, requireAll).to<T>(value);
 }
 
@@ -557,7 +543,7 @@ export Result<T, JsonError> to<type T>(Json value, bool rejectUnknown := false, 
 /// import std:{Tuple, container:SortedSet};
 /// SortedSet<u8> values = json:parse<SortedSet<u8>>("[2,1]") else return 1;
 /// Tuple<bool, u8> pair = [true, 7];
-/// if json:format(json:from(values)) != "[1,2]" || json:format(json:from(pair)) != "[true,7]" { return 2; }
+/// if (json:format(json:from(values)) != "[1,2]" || json:format(json:from(pair)) != "[true,7]") return 2;
 /// ```
 export Json from<type T>(T value, bool writeNone := false) => encode<T>(value, {writeNone});
 
@@ -570,10 +556,10 @@ export Json from<type T>(T value, bool writeNone := false) => encode<T>(value, {
 /// ```aoo
 /// import module std:json;
 /// auto reply = json:from(true);
-/// if json:format(reply) != "true" { return 1; }
+/// if (json:format(reply) != "true") return 1;
 /// ```
 export String format<type T>(T value, bool multiline := false, usize indent := 2, bool writeNone := false, bool nanAsNull := false) {
-    if T == Json { return module:render(module:JsonAccess:pointer(value), multiline, indent, nanAsNull); }
+    if (T == Json) return module:render(module:JsonAccess:pointer(value), multiline, indent, nanAsNull);
     else {
         Json intermediate = encode<T>(value, {writeNone});
         return module:render(&intermediate, multiline, indent, nanAsNull);

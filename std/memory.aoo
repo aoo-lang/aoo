@@ -15,7 +15,7 @@ import "C":{malloc, free as release};
 /// *byte := 7;
 /// u8 value = *byte;
 /// free(byte);
-/// if value != 7 { return 2; }
+/// if (value != 7) return 2;
 /// ```
 export void*? allocRaw(usize size) => malloc(size);
 
@@ -30,7 +30,7 @@ export void*? allocRaw(usize size) => malloc(size);
 /// i32!* cell = alloc(42i32) else return 1;
 /// i32 value = *cell;
 /// free(cell);
-/// if value != 42 { return 2; }
+/// if (value != 42) return 2;
 /// ```
 export T!*? alloc<type T>(~T value) {
     T!* obj = allocRaw(T:type:size) as T!*? else return auto;
@@ -46,7 +46,7 @@ export T!*? alloc<type T>(~T value) {
 /// import std:memory:replace;
 /// i32! count = 2;
 /// i32 previous = replace(&count!, 3);
-/// if previous != 2 || count != 3 { return 1; }
+/// if (previous != 2 || count != 3) return 1;
 /// ```
 export T replace<type T>(T!* place, ~T value) {
     T old := *place;
@@ -69,10 +69,10 @@ export void free<type T>(T!* p) => release(p as void*);
 /// import std:memory:swap;
 /// u32! left = 1, right = 2;
 /// swap(&left!, &right!);
-/// if left != 2 || right != 1 { return 1; }
+/// if (left != 2 || right != 1) return 1;
 /// ```
 export void swap<type T>(T!* left, T!* right) {
-    if left == right { return; }
+    if (left == right) return;
     T old := *left;
     *left := *right;
     *right := old;

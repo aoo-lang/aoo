@@ -76,9 +76,9 @@ usize slotOffset(u32 index, u32 block) => (index - ((1u32 << block) - 1)) as usi
 /// SlotHandle<u32> first = scores.insert(10);
 /// u32* saved = scores.get(first) else return 1;
 /// scores.insert(20);
-/// if scores.get(first) != saved || *saved != 10 { return 2; }
+/// if (scores.get(first) != saved || *saved != 10) return 2;
 /// scores.remove(first);
-/// if scores.get(first) { return 3; }
+/// if (scores.get(first)) return 3;
 /// ```
 export type SlotTable<type T, type Tag := T> {
     Slot<T>!*?[32] blocks;
@@ -100,7 +100,7 @@ export type SlotTable<type T, type Tag := T> {
     Slot<T>!* allocateBlock(self!, u32 block) {
         usize size = Slot<T>:type:size;
         usize count = 1usize << block;
-        if count > !0usize / size { panic("slot block capacity overflow"); }
+        if (count > !0usize / size) panic("slot block capacity overflow");
         Slot<T>!* first = allocRaw(count * size) as Slot<T>!*? else panic("allocation failed");
         self.blocks[block as usize] = first;
         return first;
@@ -115,7 +115,7 @@ export type SlotTable<type T, type Tag := T> {
             return (SlotHandleParts<Tag> in SlotHandle<Tag>):make(index, place->generation);
         }
         u32 index = self.nextSlot;
-        if index == unavailableSlot { panic("slot number exhausted"); }
+        if (index == unavailableSlot) panic("slot number exhausted");
         u32 block = slotBlock(index);
         usize offset = slotOffset(index, block);
         Slot<T>!* place = if (offset == 0) self.allocateBlock(block) else self.slotAtMut(index);
@@ -132,14 +132,14 @@ export type SlotTable<type T, type Tag := T> {
     }
 
     bool current(self, SlotHandle<Tag> handle, u32 index) {
-        if index >= self.nextSlot { return false; }
+        if (index >= self.nextSlot) return false;
         Slot<T>* place = self.slotAt(index);
         return place->state == SlotState:Live && place->generation == handle.revision();
     }
 
     void release(self!, Slot<T>!* place, u32 index) {
         self.live--;
-        if place->generation == !0u32 { place->state = SlotState:Retired; }
+        if (place->generation == !0u32) place->state = SlotState:Retired;
         else {
             place->generation++;
             place->nextFree = self.freeHead;
@@ -183,14 +183,14 @@ public:
     /// Borrows a live value, or returns null for a default or stale handle.
     T*? get(self, SlotHandle<Tag> handle) {
         u32 index = handle.number();
-        if !self.current(handle, index) { return void; }
+        if (!self.current(handle, index)) return void;
         return &self.slotAt(index)->value;
     }
 
     /// Borrows a live value mutably, or returns null for a default or stale handle.
     T!*? getMut(self!, SlotHandle<Tag> handle) {
         u32 index = handle.number();
-        if !self.current(handle, index) { return void; }
+        if (!self.current(handle, index)) return void;
         return &self.slotAtMut(index)->value!;
     }
 
@@ -211,7 +211,7 @@ public:
     /// Other values and their addresses stay valid. A slot whose generation is exhausted is retired permanently.
     Option<T> remove(self!, SlotHandle<Tag> handle) {
         u32 index = handle.number();
-        if !self.current(handle, index) { return None; }
+        if (!self.current(handle, index)) return None;
         Slot<T>!* place = self.slotAtMut(index);
         T value := place->value;
         self.release(place, index);
@@ -243,7 +243,7 @@ public:
             place->state := source->state;
             place->generation := source->generation;
             place->nextFree := source->nextFree;
-            if source->state == SlotState:Live { place->value := copyValue(source->value); }
+            if (source->state == SlotState:Live) place->value := copyValue(source->value);
         }
         result.nextSlot = self.nextSlot;
         result.freeHead = self.freeHead;
@@ -262,7 +262,7 @@ public:
         u32 stop = self.nextSlot;
         for u32 index in 0..stop {
             Slot<T>* place = self.slotAt(index);
-            if place->state == SlotState:Live { yield (SlotHandleParts<Tag> in SlotHandle<Tag>):make(index, place->generation); }
+            if (place->state == SlotState:Live) yield (SlotHandleParts<Tag> in SlotHandle<Tag>):make(index, place->generation);
         }
     }
 
@@ -270,7 +270,7 @@ public:
     T*~>void op in(self) {
         for u32 index in 0..self.nextSlot {
             Slot<T>* place = self.slotAt(index);
-            if place->state == SlotState:Live { yield &place->value; }
+            if (place->state == SlotState:Live) yield &place->value;
         }
     }
 
@@ -278,7 +278,7 @@ public:
     T!*~>void op in!(self!) if T != void {
         for u32 index in 0..self.nextSlot {
             Slot<T>!* place = self.slotAtMut(index);
-            if place->state == SlotState:Live { yield &place->value!; }
+            if (place->state == SlotState:Live) yield &place->value!;
         }
     }
 
@@ -286,11 +286,11 @@ public:
         if T != void {
             for u32 index in 0..self.nextSlot {
                 Slot<T>!* place = self.slotAtMut(index);
-                if place->state == SlotState:Live { ~place->value; }
+                if (place->state == SlotState:Live) ~place->value;
             }
         }
         for usize block in 0..32 {
-            if Slot<T>!* first = self.blocks[block] { free(first); }
+            if (Slot<T>!* first = self.blocks[block]) free(first);
         }
     }
 }

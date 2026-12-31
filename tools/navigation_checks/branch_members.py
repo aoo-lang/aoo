@@ -190,8 +190,8 @@ def standard_branch_members(compiler: Path, root: Path) -> None:
     cases = (
         ("io/byte_sink.aoo", "value->format_dyn((*out)!", "format_dyn", "format/display.aoo", "void format_dyn"),
         ("io/byte_sink.aoo", "value->format_dyn(formatter!", "format_dyn", "format/display.aoo", "void format_dyn"),
-        ("json/conversion.aoo", "T == Json { return value.clone", "clone", "json/value.aoo", "Json clone"),
-        ("json/conversion.aoo", "T == String { return Text(value.clone", "clone", "text/string.aoo", "String clone"),
+        ("json/conversion.aoo", "if (T == Json) return value.clone", "clone", "json/value.aoo", "Json clone"),
+        ("json/conversion.aoo", "if (T == String) return Text(value.clone", "clone", "text/string.aoo", "String clone"),
     )
     for source, snippet, name, target, declaration in cases:
         path = ROOT / "std" / source

@@ -10,7 +10,7 @@ bool! hasSeed = false;
 /// Gets one random word from the operating system, or None if entropy is unavailable.
 export Option<u32> randomWord() {
     u32! word = 0;
-    if rand_s(&word!) != 0 { return None; }
+    if (rand_s(&word!) != 0) return None;
     return Some(word);
 }
 
@@ -27,7 +27,7 @@ public Option<u64> readHashSeed<type F>(F draw) if Option<u32>() in F {
 ///
 /// ```aoo
 /// import std:internal:hash:hashSeed;
-/// if hashSeed() != hashSeed() { return 1; }
+/// if (hashSeed() != hashSeed()) return 1;
 /// ```
 export u64 hashSeed() {
     if !hasSeed {

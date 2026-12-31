@@ -24,7 +24,7 @@ void destroyDyn<type T>(void* address) {
 /// }
 /// i32 main() {
 ///     Dyn<ExampleValue> number = Dyn<ExampleValue>:adopt(ExampleNumber {value = 42});
-///     if number.get()->read() != 42 { return 1; }
+///     if (number.get()->read() != 42) return 1;
 ///     return 0;
 /// }
 /// ```

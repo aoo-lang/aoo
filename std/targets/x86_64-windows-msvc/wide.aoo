@@ -10,26 +10,26 @@ import "C":MultiByteToWideChar;
 ///
 /// Returns None when the input cannot be passed to a Windows wide-character interface.
 export Option<Array<u16>> toWide(u8[] text) {
-    if text.len() > 0x7FFFFFFF || text.contains("\0") { return None; }
+    if (text.len() > 0x7FFFFFFF || text.contains("\0")) return None;
     Array<u16>! wide = Array<u16>:new();
     if text.len() == 0 {
         wide.push(0);
         return Some(~wide);
     }
     i32 count = MultiByteToWideChar(65001, 8, text.ptr(), text.len() as i32, void, 0);
-    if count <= 0 { return None; }
+    if (count <= 0) return None;
     wide.reserve((count as usize) + 1);
-    for void in 0..=(count as usize) { wide.push(0); }
+    for (void in 0..=(count as usize)) wide.push(0);
     u16![] units = wide![..];
     i32 converted = MultiByteToWideChar(65001, 8, text.ptr(), text.len() as i32, units.ptr(), count);
-    if converted != count { return None; }
+    if (converted != count) return None;
     return Some(~wide);
 }
 
 u32 nextScalar(u16[] text, usize!* offset) {
     u16 first = text[*offset];
     (*offset)++;
-    if first < 0xD800 || first > 0xDFFF { return first as u32; }
+    if (first < 0xD800 || first > 0xDFFF) return first as u32;
     if first <= 0xDBFF && *offset < text.len() {
         u16 second = text[*offset];
         if second >= 0xDC00 && second <= 0xDFFF {

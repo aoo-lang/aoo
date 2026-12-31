@@ -7,7 +7,7 @@
 /// ```aoo
 /// import std:text:String;
 /// String text = String:fromFormat(0.1f32, "/", 1.0f64, "/", 1e16f64, "/", -0.0f64);
-/// if text != "0.1/1.0/1e16/-0.0" { return 1; }
+/// if (text != "0.1/1.0/1e16/-0.0") return 1;
 /// ```
 module std:format;
 
@@ -23,7 +23,7 @@ void writeUnsigned<ByteSink S>(S! out, u64 value) {
         start--;
         digits[start] = ((remaining % 10) as u8) + '0';
         remaining /= 10;
-        if remaining == 0 { break; }
+        if (remaining == 0) break;
     }
     ByteSink:append(out!, digits[start..]);
 }
@@ -87,7 +87,7 @@ trait Display in f64 {
 
 trait Display in bool {
     void format<ByteSink S>(self, S! out) {
-        if self { ByteSink:append(out!, "true"); }
+        if (self) ByteSink:append(out!, "true");
         else ByteSink:append(out!, "false");
     }
 }

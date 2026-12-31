@@ -17,7 +17,7 @@ usize writerCapacity = 1024;
 /// writer.close() else return 2;
 /// String stored = file:read("writer-example.txt") else return 3;
 /// file:remove("writer-example.txt") else return 4;
-/// if stored != "oak" { return 5; }
+/// if (stored != "oak") return 5;
 /// ```
 export type Writer {
     dup = void;
@@ -36,10 +36,10 @@ public:
     void append(self!, u8[] bytes) {
         usize! start = 0;
         for start < bytes.len() {
-            if IoError ignored = dup self.first { return; }
+            if (IoError ignored = dup self.first) return;
             usize remaining = bytes.len() - start, room = writerCapacity - self.used;
             usize count = if (remaining < room) remaining else room;
-            for usize offset in 0..count { self.buffer[self.used + offset]! = bytes[start + offset]; }
+            for (usize offset in 0..count) self.buffer[self.used + offset]! = bytes[start + offset];
             self.used += count;
             start += count;
             if self.used == writerCapacity {
@@ -53,8 +53,8 @@ public:
 
     /// Attempts to write all buffered bytes and returns the first recorded error, if any.
     Result<void, IoError> flush(self!) {
-        if IoError error = dup self.first { return Err(~error); }
-        if self.used == 0 { return Ok; }
+        if (IoError error = dup self.first) return Err(~error);
+        if (self.used == 0) return Ok;
         u8[] bytes = self.buffer[..self.used];
         self.used = 0;
         match self.file! {

@@ -9,7 +9,7 @@ import std:format:{Display, Formatter, Printable};
 /// import std:{text:String, io:ByteSink};
 /// String! text = String:new("a");
 /// ByteSink:append(text!, "b");
-/// if text != "ab" { return 1; }
+/// if (text != "ab") return 1;
 /// ```
 export trait ByteSink {
     /// Appends the given bytes in order, including any zero bytes.
@@ -23,11 +23,11 @@ export trait ByteSink {
     /// import std:text:String;
     /// String! text = String:new("count=");
     /// text.appendFormat(f"{2u8}/{3u8}");
-    /// if text != "count=2/3" { return 1; }
+    /// if (text != "count=2/3") return 1;
     /// ```
     void appendFormat<u8[auto]... Pieces, Printable... Ts>(self!, Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
         if Pieces:len == 0 {
-            for auto arg in args { appendValue(&self!, arg); }
+            for (auto arg in args) appendValue(&self!, arg);
         }
         else appendPieces<...Pieces>(&self!, ...args);
     }
@@ -35,9 +35,7 @@ export trait ByteSink {
 
 void appendValue<ByteSink S, Printable T>(S!* out, T value) {
     if T == Display* || T == Display!* {
-        if S == Formatter {
-            value->format_dyn((*out)!);
-        }
+        if (S == Formatter) value->format_dyn((*out)!);
         else {
             Formatter! formatter = Formatter:new(out as ByteSink!*);
             value->format_dyn(formatter!);

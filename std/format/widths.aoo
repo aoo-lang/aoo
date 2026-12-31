@@ -507,16 +507,16 @@ bool widthContains(u32[2][] ranges, u32 codePoint) {
     usize! last = ranges.len();
     for first < last {
         usize mid = first + (last - first) / 2;
-        if codePoint < ranges[mid][0] { last = mid; }
-        else if codePoint > ranges[mid][1] { first = mid + 1; }
+        if (codePoint < ranges[mid][0]) last = mid;
+        else if (codePoint > ranges[mid][1]) first = mid + 1;
         else return true;
     }
     return false;
 }
 
 public usize codePointWidth(u32 codePoint) {
-    if codePoint < 0x80 { return 1; }
-    if codePoint == 0x200D || widthContains(Combining[..], codePoint) { return 0; }
-    if widthContains(DoubleWidth[..], codePoint) { return 2; }
+    if (codePoint < 0x80) return 1;
+    if (codePoint == 0x200D || widthContains(Combining[..], codePoint)) return 0;
+    if (widthContains(DoubleWidth[..], codePoint)) return 2;
     return 1;
 }

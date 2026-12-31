@@ -7,23 +7,23 @@ import std:json:{Json, JsonError, JsonSyntaxError};
 bool digit(u8 byte) => byte >= '0' && byte <= '9';
 
 u8 hex(u8 byte) {
-    if digit(byte) { return byte - '0'; }
-    if byte >= 'a' && byte <= 'f' { return byte - 'a' + 10; }
-    if byte >= 'A' && byte <= 'F' { return byte - 'A' + 10; }
+    if (digit(byte)) return byte - '0';
+    if (byte >= 'a' && byte <= 'f') return byte - 'a' + 10;
+    if (byte >= 'A' && byte <= 'F') return byte - 'A' + 10;
     return 16;
 }
 
 public usize utf8Width(u8[] input, usize offset) {
     u8 leading = input[offset];
-    if leading < 0x80 { return 1; }
-    if leading < 0xC2 || leading > 0xF4 { return 0; }
+    if (leading < 0x80) return 1;
+    if (leading < 0xC2 || leading > 0xF4) return 0;
     usize count = if (leading < 0xE0) 2 else if (leading < 0xF0) 3 else 4;
-    if count > input.len() - offset { return 0; }
+    if (count > input.len() - offset) return 0;
     u8 second = input[offset + 1];
-    if second < 0x80 || second > 0xBF { return 0; }
+    if (second < 0x80 || second > 0xBF) return 0;
     if ((leading == 0xE0 && second < 0xA0) || (leading == 0xED && second > 0x9F) || (leading == 0xF0 && second < 0x90) || (leading == 0xF4 && second > 0x8F)) { return 0; }
     for usize index in 2..count {
-        if input[offset + index] < 0x80 || input[offset + index] > 0xBF { return 0; }
+        if (input[offset + index] < 0x80 || input[offset + index] > 0xBF) return 0;
     }
     return count;
 }
@@ -31,7 +31,7 @@ public usize utf8Width(u8[] input, usize offset) {
 void appendCodePoint(String!* result, u32 scalar) {
     u8[4]! bytes = [0, 0, 0, 0];
     usize! count = 1;
-    if scalar < 0x80 { bytes[0]! = scalar as u8; }
+    if (scalar < 0x80) bytes[0]! = scalar as u8;
     else if scalar < 0x800 {
         count = 2;
         bytes[0]! = (0xC0 | (scalar >> 6u32)) as u8;
@@ -47,7 +47,7 @@ void appendCodePoint(String!* result, u32 scalar) {
         bytes[1]! = (0x80 | ((scalar >> 12u32) & 0x3F)) as u8;
         bytes[2]! = (0x80 | ((scalar >> 6u32) & 0x3F)) as u8;
     }
-    if count != 1 { bytes[count - 1]! = (0x80 | (scalar & 0x3F)) as u8; }
+    if (count != 1) bytes[count - 1]! = (0x80 | (scalar & 0x3F)) as u8;
     result->append(bytes[..count]);
 }
 
@@ -80,20 +80,20 @@ public:
                 self.offset++;
                 continue;
             }
-            if !self.allowComments || byte != '/' { break; }
+            if (!self.allowComments || byte != '/') break;
             bool line = self.starts("//");
-            if !line && !self.starts("/*") { break; }
+            if (!line && !self.starts("/*")) break;
             usize start = self.offset;
             self.offset += 2;
             for self.offset < self.bytes.len() {
-                if line && self.byte() == 10 { break; }
-                if !line && self.starts("*/") { break; }
+                if (line && self.byte() == 10) break;
+                if (!line && self.starts("*/")) break;
                 usize width = utf8Width(self.bytes, self.offset);
-                if width == 0 { return Err(self.problem("invalid UTF-8")); }
+                if (width == 0) return Err(self.problem("invalid UTF-8"));
                 self.offset += width;
             }
             if !line {
-                if self.offset == self.bytes.len() { return Err(self.problemAt(start, String:new("unterminated block comment"))); }
+                if (self.offset == self.bytes.len()) return Err(self.problemAt(start, String:new("unterminated block comment")));
                 self.offset += 2;
             }
         }
@@ -104,7 +104,7 @@ public:
         u32! number = 0;
         for void in 0..4usize {
             u8 nibble = hex(self.byte());
-            if nibble > 15 { return Err(self.problem("expected four hexadecimal digits")); }
+            if (nibble > 15) return Err(self.problem("expected four hexadecimal digits"));
             number = (number << 4u32) | (nibble as u32);
             self.offset++;
         }
@@ -112,7 +112,7 @@ public:
     }
 
     Result<void, JsonError> escaped(self!, String! text) {
-        if self.offset == self.bytes.len() { return Err(self.problem("unterminated escape")); }
+        if (self.offset == self.bytes.len()) return Err(self.problem("unterminated escape"));
         u8 byte = self.byte();
         self.offset++;
         match byte {
@@ -127,15 +127,13 @@ public:
             'u' {
                 u32! scalar = self.hexQuad() else return auto;
                 if scalar >= 0xD800 && scalar <= 0xDBFF {
-                    if !self.starts("\\u") { return Err(self.problem("expected a low surrogate")); }
+                    if (!self.starts("\\u")) return Err(self.problem("expected a low surrogate"));
                     self.offset += 2;
                     u32 second = self.hexQuad() else return auto;
-                    if second < 0xDC00 || second > 0xDFFF { return Err(self.problem("expected a low surrogate")); }
+                    if (second < 0xDC00 || second > 0xDFFF) return Err(self.problem("expected a low surrogate"));
                     scalar = 0x10000 + ((scalar - 0xD800) << 10u32) + second - 0xDC00;
                 }
-                else if scalar >= 0xDC00 && scalar <= 0xDFFF {
-                    return Err(self.problem("unexpected low surrogate"));
-                }
+                else if (scalar >= 0xDC00 && scalar <= 0xDFFF) return Err(self.problem("unexpected low surrogate"));
                 appendCodePoint(&text!, scalar);
             }
             else { return Err(self.problemAt(self.offset - 1, String:new("invalid escape"))); }
@@ -161,9 +159,9 @@ public:
                 first = self.offset;
                 continue;
             }
-            if byte < 32 { return Err(self.problem("unescaped control character")); }
+            if (byte < 32) return Err(self.problem("unescaped control character"));
             usize width = utf8Width(self.bytes, self.offset);
-            if width == 0 { return Err(self.problem("invalid UTF-8")); }
+            if (width == 0) return Err(self.problem("invalid UTF-8"));
             self.offset += width;
         }
         return Err(self.problem("unterminated string"));
@@ -172,40 +170,40 @@ public:
     Result<Json, JsonError> number(self!) {
         usize first = self.offset;
         bool negative = self.byte() == '-';
-        if negative { self.offset++; }
+        if (negative) self.offset++;
         if self.byte() == '0' {
             self.offset++;
-            if digit(self.byte()) { return Err(self.problem("leading zero in number")); }
+            if (digit(self.byte())) return Err(self.problem("leading zero in number"));
         }
         else {
-            if !digit(self.byte()) { return Err(self.problem("expected a digit")); }
-            for digit(self.byte()) { self.offset++; }
+            if (!digit(self.byte())) return Err(self.problem("expected a digit"));
+            for (digit(self.byte())) self.offset++;
         }
         bool! floating = false;
         if self.byte() == '.' {
             floating = true;
             self.offset++;
-            if !digit(self.byte()) { return Err(self.problem("expected a digit after the decimal point")); }
-            for digit(self.byte()) { self.offset++; }
+            if (!digit(self.byte())) return Err(self.problem("expected a digit after the decimal point"));
+            for (digit(self.byte())) self.offset++;
         }
         if self.byte() == 'e' || self.byte() == 'E' {
             floating = true;
             self.offset++;
-            if self.byte() == '+' || self.byte() == '-' { self.offset++; }
-            if !digit(self.byte()) { return Err(self.problem("expected an exponent digit")); }
-            for digit(self.byte()) { self.offset++; }
+            if (self.byte() == '+' || self.byte() == '-') self.offset++;
+            if (!digit(self.byte())) return Err(self.problem("expected an exponent digit"));
+            for (digit(self.byte())) self.offset++;
         }
         u8[] raw = self.bytes[first..self.offset];
         if !floating {
             if negative {
-                if i64 signed = parseDecimal<i64>(raw) { return Ok(Json:Integer(signed)); }
+                if (i64 signed = parseDecimal<i64>(raw)) return Ok(Json:Integer(signed));
             }
             else if u64 unsigned = parseDecimal<u64>(raw) {
-                if unsigned <= 0x7FFFFFFFFFFFFFFFu64 { return Ok(Json:Integer(unsigned as i64)); }
+                if (unsigned <= 0x7FFFFFFFFFFFFFFFu64) return Ok(Json:Integer(unsigned as i64));
                 return Ok(Json:Unsigned(unsigned));
             }
         }
-        if f64 number = parseDecimal<f64>(raw) { return Ok(Json:Float(number)); }
+        if (f64 number = parseDecimal<f64>(raw)) return Ok(Json:Float(number));
         return Err(self.problemAt(first, String:fromFormat(f"number {raw} is out of range")));
     }
 
@@ -215,11 +213,11 @@ public:
             String text = self.string() else return auto;
             return Ok(Json:Text(~text));
         }
-        if byte == '-' || digit(byte) { return self.number(); }
+        if (byte == '-' || digit(byte)) return self.number();
         if self.starts("null") { self.offset += 4; return Ok(Json:Null); }
         if self.starts("true") { self.offset += 4; return Ok(Json:Boolean(true)); }
         if self.starts("false") { self.offset += 5; return Ok(Json:Boolean(false)); }
-        if byte >= 0x80 && utf8Width(self.bytes, self.offset) == 0 { return Err(self.problem("invalid UTF-8")); }
+        if (byte >= 0x80 && utf8Width(self.bytes, self.offset) == 0) return Err(self.problem("invalid UTF-8"));
         return Err(self.problem("expected a JSON value"));
     }
     Result<Option<Json>, JsonError> next(self!, Array<module:JsonBuilder>! frames) {
@@ -231,14 +229,12 @@ public:
                 return Ok(Some(frames.pop().take()));
             }
             if frames[top].object {
-                if self.byte() != '"' { return Err(self.problem("expected an object key")); }
+                if (self.byte() != '"') return Err(self.problem("expected an object key"));
                 usize first = self.offset;
                 String key = self.string() else return auto;
-                if frames[top].contains(key[..]) {
-                    return Err(self.problemAt(first, String:fromFormat(f"duplicate key {key}")));
-                }
+                if (frames[top].contains(key[..])) return Err(self.problemAt(first, String:fromFormat(f"duplicate key {key}")));
                 self.space() else return auto;
-                if self.byte() != ':' { return Err(self.problem("expected \":\"")); }
+                if (self.byte() != ':') return Err(self.problem("expected \":\""));
                 self.offset++;
                 frames[top]!.key = Some(~key);
                 self.space() else return auto;
@@ -246,7 +242,7 @@ public:
         }
         u8 byte = self.byte();
         if byte == '[' || byte == '{' {
-            if frames.len() >= self.maxDepth { return Err(self.problem("maximum nesting depth exceeded")); }
+            if (frames.len() >= self.maxDepth) return Err(self.problem("maximum nesting depth exceeded"));
             self.offset++;
             frames.push(module:JsonBuilder:new(byte == '{'));
             return Ok(None);
@@ -262,7 +258,7 @@ public:
             Json! item = next else continue;
             for {
                 usize count = frames.len();
-                if count == 0 { return Ok(~item); }
+                if (count == 0) return Ok(~item);
                 module:JsonBuilder!* frame = &frames[count - 1]!;
                 frame->add(~item);
                 u8 closing = frame->closing();
@@ -287,7 +283,7 @@ public Result<Json, JsonError> readText(u8[] text, bool allowComments, usize max
     Json parsed = parser.value() else return auto;
     parser.space() else return auto;
     if parser.offset != text.len() {
-        if utf8Width(text, parser.offset) == 0 { return Err(parser.problem("invalid UTF-8")); }
+        if (utf8Width(text, parser.offset) == 0) return Err(parser.problem("invalid UTF-8"));
         return Err(parser.problem("unexpected text after the JSON value"));
     }
     return Ok(~parsed);

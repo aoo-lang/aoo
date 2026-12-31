@@ -12,7 +12,7 @@ import std:io:ByteSink;
 /// String! text = String:new("");
 /// Formatter! out = Formatter:new(&text! as ByteSink!*);
 /// value->format_dyn(out!);
-/// if text != "12" { return 1; }
+/// if (text != "12") return 1;
 /// ```
 export type Formatter {
     ByteSink!* sink;

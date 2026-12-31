@@ -48,14 +48,14 @@ T minimum<Integer T> = if (SignedInteger in T) -maximum<T> - 1 else 0;
 /// ```aoo
 /// import std:math:checkedAdd;
 /// u8 sum = checkedAdd(20u8, 22u8) else return 1;
-/// if sum != 42 { return 2; }
-/// if u8 overflow = checkedAdd(255u8, 1u8) { return 3; }
+/// if (sum != 42) return 2;
+/// if (u8 overflow = checkedAdd(255u8, 1u8)) return 3;
 /// ```
 export Option<T> checkedAdd<Integer T>(T a, T b) {
     if SignedInteger in T {
         if ((b > 0 && a > maximum<T> - b) || (b < 0 && a < minimum<T> - b)) { return None; }
     }
-    else if a > maximum<T> - b { return None; }
+    else if (a > maximum<T> - b) return None;
     return Some(a + b);
 }
 
@@ -64,20 +64,20 @@ export Option<T> checkedSub<Integer T>(T a, T b) {
     if SignedInteger in T {
         if ((b > 0 && a < minimum<T> + b) || (b < 0 && a > maximum<T> + b)) { return None; }
     }
-    else if a < b { return None; }
+    else if (a < b) return None;
     return Some(a - b);
 }
 
 /// Multiplies two integers and returns None if the mathematical result is outside the type's range.
 export Option<T> checkedMul<Integer T>(T a, T b) {
-    if a == 0 || b == 0 { return Some(0); }
+    if (a == 0 || b == 0) return Some(0);
     if SignedInteger in T {
         if a > 0 {
             if ((b > 0 && a > maximum<T> / b) || (b < 0 && b < minimum<T> / a)) { return None; }
         }
         else if ((b > 0 && a < minimum<T> / b) || (b < 0 && a < maximum<T> / b)) { return None; }
     }
-    else if a > maximum<T> / b { return None; }
+    else if (a > maximum<T> / b) return None;
     return Some(a * b);
 }
 
@@ -85,9 +85,9 @@ export Option<T> checkedMul<Integer T>(T a, T b) {
 ///
 /// Returns None for a zero divisor or the smallest signed value divided by minus one.
 export Option<T> checkedDiv<Integer T>(T a, T b) {
-    if b == 0 { return None; }
+    if (b == 0) return None;
     if SignedInteger in T {
-        if a == minimum<T> && b == -1 { return None; }
+        if (a == minimum<T> && b == -1) return None;
     }
     return Some(a / b);
 }
@@ -96,9 +96,9 @@ export Option<T> checkedDiv<Integer T>(T a, T b) {
 ///
 /// Returns None for a zero divisor or the smallest signed value divided by minus one.
 export Option<T> checkedRem<Integer T>(T a, T b) {
-    if b == 0 { return None; }
+    if (b == 0) return None;
     if SignedInteger in T {
-        if a == minimum<T> && b == -1 { return None; }
+        if (a == minimum<T> && b == -1) return None;
     }
     return Some(a % b);
 }
@@ -113,8 +113,8 @@ export T max<Number T>(T a, T b) => if (a < b) b else a;
 ///
 /// Supply ordered bounds with low less than or equal to high.
 export T clamp<Number T>(T x, T low, T high) {
-    if x < low { return low; }
-    if high < x { return high; }
+    if (x < low) return low;
+    if (high < x) return high;
     return x;
 }
 
@@ -122,9 +122,9 @@ export T clamp<Number T>(T x, T low, T high) {
 ///
 /// For the smallest signed integer, follows the same overflow or wrapping behavior as unary negation.
 export T abs<Number T>(T x) {
-    if T == f32 { return f32:fromBits(x.toBits() & 0x7FFFFFFF) as T; }
-    else if T == f64 { return f64:fromBits(x.toBits() & 0x7FFFFFFFFFFFFFFFu64) as T; }
-    else if UnsignedInteger in T { return x; }
+    if (T == f32) return f32:fromBits(x.toBits() & 0x7FFFFFFF) as T;
+    else if (T == f64) return f64:fromBits(x.toBits() & 0x7FFFFFFFFFFFFFFFu64) as T;
+    else if (UnsignedInteger in T) return x;
     else { return if (x < 0) -x else x; }
 }
 
@@ -146,7 +146,7 @@ export T round<Float T>(T x) => if (T == f32) round32(x as f32) as T else round6
 ///
 /// ```aoo
 /// import std:math:sqrt;
-/// if sqrt(81.0f32) != 9.0f32 || sqrt(4.0f64) != 2.0f64 { return 1; }
+/// if (sqrt(81.0f32) != 9.0f32 || sqrt(4.0f64) != 2.0f64) return 1;
 /// ```
 export T sqrt<Float T>(T x) => if (T == f32) sqrt32(x as f32) as T else sqrt64(x as f64) as T;
 

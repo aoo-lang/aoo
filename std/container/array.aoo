@@ -23,7 +23,7 @@ import std:internal:copy:{canCopy, copyValue};
 usize growth(usize current, usize count, usize extra, usize elementSize) {
     // Limit the sum before forming either the new count or the byte size.
     usize limit = !0usize / elementSize;
-    if extra > limit - count { panic("array capacity overflow"); }
+    if (extra > limit - count) panic("array capacity overflow");
     usize needed = count + extra;
     usize doubled = if (current > limit / 2) limit else current * 2;
     return if (doubled > needed) doubled else needed;
@@ -38,7 +38,7 @@ usize growth(usize current, usize count, usize extra, usize elementSize) {
 /// Array<i32>! scores = Array<i32>:new();
 /// scores.push(5);
 /// scores.insert(0, 3);
-/// if scores.len() != 2 || scores[0] != 3 || scores.pop() != 5 { return 1; }
+/// if (scores.len() != 2 || scores[0] != 3 || scores.pop() != 5) return 1;
 /// ```
 export type Array<type T> {
     T![] storage;
@@ -47,16 +47,16 @@ export type Array<type T> {
     // Only the prefix of length count holds live elements.
     T![] space(self, usize extra) {
         usize current = self.storage.len();
-        if extra <= current - self.count { return self.storage; }
+        if (extra <= current - self.count) return self.storage;
         usize size = growth(current, self.count, extra, T:type:size);
         T!* data = allocRaw(size * T:type:size) as T!*? else panic("allocation failed");
         return data[..size];
     }
 
     void adopt(self!, T![] next) {
-        if next.len() == self.storage.len() { return; }
-        for usize i in 0..self.count { next[i] := self.storage[i]; }
-        if self.storage.len() != 0 { free(self.storage.ptr()); }
+        if (next.len() == self.storage.len()) return;
+        for (usize i in 0..self.count) next[i] := self.storage[i];
+        if (self.storage.len() != 0) free(self.storage.ptr());
         self.storage = next;
     }
 
@@ -93,12 +93,12 @@ public:
 
     /// Yields pointers to the elements in index order.
     T*~>void op in(self) {
-        for usize i in 0..self.count { yield &self.storage[i]; }
+        for (usize i in 0..self.count) yield &self.storage[i];
     }
 
     /// Yields mutable pointers to the elements in index order.
     T!*~>void op in!(self!) {
-        for usize i in 0..self.count { yield self.storage.ptr() + i; }
+        for (usize i in 0..self.count) yield self.storage.ptr() + i;
     }
 
     /// Takes ownership of a value and adds it at the end.
@@ -114,7 +114,7 @@ public:
 
     /// Removes and returns the last element in constant time. Panics if the array is empty.
     T pop(self!) {
-        if self.count == 0 { panic("pop from empty array"); }
+        if (self.count == 0) panic("pop from empty array");
         self.count--;
         T last := self.storage[self.count];
         return last;
@@ -126,7 +126,7 @@ public:
     ///
     /// Panics if `index` exceeds the length, capacity overflows, or allocation fails.
     void insert(self!, usize index, ~T value) {
-        if index > self.count { panic("index out of bounds"); }
+        if (index > self.count) panic("index out of bounds");
         self.reserve(1);
         for (usize! i = self.count; i > index; i--) { self.storage[i] := self.storage[i - 1]; }
         self.storage[index] := value;
@@ -137,10 +137,10 @@ public:
     ///
     /// Shifts later elements one position to the left in linear time. Panics if `index` is outside the current length.
     T remove(self!, usize index) {
-        if index >= self.count { panic("index out of bounds"); }
+        if (index >= self.count) panic("index out of bounds");
         T removed := self.storage[index];
         self.count--;
-        for usize i in index..self.count { self.storage[i] := self.storage[i + 1]; }
+        for (usize i in index..self.count) self.storage[i] := self.storage[i + 1];
         return removed;
     }
 
@@ -157,7 +157,7 @@ public:
     /// scores.push(8);
     /// scores.push(3);
     /// scores.sort();
-    /// if scores[0] != 3 || scores[1] != 8 { return 1; }
+    /// if (scores[0] != 3 || scores[1] != 8) return 1;
     /// ```
     void sort(self!) => self.sortBy([] bool (T left, T right) => left < right);
 
@@ -175,11 +175,11 @@ public:
     /// scores.push(3);
     /// scores.push(8);
     /// scores.sortBy([] bool (i32 a, i32 b) => a > b);
-    /// if scores[0] != 8 || scores[1] != 3 { return 1; }
+    /// if (scores[0] != 8 || scores[1] != 3) return 1;
     /// ```
     void sortBy<type F>(self!, ~F! before) if bool(T, T) in F {
         usize count = self.count;
-        if count <= 1 { return; }
+        if (count <= 1) return;
 
         // The capacity was checked against the element size when storage grew.
         T!* buffer = allocRaw(count * T:type:size) as T!*? else panic("allocation failed");
@@ -190,10 +190,10 @@ public:
             usize! start = 0;
             for start < count {
                 usize! firstSize = count - start;
-                if firstSize > width { firstSize = width; }
+                if (firstSize > width) firstSize = width;
                 usize middle = start + firstSize;
                 usize! secondSize = count - middle;
-                if secondSize > width { secondSize = width; }
+                if (secondSize > width) secondSize = width;
                 usize end = middle + secondSize;
                 usize! left = start, right = middle;
                 for usize i in start..end {
@@ -212,12 +212,12 @@ public:
             T![] finished = destination;
             destination = source;
             source = finished;
-            if width >= count - width { break; }
+            if (width >= count - width) break;
             width *= 2;
         }
 
         if source.ptr() == buffer {
-            for usize i in 0..count { self.storage[i] := source[i]; }
+            for (usize i in 0..count) self.storage[i] := source[i];
         }
         free(buffer);
     }
@@ -233,15 +233,13 @@ public:
     /// Array<u8>! bytes = Array<u8>:new();
     /// bytes.append("ab");
     /// bytes.append("cd");
-    /// if bytes.len() != 4 || bytes[3] != 'd' { return 1; }
+    /// if (bytes.len() != 4 || bytes[3] != 'd') return 1;
     /// ```
     void append(self!, T[] items) if canCopy<T> {
         usize extra = items.len();
         T![] next = self.space(extra);
         // The source may be a slice into the old storage. Copy it before moving anything.
-        for usize i in 0..extra {
-            next[self.count + i] := copyValue(items[i]);
-        }
+        for (usize i in 0..extra) next[self.count + i] := copyValue(items[i]);
         self.adopt(next);
         self.count += extra;
     }
@@ -267,7 +265,7 @@ public:
 
     ~self! {
         self.clear();
-        if self.storage.len() != 0 { free(self.storage.ptr()); }
+        if (self.storage.len() != 0) free(self.storage.ptr());
     }
 }
 

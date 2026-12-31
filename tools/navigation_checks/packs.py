@@ -184,7 +184,7 @@ def standard_forwarded_packs(compiler: Path, root: Path) -> None:
         "import std:text:String;\n"
         "String! text = String:new(\"count=\");\n"
         "text.appendFormat(f\"{2u8}/{3u8}\");\n"
-        "if text != \"count=2/3\" { return 1; }\n"
+        "if (text != \"count=2/3\") return 1;\n"
         "```"
     )
     with server(compiler, root, [program], capabilities=MARKDOWN, stdio=True) as client:

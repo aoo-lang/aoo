@@ -66,7 +66,7 @@ public Visit~>void walk(~Json* value) {
                     Object(object) {
                         yield Visit:BeginObject;
                         work.push(Visit:EndObject);
-                        for Entry<String, Json>* entry in (in object) { fields.push(entry); }
+                        for (Entry<String, Json>* entry in (in object)) fields.push(entry);
                         for fields.len() != 0 {
                             Entry<String, Json>* entry = fields.pop();
                             work.push(Visit:Value(&entry->value));
@@ -96,7 +96,7 @@ Json cloneLeaf(Json value) => match value {
 };
 
 Option<Json> attach(Array<JsonBuilder>! branches, ~Json value) {
-    if branches.len() == 0 { return Some(~value); }
+    if (branches.len() == 0) return Some(~value);
     JsonBuilder!* current = &branches[branches.len() - 1]!;
     current->add(~value);
     return None;
@@ -114,14 +114,14 @@ public Json cloneValue(Json* value) {
             }
             EndList {
                 Json completed = branches.pop().take();
-                if Json complete = attach(branches!, ~completed) { return complete; }
+                if (Json complete = attach(branches!, ~completed)) return complete;
             }
             EndObject {
                 Json completed = branches.pop().take();
-                if Json complete = attach(branches!, ~completed) { return complete; }
+                if (Json complete = attach(branches!, ~completed)) return complete;
             }
             Value(point) {
-                if Json complete = attach(branches!, cloneLeaf(*point)) { return complete; }
+                if (Json complete = attach(branches!, cloneLeaf(*point))) return complete;
             }
         };
     }

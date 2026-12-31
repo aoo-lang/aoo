@@ -36,7 +36,7 @@ export Result<Writer, IoError> create(u8[] path) {
 /// import std:text:String;
 /// file:write("note.txt", "oak\0leaf") else return 1;
 /// String data = file:read("note.txt") else return 2;
-/// if data != "oak\0leaf" { return 3; }
+/// if (data != "oak\0leaf") return 3;
 /// file:remove("note.txt") else return 4;
 /// ```
 export Result<String, IoError> read(u8[] path) {
@@ -84,9 +84,9 @@ export Result<void, IoError> remove(u8[] path) {
     Array<u16> wide = toWide(path) else return Err(Other(123));
     u16* name = wide[..].ptr();
     u32 attributes = GetFileAttributesW(name);
-    if attributes == !0u32 { return Err(module:lastError()); }
+    if (attributes == !0u32) return Err(module:lastError());
     i32 result = if ((attributes & 16) != 0) RemoveDirectoryW(name) else DeleteFileW(name);
-    if result == 0 { return Err(module:lastError()); }
+    if (result == 0) return Err(module:lastError());
     return Ok;
 }
 
@@ -94,7 +94,7 @@ export Result<void, IoError> remove(u8[] path) {
 export Result<void, IoError> rename(u8[] from, u8[] to, bool overwrite := false) {
     Array<u16> source = toWide(from) else return Err(Other(123));
     Array<u16> target = toWide(to) else return Err(Other(123));
-    if MoveFileExW(source[..].ptr(), target[..].ptr(), if (overwrite) 1u32 else 0u32) == 0 { return Err(module:lastError()); }
+    if (MoveFileExW(source[..].ptr(), target[..].ptr(), if (overwrite) 1u32 else 0u32) == 0) return Err(module:lastError());
     return Ok;
 }
 
@@ -102,14 +102,14 @@ export Result<void, IoError> rename(u8[] from, u8[] to, bool overwrite := false)
 export Result<void, IoError> copy(u8[] from, u8[] to, bool overwrite := false) {
     Array<u16> source = toWide(from) else return Err(Other(123));
     Array<u16> target = toWide(to) else return Err(Other(123));
-    if CopyFileW(source[..].ptr(), target[..].ptr(), if (overwrite) 0i32 else 1i32) == 0 { return Err(module:lastError()); }
+    if (CopyFileW(source[..].ptr(), target[..].ptr(), if (overwrite) 0i32 else 1i32) == 0) return Err(module:lastError());
     return Ok;
 }
 
 /// Creates one directory. The parent directory must already exist.
 export Result<void, IoError> createDirectory(u8[] path) {
     Array<u16> wide = toWide(path) else return Err(Other(123));
-    if CreateDirectoryW(wide[..].ptr(), void) == 0 { return Err(module:lastError()); }
+    if (CreateDirectoryW(wide[..].ptr(), void) == 0) return Err(module:lastError());
     return Ok;
 }
 
@@ -126,7 +126,7 @@ public:
 export Result<Array<String>, IoError> entries(u8[] path) {
     Array<u16> wide = toWide(path) else return Err(Other(123));
     u32 attributes = GetFileAttributesW(wide[..].ptr());
-    if attributes == !0u32 { return Err(module:lastError()); }
+    if (attributes == !0u32) return Err(module:lastError());
     if ((attributes & 16) == 0) { return Err(Other(267)); }
     String wildcard = join(path, "*");
     Array<u16> pattern = toWide(wildcard[..]) else return Err(Other(123));
@@ -135,19 +135,19 @@ export Result<Array<String>, IoError> entries(u8[] path) {
     void*? handle = FindFirstFileW(pattern[..].ptr(), &data!);
     if handle == (!0usize as void*?) || handle == void {
         u32 error = GetLastError();
-        if error == 2 { return Ok(~names); }
+        if (error == 2) return Ok(~names);
         return Err(systemError(error));
     }
     Search search = {handle = handle??};
     for {
         usize! length = 0;
-        for length < 260 && data.name[length] != 0 { length++; }
+        for (length < 260 && data.name[length] != 0) length++;
         String name = fromWide(data.name[..length]);
-        if name == "." || name == ".." { ~name; }
+        if (name == "." || name == "..") ~name;
         else names.push(~name);
         if FindNextFileW(search.get(), &data!) == 0 {
             u32 error = GetLastError();
-            if error == 18 { return Ok(~names); }
+            if (error == 18) return Ok(~names);
             return Err(systemError(error));
         }
     }

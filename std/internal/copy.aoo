@@ -8,7 +8,7 @@ export bool canCopy<type T> = Clone in T || !T:type:dup_void;
 
 /// Copies a value, preferring Clone when available.
 export T copyValue<type T>(T value) if canCopy<T> {
-    if T == void { return; }
-    else if Clone in T { return Clone:clone(value); }
+    if (T == void) return;
+    else if (Clone in T) return Clone:clone(value);
     else return dup value;
 }

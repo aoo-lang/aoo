@@ -21,8 +21,8 @@ usize readerCapacity = 1024;
 ///
 ///     trait ByteSource {
 ///         ReadResult<usize> read(self!, u8![] output) {
-///             if output.len() == 0 { return Data(0); }
-///             if self.sent { return End; }
+///             if (output.len() == 0) return Data(0);
+///             if (self.sent) return End;
 ///             output[0]! = 'x';
 ///             self.sent = true;
 ///             return Data(1);
@@ -33,7 +33,7 @@ usize readerCapacity = 1024;
 ///     Reader! reader = Reader:new(SampleSource {});
 ///     u8 first = reader.peekByte() else return 1;
 ///     String line = reader.readLine() else return 2;
-///     if first != 'x' || line != "x" { return 3; }
+///     if (first != 'x' || line != "x") return 3;
 ///     return 0;
 /// }
 /// ```
@@ -45,7 +45,7 @@ export type Reader {
     ReadResult<void> pending = Data;
 
     ReadResult<void> fill(self!) {
-        if self.start < self.end { return Data; }
+        if (self.start < self.end) return Data;
         ReadResult<void> prior = replace(&self.pending!, Data);
         match ~prior {
             Data {}
@@ -55,7 +55,7 @@ export type Reader {
         u8![] destination = self.buffer[..];
         match self.source.getMut()->read(destination) {
             Data(count) {
-                if count > readerCapacity { panic("source read exceeds buffer"); }
+                if (count > readerCapacity) panic("source read exceeds buffer");
                 if count == 0 { self.pending = End; return End; }
                 self.start = 0;
                 self.end = count;
@@ -79,18 +79,18 @@ public:
             match self.fill() {
                 Data {}
                 End {
-                    if copied == 0 { return End; }
+                    if (copied == 0) return End;
                     return Data(copied);
                 }
                 Failed(error) {
-                    if copied == 0 { return Failed(~error); }
+                    if (copied == 0) return Failed(~error);
                     self.pending = Failed(~error);
                     return Data(copied);
                 }
             };
             usize available = self.end - self.start, wanted = destination.len() - copied;
             usize count = if (wanted < available) wanted else available;
-            for usize offset in 0..count { destination[copied + offset]! = self.buffer[self.start + offset]; }
+            for (usize offset in 0..count) destination[copied + offset]! = self.buffer[self.start + offset];
             self.start += count;
             copied += count;
         }
@@ -106,7 +106,7 @@ public:
     /// Consumes and returns the next byte.
     ReadResult<u8> readByte(self!) {
         ReadResult<u8> byte = self.peekByte();
-        if u8 value = dup byte { self.start++; }
+        if (u8 value = dup byte) self.start++;
         return byte;
     }
 
@@ -122,16 +122,16 @@ public:
             match self.fill() {
                 Data {}
                 End {
-                    if trailingCr { text.append("\r"); }
-                    if text.len() == 0 { return End; }
+                    if (trailingCr) text.append("\r");
+                    if (text.len() == 0) return End;
                     return Data(~text);
                 }
                 Failed(error) { return Failed(~error); }
             };
             usize! stop = self.start;
-            for stop < self.end && self.buffer[stop] != 10 { stop++; }
+            for (stop < self.end && self.buffer[stop] != 10) stop++;
             bool newline = stop < self.end;
-            if trailingCr && (!newline || stop != self.start) { text.append("\r"); }
+            if (trailingCr && (!newline || stop != self.start)) text.append("\r");
             bool lastCr = stop > self.start && self.buffer[stop - 1] == 13;
             usize limit = if (lastCr) stop - 1 else stop;
             text.append(self.buffer[self.start..limit]);
@@ -155,19 +155,19 @@ public:
             match self.fill() {
                 Data {}
                 End {
-                    if text.len() == 0 { return End; }
+                    if (text.len() == 0) return End;
                     return Data(~text);
                 }
                 Failed(error) { return Failed(~error); }
             };
             if text.len() == 0 {
-                for self.start < self.end && isAsciiWhitespace(self.buffer[self.start]) { self.start++; }
+                for (self.start < self.end && isAsciiWhitespace(self.buffer[self.start])) self.start++;
             }
             usize! stop = self.start;
-            for stop < self.end && !isAsciiWhitespace(self.buffer[stop]) { stop++; }
+            for (stop < self.end && !isAsciiWhitespace(self.buffer[stop])) stop++;
             text.append(self.buffer[self.start..stop]);
             self.start = stop;
-            if stop < self.end { return Data(~text); }
+            if (stop < self.end) return Data(~text);
         }
     }
 }

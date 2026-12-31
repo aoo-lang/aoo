@@ -26,7 +26,7 @@ bool is_bytes<type U> = if (U:type:is_array) U:type:ElementType == u8 else U == 
 /// import std:text:String;
 /// String! text = String:new("oak");
 /// text.append(" tree");
-/// if text.len() != 8 || text != "oak tree" { return 1; }
+/// if (text.len() != 8 || text != "oak tree") return 1;
 /// ```
 export type String {
     Array<u8> bytes;
@@ -36,11 +36,11 @@ export type String {
         usize shared = if (selfLen < otherLen) selfLen else otherLen;
         for usize i in 0..shared {
             u8 left = self.bytes[i], right = other[i];
-            if left < right { return -1; }
-            if left > right { return 1; }
+            if (left < right) return -1;
+            if (left > right) return 1;
         }
-        if selfLen < otherLen { return -1; }
-        if selfLen > otherLen { return 1; }
+        if (selfLen < otherLen) return -1;
+        if (selfLen > otherLen) return 1;
         return 0;
     }
 
@@ -65,7 +65,7 @@ public:
     /// ```aoo
     /// import std:text:String;
     /// String text = String:fromFormat(f"{2u8} apples");
-    /// if text != "2 apples" { return 1; }
+    /// if (text != "2 apples") return 1;
     /// ```
     String fromFormat<u8[auto]... Pieces, Printable... Ts>(Ts... args) if Pieces:len == 0 || Pieces:len == Ts:len + 1 {
         String! text = {bytes = Array<u8>:new()};
@@ -107,12 +107,12 @@ public:
 
     /// Yields pointers to bytes in order.
     u8*~>void op in(self) {
-        for usize i in 0..self.len() { yield &self.bytes[i]; }
+        for (usize i in 0..self.len()) yield &self.bytes[i];
     }
 
     /// Yields mutable pointers to bytes in order.
     u8!*~>void op in!(self!) {
-        for usize i in 0..self.len() { yield &self.bytes[i]!; }
+        for (usize i in 0..self.len()) yield &self.bytes[i]!;
     }
 
     /// Decodes UTF-8, replacing each maximal invalid part with U+FFFD.
@@ -121,8 +121,8 @@ public:
     /// import std:text:String;
     /// String text = String:new("é");
     /// u32! total = 0;
-    /// for u32 codePoint in text.codePoints() { total += codePoint; }
-    /// if total != 0xE9u32 { return 1; }
+    /// for (u32 codePoint in text.codePoints()) total += codePoint;
+    /// if (total != 0xE9u32) return 1;
     /// ```
     u32~>void codePoints(self) {
         u8[] text = self[..];
@@ -135,7 +135,7 @@ public:
                 RejectedPrefix { yield 0xFFFD; }
             };
         }
-        if decoder.finish() { yield 0xFFFD; }
+        if (decoder.finish()) yield 0xFFFD;
     }
 
     /// Tests whether the string begins with these bytes.
@@ -163,10 +163,10 @@ public:
     /// String text = String:new("a,,b,");
     /// usize! count = 0;
     /// for u8[] part in text.split(",") {
-    ///     if part.len() != (if (count == 0 || count == 2) 1usize else 0usize) { return 1; }
+    ///     if (part.len() != (if (count == 0 || count == 2) 1usize else 0usize)) return 1;
     ///     count++;
     /// }
-    /// if count != 4 || text.len() != 5 { return 2; }
+    /// if (count != 4 || text.len() != 5) return 2;
     /// ```
     u8[]~>void split(self, ~u8[] separator) => split(self[..], ~separator);
     /// Yields borrowed nonempty words separated by ASCII whitespace.
@@ -180,7 +180,7 @@ public:
     /// Changes ASCII uppercase letters to lowercase in place.
     void toLowerCase(self!) {
         for auto! byte in self.bytes! {
-            if byte >= 65 && byte <= 90 { byte += 32; }
+            if (byte >= 65 && byte <= 90) byte += 32;
         }
     }
 

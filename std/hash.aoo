@@ -14,7 +14,7 @@ import std:internal:hash:randomWord;
 /// ```aoo
 /// import std:Hash;
 /// u64 seed = 17;
-/// if Hash:hash(42u32, seed) != Hash:hash(42u64, seed) { return 1; }
+/// if (Hash:hash(42u32, seed) != Hash:hash(42u64, seed)) return 1;
 /// ```
 export trait Hash {
     /// Returns the hash for this value and seed.
@@ -26,7 +26,7 @@ export trait Hash {
 /// ```aoo
 /// import std:{Ordered, text:String};
 /// String name = String:new("oak");
-/// if !(Ordered in String) || !("fir" < name) || !(name < "pine") { return 1; }
+/// if (!(Ordered in String) || !("fir" < name) || !(name < "pine")) return 1;
 /// ```
 export trait Ordered {}
 
@@ -79,7 +79,7 @@ public:
     u64 finish(self!, u64 tail) {
         self.block(tail);
         self.c ^= 0xFFu64;
-        for 0..4 { self.round(); }
+        for (0..4) self.round();
         return self.a ^ self.b ^ self.c ^ self.d;
     }
 
@@ -91,12 +91,12 @@ public:
         usize! offset = 0;
         for length - offset >= 8 {
             u64! word = 0;
-            for usize i in 0..8 { word |= (text[offset + i] as u64) << ((i as u32) * 8u32); }
+            for (usize i in 0..8) word |= (text[offset + i] as u64) << ((i as u32) * 8u32);
             self.block(word);
             offset += 8;
         }
         u64! tail = ((((length & 0xFFusize) + (preceding & 0xFFusize)) & 0xFFusize) as u64) << 56u32;
-        for usize i in 0..(length - offset) { tail |= (text[offset + i] as u64) << ((i as u32) * 8u32); }
+        for (usize i in 0..(length - offset)) tail |= (text[offset + i] as u64) << ((i as u32) * 8u32);
         return self.finish(tail);
     }
 }

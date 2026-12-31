@@ -9,7 +9,7 @@ import std:internal:copy:{canCopy, copyValue};
 /// import std:memory:Box;
 /// Box<u32>! box = Box:adopt(20u32);
 /// *box.getMut() = 42;
-/// if box.into() != 42 { return 1; }
+/// if (box.into() != 42) return 1;
 /// ```
 export type Box<type T> {
     dup = void;

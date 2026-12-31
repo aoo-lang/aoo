@@ -5,9 +5,9 @@ import std:io:IoError;
 
 /// Maps a Windows error code into the public I/O error categories.
 export IoError systemError(u32 code) {
-    if code == 2 || code == 3 { return NotFound; }
-    if code == 5 || code == 19 || code == 65 || code == 1314 { return PermissionDenied; }
-    if code == 80 || code == 183 { return AlreadyExists; }
-    if code == 32 || code == 33 { return InUse; }
+    if (code == 2 || code == 3) return NotFound;
+    if (code == 5 || code == 19 || code == 65 || code == 1314) return PermissionDenied;
+    if (code == 80 || code == 183) return AlreadyExists;
+    if (code == 32 || code == 33) return InUse;
     return Other(code);
 }

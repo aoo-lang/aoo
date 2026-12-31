@@ -440,7 +440,7 @@ def container_contexts(compiler: Path) -> None:
               "Array<u8>! bytes = Array<u8>:new();\n"
               'bytes.append("ab");\n'
               'bytes.append("cd");\n'
-              "if bytes.len() != 4 || bytes[3] != 'd' { return 1; }\n"
+              "if (bytes.len() != 4 || bytes[3] != 'd') return 1;\n"
               "```")
         exact(client, path, code, "result.append(self[..])", "[", "T[] Array<T>:op[..](self, usize..usize range)",
               "Borrows a slice within the current length. Panics on an invalid range.")
@@ -448,7 +448,7 @@ def container_contexts(compiler: Path) -> None:
         copy_code = copy.read_text("utf-8")
         client.open(copy, copy_code)
         check(not client.diagnostics(copy), "copy helpers have diagnostics")
-        exact(client, copy, copy_code, "else if Clone in T", "in", "Clone in T = false if (T = u8)")
+        exact(client, copy, copy_code, "else if (Clone in T)", "in", "Clone in T = false if (T = u8)")
         client.close(copy)
         exact(client, path, code, "yield self.storage.ptr() + i", "+",
               "u8!* u8!*:op+(self, usize other) if (T = u8)", "Built-in operator.")

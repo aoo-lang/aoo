@@ -15,10 +15,10 @@ import std:{Tuple, container:Array, primitive:Number};
 ///     auto! next = sample();
 ///     Step<i32, i32> first = next();
 ///     i32 yielded = first else return 1;
-///     if yielded != 7 { return 2; }
+///     if (yielded != 7) return 2;
 ///     match next() {
-///         Step:Yielded(item) { if item == 7 { return 3; } return 4; }
-///         Step:Returned(last) { if last != 9 { return 4; } }
+///         Step:Yielded(item) { if (item == 7) return 3; return 4; }
+///         Step:Returned(last) { if (last != 9) return 4; }
 ///     };
 ///     return 0;
 /// }
@@ -41,7 +41,7 @@ else:
 /// u32~>void numbers() { yield 3; yield 7; }
 /// u32 twice(u32 n) => n * 2;
 /// i32 main() {
-///     if numbers().map(twice).take(1).sum() != 6 { return 1; }
+///     if (numbers().map(twice).take(1).sum() != 6) return 1;
 ///     return 0;
 /// }
 /// ```
@@ -109,8 +109,8 @@ trait Iterator<Y, R> in type Y~>type R {
     F:type:ReturnType~>R map<type F>(~self, ~F! f) {
         for {
             Y item = self() else match { Returned(last) { return last; } };
-            if F:type:ReturnType(Y) in F { yield f(item); }
-            else if Y == void { yield f(void); }
+            if (F:type:ReturnType(Y) in F) yield f(item);
+            else if (Y == void) yield f(void);
             else yield f(~item);
         }
     }
@@ -118,7 +118,7 @@ trait Iterator<Y, R> in type Y~>type R {
     Y~>R filter<type F>(~self, ~F! f) {
         for {
             Y item = self() else match { Returned(last) { return last; } };
-            if !f(item) { continue; }
+            if (!f(item)) continue;
             yield item;
         }
     }
@@ -152,8 +152,8 @@ trait Iterator<Y, R> in type Y~>type R {
     }
 
     Y~>void chain<type S>(~self, ~(Y~>S) other) {
-        for Y item in self { yield item; }
-        for Y item in other { yield item; }
+        for (Y item in self) yield item;
+        for (Y item in other) yield item;
     }
 
     Tuple<Y, ...'i(I'i:type:YieldType)>~>void zip<type... I>(~self, ~I... others) {
@@ -164,30 +164,30 @@ trait Iterator<Y, R> in type Y~>type R {
     }
 
     bool any<type F>(~self, ~F! f) {
-        for Y item in self { if f(item) { return true; } }
+        for Y item in self { if (f(item)) return true; }
         return false;
     }
 
     bool all<type F>(~self, ~F! f) {
-        for Y item in self { if !f(item) { return false; } }
+        for Y item in self { if (!f(item)) return false; }
         return true;
     }
 
     Y sum(~self) {
         Y! total = 0;
-        for Y item in self { total += item; }
+        for (Y item in self) total += item;
         return total;
     }
 
     usize count(~self) {
         usize! total = 0;
-        for void in self { total++; }
+        for (void in self) total++;
         return total;
     }
 
     Array<Y> toArray(~self) {
         Array<Y>! items = Array<Y>:new();
-        for Y item in self { items.push(~item); }
+        for (Y item in self) items.push(~item);
         return items;
     }
 }

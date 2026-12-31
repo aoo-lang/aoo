@@ -33,12 +33,12 @@ ConsoleDecoder!* consoleDecoder(bool error) => if (error) &stderrDecoder! else &
 
 void*? consoleHandle(StreamFile file) {
     i32 descriptor = _fileno(file);
-    if descriptor < 0 { return void; }
+    if (descriptor < 0) return void;
     isize handle = _get_osfhandle(descriptor);
-    if handle == -1 { return void; }
+    if (handle == -1) return void;
     void*? pointer = handle as usize as void*?;
     u32! mode = 0;
-    if GetConsoleMode(pointer, &mode!) == 0 { return void; }
+    if (GetConsoleMode(pointer, &mode!) == 0) return void;
     return pointer;
 }
 
@@ -47,7 +47,7 @@ bool writeWide(void* handle, u16[] text) {
     for offset < text.len() {
         u32! written = 0;
         u16[] tail = text[offset..];
-        if WriteConsoleW(handle, tail.ptr() as void*, tail.len() as u32, &written!, void) == 0 || written == 0 { return false; }
+        if (WriteConsoleW(handle, tail.ptr() as void*, tail.len() as u32, &written!, void) == 0 || written == 0) return false;
         offset += written as usize;
     }
     return true;
@@ -92,7 +92,7 @@ void writeBytes(StreamFile file, u8[] bytes) {
     for offset < bytes.len() {
         u8[] tail = bytes[offset..];
         usize written = fwrite(tail.ptr() as void*, 1, tail.len(), file);
-        if written == 0 { return; }
+        if (written == 0) return;
         offset += written;
     }
 }
@@ -107,11 +107,11 @@ void writeConsole(void* handle, Decoder! decoder, u8[] bytes) {
             RejectedPrefix => used += appendWide(text[..], used, 0xFFFD);
         };
         if used >= 255 {
-            if !writeWide(handle, text[..used]) { return; }
+            if (!writeWide(handle, text[..used])) return;
             used = 0;
         }
     }
-    if used != 0 { writeWide(handle, text[..used]); }
+    if (used != 0) writeWide(handle, text[..used]);
 }
 
 /// Sends UTF-8 to a Windows console or bytes to a redirected standard stream.
@@ -125,7 +125,7 @@ void writeConsole(void* handle, Decoder! decoder, u8[] bytes) {
 /// // stdout: work complete
 /// ```
 export void writeStandardStream(bool error, u8[] bytes) {
-    if bytes.len() == 0 { return; }
+    if (bytes.len() == 0) return;
     StreamFile file = standardFile(error);
     ConsoleDecoder!* output = consoleDecoder(error);
     _lock_file(file);

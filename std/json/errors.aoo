@@ -24,7 +24,7 @@ public:
 
     trait Display {
         void format<ByteSink S>(self, S! out) {
-            if self.path.len() != 0 { out.appendFormat(self.path, ": "); }
+            if (self.path.len() != 0) out.appendFormat(self.path, ": ");
             out.appendFormat(self.message);
         }
     }

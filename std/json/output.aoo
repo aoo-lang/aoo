@@ -13,19 +13,19 @@ public void appendQuoted(String! out, u8[] text) {
         u8 byte = text[pos];
         if byte >= 0x80 {
             usize width = module:utf8Width(text, pos);
-            if width == 0 { panic("invalid UTF-8 in JSON text"); }
+            if (width == 0) panic("invalid UTF-8 in JSON text");
             pos += width;
             continue;
         }
         if byte >= 32 && byte != '"' && byte != '\\' { pos++; continue; }
         out.append(text[start..pos]);
-        if byte == '"' { out.append("\\\""); }
-        else if byte == '\\' { out.append("\\\\"); }
-        else if byte == 8 { out.append("\\b"); }
-        else if byte == 9 { out.append("\\t"); }
-        else if byte == 10 { out.append("\\n"); }
-        else if byte == 12 { out.append("\\f"); }
-        else if byte == 13 { out.append("\\r"); }
+        if (byte == '"') out.append("\\\"");
+        else if (byte == '\\') out.append("\\\\");
+        else if (byte == 8) out.append("\\b");
+        else if (byte == 9) out.append("\\t");
+        else if (byte == 10) out.append("\\n");
+        else if (byte == 12) out.append("\\f");
+        else if (byte == 13) out.append("\\r");
         else {
             u8[6] encoded = ['\\', 'u', '0', '0', hexDigits[(byte >> 4u32) as usize], hexDigits[(byte & 15) as usize]];
             out.append(encoded[..]);
@@ -49,10 +49,10 @@ public:
     usize indent;
 
     void line(self!, usize depth) {
-        if !self.multiline { return; }
+        if (!self.multiline) return;
         self.text.append("\n");
         for void in 0..depth {
-            for void in 0..self.indent { self.text.append(" "); }
+            for (void in 0..self.indent) self.text.append(" ");
         }
     }
 
@@ -64,13 +64,13 @@ public:
             Unsigned(number) => self.text.appendFormat(number);
             Float(number) {
                 if ((number.toBits() & 0x7FF0000000000000u64) == 0x7FF0000000000000u64) {
-                    if !self.nanAsNull { panic("non-finite JSON number"); }
+                    if (!self.nanAsNull) panic("non-finite JSON number");
                     self.text.append("null");
                     return;
                 }
                 String spelling = String:fromFormat(number);
                 self.text.append(spelling[..]);
-                if !spelling.contains(".") && !spelling.contains("e") && !spelling.contains("E") { self.text.append(".0"); }
+                if (!spelling.contains(".") && !spelling.contains("e") && !spelling.contains("E")) self.text.append(".0");
             }
             Text(text) => appendQuoted(self.text!, text[..]);
             else => panic("expected a JSON leaf");
@@ -79,10 +79,10 @@ public:
 
     void separator(self!, Array<OutputLevel>! levels, bool key) {
         usize depth = levels.len();
-        if depth == 0 { return; }
+        if (depth == 0) return;
         OutputLevel!* containing = &levels[depth - 1]!;
-        if containing->object != key { return; }
-        if !containing->first { self.text.append(","); }
+        if (containing->object != key) return;
+        if (!containing->first) self.text.append(",");
         containing->first! = false;
         self.line(depth);
     }
@@ -102,11 +102,11 @@ public:
                     levels.push({object = true});
                 }
                 EndList {
-                    if !levels.pop().first { self.line(levels.len()); }
+                    if (!levels.pop().first) self.line(levels.len());
                     self.text.append("]");
                 }
                 EndObject {
-                    if !levels.pop().first { self.line(levels.len()); }
+                    if (!levels.pop().first) self.line(levels.len());
                     self.text.append("}");
                 }
                 Key(text) {

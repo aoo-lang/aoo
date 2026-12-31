@@ -17,7 +17,7 @@ public:
 /// SharedPtr<u32> first = SharedPtr:adopt(1u32);
 /// SharedPtr<u32> second = first.share();
 /// *second.getMut()?? = 42;
-/// if *first.get()?? != 42 || first.strongCount() != 2 { return 1; }
+/// if (*first.get()?? != 42 || first.strongCount() != 2) return 1;
 /// ```
 export type SharedPtr<type T> {
     dup = void;
@@ -32,7 +32,7 @@ public:
     /// Creates another owner of the same value. An empty pointer shares as empty.
     SharedPtr<T> share(self) {
         ControlBlock<T>!* block = self.cb else return {};
-        if block->strongCount == !0u64 { panic("shared pointer count exhausted"); }
+        if (block->strongCount == !0u64) panic("shared pointer count exhausted");
         block->strongCount++;
         return {cb = block};
     }

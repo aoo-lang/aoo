@@ -85,7 +85,7 @@ def sticky_hover_bindings(compiler: Path, root: Path) -> None:
         "Array<i32>! scores = Array<i32>:new();\n"
         "scores.push(5);\n"
         "scores.insert(0, 3);\n"
-        "if scores.len() != 2 || scores[0] != 3 || scores.pop() != 5 { return 1; }\n"
+        "if (scores.len() != 2 || scores[0] != 3 || scores.pop() != 5) return 1;\n"
         "```"
     )
     clone_docs = (
@@ -96,7 +96,7 @@ def sticky_hover_bindings(compiler: Path, root: Path) -> None:
         "String! original = String:new(\"oak\");\n"
         "String copy = Clone:clone(original);\n"
         "original[0]! = 'O';\n"
-        "if copy != \"oak\" { return 1; }\n"
+        "if (copy != \"oak\") return 1;\n"
         "```"
     )
     alloc_docs = (
@@ -110,7 +110,7 @@ def sticky_hover_bindings(compiler: Path, root: Path) -> None:
         "*byte := 7;\n"
         "u8 value = *byte;\n"
         "free(byte);\n"
-        "if value != 7 { return 2; }\n"
+        "if (value != 7) return 2;\n"
         "```"
     )
     io_docs = "Buffered byte input and output, standard streams, and byte sources and destinations."

@@ -40,7 +40,7 @@ export ^ panic(u8[] message) {
 /// String! original = String:new("oak");
 /// String copy = Clone:clone(original);
 /// original[0]! = 'O';
-/// if copy != "oak" { return 1; }
+/// if (copy != "oak") return 1;
 /// ```
 export trait Clone {
     /// Returns a copy that can be used and destroyed independently of the original.

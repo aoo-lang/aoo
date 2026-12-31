@@ -35,7 +35,7 @@ public:
         usize! low = 0, high = self.items.len();
         for low < high {
             usize middle = (low + high) / 2;
-            if *self.items[middle].item.key() < key { low = middle + 1; }
+            if (*self.items[middle].item.key() < key) low = middle + 1;
             else high = middle;
         }
         return low;
@@ -73,19 +73,19 @@ public:
 
 TreeCursor<K, V> leading<type K, type V>(TreeNode<K, V>!*? node) {
     TreeNode<K, V>!*! live = node else return {};
-    for live->branches.len() != 0 { live = live->branches[0]; }
+    for (live->branches.len() != 0) live = live->branches[0];
     return {node = live};
 }
 
 TreeCursor<K, V> trailing<type K, type V>(TreeNode<K, V>!*? node) {
     TreeNode<K, V>!*! live = node else return {};
-    for live->branches.len() != 0 { live = live->branches[live->branches.len() - 1]; }
+    for (live->branches.len() != 0) live = live->branches[live->branches.len() - 1];
     return {node = live, index = live->items.len() - 1};
 }
 
 usize branchIndex<type K, type V>(TreeNode<K, V> parent, TreeNode<K, V>* child) {
     for usize index in 0..parent.branches.len() {
-        if parent.branches[index] == child { return index; }
+        if (parent.branches[index] == child) return index;
     }
     panic("sorted container child is detached");
 }
@@ -93,11 +93,11 @@ usize branchIndex<type K, type V>(TreeNode<K, V> parent, TreeNode<K, V>* child) 
 TreeCursor<K, V> following<type K, type V>(TreeCursor<K, V> cursor) {
     TreeNode<K, V>!*! live = cursor.node else return {};
     usize index = cursor.index + 1;
-    if live->branches.len() != 0 { return leading<K, V>(live->branches[index] as TreeNode<K, V>!*?); }
-    if index < live->items.len() { return {node = live, index}; }
+    if (live->branches.len() != 0) return leading<K, V>(live->branches[index] as TreeNode<K, V>!*?);
+    if (index < live->items.len()) return {node = live, index};
     for auto parent = live->parent {
         usize branch = branchIndex<K, V>(*parent, live as TreeNode<K, V>*);
-        if branch < parent->items.len() { return {node = parent, index = branch}; }
+        if (branch < parent->items.len()) return {node = parent, index = branch};
         live = parent;
     }
     return {};
@@ -124,11 +124,9 @@ K*~>void readKeys<type K>(~TreeCursor<K, void> start, ~TreeCursor<K, void> stop)
 void splitChild<type K, type V>(TreeNode<K, V>!* parent, usize index) {
     TreeNode<K, V>!* left = parent->branches[index];
     TreeNode<K, V>!* right = createNode<K, V>(parent as TreeNode<K, V>!*?);
-    for left->items.len() > minimum + 1 { right->items.push(left->items.remove(minimum + 1)); }
+    for (left->items.len() > minimum + 1) right->items.push(left->items.remove(minimum + 1));
     if left->branches.len() != 0 {
-        for left->branches.len() > minimum + 1 {
-            attach<K, V>(right, right->branches.len(), left->branches.remove(minimum + 1));
-        }
+        for (left->branches.len() > minimum + 1) attach<K, V>(right, right->branches.len(), left->branches.remove(minimum + 1));
     }
     parent->items.insert(index, left->items.pop());
     attach<K, V>(parent, index + 1, right);
@@ -145,7 +143,7 @@ Entry<K, V>!* insertAbsent<type K, type V>(TreeNode<K, V>!* node, ~TreeSlot<K, V
         }
         if live->branches[at]->items.len() == maximum {
             splitChild<K, V>(live, at);
-            if *live->items[at].item.key() < *key { at++; }
+            if (*live->items[at].item.key() < *key) at++;
         }
         live = live->branches[at];
     }
@@ -155,24 +153,22 @@ void borrowFromLeft<type K, type V>(TreeNode<K, V>!* parent, usize index) {
     TreeNode<K, V>!* left = parent->branches[index - 1], child = parent->branches[index];
     TreeSlot<K, V> moved = replace(&parent->items[index - 1]!, left->items.pop());
     child->items.insert(0, ~moved);
-    if left->branches.len() != 0 { attach<K, V>(child, 0, left->branches.pop()); }
+    if (left->branches.len() != 0) attach<K, V>(child, 0, left->branches.pop());
 }
 
 void borrowFromRight<type K, type V>(TreeNode<K, V>!* parent, usize index) {
     TreeNode<K, V>!* child = parent->branches[index], right = parent->branches[index + 1];
     TreeSlot<K, V> moved = replace(&parent->items[index]!, right->items.remove(0));
     child->items.push(~moved);
-    if right->branches.len() != 0 { attach<K, V>(child, child->branches.len(), right->branches.remove(0)); }
+    if (right->branches.len() != 0) attach<K, V>(child, child->branches.len(), right->branches.remove(0));
 }
 
 TreeNode<K, V>!* mergeChildren<type K, type V>(TreeNode<K, V>!* parent, usize index) {
     TreeNode<K, V>!* left = parent->branches[index];
     TreeNode<K, V>!* right = parent->branches.remove(index + 1);
     left->items.push(parent->items.remove(index));
-    for right->items.len() != 0 { left->items.push(right->items.remove(0)); }
-    for right->branches.len() != 0 {
-        attach<K, V>(left, left->branches.len(), right->branches.remove(0));
-    }
+    for (right->items.len() != 0) left->items.push(right->items.remove(0));
+    for (right->branches.len() != 0) attach<K, V>(left, left->branches.len(), right->branches.remove(0));
     ~*right;
     free(right);
     return left;
@@ -220,8 +216,8 @@ public:
         TreeNode<K, V>!*?! node = self.root;
         for auto live = node {
             usize at = live->position(key);
-            if at < live->items.len() { result = {node = live, index = at}; }
-            if live->branches.len() == 0 { return result; }
+            if (at < live->items.len()) result = {node = live, index = at};
+            if (live->branches.len() == 0) return result;
             node = live->branches[at];
         }
         return result;
@@ -230,15 +226,15 @@ public:
     TreeCursor<K, V> lookup<type Q>(self, Q key) {
         TreeCursor<K, V> cursor = self.lowerBound(key);
         Entry<K, V>!* item = cursor.item() else return {};
-        if key < *item->key() { return {}; }
+        if (key < *item->key()) return {};
         return cursor;
     }
 
     Entry<K, V>!*? find<type Q>(self, Q key) => self.lookup(key).item();
 
     Entry<K, V>!* add(self!, ~TreeSlot<K, V> slot) {
-        if self.count == !0usize { panic("sorted container length overflow"); }
-        if self.root == void { self.root = createNode<K, V>(void); }
+        if (self.count == !0usize) panic("sorted container length overflow");
+        if (self.root == void) self.root = createNode<K, V>(void);
         TreeNode<K, V>!*! node = self.root??;
         if node->items.len() == maximum {
             TreeNode<K, V>!* root = createNode<K, V>(void);
@@ -254,7 +250,7 @@ public:
 
     Option<Pair<K, V>> remove<type Q>(self!, Q key) {
         TreeCursor<K, V> selected = self.lookup(key);
-        if selected.node == void { return None; }
+        if (selected.node == void) return None;
         TreeNode<K, V>!* root = self.root??;
         // Mutations start after the query has been resolved to an entry.
         TreeSlot<K, V> gone = removeAt<K, V>(selected);
@@ -299,7 +295,7 @@ Pair<K, V>~>void drainNode<type K, type V>(~TreeNode<K, V>!* node) {
         if node->branches.len() != 0 {
             // Retain ownership while the frame is suspended in the child's iterator.
             TreeNode<K, V>!* child = node->branches[0];
-            for auto item in drainNode<K, V>(child) { yield item; }
+            for (auto item in drainNode<K, V>(child)) yield item;
             node->branches.remove(0);
             ~*child;
             free(child);
@@ -313,18 +309,18 @@ Pair<K, V>~>void drainNode<type K, type V>(~TreeNode<K, V>!* node) {
 
 Pair<K, V>~>void consumeTree<type K, type V>(~OrderedTree<K, V> tree) {
     if auto root = tree.root {
-        for auto item in drainNode<K, V>(root) { yield item; }
+        for (auto item in drainNode<K, V>(root)) yield item;
     }
 }
 
 K~>void consumeKeys<type K>(~OrderedTree<K, void> tree) {
-    for auto item in consumeTree<K, void>(~tree) { yield item.first; }
+    for (auto item in consumeTree<K, void>(~tree)) yield item.first;
 }
 
 TreeCursor<K, V> beginRange<type K, type V, type Q>(OrderedTree<K, V> tree, Q from, Q to) {
     TreeCursor<K, V> cursor = tree.lowerBound(from);
     Entry<K, V>!* item = cursor.item() else return {};
-    if *item->key() < to { return cursor; }
+    if (*item->key() < to) return cursor;
     return {};
 }
 
@@ -339,7 +335,7 @@ TreeCursor<K, V> beginRange<type K, type V, type Q>(OrderedTree<K, V> tree, Q fr
 /// SortedMap<u64, u32>! values = SortedMap<u64, u32>:new();
 /// values.insert(3, 30);
 /// values.insert(1, 10);
-/// if values[1] != 10 || *values.first()??->key() != 1 { return 1; }
+/// if (values[1] != 10 || *values.first()??->key() != 1) return 1;
 /// ```
 export type SortedMap<Ordered K, type V> {
     OrderedTree<K, V> tree;
@@ -380,9 +376,7 @@ public:
     ///
     /// The unused incoming key is destroyed. Adding a new key returns None and may panic on allocation failure.
     Option<V> insert(self!, ~K key, ~V value) {
-        if auto existing = self.tree.find(key) {
-            return Some(replace(&existing->value!, ~value));
-        }
+        if (auto existing = self.tree.find(key)) return Some(replace(&existing->value!, ~value));
         self.tree.add({item = module:makeEntry<K, V>(~key, ~value)});
         return None;
     }
@@ -397,7 +391,7 @@ public:
     ///
     /// Otherwise inserts the entry and borrows the inserted value. May panic on allocation failure.
     V!* getOrInsert(self!, ~K key, ~V value) {
-        if auto entry = self.tree.find(key) { return &entry->value!; }
+        if (auto entry = self.tree.find(key)) return &entry->value!;
         return &self.tree.add({item = module:makeEntry<K, V>(~key, ~value)})->value!;
     }
 
@@ -451,8 +445,8 @@ public:
 /// ```aoo
 /// import std:container:SortedSet;
 /// SortedSet<u64>! keys = SortedSet<u64>:new();
-/// if !keys.insert(7) || !keys.insert(3) || keys.insert(7) { return 1; }
-/// if *keys.first()?? != 3 || !keys.contains(7u32) { return 2; }
+/// if (!keys.insert(7) || !keys.insert(3) || keys.insert(7)) return 1;
+/// if (*keys.first()?? != 3 || !keys.contains(7u32)) return 2;
 /// ```
 export type SortedSet<Ordered K> {
     OrderedTree<K, void> tree;
@@ -478,7 +472,7 @@ public:
     ///
     /// May panic on allocation failure.
     bool insert(self!, ~K key) {
-        if self.tree.find(key) != void { return false; }
+        if (self.tree.find(key) != void) return false;
         self.tree.add({item = module:makeEntry<K, void>(~key, void)});
         return true;
     }

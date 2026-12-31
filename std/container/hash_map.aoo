@@ -23,7 +23,7 @@ trait HashMapAccess<Hash K, type V> {
 /// HashMap<u32, u32>! counts = HashMap<u32, u32>:new();
 /// counts.insert(7, 10);
 /// counts[7u8]! += 2;
-/// if counts[7] != 12 { return 1; }
+/// if (counts[7] != 12) return 1;
 /// ```
 export type HashMap<Hash K, type V> {
     module:ProbeTable<Entry<K, V>> table;
@@ -45,7 +45,7 @@ export type HashMap<Hash K, type V> {
     trait HashMapAccess<K, V> {
         Entry<K, V>*? findEntry<Hash Q>(self, Q key) {
             module:Probe probe = self.find(key, Hash:hash(key, self.seedValue));
-            if probe.state != module:ProbeState:Hit { return void; }
+            if (probe.state != module:ProbeState:Hit) return void;
             return self.table.entry(probe.index);
         }
     }
@@ -66,7 +66,7 @@ public:
     /// Borrows the value mutably, or returns null when the key is absent.
     V!*? getMut<Hash Q := K>(self!, Q key) {
         module:Probe probe = self.find(key, Hash:hash(key, self.seedValue));
-        if probe.state != module:ProbeState:Hit { return void; }
+        if (probe.state != module:ProbeState:Hit) return void;
         return &self.table.entryMut(probe.index)->value!;
     }
 
@@ -82,9 +82,7 @@ public:
     Option<V> insert(self!, ~K key, ~V value) {
         u64 hash = Hash:hash(key, self.seedValue);
         module:Probe probe = self.find(key, hash);
-        if probe.state == module:ProbeState:Hit {
-            return Some(replace(&self.table.entryMut(probe.index)->value!, ~value));
-        }
+        if (probe.state == module:ProbeState:Hit) return Some(replace(&self.table.entryMut(probe.index)->value!, ~value));
         self.add(probe, hash, module:makeEntry<K, V>(~key, ~value));
         return None;
     }
@@ -97,7 +95,7 @@ public:
     V!* getOrInsert(self!, ~K key, ~V value) {
         u64 hash = Hash:hash(key, self.seedValue);
         module:Probe probe = self.find(key, hash);
-        if probe.state == module:ProbeState:Hit { return &self.table.entryMut(probe.index)->value!; }
+        if (probe.state == module:ProbeState:Hit) return &self.table.entryMut(probe.index)->value!;
         usize index = self.add(probe, hash, module:makeEntry<K, V>(~key, ~value));
         return &self.table.entryMut(index)->value!;
     }
@@ -105,7 +103,7 @@ public:
     /// Destroys an equal stored key and returns its value, or returns `None`.
     Option<V> remove<Hash Q := K>(self!, Q key) {
         module:Probe probe = self.find(key, Hash:hash(key, self.seedValue));
-        if probe.state != module:ProbeState:Hit { return None; }
+        if (probe.state != module:ProbeState:Hit) return None;
         auto removed = self.table.remove(probe.index);
         Pair<K, V> parts = module:takeEntry(~removed.item);
         return Some(~parts.second);
@@ -119,9 +117,7 @@ public:
     /// Pointers and slices are copied as views.
     HashMap<K, V> clone(self) if canCopy<K> && canCopy<V> {
         HashMap<K, V>! result = {table = module:ProbeTable<Entry<K, V>>:new(), seedValue = self.seedValue};
-        for auto entry in self {
-            result.insert(copyValue(*entry.key()), copyValue(entry.value));
-        }
+        for (auto entry in self) result.insert(copyValue(*entry.key()), copyValue(entry.value));
         return result;
     }
 
@@ -132,7 +128,7 @@ public:
     /// Yields read-only pointers to the live entries.
     Entry<K, V>*~>void op in(self) {
         for usize position in 0..self.table.capacity() {
-            if self.table.occupied(position) { yield self.table.entry(position); }
+            if (self.table.occupied(position)) yield self.table.entry(position);
         }
     }
 
@@ -141,7 +137,7 @@ public:
     /// Modify only `value`. Keep each entry in its original slot and do not replace, move out or swap whole entries.
     Entry<K, V>!*~>void op in!(self!) {
         for usize position in 0..self.table.capacity() {
-            if self.table.occupied(position) { yield self.table.entryMut(position); }
+            if (self.table.occupied(position)) yield self.table.entryMut(position);
         }
     }
 
@@ -169,7 +165,7 @@ public:
 /// ```aoo
 /// import std:container:HashSet;
 /// HashSet<u32>! selected = HashSet<u32>:new();
-/// if !selected.insert(4) || selected.insert(4) || !selected.contains(4u8) { return 1; }
+/// if (!selected.insert(4) || selected.insert(4) || !selected.contains(4u8)) return 1;
 /// ```
 export type HashSet<Hash K> {
     HashMap<K, void> items;
@@ -212,13 +208,13 @@ public:
 
     /// Yields read-only pointers to the live keys.
     K*~>void op in(self) {
-        for auto entry in self.items { yield entry.key(); }
+        for (auto entry in self.items) yield entry.key();
     }
 
     /// Takes the set and yields its owned keys in unspecified order.
     ///
     /// Destroying the iterator also destroys any keys that have not been yielded.
     K~>void intoEntries(~self) {
-        for Pair<K, void> entry in self.items.intoEntries() { yield entry.first; }
+        for (Pair<K, void> entry in self.items.intoEntries()) yield entry.first;
     }
 }

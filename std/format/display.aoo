@@ -10,7 +10,7 @@ import std:io:ByteSink;
 /// import std:{text:String, format:Display};
 /// String! text = String:new("");
 /// Display:format(42u32, text!);
-/// if text != "42" { return 1; }
+/// if (text != "42") return 1;
 /// ```
 export trait Display {
     /// Writes the value's display bytes to `out`, leaving existing bytes in place.

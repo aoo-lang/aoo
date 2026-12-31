@@ -22,9 +22,9 @@ public:
     trait CStringStorage {
         CString copy(u8[] text) {
             usize length = text.len();
-            if length == !0usize { panic("C string length overflow"); }
+            if (length == !0usize) panic("C string length overflow");
             u8!* data = allocRaw(length + 1) as u8!*? else panic("allocation failed");
-            for usize i in 0..length { data[i] := text[i]; }
+            for (usize i in 0..length) data[i] := text[i];
             data[length] := 0;
             return {bytes = data};
         }
@@ -40,9 +40,9 @@ public:
 /// ```aoo
 /// import std:text:{CString, toCString};
 /// CString name = toCString("oak") else return 1;
-/// if name.ptr()[0usize] != 'o' || name.ptr()[3usize] != 0 { return 2; }
+/// if (name.ptr()[0usize] != 'o' || name.ptr()[3usize] != 0) return 2;
 /// ```
 export Option<CString> toCString(u8[] text) {
-    if contains(text, "\0") { return None; }
+    if (contains(text, "\0")) return None;
     return Some((CStringStorage in CString):copy(text));
 }

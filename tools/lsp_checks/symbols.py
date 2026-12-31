@@ -269,12 +269,15 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
             check(len(trees) == 1, f"std/{name}: expected one CST, got {list(trees)}")
             nodes = next(iter(trees.values())).nodes
             arrows: list[tuple[int, int, str]] = []
+            assignments: list[Message] = []
             for parent in nodes:
                 for child_index in parent.children:
                     leaf = nodes[child_index].leaf
                     if leaf is None:
                         continue
                     first, last = leaf.span
+                    if original[first:last] == b"=" and parent.kind == "AssignmentExpression":
+                        assignments.append(position(first, original))
                     if original[first:last] != b"=>":
                         continue
                     kind = parent.kind
@@ -299,7 +302,7 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
                     role = "field initializer"
                 elif prefix.startswith("    usize count"):
                     role = "field default"
-                elif re.fullmatch(r"\s*\w+(?:\.\w+)*\s*", prefix.rsplit("{", 1)[-1]):
+                elif item["range"]["start"] in assignments:
                     role = "assignment"
                 elif prefix.startswith("export type "):
                     role = "type alias"

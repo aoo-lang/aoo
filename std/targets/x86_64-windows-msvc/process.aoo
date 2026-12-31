@@ -9,7 +9,7 @@ bool argumentSpace(u16 unit) => unit == 32 || unit == 9;
 
 usize wideLength(u16* text) {
     usize! length = 0;
-    for text[length] != 0 { length++; }
+    for (text[length] != 0) length++;
     return length;
 }
 
@@ -18,9 +18,9 @@ String argument(u16[] text, usize!* cursor, bool executable) {
     bool! quoted = false;
     for *cursor < text.len() {
         u16 unit = text[*cursor];
-        if !quoted && argumentSpace(unit) { break; }
+        if (!quoted && argumentSpace(unit)) break;
         if executable {
-            if unit == 34 { quoted = !quoted; }
+            if (unit == 34) quoted = !quoted;
             else units.push(unit);
             (*cursor)++;
             continue;
@@ -31,7 +31,7 @@ String argument(u16[] text, usize!* cursor, bool executable) {
             backslashes++;
         }
         if *cursor < text.len() && text[*cursor] == 34 {
-            for void in 0..(backslashes / 2) { units.push(92); }
+            for (void in 0..(backslashes / 2)) units.push(92);
             (*cursor)++;
             if ((backslashes & 1) != 0) { units.push(34); }
             else if quoted && *cursor < text.len() && text[*cursor] == 34 {
@@ -41,8 +41,8 @@ String argument(u16[] text, usize!* cursor, bool executable) {
             else quoted = !quoted;
             continue;
         }
-        for void in 0..backslashes { units.push(92); }
-        if *cursor == text.len() || (!quoted && argumentSpace(text[*cursor])) { break; }
+        for (void in 0..backslashes) units.push(92);
+        if (*cursor == text.len() || (!quoted && argumentSpace(text[*cursor]))) break;
         units.push(text[*cursor]);
         (*cursor)++;
     }
@@ -55,7 +55,7 @@ String argument(u16[] text, usize!* cursor, bool executable) {
 ///
 /// ```aoo
 /// import std:process:args;
-/// if args().len() == 0 { return 1; }
+/// if (args().len() == 0) return 1;
 /// ```
 export Array<String> args() {
     u16* command = GetCommandLineW() else panic("command line unavailable");
@@ -64,8 +64,8 @@ export Array<String> args() {
     usize! position = 0;
     result.push(argument(text, &position!, true));
     for position < text.len() {
-        for position < text.len() && argumentSpace(text[position]) { position++; }
-        if position < text.len() { result.push(argument(text, &position!, false)); }
+        for (position < text.len() && argumentSpace(text[position])) position++;
+        if (position < text.len()) result.push(argument(text, &position!, false));
     }
     return result;
 }
@@ -77,16 +77,16 @@ export Option<String> env(u8[] name) {
     Array<u16> wide = toWide(name) else return None;
     u16* key = wide[..].ptr();
     u32! capacity = GetEnvironmentVariableW(key, void, 0);
-    if capacity == 0 { return None; }
+    if (capacity == 0) return None;
     for {
         Array<u16>! units = Array<u16>:new();
         units.reserve(capacity as usize);
-        for void in 0..(capacity as usize) { units.push(0); }
+        for (void in 0..(capacity as usize)) units.push(0);
         u16![] storage = units![..];
         SetLastError(0);
         u32 length = GetEnvironmentVariableW(key, storage.ptr(), capacity);
-        if length == 0 && GetLastError() != 0 { return None; }
-        if length < capacity { return Some(fromWide(units[..(length as usize)])); }
+        if (length == 0 && GetLastError() != 0) return None;
+        if (length < capacity) return Some(fromWide(units[..(length as usize)]));
         capacity = length;
     }
 }

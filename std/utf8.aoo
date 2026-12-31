@@ -19,7 +19,7 @@ export enum Feed {
 /// import std:internal:utf8:Decoder;
 /// Decoder! decoder = {};
 /// match decoder.feed(0x41) {
-///     Scalar(value) { if value != 0x41 { return 1; } }
+///     Scalar(value) { if (value != 0x41) return 1; }
 ///     else { return 2; }
 /// };
 /// ```
@@ -39,11 +39,11 @@ public:
             self.low = 0x80;
             self.high = 0xBF;
             self.remaining--;
-            if self.remaining == 0 { return Scalar(self.scalar); }
+            if (self.remaining == 0) return Scalar(self.scalar);
             return Waiting;
         }
-        if byte < 0x80u8 { return Scalar(byte as u32); }
-        if byte < 0xC2u8 || byte > 0xF4u8 { return Scalar(0xFFFD); }
+        if (byte < 0x80u8) return Scalar(byte as u32);
+        if (byte < 0xC2u8 || byte > 0xF4u8) return Scalar(0xFFFD);
 
         self.low = 0x80;
         self.high = 0xBF;
@@ -54,14 +54,14 @@ public:
         else if byte < 0xF0u8 {
             self.scalar = (byte & 0x0Fu8) as u32;
             self.remaining = 2;
-            if byte == 0xE0u8 { self.low = 0xA0; }
-            if byte == 0xEDu8 { self.high = 0x9F; }
+            if (byte == 0xE0u8) self.low = 0xA0;
+            if (byte == 0xEDu8) self.high = 0x9F;
         }
         else {
             self.scalar = (byte & 0x07u8) as u32;
             self.remaining = 3;
-            if byte == 0xF0u8 { self.low = 0x90; }
-            if byte == 0xF4u8 { self.high = 0x8F; }
+            if (byte == 0xF0u8) self.low = 0x90;
+            if (byte == 0xF4u8) self.high = 0x8F;
         }
         return Waiting;
     }

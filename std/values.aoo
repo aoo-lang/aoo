@@ -12,7 +12,7 @@ import std:internal:copy:{canCopy, copyValue};
 /// import std:Option;
 /// Option<u8> selected = Some(3);
 /// u8 count = selected else return 1;
-/// if count != 3 { return 2; }
+/// if (count != 3) return 2;
 /// ```
 export enum Option<type T> {
     /// Holds the available value.
@@ -39,7 +39,7 @@ else:
 /// import std:Result;
 /// Result<u8, u8[]> reply = Ok(42);
 /// u8 number = reply else return 1;
-/// if number != 42 { return 2; }
+/// if (number != 42) return 2;
 /// ```
 export enum Result<type T, type E> {
     /// Holds a successful result.
@@ -84,7 +84,7 @@ public:
 /// import std:Tuple;
 /// Tuple<u8, bool> reply = [6, true];
 /// auto [count, ready] = reply;
-/// if count != 6 || !ready { return 1; }
+/// if (count != 6 || !ready) return 1;
 /// ```
 export type Tuple<type... Ts> [
     /// The elements in declaration order.

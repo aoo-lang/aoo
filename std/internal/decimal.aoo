@@ -14,12 +14,12 @@ public:
 }
 
 FloatLayout layout<Float T>() {
-    if T == f32 { return {fractionBits = 23, exponentBias = 127, infinity = 0x7F800000, sign = 0x80000000}; }
+    if (T == f32) return {fractionBits = 23, exponentBias = 127, infinity = 0x7F800000, sign = 0x80000000};
     return {fractionBits = 52, exponentBias = 1023, infinity = 0x7FF0000000000000, sign = 0x8000000000000000};
 }
 
 u64 floatBits<Float T>(T value) {
-    if T == f32 { return (value as f32).toBits() as u64; }
+    if (T == f32) return (value as f32).toBits() as u64;
     return (value as f64).toBits();
 }
 
@@ -33,9 +33,7 @@ BinaryFloat binaryFloat(FloatLayout encoding, u64 positiveBits) {
     u64 scale = positiveBits >> encoding.fractionBits;
     u64 hidden = 1u64 << encoding.fractionBits;
     u64 fraction = positiveBits & (hidden - 1);
-    if scale == 0 {
-        return {significand = fraction, exponent = 1 - encoding.exponentBias - (encoding.fractionBits as i32)};
-    }
+    if (scale == 0) return {significand = fraction, exponent = 1 - encoding.exponentBias - (encoding.fractionBits as i32)};
     return {significand = fraction | hidden, exponent = (scale as i32) - encoding.exponentBias - (encoding.fractionBits as i32)};
 }
 
@@ -67,11 +65,11 @@ Decimal exactDecimal(BinaryFloat value) {
     limbs[0] = (significand % 1000000000) as u32;
     limbs[1] = (significand / 1000000000) as u32;
     usize! used = 1;
-    if limbs[1] != 0 { used = 2; }
+    if (limbs[1] != 0) used = 2;
 
     bool fractional = exponent < 0;
     i32! remaining = exponent;
-    if fractional { remaining = -exponent; }
+    if (fractional) remaining = -exponent;
     for remaining > 0 {
         i32! chunk = 29;
         u64! factor = 2;
@@ -111,12 +109,12 @@ Decimal exactDecimal(BinaryFloat value) {
     }
     result.length = (used - 1) * 9 + leading;
     result.point = result.length as i32;
-    if fractional { result.point += exponent; }
+    if (fractional) result.point += exponent;
     usize! cursor = result.length;
     for usize group in 0..used {
         u32! limb = limbs[group];
         usize! places = 9;
-        if group + 1 == used { places = leading; }
+        if (group + 1 == used) places = leading;
         for void in 0..places {
             cursor--;
             result.digits[cursor] = ((limb % 10) as u8) + '0';
@@ -134,46 +132,46 @@ Decimal midpoint(FloatLayout encoding, u64 lowerBits) {
 }
 
 i32 compareDecimal(u8[] digits, i32 point, bool sticky, Decimal right) {
-    if point < right.point { return -1; }
-    if point > right.point { return 1; }
+    if (point < right.point) return -1;
+    if (point > right.point) return 1;
     usize! width = digits.len();
-    if width < right.length { width = right.length; }
+    if (width < right.length) width = right.length;
     for usize i in 0..width {
         u8! a = '0', b = '0';
-        if i < digits.len() { a = digits[i]; }
-        if i < right.length { b = right.digits[i]; }
-        if a < b { return -1; }
-        if a > b { return 1; }
+        if (i < digits.len()) a = digits[i];
+        if (i < right.length) b = right.digits[i];
+        if (a < b) return -1;
+        if (a > b) return 1;
     }
-    if sticky { return 1; }
+    if (sticky) return 1;
     return 0;
 }
 
 public Option<T> roundingValue<Float T>(Decimal decimal, bool negative) {
     FloatLayout encoding = layout<T>();
     u64! low = 0;
-    if decimal.length != 0 && decimal.point > 309 { return None; }
+    if (decimal.length != 0 && decimal.point > 309) return None;
     if decimal.length != 0 && decimal.point >= -323 {
         u64! high = encoding.infinity;
         for low < high {
             u64 middle = low + (high - low) / 2;
             Decimal boundary = midpoint(encoding, middle);
             i32 order = compareDecimal(decimal.digits[..decimal.length], decimal.point, decimal.sticky, boundary);
-            if order > 0 || (order == 0 && middle % 2 != 0) { low = middle + 1; }
+            if (order > 0 || (order == 0 && middle % 2 != 0)) low = middle + 1;
             else high = middle;
         }
-        if low == encoding.infinity { return None; }
+        if (low == encoding.infinity) return None;
     }
-    if negative { low |= encoding.sign; }
-    if T == f32 { return Some(f32:fromBits(low as u32) as T); }
+    if (negative) low |= encoding.sign;
+    if (T == f32) return Some(f32:fromBits(low as u32) as T);
     return Some(f64:fromBits(low) as T);
 }
 
 bool roundUp(Decimal value, usize position, bool odd) {
-    if position >= value.length || value.digits[position] < '5' { return false; }
-    if value.digits[position] > '5' || odd { return true; }
+    if (position >= value.length || value.digits[position] < '5') return false;
+    if (value.digits[position] > '5' || odd) return true;
     for usize i in position + 1..value.length {
-        if value.digits[i] != '0' { return true; }
+        if (value.digits[i] != '0') return true;
     }
     return false;
 }
@@ -191,7 +189,7 @@ DecimalDigits unsignedDigits(u64 value) {
         result.start--;
         result.text[result.start] = ((remaining % 10) as u8) + '0';
         remaining /= 10;
-        if remaining == 0 { break; }
+        if (remaining == 0) break;
     }
     return result;
 }
@@ -212,13 +210,13 @@ public:
 }
 
 ShortestDecimal shortestDecimal<Float T>(Decimal exact, FloatLayout encoding, u64 bits) {
-    if bits == 0 { return {coefficient = 0, power = 0}; }
+    if (bits == 0) return {coefficient = 0, power = 0};
     Decimal lower = midpoint(encoding, bits - 1);
     Decimal upper = midpoint(encoding, bits);
     bool even = bits % 2 == 0;
     usize! places = 17;
-    if T == f32 { places = 9; }
-    if exact.length < places { places = exact.length; }
+    if (T == f32) places = 9;
+    if (exact.length < places) places = exact.length;
     u64! prefix = 0;
     for usize i in 0..places {
         prefix = prefix * 10 + ((exact.digits[i] - '0') as u64);
@@ -229,9 +227,9 @@ ShortestDecimal shortestDecimal<Float T>(Decimal exact, FloatLayout encoding, u6
             nearest = prefix + 1;
             alternate = prefix;
         }
-        if roundsTo(nearest, power, lower, upper, even) { return {coefficient = nearest, power}; }
+        if (roundsTo(nearest, power, lower, upper, even)) return {coefficient = nearest, power};
         // The interval of a power of two can extend farther above than below.
-        if roundsTo(alternate, power, lower, upper, even) { return {coefficient = alternate, power}; }
+        if (roundsTo(alternate, power, lower, upper, even)) return {coefficient = alternate, power};
     }
     panic("finite floating-point number did not round trip");
 }
@@ -273,7 +271,7 @@ usize fixedText(u8![] output, u8[] digits, i32 point, usize places) {
     }
     else for usize i in 0..(point as usize) {
             output[written] = '0';
-            if i < digits.len() { output[written] = digits[i]; }
+            if (i < digits.len()) output[written] = digits[i];
             written++;
         }
     if places > 0 {
@@ -282,7 +280,7 @@ usize fixedText(u8![] output, u8[] digits, i32 point, usize places) {
         for usize i in 0..places {
             i32 offset = point + (i as i32);
             output[written] = '0';
-            if offset >= 0 && (offset as usize) < digits.len() { output[written] = digits[offset as usize]; }
+            if (offset >= 0 && (offset as usize) < digits.len()) output[written] = digits[offset as usize];
             written++;
         }
     }
@@ -290,9 +288,9 @@ usize fixedText(u8![] output, u8[] digits, i32 point, usize places) {
 }
 
 bool writeSpecialFloat<ByteSink S>(FloatLayout encoding, u64 raw, u64 bits, S! out) {
-    if bits < encoding.infinity { return false; }
-    if bits > encoding.infinity { ByteSink:append(out!, "nan"); }
-    else if raw != bits { ByteSink:append(out!, "-inf"); }
+    if (bits < encoding.infinity) return false;
+    if (bits > encoding.infinity) ByteSink:append(out!, "nan");
+    else if (raw != bits) ByteSink:append(out!, "-inf");
     else ByteSink:append(out!, "inf");
     return true;
 }
@@ -302,7 +300,7 @@ export void writeFloat<Float T, ByteSink S>(T x, S! out) {
     FloatLayout encoding = layout<T>();
     u64 raw = floatBits(x);
     u64 bits = raw & (encoding.sign - 1);
-    if writeSpecialFloat(encoding, raw, bits, out!) { return; }
+    if (writeSpecialFloat(encoding, raw, bits, out!)) return;
     Decimal exact = exactDecimal(binaryFloat(encoding, bits));
     ShortestDecimal shortest = shortestDecimal<T>(exact, encoding, bits);
     u64! coefficient = shortest.coefficient;
@@ -320,11 +318,11 @@ export void writeFloat<Float T, ByteSink S>(T x, S! out) {
     if point >= -3 && point <= 16 {
         i32 fraction = (significant.len() as i32) - point;
         usize! places = 1;
-        if fraction > 0 { places = fraction as usize; }
+        if (fraction > 0) places = fraction as usize;
         length = fixedText(destination, significant, point, places);
     }
     else length = scientificText(destination, significant, point - 1);
-    if raw != bits { ByteSink:append(out!, "-"); }
+    if (raw != bits) ByteSink:append(out!, "-");
     ByteSink:append(out!, text[..length]);
 }
 
@@ -335,7 +333,7 @@ void appendZeros<ByteSink S>(S! out, usize count) {
         ByteSink:append(out!, zeros[..]);
         remaining -= 64;
     }
-    if remaining != 0 { ByteSink:append(out!, zeros[..remaining]); }
+    if (remaining != 0) ByteSink:append(out!, zeros[..remaining]);
 }
 
 /// Writes a floating-point value with a fixed number of decimal places.
@@ -343,11 +341,11 @@ export void writeFixedFloat<Float T, ByteSink S>(T x, usize digits, S! out) {
     FloatLayout encoding = layout<T>();
     u64 raw = floatBits(x);
     u64 bits = raw & (encoding.sign - 1);
-    if writeSpecialFloat(encoding, raw, bits, out!) { return; }
+    if (writeSpecialFloat(encoding, raw, bits, out!)) return;
     Decimal! exact = exactDecimal(binaryFloat(encoding, bits));
     // A binary64 has at most 1074 fractional decimal places. Extra digits are zeros.
     usize! places = digits;
-    if places > 1074 { places = 1074; }
+    if (places > 1074) places = 1074;
     i32 keep = exact.point + (places as i32);
     if keep <= 0 {
         bool up = keep == 0 && roundUp(exact, 0, false);
@@ -368,9 +366,7 @@ export void writeFixedFloat<Float T, ByteSink S>(T x, usize digits, S! out) {
                 cursor--;
                 exact.digits[cursor] = '0';
             }
-            if cursor > 0 {
-                exact.digits[cursor - 1]++;
-            }
+            if (cursor > 0) exact.digits[cursor - 1]++;
             else {
                 exact.digits[0] = '1';
                 exact.point++;
@@ -381,7 +377,7 @@ export void writeFixedFloat<Float T, ByteSink S>(T x, usize digits, S! out) {
     u8[1384]! text = [0; 1384];
     u8![] destination = text[..];
     usize written = fixedText(destination, exact.digits[..exact.length], exact.point, places);
-    if raw != bits { ByteSink:append(out!, "-"); }
+    if (raw != bits) ByteSink:append(out!, "-");
     ByteSink:append(out!, text[..written]);
     appendZeros(out!, digits - places);
 }

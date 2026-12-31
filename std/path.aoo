@@ -6,7 +6,7 @@ import std:{Option, text:String};
 bool separator(u8 byte) => byte == '/' || byte == '\\';
 
 bool drivePrefix(u8[] path) {
-    if path.len() < 2 || path[1] != ':' { return false; }
+    if (path.len() < 2 || path[1] != ':') return false;
     u8 first = path[0];
     return (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z');
 }
@@ -14,19 +14,19 @@ bool drivePrefix(u8[] path) {
 usize rootEnd(u8[] path) {
     usize length = path.len();
     if drivePrefix(path) { return if (length > 2 && separator(path[2])) 3 else 2; }
-    if length == 0 || !separator(path[0]) { return 0; }
-    if length < 2 || !separator(path[1]) { return 1; }
+    if (length == 0 || !separator(path[0])) return 0;
+    if (length < 2 || !separator(path[1])) return 1;
     usize! end = 2;
-    for end < length && !separator(path[end]) { end++; }
-    for end < length && separator(path[end]) { end++; }
-    for end < length && !separator(path[end]) { end++; }
-    if end < length { return end + 1; }
+    for (end < length && !separator(path[end])) end++;
+    for (end < length && separator(path[end])) end++;
+    for (end < length && !separator(path[end])) end++;
+    if (end < length) return end + 1;
     return end;
 }
 
 usize trimmedEnd(u8[] path, usize root) {
     usize! end = path.len();
-    for end > root && separator(path[end - 1]) { end--; }
+    for (end > root && separator(path[end - 1])) end--;
     return end;
 }
 
@@ -36,15 +36,15 @@ usize trimmedEnd(u8[] path, usize root) {
 ///
 /// ```aoo
 /// import module std:path;
-/// if path:join("logs", "today") != "logs\\today" { return 1; }
-/// if path:join("logs", "C:/today") != "C:/today" { return 2; }
+/// if (path:join("logs", "today") != "logs\\today") return 1;
+/// if (path:join("logs", "C:/today") != "C:/today") return 2;
 /// ```
 export String join(u8[] base, u8[] part) {
-    if base.len() == 0 || drivePrefix(part) { return String:new(part); }
-    if part.len() > 0 && separator(part[0]) { return String:new(part); }
+    if (base.len() == 0 || drivePrefix(part)) return String:new(part);
+    if (part.len() > 0 && separator(part[0])) return String:new(part);
     String! combined = String:new(base);
-    if part.len() == 0 { return combined; }
-    if !separator(base[base.len() - 1]) && !(base.len() == 2 && drivePrefix(base)) { combined.append("\\"); }
+    if (part.len() == 0) return combined;
+    if (!separator(base[base.len() - 1]) && !(base.len() == 2 && drivePrefix(base))) combined.append("\\");
     combined.append(part);
     return combined;
 }
@@ -53,10 +53,10 @@ export String join(u8[] base, u8[] part) {
 export Option<String> parent(u8[] path) {
     usize root = rootEnd(path);
     usize! component = trimmedEnd(path, root);
-    if component == root { return None; }
-    for component > root && !separator(path[component - 1]) { component--; }
-    if component == 0 { return None; }
-    for component > root && separator(path[component - 1]) { component--; }
+    if (component == root) return None;
+    for (component > root && !separator(path[component - 1])) component--;
+    if (component == 0) return None;
+    for (component > root && separator(path[component - 1])) component--;
     return Some(String:new(path[..component]));
 }
 
@@ -66,14 +66,14 @@ export Option<String> parent(u8[] path) {
 export Option<String> extension(u8[] path) {
     usize root = rootEnd(path);
     usize end = trimmedEnd(path, root);
-    if end == root { return None; }
+    if (end == root) return None;
     usize! dot = end;
     for dot > root {
         u8 byte = path[dot - 1];
-        if separator(byte) { return None; }
-        if byte == '.' { break; }
+        if (separator(byte)) return None;
+        if (byte == '.') break;
         dot--;
     }
-    if dot == end || dot <= root + 1 || separator(path[dot - 2]) { return None; }
+    if (dot == end || dot <= root + 1 || separator(path[dot - 2])) return None;
     return Some(String:new(path[dot..end]));
 }

@@ -23,10 +23,10 @@ import std:internal:text:{
 /// u8[] text = " oak , ash ";
 /// usize! count = 0;
 /// for u8[] part in text.split(",") {
-///     if part.trim().len() != 3 { return 1; }
+///     if (part.trim().len() != 3) return 1;
 ///     count++;
 /// }
-/// if count != 2 { return 2; }
+/// if (count != 2) return 2;
 /// ```
 export trait Text {
     /// Tests whether the slice begins with these bytes.

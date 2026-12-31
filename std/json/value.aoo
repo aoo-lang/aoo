@@ -16,7 +16,7 @@ Json nullValue = Null;
 /// ```aoo
 /// import module std:json;
 /// auto reply = json:parse("{\"ok\":true}") else return 1;
-/// if json:format(reply["ok"]) != "true" { return 2; }
+/// if (json:format(reply["ok"]) != "true") return 2;
 /// ```
 export enum Json {
     /// A literal null.
