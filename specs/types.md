@@ -162,8 +162,7 @@ A type that becomes `^` through a comptime parameter is allowed where `^` can't 
 
 1. A variable, field, parameter or payload can have the type `^`. It has size `0`. Evaluating its initial value or its argument never completes, so the variable is never initialized, the function is never called and a value with such a field is never constructed. Using a place of type `^` is an expression of type `^`, so `return r;` for such an `r` is valid in any function, including one that returns `^`.
 2. A variant whose payload type is `^` can never be constructed. Its pattern is still allowed, and its arm never runs. The variant is matched and unwrapped like any other variant with a payload, so a `match` still has to cover it.
-3. Where the return type of an iterator type is `^` only through a comptime parameter of the code that resumes the iterator, resuming it gives a `Step<Y, ^>`, whose variant `Returned` never occurs, rather than a `Y` directly ([Iterator values](#iterator-values)). This is also the case if the whole iterator type is the argument of the comptime parameter. So generic code is written in the same way whatever the return type is.
-4. Applying a postfix type construct to a comptime parameter that is `^`, as in `T*` or `T[]`, is a compile error in that instantiation, as it is for a `^` written directly. The parameter list of a function type is the exception here too, so `R(u8)` is `^(u8)` if `R` is `^`.
+3. Applying a postfix type construct to a comptime parameter that is `^`, as in `T*` or `T[]`, is a compile error in that instantiation, as it is for a `^` written directly. The parameter list of a function type is the exception here too, so `R(u8)` is `^(u8)` if `R` is `^`.
 
 `^` implements no trait, so it's only accepted by a comptime parameter declared with `type`.
 
@@ -186,7 +185,8 @@ Y~>R skip<type Y, type R>(~(Y~>R) source, ~usize count) {
 
 void useSkip(~u64~>^ naturals) {
     auto rest = skip(~naturals, 10); // OK: `R` is `^`, so `rest` is a `u64~>^`.
-    u64 next = rest(); // OK: No comptime parameter is involved here, so this is a `u64` rather than a `Step`.
+    u64 next = rest(); // Error: Resuming `rest` gives a `Step<u64, ^>`, like in generic code.
+    u64 item = rest() else match { Returned(last) => last; }; // OK: The handler never runs, because `rest` never finishes.
 }
 ```
 
@@ -646,7 +646,7 @@ An iterator type is written `YieldType~>ReturnType`, as in `u32*~>void`. A value
 
 An iterator holds a pointer to its frame, which stores the state of its generator function: its parameters, the local variables that are alive at a `yield`, and where to continue. The layout of a frame isn't specified.
 
-An iterator is resumed by calling it with an empty argument list, as in `g()`. The result is a value of the standard library enum `std:iterator:Step<Y, R>` ([Standard library](program.md#standard-library)), where `Y` is the yield type and `R` is the return type. Its success variant `Yielded(Y)` holds a produced value, or nothing if `Y` is `void`, and its failure variant `Returned(R)` holds the value the iterator finished with, or nothing if `R` is `void` ([Failure variants](#failure-variants), [Payloads](#payloads)). So `if (auto item = g()) { ... }` runs its branch with each produced value ([Unwrapping declarations](statements.md#unwrapping-declarations)). An iterator whose return type is `^` never finishes, so resuming it gives a value of the yield type directly instead of a `Step`, as in `u32 next = numbers();` for a `u32~>^`, because a `Step` whose failure variant can never be constructed holds exactly the values of its success variant. Where the return type is `^` only through a comptime parameter, resuming still gives a `Step` ([`^` through comptime parameters](#-through-comptime-parameters)). Calling an iterator that has finished panics, because there's no value to return a second time, while a loop over it runs zero times ([Iteration](statements.md#iteration)). Resuming an iterator whose body is running, for example from a function that its body calls, panics in both cases.
+An iterator is resumed by calling it with an empty argument list, as in `g()`. The result is a value of the standard library enum `std:iterator:Step<Y, R>` ([Standard library](program.md#standard-library)), where `Y` is the yield type and `R` is the return type. Its success variant `Yielded(Y)` holds a produced value, or nothing if `Y` is `void`, and its failure variant `Returned(R)` holds the value the iterator finished with, or nothing if `R` is `void` ([Failure variants](#failure-variants), [Payloads](#payloads)). So `if (auto item = g()) { ... }` runs its branch with each produced value ([Unwrapping declarations](statements.md#unwrapping-declarations)). The same goes for an iterator whose return type is `^`: it never finishes, so the `Step<Y, ^>` never holds `Returned`, but it's matched and unwrapped like any other `Step` ([`^` through comptime parameters](#-through-comptime-parameters)). A loop over an iterator binds the produced values themselves, without a `Step` ([Iteration](statements.md#iteration)). Calling an iterator that has finished panics, because there's no value to return a second time, while a loop over it runs zero times ([Iteration](statements.md#iteration)). Resuming an iterator whose body is running, for example from a function that its body calls, panics in both cases.
 
 An iterator refers to its frame the way a pointer refers to its pointee, and immutability is shallow over it, as over pointers and function values ([Mutability](ownership.md#mutability)): an immutable iterator can be resumed, and nothing is written at the call site.
 

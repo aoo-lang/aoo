@@ -33,6 +33,8 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # first round that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
     "compile-time/packs_in_element_types.aoo": {16: {17, 21, 25, 33, 36, 37, 40, 42, 46, 47, 71, 79, 84, 90}},
+    "program/standard_library-2.aoo": {16: {17}},
+    "types/noreturn_type.aoo": {16: {44, 45, 93}},
 }
 # Generator/iteration diagnostics are checked as exact sets to catch errors on nearby positive cases
 # and extra errors after recovering from a malformed loop head. Holes are filtered below.
@@ -254,7 +256,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
                         "type.enum-reflection": {277}, "parse.": {12, 121, 214, 287}, "resolve.": {149, 152, 165, 283}, "own.": {279}},
     "types/field_packs.aoo": {"own.immutable": {81}, "own.use-void": {91}, "own.contract-field": {126}},
     "types/iterator_types.aoo": {"parse.": {22}, "own.": {41, 42}},
-    "types/noreturn_type.aoo": {"parse.": {21, 55}},
+    "types/noreturn_type.aoo": {"parse.": {21, 56}},
     "types/pointers.aoo": {"own.": {62}},
     "types/range_types.aoo": {"parse.": {6, 7, 25}},
     "types/slices.aoo": {"own.": {32}},

@@ -41,7 +41,8 @@ u32*~>^ stops() {
 
 void useNaturals() {
     u32*~>^ numbers = naturals();
-    u32* first = numbers(); // OK: Resuming an iterator that never finishes gives the yield type directly.
+    u32* first = numbers(); // Error: Resuming gives a `Step<u32*, ^>`, even though the iterator never finishes.
+    u32* second = numbers() else match { Returned(last) => last; }; // OK: The handler never runs.
     for auto n in numbers {
         if (*n > 10) break; // OK: Only `break` leaves the loop.
     }
@@ -73,7 +74,7 @@ void arguments() {
 
 Y~>R skip<type Y, type R>(~(Y~>R) source, ~usize count) {
     for (usize! i = 0; i < count; i++) {
-        match source() { // OK: A `Step<Y, R>`, even if `R` is `^`.
+        match source() { // OK: A `Step<Y, R>`, whatever `R` is.
             Yielded(item) {}
             Returned(last) { return last; } // OK: Never runs if `R` is `^`.
         };
@@ -89,7 +90,7 @@ Y~>R skip<type Y, type R>(~(Y~>R) source, ~usize count) {
 
 void genericIterators() {
     u32*~>^ rest = skip(naturals(), 10); // OK: `Y` is `u32*` and `R` is `^`.
-    u32* next = rest(); // OK: No comptime parameter is involved here, so this isn't a `Step`.
+    u32* next = rest(); // Error: This is a `Step<u32*, ^>`, like in generic code.
 }
 
 R run<type R>([]R() body) {

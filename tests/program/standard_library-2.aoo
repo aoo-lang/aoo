@@ -13,5 +13,6 @@ u32~>^ naturals() {...}
 
 void resumeEndless() {
     auto it = naturals();
-    u32 first = it(); // OK: An iterator that never finishes gives its yield type, without a `Step`.
+    for u32 n in it { break; } // OK: A loop doesn't produce a `Step`.
+    it(); // Error: Resuming needs `std:iterator:Step`, even if the iterator never finishes.
 }
