@@ -92,6 +92,10 @@ namespace AOO::LSP {
             return it == sites.end() ? nullptr : &it->second;
         }
 
+        inline bool traitParameter(Site site) const {
+            return traitParameters.contains(site);
+        }
+
         inline const Entry* find(Frontend::DeclarationRef ref, bool variant = false) const {
             const auto& table = variant ? variants : declarations;
             const auto it = table.find({ref.file, ref.declaration.index, ref.declarator});

@@ -86,6 +86,7 @@ namespace AOO::LSP {
         struct ShortPattern {
             Frontend::ExprID subject;
             Target checked, defined;
+            std::vector<std::pair<ExpressionHovers::Instance, Frontend::DeclarationRef>> instances;
         };
         std::map<std::size_t, ShortPattern> shortPatternNames;
 
@@ -127,7 +128,7 @@ namespace AOO::LSP {
 
         inline void types() {
             shortPatterns(ast, [&](auto callee, auto subject, auto) { shortPatternNames.try_emplace(callee.index, subject); });
-            auto recordPatterns = [&](const Frontend::TypedExpression& value, bool definition) {
+            auto recordPatterns = [&](const Frontend::TypedExpression& value, bool definition, ExpressionHovers::Instance caller = nullptr) {
                 // Pattern selections are recorded on the match or unwrap.
                 for (const auto& pattern : value.patterns) {
                     if (!pattern.variant) continue;
@@ -139,6 +140,7 @@ namespace AOO::LSP {
                     if (const auto name = shortPatternNames.find(id.index); name != shortPatternNames.end()) {
                         auto& selection = definition ? name->second.defined : name->second.checked;
                         selection.record(pattern.variant);
+                        if (caller) name->second.instances.emplace_back(caller, *pattern.variant);
                     }
                     if (!definition) {
                         // Keep the existing expression route for paths and handles.
@@ -174,7 +176,7 @@ namespace AOO::LSP {
                 if (value.trait) merge(slot.trait, *value.trait);
                 slot.target.record(value.target);
                 slot.requirement.record(value.traitDeclaration);
-                recordPatterns(value, false);
+                recordPatterns(value, false, caller);
                 if (!value.builtin.empty()) slot.builtin = value.builtin;
             };
             const auto& file = session.types.files.at(ast.file);
@@ -351,12 +353,16 @@ namespace AOO::LSP {
                 return;
             }
             if (target.definitions.empty()) return;
-            Navigation::Item item{at, kind};
             std::set<Frontend::SourceRange> sites;
             for (auto ref : target.definitions)
                 if (const auto* entry = expressionTarget(ref))
                     if (session.sources.file(entry->name.file).path() != "<literal-code>" || locations.primary.starts_with("untitled:"))
                         sites.insert(entry->name);
+            addDefinitionSites(at, kind, sites);
+        }
+
+        inline void addDefinitionSites(Frontend::SourceRange at, Kind kind, const std::set<Frontend::SourceRange>& sites) {
+            Navigation::Item item{at, kind};
             for (auto site : sites) {
                 auto location = locations.location(site, true);
                 if (std::ranges::none_of(item.definitions, [&](const auto& existing) {
@@ -372,15 +378,18 @@ namespace AOO::LSP {
             std::optional<std::string> docs;
             std::optional<Kind> kind;
             bool sharedKind = true, modified = false, builtinOnly = true, hasBuiltin = false;
-            inline void add(ExpressionHovers::Instance instance, std::string signature, std::string documentation,
-                Kind category, std::optional<Frontend::DeclarationRef> target = {}, bool mutableReceiver = false) {
+            inline void classify(std::string documentation, Kind category, bool builtin, bool mutableReceiver) {
                 if (!docs) docs = std::move(documentation);
                 else if (*docs != documentation) docs->clear();
                 if (!kind) kind = category;
                 else sharedKind &= *kind == category;
                 modified |= mutableReceiver;
-                builtinOnly &= !target;
-                hasBuiltin |= !target;
+                builtinOnly &= builtin;
+                hasBuiltin |= builtin;
+            }
+            inline void add(ExpressionHovers::Instance instance, std::string signature, std::string documentation,
+                Kind category, std::optional<Frontend::DeclarationRef> target = {}, bool mutableReceiver = false) {
+                classify(std::move(documentation), category, !target, mutableReceiver);
                 targets.record(target);
                 rows.add({}, std::move(signature), instance);
             }
@@ -389,6 +398,11 @@ namespace AOO::LSP {
         inline bool observed(Frontend::SourceRange at, const ObservedHover& value, Kind fallback) {
             if (!value.kind) return false;
             addDefinitions(at, value.sharedKind ? *value.kind : fallback, value.targets);
+            observedHover(at, value);
+            return true;
+        }
+
+        inline void observedHover(Frontend::SourceRange at, const ObservedHover& value) {
             if (value.sharedKind) result.highlights.insert_or_assign(at.begin,
                 Navigation::Highlight{at, *value.kind, false, value.modified, false, value.builtinOnly});
             else if (value.modified) {
@@ -396,7 +410,6 @@ namespace AOO::LSP {
             }
             auto text = hover.format(value.rows);
             if (!text.empty()) result.hovers.insert_or_assign(at.begin, Navigation::Hover{at, std::move(text), value.docs.value_or("")});
-            return true;
         }
 
         inline bool observedMember(Frontend::SourceRange at, Frontend::ExprID id, const Frontend::MemberExpr* access, bool publish = true) {

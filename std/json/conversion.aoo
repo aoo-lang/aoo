@@ -133,8 +133,7 @@ private:
     JsonReadOptions indexed(self, usize index) => {path = String:fromFormat(f"{self.path}[{index}]"), rejectUnknown = self.rejectUnknown, requireAll = self.requireAll};
 
     Result<T, JsonError> outOfRange<type T, type N>(self, N number) {
-        u8[] target = T:type:name;
-        return Err(self.failure(String:fromFormat(f"{number} doesn't fit in {target}")));
+        return Err(self.failure(String:fromFormat(f"{number} doesn't fit in {T:type:name}")));
     }
 
     Result<T, JsonError> integer<Integer T>(self, Json value) {
@@ -191,7 +190,7 @@ private:
         };
     }
 
-    Result<T, JsonError> variableArray<type T>(self, Json value) {
+    Result<T, JsonError> variableArray<type T>(self, Json value) if Array in T {
         type E = T:type:args[0]:Type;
         match value {
             List(items) {
@@ -208,7 +207,7 @@ private:
         };
     }
 
-    Result<T, JsonError> set<type T>(self, Json value) {
+    Result<T, JsonError> set<type T>(self, Json value) if isSet<T> {
         type E = T:type:args[0]:Type;
         match value {
             List(items) {
@@ -240,7 +239,7 @@ private:
         };
     }
 
-    Result<T, JsonError> map<type T>(self, Json value) {
+    Result<T, JsonError> map<type T>(self, Json value) if isMap<T> {
         type E = T:type:args[1]:Type;
         match value {
             Object(fields) {

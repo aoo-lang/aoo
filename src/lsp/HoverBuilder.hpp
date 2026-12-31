@@ -375,6 +375,7 @@ namespace AOO::LSP {
             using Row = std::pair<std::string, const Frontend::FunctionInstance*>;
             std::vector<std::pair<std::string, std::vector<Row>>> groups;
             std::optional<std::set<std::string>> dependencies{};
+            std::vector<std::pair<std::string, std::string>> writtenCases{};
 
             inline void add(std::string name, std::string value, const Frontend::FunctionInstance* instance) {
                 if (value.empty() || name == value) return;
@@ -434,12 +435,14 @@ namespace AOO::LSP {
                 for (const auto& item : cases) ++occurrences[item.condition];
             }
             std::ranges::sort(cases, {}, &Case::condition);
+            for (const auto& [line, condition] : results.writtenCases)
+                cases.push_back({nullptr, {line}, condition});
             std::string conditional;
             std::size_t shown = 0;
             const auto count = cases.size();
             auto omitted = [&](std::size_t n) { return "... and " + std::to_string(n) + " more"; };
             for (const auto& item : cases) {
-                if (item.condition.empty() || occurrences.at(item.condition) != 1 || shown == limits.instanceGroups) continue;
+                if (item.condition.empty() || (item.instance && occurrences.at(item.condition) != 1) || shown == limits.instanceGroups) continue;
                 const auto when = "if (" + item.condition + ")";
                 const bool block = item.lines.size() > 1 || std::ranges::any_of(item.lines, [](const auto& line) { return line.contains('\n'); });
                 std::string group = block ? when : "";

@@ -20,6 +20,12 @@ from navigation_checks.branch_members import (
     branch_if_declaration_fallback,
     standard_branch_members,
 )
+from navigation_checks.condition_members import (
+    condition_disagreement,
+    condition_patterns,
+    navigation_conditions,
+    standard_condition_members,
+)
 from navigation_checks.requirements import requirement_navigation
 from navigation_checks.documentation import (
     documentation,
@@ -149,6 +155,10 @@ def main() -> None:
         isolated(branch_member_parity, compiler),
         isolated(branch_member_conditions, compiler),
         isolated(branch_member_disagreement, compiler),
+        isolated(condition_disagreement, compiler),
+        isolated(condition_patterns, compiler),
+        isolated(navigation_conditions, compiler),
+        isolated(standard_condition_members, compiler),
         isolated(branch_parameter_candidates, compiler),
         isolated(branch_projected_receivers, compiler),
         isolated(branch_other_receivers, compiler),

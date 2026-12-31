@@ -28,7 +28,7 @@ namespace AOO::LSP {
         std::map<std::size_t, Frontend::ExprID> initializers;
         std::set<std::size_t> conditionalBindings;
         std::set<std::size_t> instanceMembers;
-        std::map<std::size_t, std::vector<BranchMembers::Type>> narrowedMembers;
+        std::map<std::size_t, std::vector<BranchMembers::OwnerTypes>> narrowedMembers;
         std::set<std::size_t> ambiguousTypeConstructors;
         std::map<std::size_t, std::vector<Instance>> emptyExpansions;
         std::map<std::size_t, std::vector<std::pair<Instance, ID>>> comptimeTypeExpansions;
@@ -364,7 +364,10 @@ namespace AOO::LSP {
                 const auto found = narrowedMembers.find(reference->index);
                 const auto* narrowed = found == narrowedMembers.end() ? nullptr : &found->second;
                 if (!narrowed) context.relatedAlias = memberAlias(*reference);
-                else if (narrowed->size() == 1) context.relatedAlias = hover.aliasApplication(narrowed->front().file, narrowed->front().node);
+                else if (narrowed->size() == 1) {
+                    const auto& written = narrowed->front().written;
+                    context.relatedAlias = hover.aliasApplication(written.file, written.node);
+                }
                 for (const auto* list : {entry.owner, entry.comptime}) {
                     if (!list) continue;
                     for (const auto& param : list->items) {
@@ -387,8 +390,8 @@ namespace AOO::LSP {
                                 };
                                 return render(*actual);
                             };
-                            value = argument(narrowed->front());
-                            if (!std::ranges::all_of(*narrowed, [&](const auto& owner) { return argument(owner) == value; })) value.clear();
+                            value = argument(narrowed->front().definition);
+                            if (!std::ranges::all_of(*narrowed, [&](const auto& owner) { return argument(owner.definition) == value; })) value.clear();
                         }
                         if (!value.empty()) context.supplied.emplace_back(declarations.text(binding), std::move(value));
                     }

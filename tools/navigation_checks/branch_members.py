@@ -175,7 +175,7 @@ void branch<Show T>(T value) { if T == Box || T == Cup { value.show(); } }
                    for snippet in ("public void show", "trait Show in Cup { void show")]
         one = "void first(Box x) { branch(x); }\n"
         both = one + "void second(Cup x) { branch(x); }\n"
-        for version, extra, expected in ((1, "", []), (2, one, targets[:1]), (3, both, targets), (4, "", [])):
+        for version, extra, expected in ((1, "", targets), (2, one, targets[:1]), (3, both, targets), (4, "", targets)):
             text = code + extra
             if version > 1:
                 client.edit(path, version, text)
@@ -183,7 +183,7 @@ void branch<Show T>(T value) { if T == Box || T == Cup { value.show(); } }
             found = definition(client, path.as_uri(), text, offset)
             locations = found if isinstance(found, list) else [found] if found else []
             check(len(locations) == len(expected) and all(location in locations for location in expected), f"version {version}: {found}")
-    print("different branch members follow the observed instances")
+    print("different branch members follow observed instances or written conditions")
 
 
 def standard_branch_members(compiler: Path, root: Path) -> None:

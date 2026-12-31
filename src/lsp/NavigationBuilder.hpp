@@ -29,9 +29,16 @@ namespace AOO::LSP {
             if (!locations.uris.contains(file)) locations.location(uses.front()->range);
             NavigationBuilder builder(declarations, locations, syntax, false, pointerBits);
             builder.types();
+            builder.branchMembers.build();
             for (const auto* use : uses) {
                 const auto selection = builder.patternSelection(*use);
-                if (selection.refined) record(use->range, selection.variant);
+                if (!selection.refined) continue;
+                if (selection.observed) {
+                    for (const auto& [caller, ref] : selection.observed->instances)
+                        record(use->range, declarations.find(ref, true));
+                }
+                else if (selection.branch.hits.empty()) record(use->range, selection.variant);
+                else for (const auto& hit : selection.branch.hits) record(use->range, hit.entry);
             }
         }
 
@@ -73,7 +80,9 @@ namespace AOO::LSP {
             details.sourceOperandTypes.resize(ast.exprs.size());
             // Initializers and arguments may point at names later in the file.
             for (const auto& [at, entry, type, ref] : pending) {
-                const auto context = details.describe(*entry, ref);
+                auto context = details.describe(*entry, ref);
+                if (ref && context.relatedAlias && conditionalTraitMembers.contains(ref->index)
+                    && !hover.definitionAlias(*context.relatedAlias)) context.relatedAlias.reset();
                 if (ref) result.hovers.try_emplace(at.begin, hover.describe(at, *entry, type, expressions[ref->index].calls, context));
                 else result.hovers.try_emplace(at.begin, hover.describe(at, *entry, type, {}, context));
             }
@@ -119,18 +128,45 @@ namespace AOO::LSP {
         BranchMembers branchMembers{declarations, ast};
         ReflectionHovers reflectionDisplay{details};
         std::set<Frontend::SourceRange> shadowedPatternBindings;
+        std::set<std::size_t> conditionalTraitMembers;
+
+        inline void candidateMembers(Frontend::SourceRange at, const std::vector<BranchMembers::Hit>& hits, Kind fallback) {
+            if (hits.empty()) return;
+            ObservedHover value;
+            std::set<Frontend::SourceRange> sites;
+            for (const auto& [entry, condition] : hits) {
+                const bool modified = entry->runtime && !entry->runtime->items.empty() && entry->runtime->items.front().mutableReceiver;
+                value.classify(hover.documentation(entry->documentation.value_or(entry->name)), entry->kind, false, modified);
+                if (condition) {
+                    auto row = std::pair{hover.signature(*entry, {}), branchMembers.describe(*condition)};
+                    if (std::ranges::find(value.rows.writtenCases, row) == value.rows.writtenCases.end())
+                        value.rows.writtenCases.push_back(std::move(row));
+                }
+                if (session.sources.file(entry->name.file).path() != "<literal-code>" || locations.primary.starts_with("untitled:"))
+                    sites.insert(entry->name);
+                referenceTarget(at, entry->name, entry->topLevel);
+            }
+            if (sites.size() == 1) addItem(at, *declarations.find(*sites.begin()));
+            else if (!sites.empty()) addDefinitionSites(at, value.sharedKind ? *value.kind : fallback, sites);
+            observedHover(at, value);
+        }
 
         inline bool branchMember(Frontend::ExprID id, Frontend::SourceRange at, Frontend::Symbol name,
                                  const Frontend::MemberExpr* access, const Frontend::PathExpr* path) {
             auto match = access ? branchMembers.access(*access, name, at, {details.initializers, details.conditionalBindings}) :
                 path ? branchMembers.path(*path, name, at) : BranchMembers::Match{};
-            if (!match.narrowed) return false;
-            details.narrowedMembers.try_emplace(id.index, std::move(match.owners));
-            if (match.disagree && observedMember(at, id, access)) return true;
+            if (!match.narrowed && !match.constrained) return false;
+            if (match.narrowed) details.narrowedMembers.try_emplace(id.index, std::move(match.owners));
+            if (match.disagree) {
+                if (!details.instances[id.index].empty()) observedMember(at, id, access);
+                else candidateMembers(at, match.hits, Kind::Property);
+                return true;
+            }
             expressions[id.index].resolved = match.entry;
             if (match.entry) {
                 if (access) referenceTarget(at, match.entry->name);
-                insert(at, *match.entry, {}, false, {}, id);
+                if (match.constrained && !match.writtenOnly) conditionalTraitMembers.insert(id.index);
+                insert(at, *match.entry, {}, false, {}, match.writtenOnly ? std::nullopt : std::optional{id});
             }
             else if (access) result.referenceSites.try_emplace(at.begin, Navigation::ReferenceSite{at, {}});
             return true;
@@ -407,9 +443,11 @@ namespace AOO::LSP {
         struct PatternSelection {
             const Entry* variant = nullptr;
             bool refined = false;
+            BranchMembers::Match branch{};
+            const ShortPattern* observed = nullptr;
         };
 
-        inline PatternSelection patternSelection(const Frontend::NameUse& use) const {
+        inline PatternSelection patternSelection(const Frontend::NameUse& use) {
             const auto* id = std::get_if<Frontend::ExprID>(&use.node);
             if (!id || !use.name) return {};
             const auto it = shortPatternNames.find(id->index);
@@ -419,9 +457,15 @@ namespace AOO::LSP {
             const Entry* variant = nullptr;
             if (pattern.checked.ref) variant = declarations.find(*pattern.checked.ref, true);
             if (!variant && pattern.defined.ref) variant = declarations.find(*pattern.defined.ref, true);
-            if (!variant && !pattern.checked.ambiguous && !pattern.defined.ambiguous) {
-                const auto* written = receiverMember(subject, *use.name);
-                if (written && written->kind == Kind::EnumMember) variant = written;
+            if (!variant) {
+                auto branch = branchMembers.pattern(pattern.subject, *use.name, use.range, {details.initializers, details.conditionalBindings});
+                if (pattern.checked.ambiguous && branch.disagree && !pattern.instances.empty())
+                    return {.refined = true, .observed = &pattern};
+                if (!pattern.checked.ambiguous && !pattern.defined.ambiguous) {
+                    if (branch.entry || branch.disagree) return {branch.entry, true, std::move(branch)};
+                    const auto* written = receiverMember(subject, *use.name);
+                    if (written && written->kind == Kind::EnumMember) variant = written;
+                }
             }
             if (variant) return {variant, true};
             const auto knownNonVariant = [&](const Frontend::TypeTable& table, Frontend::SemanticTypeID type) {
@@ -446,14 +490,26 @@ namespace AOO::LSP {
         }
 
         inline bool patternReference(const Frontend::NameUse& use) {
-            const auto [variant, refined] = patternSelection(use);
+            auto [variant, refined, branch, selected] = patternSelection(use);
             if (!refined) return false;
             if (variant) {
                 const auto id = std::get<Frontend::ExprID>(use.node);
                 auto& checked = expressions[id.index];
                 checked.resolved = details.resolved[id.index] = variant;
-                insert(use.range, *variant, checked.type, false, {}, id);
-            } else result.referenceSites.try_emplace(use.range.begin, Navigation::ReferenceSite{use.range, {}});
+                if (!branch.owners.empty()) details.narrowedMembers.try_emplace(id.index, std::move(branch.owners));
+                insert(use.range, *variant, checked.type, false, {}, branch.writtenOnly ? std::nullopt : std::optional{id});
+            } else if (selected) {
+                ObservedHover value;
+                for (const auto& [caller, ref] : selected->instances) {
+                    if (const auto* entry = declarations.find(ref, true)) {
+                        value.add(caller, hover.signature(*entry, {}), hover.documentation(entry->documentation.value_or(entry->name)),
+                                  entry->kind, ref);
+                        referenceTarget(use.range, entry->name);
+                    }
+                }
+                observed(use.range, value, Kind::EnumMember);
+            } else if (!branch.hits.empty()) candidateMembers(use.range, branch.hits, Kind::EnumMember);
+            else result.referenceSites.try_emplace(use.range.begin, Navigation::ReferenceSite{use.range, {}});
             if (const auto* lexical = declarations.find(use.target); lexical && lexical != variant
                 && !lexical->topLevel && !lexical->implementationParameter)
                 shadowedPatternBindings.insert(lexical->name);

@@ -55,6 +55,29 @@ def panics(compiler: Path, cwd: Path, *flags: str) -> int:
     return len(cases)
 
 
+def out_of_range(compiler: Path, cwd: Path, *flags: str) -> int:
+    code = """\
+import module std:json;
+import std:{text:String, json:JsonError};
+i32 main() {
+    match json:parse<u8>("300") {
+        Ok(value) { return 1; }
+        Err(error) {
+            return match error {
+                Mismatch(details) => if (details.message == "300 doesn't fit in u8") 42 else 2;
+                Syntax(details) => 3;
+            };
+        }
+    };
+}
+"""
+    image = cwd / "json-out-of-range.exe"
+    compile_ok(compiler, cwd, "--literal-code", code, *flags, "-o", image, timeout=240)
+    result = invoke(image, cwd=cwd)
+    check(result.returncode == 42 and not result.stdout and not result.stderr, f"JSON out-of-range message {flags}: {result!r}")
+    return 1
+
+
 def rejection_cases() -> list[tuple[str, str, str]]:
     cases = [
         ("from payload enum",
@@ -119,6 +142,7 @@ def main() -> None:
         *(isolated(native, compiler, name, *flags, label=f"{name} {flags}")
           for name in ("json_core", "json_conversion", "json_grouped", "json_construction") for flags in MODES),
         *(isolated(panics, compiler, *flags, label=f"JSON panic paths {flags}") for flags in MODES),
+        *(isolated(out_of_range, compiler, *flags, label=f"JSON out-of-range message {flags}") for flags in MODES),
         *(isolated(invalid, compiler, code, message, label=f"JSON rejection {name}")
           for name, code, message in rejections),
     ])
