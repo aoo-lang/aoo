@@ -22,9 +22,12 @@ namespace AOO::Frontend {
         friend struct PackCalls<TypeChecker>;
         friend struct CallChecker<TypeChecker>;
 
-        inline TypeChecker(const NameIndex& index, const std::map<FileID, FileNames>& names, const Interner& interner, std::size_t depth) :
-            CallChecker(index, names, interner, depth)
+        inline TypeChecker(const NameIndex& index, const std::map<FileID, FileNames>& names, const Interner& interner,
+            std::size_t depth, llvm::function_ref<void()> checkpoint = {}) :
+            CallChecker(index, names, interner, depth), checkpoint(checkpoint)
         {}
+
+        llvm::function_ref<void()> checkpoint;
 
         std::set<ID> iteratorSignatureTypes;
         std::set<ID> pendingIteratorImplementations;
@@ -94,6 +97,7 @@ namespace AOO::Frontend {
             }
             result.table.constantNames = std::move(displayNames);
             for (const auto& [file, input] : index.files) {
+                if (checkpoint) checkpoint();
                 for (const auto root : input->ast.declarations)
                     if (const auto* vars = std::get_if<VariableDecl>(&input->ast.decls[root.index].syntax))
                         for (const auto& item : vars->declarators)
@@ -345,6 +349,7 @@ namespace AOO::Frontend {
             };
             checkPendingInstances();
             for (std::size_t i = 0; i < result.table.size(); ++i) {
+                if (checkpoint && i % 64 == 0) checkpoint();
                 const ID id{i};
                 if (concreteType(id)) {
                     if (const auto* members = membersOf(id); members && !members->operators.empty() && !result.table[id].parts.empty())
@@ -376,6 +381,7 @@ namespace AOO::Frontend {
                 checkPendingInstances();
             }
             for (std::size_t i = 0; i < result.table.size(); ++i) {
+                if (checkpoint && i % 64 == 0) checkpoint();
                 const ID id{i};
                 const auto* m = membersOf(id);
 
@@ -410,6 +416,7 @@ namespace AOO::Frontend {
             }
             checkUninstantiatedConstantUses();
             for (std::size_t i = 0; i < result.table.size(); ++i) {
+                if (checkpoint && i % 64 == 0) checkpoint();
                 const ID id{i};
                 if (result.table[id].form == TypeForm::Function) {
                     auto closure = result.table[id];
@@ -450,7 +457,8 @@ namespace AOO::Frontend {
             for (auto& warning : discardedWarnings) result.diagnostics.push_back(std::move(warning));
             for (auto& [site, diagnostic] : defaultDiagnostics)
                 result.diagnostics.push_back(std::move(diagnostic));
-            TypeChecker definitionEvaluation(index, names, interner, maxInstantiationDepth);
+            if (checkpoint) checkpoint();
+            TypeChecker definitionEvaluation(index, names, interner, maxInstantiationDepth, checkpoint);
             std::optional<TypeChecker> definitionTypeEvaluation;
             const auto reflectionEvaluation = [&]() -> TypeChecker& {
                 if (!definitionTypeEvaluation) definitionTypeEvaluation.emplace(*this);
@@ -622,7 +630,7 @@ namespace AOO::Frontend {
                     const auto iterations = checker.definitionPackIterations(file, iterable);
                     checker.result.diagnostics.resize(before);
                     return iterations;
-                }, [&](SourceRange binding) { return typePackBinding(binding); }, result, definitionDependencies);
+                }, [&](SourceRange binding) { return typePackBinding(binding); }, result, definitionDependencies, checkpoint);
             if (definitions || !definitionDependencies.bodies.empty() || !parametricBindings.empty()) {
                 TypeChecker evaluation = *this;
                 std::vector<Diagnostic> independent;
@@ -665,20 +673,23 @@ namespace AOO::Frontend {
             // Choose the shortest path from a non-instantiated caller. Source
             // order resolves competing paths at each level of the traversal.
             std::vector<std::size_t> queue{root};
-            for (std::size_t i = 0; i < queue.size(); ++i) for (const auto* edge : outgoing[queue[i]]) {
-                auto& callee = result.instances[edge->callee];
-                if (!callee.instantiationPath.empty()) continue;
-                callee.instantiationPath.push_back(edge->site);
-                if (edge->caller) {
-                    const auto& caller = result.instances[*edge->caller];
-                    callee.instantiationPath.append_range(caller.instantiationPath);
-                    callee.omittedInstantiations = caller.omittedInstantiations;
+            for (std::size_t i = 0; i < queue.size(); ++i) {
+                if (checkpoint && i % 64 == 0) checkpoint();
+                for (const auto* edge : outgoing[queue[i]]) {
+                    auto& callee = result.instances[edge->callee];
+                    if (!callee.instantiationPath.empty()) continue;
+                    callee.instantiationPath.push_back(edge->site);
+                    if (edge->caller) {
+                        const auto& caller = result.instances[*edge->caller];
+                        callee.instantiationPath.append_range(caller.instantiationPath);
+                        callee.omittedInstantiations = caller.omittedInstantiations;
+                    }
+                    if (callee.instantiationPath.size() > 8) {
+                        callee.instantiationPath.erase(callee.instantiationPath.begin() + 4);
+                        ++callee.omittedInstantiations;
+                    }
+                    queue.push_back(edge->callee);
                 }
-                if (callee.instantiationPath.size() > 8) {
-                    callee.instantiationPath.erase(callee.instantiationPath.begin() + 4);
-                    ++callee.omittedInstantiations;
-                }
-                queue.push_back(edge->callee);
             }
             for (auto& diagnostic : result.diagnostics) {
                 if (!diagnostic.instantiation || *diagnostic.instantiation >= root) continue;

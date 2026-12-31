@@ -419,6 +419,7 @@ namespace AOO::Frontend {
         }
 
         inline void declaration(FileID file, DeclID id, bool body) {
+            if (checker().checkpoint) checker().checkpoint();
             const auto& syntax = ast(file).decls[id.index].syntax;
             const DeclarationRef ref{file, id};
             if (const auto* exported = std::get_if<ExportDecl>(&syntax)) {

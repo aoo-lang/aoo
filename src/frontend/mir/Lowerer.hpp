@@ -556,25 +556,26 @@ namespace AOO::Frontend::MIR {
             // Lower each disconnected sequence in isolation. Its locals and edges
             // must never become part of the executable function, even for a break
             // or continue targeting an enclosing loop.
-            Lowerer tail(index, names, types, resolved, fn.source, fn.instance, {checkedArithmetic, recordImplicitCopies}, program);
+            Lowerer tail(index, names, types, resolved, fn.source, fn.instance, {checkedArithmetic, recordImplicitCopies}, program, false, checkpoint);
             tail.fn.locals = fn.locals;
             tail.fn.result = fn.result;
             tail.fn.generatorReturn = fn.generatorReturn;
             tail.resultSlot = resultSlot;
             tail.locals = locals;
             tail.scopes = scopes;
-            tail.incoming = InitializationAnalysis(fn, program, types.table).afterExit(current, exit, incoming);
+            tail.incoming = InitializationAnalysis(fn, program, types.table, {}, checkpoint).afterExit(current, exit, incoming);
             while (!items.empty()) {
+                if (checkpoint) checkpoint();
                 const auto at = ast.stmts[items.front().index].source;
                 bool nextExpression = false;
                 items = tail.lowerSequence(items, exit, nextExpression);
                 tail.end({ExitKind::Unreachable, at});
                 if (!leftExpression) {
                     AccessAnalysis accesses(tail.fn, program, types.table);
-                    InitializationAnalysis(tail.fn, program, types.table).run(&tail.incoming, &accesses.run());
+                    InitializationAnalysis(tail.fn, program, types.table, {}, checkpoint).run(&tail.incoming, &accesses.run(checkpoint));
                 } else {
                     const auto first = diagnostics.size();
-                    InitializationAnalysis(tail.fn, program, types.table).run(&tail.incoming);
+                    InitializationAnalysis(tail.fn, program, types.table, {}, checkpoint).run(&tail.incoming);
                     const auto orphaned = diagnostics | std::views::drop(first);
                     diagnostics.erase(std::remove_if(orphaned.begin(), orphaned.end(), [](const Diagnostic& issue) {
                         return issue.code == "own.use-uninitialized" || issue.code == "own.use-void" || issue.code == "own.use-partial"
@@ -583,7 +584,7 @@ namespace AOO::Frontend::MIR {
                 }
                 leftExpression |= nextExpression;
                 if (items.empty()) break;
-                tail.incoming = InitializationAnalysis(tail.fn, program, types.table).afterExit(tail.current, exit, std::move(tail.incoming));
+                tail.incoming = InitializationAnalysis(tail.fn, program, types.table, {}, checkpoint).afterExit(tail.current, exit, std::move(tail.incoming));
                 tail.fn.blocks.assign(1, {});
                 tail.current = 0;
             }

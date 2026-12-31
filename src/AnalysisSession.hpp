@@ -114,12 +114,13 @@ namespace AOO::Boot {
         }
 
         inline void analyze(Stage last, bool localAST = false, bool editorHints = false, llvm::function_ref<void(const char*)> phase = {},
-            llvm::function_ref<void(Stage)> ready = {}) {
+            llvm::function_ref<void(Stage)> ready = {}, llvm::function_ref<void()> checkpoint = {}) {
             const auto crt = effectiveCRuntime(options.crt, last == Stage::Executable ? LinkOutput::Executable : LinkOutput::None);
             if (phase) phase("parse and lower AST");
             const Frontend::CompilationTarget target{options.target, options.buildFlags, options.buildOptions};
             bool usesTarget = false;
             for (const auto* source : inputs) {
+                if (checkpoint) checkpoint();
                 auto& file = syntax.emplace_back(Syntax{*source, Frontend::lex(*source), {}, {}});
                 if (last == Stage::Token) continue;
                 file.parsed = Frontend::parse(*source, file.lexed);
@@ -155,10 +156,13 @@ namespace AOO::Boot {
                 graph = Frontend::resolveModules(program, names, &imports);
                 reportTranslationConflicts();
                 index.emplace(graph, program, imports);
-                for (const auto& file : program)
+                for (const auto& file : program) {
+                    if (checkpoint) checkpoint();
                     resolved.emplace(file.ast.file, Frontend::resolveNames(file, *index, names, editorHints));
+                }
                 std::optional<Frontend::DocumentationResolver> docs;
                 for (const auto& file : syntax) {
+                    if (checkpoint) checkpoint();
                     if (file.lexed.documentation.empty()) continue;
                     if (!docs) docs.emplace(documentation, *index, resolved, names);
                     docs->collect(file.source, file.lexed);
@@ -168,8 +172,9 @@ namespace AOO::Boot {
                     if (phase) phase("types");
                     auto* definitions = editorHints || last >= Stage::MIR ? &genericDefinitions.emplace() : nullptr;
                     if (definitions) definitions->ownershipOnly = !editorHints;
-                    types = Frontend::checkTypes(*index, resolved, names, options.instantiationDepth, definitions);
+                    types = Frontend::checkTypes(*index, resolved, names, options.instantiationDepth, definitions, checkpoint);
                     for (auto& [file, result] : resolved) {
+                        if (checkpoint) checkpoint();
                         std::erase_if(result.diagnostics, [&](const Frontend::Diagnostic& d) { return types.discarded(d.range); });
                         addModulePathHelp(result);
                     }
@@ -177,16 +182,16 @@ namespace AOO::Boot {
                     if (last >= Stage::MIR && !types.stopped) {
                         if (phase) phase("MIR");
                         const Frontend::MIR::Options options{.checkWrappable = !this->options.unchecked, .recordImplicitCopies = editorHints};
-                        mir = Frontend::lowerMIR(*index, resolved, names, types, options);
+                        mir = Frontend::lowerMIR(*index, resolved, names, types, options, checkpoint);
                         if (definitions && !definitions->bodies.empty())
-                            definitionMIR = Frontend::MIR::lower(*index, resolved, names, definitions->types, options, definitions->bodies);
+                            definitionMIR = Frontend::MIR::lower(*index, resolved, names, definitions->types, options, definitions->bodies, checkpoint);
                         if (definitions && !definitions->ownershipBodies.empty()) {
                             auto proof = options;
                             proof.recordImplicitCopies = false;
                             proof.checkDefinitionOwnership = true;
-                            auto symbolic = Frontend::MIR::lower(*index, resolved, names, definitions->types, proof, definitions->ownershipBodies);
+                            auto symbolic = Frontend::MIR::lower(*index, resolved, names, definitions->types, proof, definitions->ownershipBodies, checkpoint);
                             Frontend::GenericBodyChecks::publishIndependent(
-                                Frontend::MIR::definitionOwnership(symbolic, *definitions), mir.diagnostics);
+                                Frontend::MIR::definitionOwnership(symbolic, *definitions, checkpoint), mir.diagnostics);
                             mir.redundantDups.merge(symbolic.redundantDups);
                         }
                         Frontend::MIR::publishRedundantDups(mir, *index, names, types);

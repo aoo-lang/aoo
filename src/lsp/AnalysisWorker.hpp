@@ -23,6 +23,8 @@ namespace AOO::LSP {
         std::string trigger, reason;
         bool markdown;
 
+        // A current job owes diagnostics. A retired job remains wanted
+        // until its last consumer receives a snapshot or is cancelled.
         std::atomic<bool> wanted{true};
         // Accessed only by the scheduler while holding its queue lock.
         int priority = 2;
@@ -175,7 +177,7 @@ namespace AOO::LSP {
                 if (!job->wanted) continue;
                 const auto started = Clock::now();
                 const auto id = ++nextAnalysis;
-                auto obsolete = [&] { return !job->wanted.load(); };
+                auto obsolete = [&] { return !job->wanted.load(std::memory_order_relaxed); };
                 try {
                     std::optional<AnalysisLog> task;
                     if (log.enabled(PerformanceLog::Info)) {
@@ -188,8 +190,9 @@ namespace AOO::LSP {
                             task ? &*task : nullptr, obsolete, [&](Boot::Stage stage, std::shared_ptr<const NavigationMap> navigation) {
                                 completed({job, stage, std::move(navigation), id, started});
                             });
-                    } catch (const AnalysisObsolete&) {
-                        if (task) log.write("info", std::format("Analysis #{} abandoned revision={}", task->id, job->revision));
+                    } catch (const AnalysisObsolete& stop) {
+                        if (task) log.write("info", std::format("Analysis #{} abandoned revision={} phase={}",
+                            task->id, job->revision, stop.phase ? stop.phase : "source files"));
                         continue;
                     }
                     if (task) log.write("info", std::format("Analysis #{} finished programs=1 files={} duration={} ms",

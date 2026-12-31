@@ -27,6 +27,7 @@ namespace AOO::Frontend::MIR {
         bool checkedArithmetic;
         bool recordImplicitCopies;
         bool definition;
+        llvm::function_ref<void()> checkpoint;
 
         BlockID current = 0;
 
@@ -438,7 +439,8 @@ namespace AOO::Frontend::MIR {
             std::optional<std::size_t> specialization,
             Options options,
             Program& program,
-            bool definition = false
+            bool definition = false,
+            llvm::function_ref<void()> checkpoint = {}
         ) :
             index(index),
             names(names),
@@ -453,7 +455,8 @@ namespace AOO::Frontend::MIR {
             fn{ref, {}, specialization, {}},
             checkedArithmetic(options.checkWrappable),
             recordImplicitCopies(options.recordImplicitCopies),
-            definition(definition)
+            definition(definition),
+            checkpoint(checkpoint)
         {}
     };
 } // namespace AOO::Frontend::MIR

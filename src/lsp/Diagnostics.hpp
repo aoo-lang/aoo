@@ -102,15 +102,18 @@ namespace AOO::LSP {
         std::string error;
     };
 
-    struct AnalysisObsolete {};
+    struct AnalysisObsolete { const char* phase = nullptr; };
 
     inline Analysis analyze(const Program& program, const WorkspaceInputs& frozen,
         const std::vector<std::string>& documents, const std::filesystem::path& executable,
         bool markdown, Boot::HeaderCache& headers, AnalysisLog* log, llvm::function_ref<bool()> obsolete,
         llvm::function_ref<void(Boot::Stage, std::shared_ptr<const NavigationMap>)> publish) {
+        const char* activePhase = "source files";
+        auto check = [&] { if (obsolete()) throw AnalysisObsolete{activePhase}; };
         auto phase = [&](const char* name) {
-            if (obsolete()) throw AnalysisObsolete{};
+            check();
             if (log) log->stage(name);
+            activePhase = name;
         };
         Analysis result;
         const auto& primary = documents.front();
@@ -131,7 +134,6 @@ namespace AOO::LSP {
                 const auto* uri = path ? workspace.openURI(*path, identities) : &primary;
                 if (uri) openSources.emplace(source.id(), *uri);
             };
-            auto check = [&] { if (obsolete()) throw AnalysisObsolete{}; };
             Boot::AnalysisSession session(program.options, executable, program.input->paths,
                 workspace.edits, &headers, &identities, check, loaded);
             result.files = session.inputs.size();
@@ -149,7 +151,7 @@ namespace AOO::LSP {
                     index.emplace(session);
                 } else phase("typed navigation");
                 for (const auto& syntax : session.syntax) {
-                    if (obsolete()) throw AnalysisObsolete{};
+                    check();
                     const auto path = syntax.source.path();
                     if (path.starts_with('<') && !primary.starts_with("untitled:")) continue;
                     const auto uri = locations.uris.find(syntax.source.id());
@@ -176,7 +178,7 @@ namespace AOO::LSP {
                 check();
                 if (!snapshot->empty()) publish(stage, std::move(snapshot));
             };
-            session.analyze(Boot::Stage::MIR, false, true, phase, ready);
+            session.analyze(Boot::Stage::MIR, false, true, phase, ready, check);
             phase("editor diagnostics");
             result.inputs.add(session, identities);
             Boot::PathIndex<bool> runInputs;

@@ -389,8 +389,13 @@ namespace AOO::LSP {
         inline void retire(State& state) {
             if (!state.job) return;
             state.job->current = false;
-            if (state.job->waiters.empty()) state.job->wanted = false;
+            if (state.job->available) deliverWaiters(state.job, false);
+            releaseObsolete(state.job);
             state.job.reset();
+        }
+
+        inline void releaseObsolete(const Job& job) {
+            if (!job->current && job->waiters.empty()) job->wanted = false;
         }
 
         inline void invalidate(State& state, llvm::StringRef reason) {
@@ -670,7 +675,7 @@ namespace AOO::LSP {
         }
 
         inline bool deliver(AnalysisJob& job, const json::Value& id, llvm::StringRef method,
-            const json::Object& params, const std::string& uri) {
+            const json::Object& params, const std::string& uri, bool current = true) {
             const auto file = job.available->find(uri);
             if (file == job.available->end()) return false;
             const auto& nav = file->second;
@@ -678,7 +683,7 @@ namespace AOO::LSP {
             if (method == "textDocument/semanticTokens/full") {
                 // Names are useful on first open, but would erase view and
                 // modification modifiers the editor already tracks across edits.
-                if (!semanticRefresh || (names && (nav.highlights.empty() || workspace.documents.at(uri).hasTypedNavigation)))
+                if (!current || !semanticRefresh || (names && (nav.highlights.empty() || workspace.documents.at(uri).hasTypedNavigation)))
                     return false;
                 if (names) job.partialTokens = true;
             } else if (method == "textDocument/definition" || method == "textDocument/documentHighlight") {
@@ -688,6 +693,22 @@ namespace AOO::LSP {
             if (log.enabled(PerformanceLog::Info))
                 log.write("info", std::format("Delivered id={} stage={} analysis={}", describeID(id), names ? "names" : "types", job.analysisID));
             return true;
+        }
+
+        inline std::size_t deliverWaiters(const Job& job, bool current) {
+            return std::erase_if(job->waiters, [&](const auto& id) {
+                auto it = pending.find(id);
+                if (it == pending.end() || it->second.job != job) return true;
+                auto& request = it->second;
+                try {
+                    if (request.run || !deliver(*job, request.id, request.method, request.params, request.uri, current)) return false;
+                } catch (const std::exception& error) {
+                    reject(request.id, -32603, json::fixUTF8(error.what()));
+                }
+                completed(request.timing);
+                pending.erase(it);
+                return true;
+            });
         }
 
         inline void publication(const AnalysisCompletion& update, const NavigationMap& files, std::size_t answered) {
@@ -708,37 +729,27 @@ namespace AOO::LSP {
 
         inline void finish(AnalysisCompletion update) {
             const auto& job = update.job;
-            if (!job->wanted) return;
+            if (shutdown || !job->wanted) return;
             if (update.navigation) {
-                if (!job->current || shutdown) return;
-                const auto owner = owners.find(job->documents.front());
-                if (owner == owners.end() || !matches(job, active.at(owner->second))) return;
                 job->available = std::move(update.navigation);
                 job->stage = update.stage;
                 job->analysisID = update.id;
-                if (job->stage == Boot::Stage::Types)
+                const auto owner = owners.find(job->documents.front());
+                const auto state = owner == owners.end() ? active.end() : active.find(owner->second);
+                const bool current = state != active.end() && matches(job, state->second);
+                if (current && job->stage == Boot::Stage::Types)
                     for (const auto& [uri, nav] : *job->available) workspace.documents.at(uri).hasTypedNavigation = true;
-                const auto answered = std::erase_if(job->waiters, [&](const auto& id) {
-                    auto it = pending.find(id);
-                    if (it == pending.end()) return false;
-                    auto& request = it->second;
-                    try {
-                        if (request.run || !deliver(*job, request.id, request.method, request.params, request.uri)) return false;
-                    } catch (const std::exception& error) {
-                        reject(request.id, -32603, json::fixUTF8(error.what()));
-                    }
-                    completed(request.timing);
-                    pending.erase(it);
-                    return true;
-                });
+                const auto answered = current || !job->current ? deliverWaiters(job, current) : 0;
+                releaseObsolete(job);
                 publication(update, *job->available, answered);
-                if (job->partialTokens && job->stage == Boot::Stage::Types) refreshTokens();
+                if (current && job->partialTokens && job->stage == Boot::Stage::Types) refreshTokens();
                 return;
             }
             if (!job->result) return;
             for (const auto& id : job->waiters) {
+                const auto it = pending.find(id);
+                if (it == pending.end() || it->second.job != job) continue;
                 auto entry = pending.extract(id);
-                if (entry.empty()) continue;
                 auto& request = entry.mapped();
                 try {
                     if (request.run) reply(request.id, runInfo(std::move(*request.run), *job->program, *job->result));
@@ -785,11 +796,7 @@ namespace AOO::LSP {
             auto& request = entry.mapped();
             auto& job = request.job;
             job->waiters.erase(key);
-            if (job->waiters.empty() && (!job->current || job->trigger != "diagnostics")) {
-                job->wanted = false;
-                for (auto& [program, state] : active)
-                    if (state.job == job) state.job.reset();
-            }
+            releaseObsolete(job);
             reject(request.id, -32800, "Request cancelled");
             if (log.enabled(PerformanceLog::Verbose)) log.write("verbose", "Cancelled request id=" + key);
             completed(request.timing);

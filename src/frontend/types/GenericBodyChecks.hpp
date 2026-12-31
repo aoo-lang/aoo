@@ -14,6 +14,8 @@
 #include <variant>
 #include <vector>
 
+#include <llvm/ADT/STLFunctionalExtras.h>
+
 #include "resolve/NameIndex.hpp"
 #include "ConstantBranch.hpp"
 #include "semanticTypes.hpp"
@@ -1389,18 +1391,23 @@ namespace AOO::Frontend {
                                  const CompilerCondition& compilerCondition,
                                  const InspectReflection& inspectReflection, const BindLocal& bindLocal,
                                  const CountPackIterations& countPackIterations, const TypePack& typePack,
-                                 ProgramTypes& result, DefinitionDependencies& dependencies) {
+                                 ProgramTypes& result, DefinitionDependencies& dependencies, llvm::function_ref<void()> checkpoint = {}) {
             std::set<std::size_t> variants;
             for (const auto& [key, members] : index.members)
                 if (members.enumeration) for (const auto& [name, target] : members.names)
                     if (target.kind == "variant") variants.insert(name.index);
             std::vector<Diagnostic> definitions;
             for (const auto& [file, input] : index.files) {
+                if (checkpoint) checkpoint();
                 GenericBodyChecks checker(index, input->ast, names, interner, exposures, implementationDefinitions, variants, evaluateCondition, evaluateMatch,
                     runtimeInput, runtimeOperation, parameterDependency, typePack, argumentTypes,
                     equivalentTypes, duplicatesImplicitly, independentOperand, compilerCondition, inspectReflection, bindLocal, countPackIterations,
                     definitions, result.definitionWrites, result.checkedBranches[file], dependencies);
-                for (auto decl : input->ast.declarations) checker.declaration(decl, false);
+                std::size_t count = 0;
+                for (auto decl : input->ast.declarations) {
+                    if (checkpoint && count++ % 64 == 0) checkpoint();
+                    checker.declaration(decl, false);
+                }
             }
             std::erase_if(definitions, [&](const Diagnostic& issue) {
                 return issue.originalRange && compilerErrorIn(result.diagnostics, issue.range);

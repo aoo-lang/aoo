@@ -670,6 +670,7 @@ namespace AOO::Frontend {
         }
 
         inline void checkInstance(std::size_t instanceID) {
+            if (checker().checkpoint) checker().checkpoint();
             if (result.forwarding.contains(instanceID) || result.pointerForwarding.contains(instanceID)) return;
             auto& instance = result.instances[instanceID];
             const auto& declaration = ast(instance.source.file).decls[instance.declaration.index].syntax;
@@ -988,6 +989,7 @@ namespace AOO::Frontend {
             result.checkedBranches.clear();
             for (const auto& [file, input] : index.files) {
                 for (std::size_t i = 0; i < input->ast.decls.size(); ++i) {
+                    if (checker().checkpoint && i % 64 == 0) checker().checkpoint();
                     const auto& node = input->ast.decls[i];
                     if (const auto* vars = std::get_if<VariableDecl>(&node.syntax)) {
                         checkConstantDefinitions(file, DeclID{i}, *vars, dependencies, independent);

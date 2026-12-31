@@ -33,19 +33,21 @@ namespace AOO::Frontend {
         return NameResolver(file, index, interner, recordAliasScopes).resolve();
     }
     [[nodiscard]] inline ProgramTypes checkTypes(const NameIndex& index, const std::map<FileID, FileNames>& names, const Interner& interner,
-        std::size_t depth = InstantiationLimits::defaultDepth, GenericDefinitions* definitions = nullptr
+        std::size_t depth = InstantiationLimits::defaultDepth, GenericDefinitions* definitions = nullptr,
+        llvm::function_ref<void()> checkpoint = {}
     ) {
-        return TypeChecker(index, names, interner, depth).check(definitions);
+        return TypeChecker(index, names, interner, depth, checkpoint).check(definitions);
     }
     [[nodiscard]] inline MIR::Program lowerMIR(
         const NameIndex& index,
         const std::map<FileID, FileNames>& names,
         const Interner& interner,
         const ProgramTypes& types,
-        MIR::Options options = {}
+        MIR::Options options = {},
+        llvm::function_ref<void()> checkpoint = {}
     ) {
-        auto program = MIR::lower(index, names, interner, types, options);
-        MIR::analyze(program, types, index, interner);
+        auto program = MIR::lower(index, names, interner, types, options, {}, checkpoint);
+        MIR::analyze(program, types, index, interner, checkpoint);
         GenericBodyChecks::publish(types.definitionWrites, program.diagnostics);
         return program;
     }

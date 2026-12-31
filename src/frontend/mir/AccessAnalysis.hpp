@@ -391,7 +391,7 @@ namespace AOO::Frontend::MIR {
                 else roots.push_back(global ? globals.emplace(std::tuple{global->file, global->declaration.index, global->declarator}, i).first->second : i);
             }
         }
-        inline const RejectedMoves& run() {
+        inline const RejectedMoves& run(llvm::function_ref<void()> checkpoint = {}) {
             std::vector<std::optional<State>> inputs(fn.blocks.size());
             inputs.front().emplace();
             std::deque<BlockID> queue{0};
@@ -401,7 +401,9 @@ namespace AOO::Frontend::MIR {
                 for (const auto& arg : b.exit->inputs) if (arg.access != Access::Address)
                     access(state, location(arg.place), arg.source.value_or(b.exit->at), arg.access == Access::Move, arg.access == Access::Move);
             };
+            std::size_t visited = 0;
             while (!queue.empty()) {
+                if (checkpoint && visited++ % 64 == 0) checkpoint();
                 auto id = queue.front();
                 queue.pop_front();
                 auto state = *inputs[id];
@@ -415,7 +417,10 @@ namespace AOO::Frontend::MIR {
             // fixed point was being computed. Diagnose with all live origins.
             reporting = true;
             rejectedMoves.clear();
-            for (BlockID id = 0; id < inputs.size(); ++id) if (inputs[id]) visit(id, *inputs[id]);
+            for (BlockID id = 0; id < inputs.size(); ++id) {
+                if (checkpoint && id % 64 == 0) checkpoint();
+                if (inputs[id]) visit(id, *inputs[id]);
+            }
             return rejectedMoves;
         }
     };

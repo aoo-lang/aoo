@@ -20,6 +20,7 @@ namespace AOO::Frontend::MIR {
         const std::map<SemanticTypeID, std::uint64_t>& sizes;
         std::vector<Diagnostic>& diagnostics;
         OwnershipProof independent;
+        llvm::function_ref<void()> checkpoint;
         const AccessAnalysis::RejectedMoves* rejectedMoves = nullptr;
         bool diagnosing = false;
         bool prefix = false;
@@ -251,13 +252,17 @@ namespace AOO::Frontend::MIR {
             for (const auto& b : fn.blocks) for (auto target : b.exit->edges) ++predecessors[target];
             std::vector<BlockID> order;
             for (BlockID id = 0; id < predecessors.size(); ++id) if (predecessors[id] == 0) order.push_back(id);
-            for (std::size_t i = 0; i < order.size(); ++i)
+            for (std::size_t i = 0; i < order.size(); ++i) {
+                if (checkpoint && i % 64 == 0) checkpoint();
                 for (auto target : fn.blocks[order[i]].exit->edges) if (--predecessors[target] == 0) order.push_back(target);
+            }
             if (order.size() != fn.blocks.size()) return false;
 
             // Once every predecessor has contributed, an acyclic block needs only one visit.
             // A long chain of value conditionals would otherwise revisit the same joins for each branch.
-            for (auto id : order) {
+            for (std::size_t i = 0; i < order.size(); ++i) {
+                if (checkpoint && i % 64 == 0) checkpoint();
+                const auto id = order[i];
                 if (!inputs[id]) continue;
                 auto state = transfer(id, *inputs[id]);
                 const auto& exit = *fn.blocks[id].exit;
@@ -283,7 +288,9 @@ namespace AOO::Frontend::MIR {
                     if (!panicSinks[target]) predecessors[target].push_back(id);
             Inputs outputs(fn.blocks.size());
             std::deque<BlockID> queue{0};
+            std::size_t visited = 0;
             while (!queue.empty()) {
+                if (checkpoint && visited++ % 64 == 0) checkpoint();
                 const auto id = queue.front();
                 queue.pop_front();
                 if (id == stop || !fn.blocks[id].exit) continue;
@@ -310,6 +317,7 @@ namespace AOO::Frontend::MIR {
                 }
             }
             if (!stop) for (BlockID target = 0; target < fn.blocks.size(); ++target) {
+                if (checkpoint && target % 64 == 0) checkpoint();
                 const auto* afterPost = fn.blocks[target].beforeLoopPost && outputs[target] ? &*outputs[target] : nullptr;
                 std::optional<State> combined;
                 for (auto source : predecessors[target]) {
@@ -364,8 +372,10 @@ namespace AOO::Frontend::MIR {
             return wholeLocalWrites;
         }
     public:
-        inline InitializationAnalysis(Function& fn, Program& program, const TypeTable& types, OwnershipProof independent = {}) :
-            fn(fn), program(program), types(types), sizes(program.aggregateSizes), diagnostics(program.diagnostics), independent(independent) {}
+        inline InitializationAnalysis(Function& fn, Program& program, const TypeTable& types, OwnershipProof independent = {},
+            llvm::function_ref<void()> checkpoint = {}) :
+            fn(fn), program(program), types(types), sizes(program.aggregateSizes), diagnostics(program.diagnostics), independent(independent),
+            checkpoint(checkpoint) {}
 
         // The enclosing CFG may still be under construction. Follow only paths
         // leading to this exit and leave all diagnostics to the normal pass.
@@ -550,14 +560,16 @@ namespace AOO::Frontend::MIR {
         }
         return {};
     }
-    inline void analyze(Program& program, const ProgramTypes& checked, const NameIndex& index, const Interner& names) {
+    inline void analyze(Program& program, const ProgramTypes& checked, const NameIndex& index, const Interner& names,
+        llvm::function_ref<void()> checkpoint = {}) {
         const auto& types = checked.table;
         for (auto& fn : program.functions) {
+            if (checkpoint) checkpoint();
             if (auto error = validate(fn, types)) program.diagnostics.push_back(std::move(*error));
             else {
                 const auto first = program.diagnostics.size();
                 AccessAnalysis accesses(fn, program, types);
-                InitializationAnalysis(fn, program, types).run(nullptr, &accesses.run());
+                InitializationAnalysis(fn, program, types, {}, checkpoint).run(nullptr, &accesses.run(checkpoint));
                 if (fn.instance && program.diagnostics.size() != first)
                     checked.instances[*fn.instance].annotate(program.diagnostics, first, index.files.at(fn.source.file)->ast, types, names);
             }
@@ -575,7 +587,8 @@ namespace AOO::Frontend::MIR {
         });
     }
 
-    inline std::vector<Diagnostic> definitionOwnership(Program& program, const GenericDefinitions& definitions) {
+    inline std::vector<Diagnostic> definitionOwnership(Program& program, const GenericDefinitions& definitions,
+        llvm::function_ref<void()> checkpoint = {}) {
         const auto& types = definitions.types.table;
         std::vector<Diagnostic> independent;
         std::map<SemanticTypeID, bool> dependence;
@@ -590,6 +603,7 @@ namespace AOO::Frontend::MIR {
             return dependence.emplace(type, answer).first->second;
         };
         for (auto& fn : program.functions) {
+            if (checkpoint) checkpoint();
             if (validate(fn, types)) continue;
             const auto& scope = definitions.ownershipScopes.at(*fn.instance);
             std::vector<std::size_t> unknown(fn.locals.size(), scope.before);
@@ -646,7 +660,7 @@ namespace AOO::Frontend::MIR {
                 if (proof(at, subject, {})) program.redundantDups.try_emplace(at, true);
             const auto first = program.diagnostics.size();
             AccessAnalysis accesses(fn, program, types, proof);
-            InitializationAnalysis(fn, program, types, proof).run(nullptr, &accesses.run());
+            InitializationAnalysis(fn, program, types, proof, checkpoint).run(nullptr, &accesses.run(checkpoint));
             for (auto& diagnostic : program.diagnostics | std::views::drop(first))
                 if (diagnostic.severity == DiagnosticSeverity::Error) independent.push_back(std::move(diagnostic));
             program.diagnostics.resize(first);

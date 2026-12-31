@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import re
 from typing import Any
 
 import check_process
@@ -117,7 +118,10 @@ def staged_results(compiler: Path, root: Path) -> None:
         check(client.request(definition, **at) is None, "previous stage survived the edit")
         check(any("missing" in d["message"] for d in client.diagnostics(path, 2)), "missing final diagnostic")
     lines = log.read_text("utf-8")
-    check('Delivered id="kept" stage=final' in lines and 'Delivered id="moved" stage=names' in lines, lines)
+    kept = re.search(r'Delivered id="kept" stage=types analysis=(\d+)', lines)
+    check(kept and 'Delivered id="moved" stage=names' in lines, lines)
+    obsolete = kept[1]
+    check(f"Analysis #{obsolete} abandoned " in lines and f"Analysis #{obsolete} finished " not in lines, lines)
 
     caps = {"workspace": {k: {"refreshSupport": True} for k in ("semanticTokens", "inlayHint")}}
     with server(compiler, root, programs, capabilities=caps, log=log) as client:
@@ -176,6 +180,63 @@ def staged_results(compiler: Path, root: Path) -> None:
     check('Delivered id="early" stage=names' in lines, "semantic tokens waited for types")
     for version in (2, 3):
         check(f'Delivered id="edit-{version}" stage=types' in lines, lines)
+
+    # Retain both the early and final consumers across a document lifetime.
+    # Initialize typed navigation first so colors cannot be answered from names.
+    with server(compiler, root, programs, capabilities={"workspace": {"semanticTokens": {"refreshSupport": True}}},
+                log=log) as client:
+        client.open(path, source)
+        check(not client.diagnostics(path), "unexpected initial diagnostics")
+        initial_refresh = check_process.receive(client.inbox, client.timeout)
+        check(isinstance(initial_refresh, dict) and initial_refresh.get("method") == "workspace/semanticTokens/refresh",
+              repr(initial_refresh))
+        client.reply(initial_refresh)
+        old_colors = client.request(tokens, **at)
+        client.edit(path, 2, busy)
+        client.send(definition, at, "barrier")
+        client.send("textDocument/hover", at, "old-hover")
+        client.send("textDocument/references", dict(at, context={"includeDeclaration": True}), "old-references")
+        client.send(tokens, at, "old-colors")
+        first = client.receive()
+        check(first["id"] == "barrier", repr(first))
+        client.close(path)
+        changed = source.replace("answer();", "missing();")
+        client.open(path, changed)
+        client.send(definition, at, "current-jump")
+        client.send(hints, at, "current-cancel")
+        client.send("$/cancelRequest", {"id": "current-cancel"})
+        expected = {"old-hover", "old-references", "old-colors", "current-jump", "current-cancel"}
+        replies = {}
+        final = None
+        refreshed = False
+        while final is None or not refreshed or set(replies) != expected:
+            packet = check_process.receive(client.inbox, client.timeout)
+            if isinstance(packet, Exception):
+                raise packet
+            if "method" in packet:
+                if packet["method"] == "workspace/semanticTokens/refresh":
+                    check(final is not None and not refreshed, repr(packet))
+                    refreshed = True
+                    client.reply(packet)
+                    continue
+                check(packet["method"] == "textDocument/publishDiagnostics", repr(packet))
+                diagnostics = packet["params"]
+                if "version" in diagnostics:
+                    check(final is None and diagnostics["version"] == 1, repr(packet))
+                    final = diagnostics["diagnostics"]
+                continue
+            key = packet["id"]
+            check(key in expected and key not in replies, repr(packet))
+            replies[key] = packet
+        check("answer" in str(replies["old-hover"]["result"]), repr(replies))
+        check(any(ref["uri"] == dep.as_uri() for ref in replies["old-references"]["result"]), repr(replies))
+        check(replies["old-colors"]["result"]["data"][:len(old_colors["data"])] == old_colors["data"], repr(replies))
+        check(replies["current-jump"]["result"] is None, repr(replies))
+        check(replies["current-cancel"]["error"]["code"] == -32800, repr(replies))
+        check(any("missing" in diagnostic["message"] for diagnostic in final), repr(final))
+    lines = log.read_text("utf-8")
+    stages = dict(re.findall(r'Delivered id="(old-[^"]+)" stage=(\w+)', lines))
+    check(stages == {"old-hover": "types", "old-references": "final", "old-colors": "final"}, lines)
 
 
 def top_level_branch_edits(compiler: Path, root: Path) -> None:
