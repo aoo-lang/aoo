@@ -58,8 +58,6 @@ namespace AOO::Boot {
         Frontend::MIR::Program definitionMIR;
         bool failed = false;
 
-        inline bool isStandardFile(Frontend::FileID file) const { return standardFiles.contains(file); }
-
         inline AnalysisSession(
             const AnalysisOptions& options,
             const std::filesystem::path& executable,

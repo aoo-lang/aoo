@@ -43,7 +43,6 @@ namespace AOO::Backend {
         std::vector<std::string> libraryPaths, libraries;
         CRuntime crt = CRuntime::Static;
         WindowsSubsystem subsystem = WindowsSubsystem::Console;
-        std::optional<std::size_t> consoleFlush{};
     };
 
     namespace detail {
@@ -179,7 +178,7 @@ namespace AOO::Backend {
             module.setTargetTriple(triple);
             module.setDataLayout(machine->createDataLayout());
             CABI cABI(native, module, types);
-            Emitter(program, types, sources, module, cABI).run(outputs.executable.has_value(), options.consoleFlush);
+            Emitter(program, types, sources, module, cABI).run(outputs.executable.has_value());
             cABI.link();
             // Imported bridge definitions need external names until the Clang modules have been linked.
             std::set<std::string> exported{"main"};

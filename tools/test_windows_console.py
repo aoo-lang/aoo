@@ -108,7 +108,8 @@ def console_cases(root: Path, builtin_message: str) -> int:
             check(console.read() == expected, f"CP {codepage}: {console.read()!r} != {expected!r}")
             runs += 1
         for name, message in (("builtin", builtin_message), ("user", "panic: 错误😀\r\n")):
-            expected = console.reference("before:\ufffd" + message)
+            prefix = "before:\ufffd" if name == "user" else "before:"
+            expected = console.reference(prefix + message)
             console.clear()
             result = sp.run([root / f"{name}.exe"], timeout=30, check=False)
             check(result.returncode == 3 and console.read() == expected,

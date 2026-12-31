@@ -32,7 +32,7 @@ namespace AOO::Backend {
         return storage;
     }
 
-    inline llvm::Function* emitPanic(llvm::Module& module, llvm::Function* flushConsole) {
+    inline llvm::Function* emitPanic(llvm::Module& module) {
         auto& context = module.getContext();
         llvm::IRBuilder<> ir(module);
         auto* pointer = ir.getPtrTy();
@@ -61,13 +61,6 @@ namespace AOO::Backend {
         auto* written = ir.CreateAlloca(i32);
         auto* out = call("__acrt_iob_func", pointer, {i32}, {ir.getInt32(1)});
         call("fflush", i32, {pointer}, {out});
-        if (flushConsole) {
-            auto* stream = ir.CreateAlloca(ir.getInt1Ty());
-            ir.CreateStore(ir.getFalse(), stream);
-            ir.CreateCall(flushConsole, {stream});
-            ir.CreateStore(ir.getTrue(), stream);
-            ir.CreateCall(flushConsole, {stream});
-        }
         auto* err = call("__acrt_iob_func", pointer, {i32}, {ir.getInt32(2)});
         auto* descriptor = call("_fileno", i32, {pointer}, {err});
         ir.CreateCondBr(ir.CreateICmpSGE(descriptor, ir.getInt32(0)), handle, utf8);

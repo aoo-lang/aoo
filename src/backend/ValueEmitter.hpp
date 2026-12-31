@@ -41,7 +41,6 @@ namespace AOO::Backend {
         const Frontend::MIR::Function* body{};
         llvm::Function* function{};
         llvm::Function* panicFunction{};
-        llvm::Function* panicConsole{};
         std::vector<llvm::BasicBlock*> blocks;
         std::vector<V*> slots;
         std::map<Frontend::MIR::LocalID, V*> liveFlags;
@@ -435,7 +434,7 @@ namespace AOO::Backend {
             auto& src = sources.file(site.file);
             auto loc = src.location(site.begin);
             auto msg = "panic: " + reason + "\nat " + std::string(src.path()) + ":" + std::to_string(loc.line) + ":" + std::to_string(loc.column) + "\n";
-            if (!panicFunction) panicFunction = emitPanic(mod, panicConsole);
+            if (!panicFunction) panicFunction = emitPanic(mod);
             auto* wide = panicWideText(mod, msg);
             ir.CreateCall(panicFunction, {ir.CreateGlobalString(msg), ir.getInt64(msg.size()), wide,
                 ir.getInt64(wide->getValueType()->getArrayNumElements())});

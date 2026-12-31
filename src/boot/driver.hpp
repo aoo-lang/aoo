@@ -49,37 +49,6 @@ namespace AOO::Boot {
                 Debug::MIRWriter{outputs.stream(Stage::MIR), session.types.table}.write(session.sources.file(fn.source.file), fn);
     }
 
-    inline std::optional<std::size_t> standardConsoleFlush(const AnalysisSession& session) {
-        Frontend::ModuleID module{0};
-        for (const auto part : {"std", "internal", "console"}) {
-            const auto name = session.names.find(part);
-            if (!name) return {};
-            const auto& children = session.graph.modules[module.index].children;
-            const auto child = children.find(*name);
-            if (child == children.end()) return {};
-            module = child->second;
-        }
-        const auto name = session.names.find("flushPendingConsoleOutput");
-        if (!name) return {};
-        const auto binding = session.graph.modules[module.index].lookupPathStep(*name, false, true);
-        const auto* item = std::get_if<Frontend::ModuleBinding>(&binding);
-        const auto* declaration = item ? std::get_if<Frontend::DeclarationRef>(item) : nullptr;
-        if (!declaration || !session.isStandardFile(declaration->file)) return {};
-
-        const auto& functions = session.mir.functions;
-        const auto found = std::ranges::find(functions, *declaration, &Frontend::MIR::Function::source);
-        if (found == functions.end() || found->instance || found->cExport || found->generatorReturn) return {};
-        const auto& table = session.types.table;
-        const auto& signature = table[found->signature];
-        if (signature.form != Frontend::TypeForm::Closure || !signature.captures.empty()
-            || signature.parts.size() != 2 || signature.transfers != std::vector{false}) return {};
-        const auto& result = table[signature.parts.front()];
-        const auto& parameter = table[signature.parts.back()];
-        if (result.form != Frontend::TypeForm::Primitive || result.name != "void"
-            || parameter.form != Frontend::TypeForm::Primitive || parameter.name != "bool") return {};
-        return static_cast<std::size_t>(found - functions.begin());
-    }
-
     inline int compile(const CommandLine& options, bool hasOutput, const std::filesystem::path& executable) {
         StageOutputs outputs;
         for (const auto& spec : options.requests)
@@ -118,7 +87,7 @@ namespace AOO::Boot {
                 nativeOutputs,
                 {options.optimization, options.preference == "size", session.paths.objects, options.libraryPaths, options.libraries,
                     effectiveCRuntime(options.crt, nativeOutputs.executable ? LinkOutput::Executable : LinkOutput::None),
-                    options.windowsSubsystem.value_or(WindowsSubsystem::Console), standardConsoleFlush(session)},
+                    options.windowsSubsystem.value_or(WindowsSubsystem::Console)},
                 std::cout,
                 std::cerr
             );

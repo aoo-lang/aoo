@@ -1120,15 +1120,15 @@ i32 main() => divide(0);'''
 def standard_stream_exports(compiler: Path, cwd: Path) -> None:
     c_export = 'module panic_export; export "C" i32 checked(~i32 divisor) => 1 / divisor;'
     for mode in ("static", "dynamic"):
+        callees: list[list[bytes]] = []
         for options in ((), ("--no-std",)):
             ir = compile_ok(compiler, cwd, *options, "--crt", mode, "--literal-code", c_export, "--emit", "ir")
             check(re.search(rb"^define (?!internal)[^\n]* @checked\(", ir, re.MULTILINE) is not None, "C export lost")
-            hook = b"flushPendingConsoleOutput"
+            check(b"flushPendingConsoleOutput" not in ir, "unexpected pending-console flush dependency")
             panic_body = ir.split(b"define internal void @aoo.panic(", 1)[1].split(b"\n}", 1)[0]
             check(b"@fwrite(" in panic_body and b"@WriteConsoleW(" in panic_body, "missing panic output branch")
-            check((hook in panic_body) == (not options), "unexpected pending-console flush dependency")
-            definitions = [line for line in ir.splitlines() if line.startswith(b"define ") and hook in line]
-            check(all(line.startswith(b"define internal ") for line in definitions), "the internal panic hook was exported")
+            callees.append(re.findall(rb'\bcall [^@\n]*@("[^"\n]+"|[-\w.$]+)\(', panic_body))
+        check(callees[0] == callees[1], f"{mode} CRT: panic callees differ with --no-std: {callees}")
 
 
 def exported_field_pack(compiler: Path, cwd: Path) -> int:
