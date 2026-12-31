@@ -1,0 +1,101 @@
+type Pair { public i32 a, b; }
+type Envelope { public Pair[2] pairs; }
+type Shell { public u8 tag; public Envelope inner; }
+type Empty {}
+
+i32 fixedCopy() {
+    Pair source = {a = 20, b = 22};
+    Pair destination = source;
+    return destination.a + destination.b;
+}
+
+i32 projectedCopy() {
+    Envelope source = {pairs = [{a = 1, b = 2}, {a = 20, b = 22}]};
+    Envelope! destination = {pairs = [{a = 3, b = 4}, {a = 5, b = 6}]};
+    destination.pairs[0] = source.pairs[1];
+    return destination.pairs[0].a + destination.pairs[0].b;
+}
+
+i32 sameRootCopy() {
+    Pair[2]! values = [{a = 20, b = 22}, {a = 1, b = 2}];
+    values[1] = values[0];
+    return values[1].a + values[1].b;
+}
+
+i32 staticFieldCopy(~Shell source, ~Shell! destination) {
+    destination.inner.pairs = source.inner.pairs;
+    return destination.inner.pairs[1].a + destination.inner.pairs[1].b;
+}
+
+i32 aliasCopy(Pair!* destination, Pair!* source) {
+    *destination = dup *source;
+    return destination->a + destination->b;
+}
+
+void copyThroughAlias(Pair!* shared) => *shared = dup *shared;
+
+i32 dynamicCopy(usize i) {
+    Pair[2] source = [{a = 1, b = 2}, {a = 20, b = 22}];
+    Pair! destination = {a = 0, b = 0};
+    destination = dup source[i];
+    return destination.a + destination.b;
+}
+
+i32 emptyCopy() {
+    Empty source = {};
+    Empty destination = source;
+    return (destination:type:size) as i32;
+}
+
+i32! destroyed = 0;
+type Owned {
+    dup = void;
+public:
+    i32 value;
+    ~self { destroyed += self.value; }
+}
+
+i32 moveCopy() {
+    Owned source = {value = 42};
+    Owned destination = source;
+    return destination.value;
+}
+
+i32 rebindLoop() {
+    Pair[2]! values = [{a = 19, b = 20}, {a = 21, b = 22}];
+    for (auto! item in values!) item.a += 1;
+    return values[0].a + values[1].a;
+}
+
+Pair~>void generate(~Pair value) {
+    Pair temporary = value;
+    Pair destination = temporary;
+    yield destination;
+}
+
+trait Read { i32[2] data; }
+type Entry { public u8 padding; public i32[2] data; trait Read {} }
+
+i32 traitCopy() {
+    Entry! entry = {padding = 12, data = [20, 22]};
+    Read!* reader = &entry! as Read!*;
+    auto snapshot = dup reader->data;
+    reader->data = [1, 2];
+    if (entry.data[1] != 2) return 1;
+    return snapshot[0] + snapshot[1];
+}
+
+i32 main() {
+    if (fixedCopy() != 42 || projectedCopy() != 42 || sameRootCopy() != 42 || dynamicCopy(1) != 42) return 1;
+    Shell source = {tag = 1, inner = {pairs = [{a = 1, b = 2}, {a = 20, b = 22}]}};
+    Shell destination = {tag = 2, inner = {pairs = [{a = 3, b = 4}, {a = 5, b = 6}]}};
+    if (staticFieldCopy(~source, ~destination) != 42) return 1;
+    Pair! a = {a = 1, b = 2};
+    Pair! b = {a = 20, b = 22};
+    if (aliasCopy(&a!, &b!) != 42 || emptyCopy() != 0) return 2;
+    copyThroughAlias(&a!);
+    if (a.a + a.b != 42) return 2;
+    if (moveCopy() != 42 || destroyed != 42 || rebindLoop() != 42 || traitCopy() != 42) return 3;
+    for (auto entry in generate(dup b)) return entry.a + entry.b;
+    return 4;
+}

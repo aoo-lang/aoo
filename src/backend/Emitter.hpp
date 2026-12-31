@@ -11,6 +11,55 @@ namespace AOO::Backend {
 
         std::map<Frontend::MIR::LocalID, std::pair<bool, bool>> rangeEnds;
 
+        inline bool rebindsLocal(const Frontend::MIR::Instruction& ins) const {
+            using Frontend::MIR::InstructionKind;
+            if (ins.kind != InstructionKind::Assign) return false;
+            const auto& op = ins.operation;
+            if (op == "global-place" || op == "capture") return true;
+            const bool parameter = op == "parameter";
+            if (!parameter && op != "payload-binding" && op != "iteration-binding") return false;
+            const auto& local = body->locals[ins.place.local];
+            return !local.owned || (parameter && local.destructorRunning);
+        }
+
+        inline void bindLocal(const Frontend::MIR::Instruction& ins, V* address) {
+            assert(rebindsLocal(ins));
+            assert(fixedLocals.empty() || !fixedLocals.at(ins.place.local));
+            write(address, slots.at(ins.place.local));
+        }
+
+        inline bool fixedPlace(const Frontend::MIR::Place& place) {
+            using Frontend::MIR::ProjectionKind;
+            if (fixedLocals.empty() || !fixedLocals.at(place.local)) return false;
+            auto owner = body->locals[place.local].type;
+            for (const auto& part : place.path) {
+                if (part.kind == ProjectionKind::Field && !part.dispatchSlot) {
+                    const auto extent = layout.get(owner).size;
+                    const auto size = layout.get(part.type).size;
+                    const auto field = fieldOffset(owner, part.member);
+                    if (field > extent || size > extent - field) return false;
+                } else if (part.kind == ProjectionKind::Element && !part.index && part.constantIndex && !part.endIndex) {
+                    const auto& base = shape(owner);
+                    if (base.form != Frontend::TypeForm::Array || !base.length || *part.constantIndex >= *base.length
+                        || types.valueType(part.type) != types.valueType(base.parts.front())) return false;
+                } else return false;
+                owner = part.type;
+            }
+            return types.valueType(owner) == types.valueType(place.type);
+        }
+
+        inline bool copyAggregate(const Frontend::MIR::Place& dst, const Frontend::MIR::Place& src, T* representation) {
+            // Distinct fixed roots designate separate allocas. Every allowed
+            // projection stays inside its own allocation.
+            if (!(representation->isStructTy() || representation->isArrayTy()) || dst.local == src.local
+                || types.valueType(dst.type) != types.valueType(src.type)
+                || types.pointedTrait(src.type) != Frontend::TypeTable::deferred) return false;
+            const auto size = layout.get(dst.type).size;
+            if (!size || !fixedPlace(dst) || !fixedPlace(src)) return false;
+            ir.CreateMemCpy(address(dst), llvm::Align(1), address(src), llvm::Align(1), size);
+            return true;
+        }
+
         struct GeneratorEntries {
             llvm::Function* initialize;
             llvm::Function* resume;
@@ -293,22 +342,22 @@ namespace AOO::Backend {
             if (op == "global-place" && ins.target) {
                 const auto ref = *ins.target;
                 if (cABI.hasGlobal(ref)) {
-                    write(cABI.globalAddress(ref), slots.at(dst.local));
+                    bindLocal(ins, cABI.globalAddress(ref));
                     return;
                 }
                 auto key = std::tuple{ref.file, ref.declaration.index, ref.declarator};
-                write(globalStorage(key, id), slots.at(dst.local));
+                bindLocal(ins, globalStorage(key, id));
                 return;
             }
             if (op == "capture") {
                 const auto& offsets = layout.get(body->signature).offsets;
-                write(offset(function->getArg(0), offsets.at(++capture) - offsets[1]), slots[dst.local]);
+                bindLocal(ins, offset(function->getArg(0), offsets.at(++capture) - offsets[1]));
                 return;
             }
             if (op == "parameter") {
                 auto incoming = function->getArg(parameter++);
-                if (!body->locals[dst.local].owned || body->locals[dst.local].destructorRunning) {
-                    write(incoming, slots[dst.local]);
+                if (rebindsLocal(ins)) {
+                    bindLocal(ins, incoming);
                     return;
                 }
                 if (unit(id)) return;
@@ -361,6 +410,8 @@ namespace AOO::Backend {
                 const auto& p = args.at(0).place;
                 if (rangeEnds.contains(p.local)) rangeEnds[dst.local] = rangeEnds.at(p.local);
                 if (op == "dup") drop(p.type, address(p), true, {}, false, true);
+                if ((op == "copy" || op == "read" || op == "move" || op == "capture-value" || op == "destructure-self" || op == "dup")
+                    && copyAggregate(dst, p, T)) return;
                 v = cast(load(p), p.type, id);
             }
             else if (op == "enum-tag") v = enumTagValue(ir, T, address(args.at(0).place));
@@ -432,10 +483,11 @@ namespace AOO::Backend {
                 return;
             }
             else if (op == "payload-binding" || op == "iteration-binding") {
-                if (!body->locals[dst.local].owned) {
-                    write(address(args[0].place), slots[dst.local]);
+                if (rebindsLocal(ins)) {
+                    bindLocal(ins, address(args[0].place));
                     return;
                 }
+                if (copyAggregate(dst, args[0].place, T)) return;
                 v = load(args[0].place);
             }
             else if (op == "iterator") v = createBuiltinIterator(ins);
@@ -781,6 +833,7 @@ namespace AOO::Backend {
             capture = 0;
             blocks.clear();
             slots.clear();
+            fixedLocals.clear();
             liveFlags.clear();
             rangeEnds.clear();
             generatorFrame = nullptr;
@@ -791,6 +844,9 @@ namespace AOO::Backend {
             site = body->locals.front().at;
             if (!body->complete) fail("MIR for '" + body->name + "' requires a later language phase");
             if (body->generatorReturn) { emitGenerator(i); return; }
+            fixedLocals.assign(body->locals.size(), true);
+            for (const auto& block : body->blocks) for (const auto& op : block.instructions)
+                if (rebindsLocal(op)) fixedLocals.at(op.place.local) = false;
             auto entry = llvm::BasicBlock::Create(mod.getContext(), "entry", function);
             ir.SetInsertPoint(entry);
             for (const auto& b : body->blocks) for (const auto& op : b.instructions)
@@ -799,13 +855,17 @@ namespace AOO::Backend {
                     write(ir.getFalse(), flag);
                     liveFlags[op.place.local] = flag;
                 }
-            for (const auto& local : body->locals) {
+            for (std::size_t id = 0; id < body->locals.size(); ++id) {
+                const auto& local = body->locals[id];
                 site = local.at;
                 auto storage = ir.CreateAlloca(type(local.type), nullptr, local.name);
                 storage->setAlignment(llvm::Align(layout.get(local.type).alignment));
-                auto pointer = ir.CreateAlloca(ir.getPtrTy());
-                write(storage, pointer);
-                slots.push_back(pointer);
+                if (fixedLocals[id]) slots.push_back(storage);
+                else {
+                    auto pointer = ir.CreateAlloca(ir.getPtrTy());
+                    write(storage, pointer);
+                    slots.push_back(pointer);
+                }
             }
             for (std::size_t n = 0; n < body->blocks.size(); ++n) blocks.push_back(llvm::BasicBlock::Create(mod.getContext(), "bb" + std::to_string(n), function));
             ir.CreateBr(blocks.front());

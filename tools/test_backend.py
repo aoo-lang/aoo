@@ -1298,6 +1298,35 @@ def allocator_runs(compiler: Path, cwd: Path) -> int:
     return callable_runs(compiler, cwd, allocator) + iterator_runs(compiler, cwd, allocator) + function_trait_closures(compiler, cwd, allocator)
 
 
+def aggregate_storage(compiler: Path, cwd: Path) -> int:
+    source = CASES / "aggregate_storage.aoo"
+    image, ir_path = cwd / "aggregate_storage.exe", cwd / "aggregate_storage.ll"
+    for flags in ((), ("-O2",)):
+        compile_ok(compiler, cwd, source, "--no-std", *flags, "--emit", f"ir={ir_path}", "--emit", f"exe={image}")
+        program = invoke(image, cwd=cwd)
+        check(program.returncode == 42 and not program.stdout and not program.stderr, f"{flags}: {program!r}")
+        if flags:
+            continue
+        ir = ir_path.read_text(encoding="utf-8")
+        functions = dict(re.findall(r"^define [^\n]* @aoo\.\d+\.\d+\.([\w.]+)\([^\n]*\{\n(.*?)^}", ir, re.MULTILINE | re.DOTALL))
+        memcpy = r"call void @llvm\.memcpy\.[^(]+\([^\n]*, i64 {}, i1 false\)"
+        for name, size in (("fixedCopy", 8), ("staticFieldCopy", 16), ("moveCopy", 4)):
+            check(re.search(memcpy.format(size), functions[name]) is not None, f"{name}: no {size}-byte memcpy")
+        for name in ("sameRootCopy", "copyThroughAlias", "dynamicCopy", "traitCopy", "generate.resume"):
+            body = functions[name]
+            # These functions may still copy between independent temporary roots.
+            # An access through the original storage must retain a typed load.
+            check(re.search(r"\bload (?:%[\w.]+\.Pair|\[2 x i32\]),", body) is not None,
+                  f"{name}: no aggregate load")
+        for name in ("emptyCopy", "generate.init", "generate.resume", "generate.destroy"):
+            check("@llvm.memcpy." not in functions[name], f"{name}: unexpected memcpy")
+        check("alloca ptr" not in functions["fixedCopy"] and "load ptr" not in functions["fixedCopy"],
+              "fixed scalar and aggregate locals should use their own storage")
+        for name in ("rebindLoop", "generate.resume"):
+            check("load ptr" in functions[name], f"{name}: missing indirect address slot")
+    return 2
+
+
 def function_trait_closures(compiler: Path, cwd: Path, allocator: tuple[Path, Path]) -> int:
     source = CASES / "function_trait_closures.aoo"
     for flags in ((), ("-O2",)):
@@ -2127,6 +2156,7 @@ def main() -> int:
         yield isolated(partial_construction_exits, compiler)
         yield isolated(c_exports_and_std, compiler)
         yield isolated(allocator_runs, compiler)
+        yield isolated(aggregate_storage, compiler)
         yield isolated(container_panics, compiler)
         yield isolated(pack_and_format_errors, compiler)
         for link_mode, subsystem, flags in product(("static", "dynamic"), ("console", "windows"), ((), ("-O2",))):

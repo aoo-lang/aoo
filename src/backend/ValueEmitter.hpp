@@ -42,7 +42,10 @@ namespace AOO::Backend {
         llvm::Function* function{};
         llvm::Function* panicFunction{};
         std::vector<llvm::BasicBlock*> blocks;
+        // Fixed locals store their alloca directly. Other entries hold an
+        // address slot, including all entries while emitting a generator.
         std::vector<V*> slots;
+        std::vector<bool> fixedLocals;
         std::map<Frontend::MIR::LocalID, V*> liveFlags;
 
         std::size_t parameter = 0;
@@ -277,7 +280,10 @@ namespace AOO::Backend {
 
         inline V* offset(V* addr, std::uint64_t n) { return n ? ir.CreateConstGEP1_64(ir.getInt8Ty(), addr, n) : addr; }
 
-        inline V* slot(std::size_t n) { return ir.CreateLoad(ir.getPtrTy(), slots.at(n)); }
+        inline V* slot(std::size_t n) {
+            auto* storage = slots.at(n);
+            return !fixedLocals.empty() && fixedLocals.at(n) ? storage : ir.CreateLoad(ir.getPtrTy(), storage);
+        }
 
         inline V* element(V* addr, ID typeID, V* index) { return ir.CreateGEP(type(typeID), addr, index); }
 
@@ -288,12 +294,18 @@ namespace AOO::Backend {
             return f - fields.begin();
         }
 
+        inline std::uint64_t fieldOffset(ID id, std::string_view member) {
+            const auto form = shape(id).form;
+            const auto index = form == Frontend::TypeForm::Range || form == Frontend::TypeForm::InclusiveRange
+                ? std::size_t(member == "end") : fieldIndex(id, member);
+            return layout.get(id).offsets.at(index);
+        }
+
         inline V* address(const Frontend::MIR::Place& p) {
             auto addr = slot(p.local);
             auto id = body->locals[p.local].type;
             V* table = nullptr;
             for (const auto& part : p.path) {
-                const auto& t = shape(id);
                 if (part.kind == Frontend::MIR::ProjectionKind::Field) {
                     if (part.dispatchSlot) {
                         auto* dispatch = part.dispatchComponent ? read(ir.getPtrTy(), offset(table, *part.dispatchComponent * 8)) : table;
@@ -302,8 +314,7 @@ namespace AOO::Backend {
                         id = part.type;
                         continue;
                     }
-                    const auto idx = t.form == Frontend::TypeForm::Range || t.form == Frontend::TypeForm::InclusiveRange ? std::size_t(part.member == "end") : fieldIndex(id, part.member);
-                    addr = offset(addr, layout.get(id).offsets.at(idx));
+                    addr = offset(addr, fieldOffset(id, part.member));
                 }
                 else if (part.kind == Frontend::MIR::ProjectionKind::Payload) addr = offset(addr, layout.get(id).offsets.at(1));
                 else if (part.kind == Frontend::MIR::ProjectionKind::Dereference) {
