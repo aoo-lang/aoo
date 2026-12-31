@@ -7,6 +7,7 @@ from typing import Any, cast
 
 import check_process
 from test_frontend import ROOT, check
+from test_parser import read_trees
 
 from .client import Message, Client, server, units
 
@@ -218,9 +219,15 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
                   item["range"]["end"]["character"] - item["range"]["start"]["character"] == 1
                   for item in result), f"member name at shared caret boundary: {result!r}")
 
-        for name, declaration, member in (
-            ("container/array.aoo", "export type Array<", "    Array<T> new("),
-            ("text/string.aoo", "export type String {", "    String fromFormat<"),
+        arrow_roles = {
+            "ExpressionBody": "expression body",
+            "LambdaExpression": "lambda body",
+            "MatchArm": "match arm",
+            "UnwrapHandler": "match arm",
+        }
+        for name, declaration, member, required_arrows in (
+            ("container/array.aoo", "export type Array<", "    Array<T> new(", ("expression body", "lambda body")),
+            ("text/string.aoo", "export type String {", "    String fromFormat<", ("expression body", "match arm")),
         ):
             source_path = ROOT / "std" / name
             original = source_path.read_bytes()
@@ -240,14 +247,12 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
             lexed = from_lexer(emitted.stdout, original)
             opens = [item["range"]["start"] for item in lexed["["]]
             expected: dict[str, list[Message]] = {}
-            lambda_arrows: list[Message] = []
             for match in re.finditer(rb"(?<!op)\[([^\]\r\n]*)\]", original):
                 if position(match.start(), original) not in opens:
                     continue
                 contents = match[1]
-                closure = re.match(rb"[ \t]+\w+[ \t]+\([^\r\n)]*\)[ \t]*(=>)", original[match.end():]) if not contents else None
+                closure = re.match(rb"[ \t]+\w+[ \t]+\([^\r\n)]*\)[ \t]*=>", original[match.end():]) if not contents else None
                 if closure:
-                    lambda_arrows.append(position(match.end() + closure.start(1), original))
                     label = "lambda capture"
                 else:
                     label = ("slice type" if not contents else "array type" if contents == b"auto" else
@@ -258,9 +263,31 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
                 expected.setdefault(label, []).extend({"kind": 1, "range": {
                     "start": position(first, original), "end": position(last, original),
                 }} for first, last in spans)
-            for item in lexed["=>"]:
-                role = "lambda body" if item["range"]["start"] in lambda_arrows else "expression body"
+            parsed = check_process.run([compiler, "--no-std", "--emit", "cst", source_path],
+                                       capture_output=True, check=True, timeout=20)
+            trees = read_trees(parsed.stdout)
+            check(len(trees) == 1, f"std/{name}: expected one CST, got {list(trees)}")
+            nodes = next(iter(trees.values())).nodes
+            arrows: list[tuple[int, int, str]] = []
+            for parent in nodes:
+                for child_index in parent.children:
+                    leaf = nodes[child_index].leaf
+                    if leaf is None:
+                        continue
+                    first, last = leaf.span
+                    if original[first:last] != b"=>":
+                        continue
+                    kind = parent.kind
+                    check(kind in arrow_roles, f"std/{name}: unexpected CST parent {kind} for => at {position(first, original)}")
+                    arrows.append((first, last, arrow_roles[kind]))
+            arrow_sites: list[Message] = []
+            for first, last, role in sorted(arrows):
+                item: Message = {"kind": 1, "range": {"start": position(first, original), "end": position(last, original)}}
+                arrow_sites.append(item)
                 expected.setdefault(role, []).append(item)
+            check(arrow_sites == lexed.get("=>", []), f"std/{name}: CST and lexer disagree on => spans")
+            for role in required_arrows:
+                check(role in expected, f"std/{name}: no => for {role}")
             for item in lexed.get(":=", []):
                 line, column = (cast(int, item["range"]["start"][part]) for part in ("line", "character"))
                 role = "transfer assignment" if lines[line][:column].rstrip().endswith("]") else "transfer initializer"

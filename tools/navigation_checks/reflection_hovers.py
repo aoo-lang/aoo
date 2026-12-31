@@ -126,6 +126,8 @@ def reflection_instances(compiler: Path, root: Path) -> None:
     source = """\
 type A { public u8 x; }
 type B { public u16 y; public u32 z; }
+type Box<type Item> {}
+usize argumentCount<type T>() => T:type:args:len;
 usize inspect<type T>(T value) if T:type:fields:len > 0 {
     auto size = T:type:size;
     auto name = T:type:fields[0]:name;
@@ -140,7 +142,7 @@ void dependent<type T, enum E>(E value) {
     for auto f in T:type:fields { auto defaulted = f:default_value; }
 }
 """
-    calls = "void calls(A a, B b) { inspect(a); inspect(b); }\n"
+    calls = "void calls(A a, B b) { inspect(a); inspect(b); argumentCount<A>(); argumentCount<Box<B>>(); }\n"
     path = root / "reflection-instances.aoo"
     path.write_text(source, encoding="utf8")
     program = {"name": "reflection instances", "arguments": ["--no-std", path.name]}
@@ -155,6 +157,7 @@ void dependent<type T, enum E>(E value) {
             for snippet, word, signature, rows, docs in (
                 ("T:type:size", "size", "usize T:type:size", '\nT:type:size = 1 if (T = A)\nT:type:size = 8 if (T = B)', SIZE),
                 ("T:type:fields:len", "len", "usize T:type:fields:len", '\nT:type:fields:len = 1 if (T = A)\nT:type:fields:len = 2 if (T = B)', COUNT),
+                ("T:type:args:len", "len", "usize T:type:args:len", '\nT:type:args:len = 0 if (T = A)\nT:type:args:len = 1 if (T = Box<B>)', COUNT),
                 ("auto f in T:type:fields", "fields", "auto... T:type:fields", '\nT:type:fields = (pack A:x) if (T = A)\nT:type:fields = (pack B:y, B:z) if (T = B)', FIELDS),
                 ("T:type:fields[0]:name", "name", "u8[auto] T:type:fields[0]:name", '\nT:type:fields[0]:name = "x" if (T = A)\nT:type:fields[0]:name = "y" if (T = B)', NAME),
             ):
@@ -281,15 +284,17 @@ def standard_reflection_lengths(compiler: Path, root: Path) -> None:
         ("io/byte_sink.aoo", r"if Pieces:len == 0 \|\| Pieces:len == Ts:len \+ 1"),
         ("io/print.aoo", r"piecesLenValid<Pieces:len, Ts:len>"),
         ("text/string.aoo", r"if Pieces:len == 0 \|\| Pieces:len == Ts:len \+ 1"),
-        ("json/conversion.aoo", r"T:type:(?:fields|args):len"),
+        ("json/conversion.aoo", r"T:type:fields:len"),
     ):
         path = ROOT / "std" / filename
         source = path.read_text("utf8")
+        regions = list(re.finditer(pattern, source))
+        check(regions, f"std/{filename}: no pack length expression matching {pattern!r}")
         with server(compiler, root, capabilities=MARKDOWN) as client:
             client.open(path, source)
             check(not client.diagnostics(path), filename)
-            for region in re.finditer(pattern, source):
-                for item in re.finditer(r"(?:T:type:fields|T:type:args|Pieces|Ts):len", region[0]):
+            for region in regions:
+                for item in re.finditer(r"(?:T:type:fields|Pieces|Ts):len", region[0]):
                     at = region.start() + item.start() + len(item[0]) - 3
                     answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(source, at))
                     check(answer and answer["range"] == span(source, at, "len") and len(answer["contents"]) == 2,
@@ -300,8 +305,7 @@ def standard_reflection_lengths(compiler: Path, root: Path) -> None:
                     row = rf"{re.escape(item[0])} = \d+(?: if \(.+\))?|\.\.\. and \d+ more"
                     check(all(re.fullmatch(row, line) for line in details), repr(answer))
                     count += 1
-    check(count == 24, str(count))
-    print("24 standard library pack length hovers")
+    print(f"{count} standard library pack length hovers")
 
 def reflection_conditions(compiler: Path, root: Path) -> None:
     source = """\

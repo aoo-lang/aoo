@@ -253,7 +253,7 @@ def literal_contexts(compiler: Path, root: Path) -> None:
     with server(compiler, ROOT, capabilities=MARKDOWN) as client:
         for name, cases in (
             ("container/array.aoo", (("self.reserve(1)", "1"), ("self.count == 0", "0"), ("self.storage[i - 1]", "1"))),
-            ("text/string.aoo", (("0..text.len()", "0"),)),
+            ("text/string.aoo", (("0..self.len()", "0"),)),
         ):
             path = ROOT / "std" / name
             code = path.read_text("utf-8")
@@ -261,6 +261,7 @@ def literal_contexts(compiler: Path, root: Path) -> None:
             issues = client.diagnostics(path)
             check(not issues, repr(issues))
             for snippet, word in cases:
+                check(snippet in code, f"std/{name}: no literal context matching {snippet!r}")
                 exact(client, path, code, snippet, word, "(literal) usize = " + word, inferred)
 
     path = root / "literals.aoo"
