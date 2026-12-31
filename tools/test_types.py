@@ -33,7 +33,7 @@ from type_checks.dump import Dump
 from type_checks.instances import (
     check_nominal_types,
     check_type_depth,
-    check_instantiation_limits,
+    instantiation_limit_checks,
     check_generic_instances,
     check_comptime_conditions,
 )
@@ -61,7 +61,11 @@ from type_checks.operators import (
     check_trait_operators,
 )
 from type_checks.packs import check_parameter_packs, check_pack_calls, check_field_packs, check_alias_pack_distribution
-from type_checks.dependent_variants import check_dependent_variants, check_pack_variant_names, check_variant_operands
+from type_checks.dependent_variants import (
+    check_compile_time_match_patterns, check_dependent_variants, check_pack_variant_names,
+    check_selected_value_if_sources, check_value_if_variant_names, check_variant_handle_sources,
+    check_variant_operands, parametric_branch_checks,
+)
 from type_checks.value_if_blocks import (
     check_nested_break_values, check_selected_compiler_errors, check_value_if_blocks, check_value_if_diagnostics,
 )
@@ -73,7 +77,7 @@ from type_checks.rules import (
     check_lowering_inputs,
     check_containers,
     check_variant_context,
-    check_binding_patterns,
+    binding_pattern_checks,
     check_redundant_casts,
     check_control_flow,
 )
@@ -138,6 +142,11 @@ def main() -> None:
         task(check_parameter_packs, executable),
         task(check_pack_calls, executable),
         task(check_alias_pack_distribution, executable),
+        task(check_value_if_variant_names, executable),
+        task(check_selected_value_if_sources, executable),
+        *parametric_branch_checks(executable),
+        task(check_compile_time_match_patterns, executable),
+        task(check_variant_handle_sources, executable),
         task(check_dependent_variants, executable),
         task(check_variant_operands, executable),
         task(check_pack_variant_names, executable),
@@ -149,10 +158,10 @@ def main() -> None:
         task(check_field_packs, executable),
         *type_cases(executable),
         task(check_type_depth, executable),
-        task(check_instantiation_limits, executable),
+        *instantiation_limit_checks(executable),
         task(check_containers, executable),
         task(check_variant_context, executable),
-        task(check_binding_patterns, executable),
+        *binding_pattern_checks(executable),
         task(check_lambda_comptime, executable),
         task(check_callable_values, executable),
         task(check_type_aliases, executable),

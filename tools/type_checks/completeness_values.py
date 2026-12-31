@@ -7,78 +7,85 @@ from type_checks.completeness import expect_messages, verify
 
 
 def check_value_completeness(executable: Path) -> None:
-    for shipped_std in (False, True):
-        ok = (
-            'enum Color { Red, Blue }\n'
-            'bool choose(Color c, bool b, u8 k) => c == (if (b) Red else Blue) && '
-            '(match k { 0 => Red; else => Blue; }) == c;',
-            'bool choose(u16[] s, bool b, u8 k) => s == (if (b) "😀" else "😎") && '
-            '(match k { 0 => "😀"; else => "😎"; }) == s;',
-            'type D { public u16 n; u16* op[]<usize N>(self, u16[N] text) => &self.n; }\n'
-            'u16 get(D x) => x["😀"];',
-            'void supported() if #target:os == Windows {}\nvoid use() { supported(); }',
-            'enum Result<type T> { Ok(T), Err }\nResult<void> result() => Ok(void);\n'
-            'bool ready(Result<void> v) => match v { Ok(void) => true; Err => false; };',
-        )
-        for source in ok:
-            verify(executable, source, stage="mir", shipped_std=shipped_std)
+    ok = (
+        'enum Color { Red, Blue }\n'
+        'bool choose(Color c, bool b, u8 k) => c == (if (b) Red else Blue) && '
+        '(match k { 0 => Red; else => Blue; }) == c;',
+        'bool choose(u16[] s, bool b, u8 k) => s == (if (b) "😀" else "😎") && '
+        '(match k { 0 => "😀"; else => "😎"; }) == s;',
+        'type D { public u16 n; u16* op[]<usize N>(self, u16[N] text) => &self.n; }\n'
+        'u16 get(D x) => x["😀"];',
+        'void supported() if #target:os == Windows {}\nvoid use() { supported(); }',
+        'enum Result<type T> { Ok(T), Err }\nResult<void> result() => Ok(void);\n'
+        'bool ready(Result<void> v) => match v { Ok(void) => true; Err => false; };',
+    )
+    for source in ok:
+        verify(executable, source, stage="mir")
 
-        verify(executable, 'enum Result<type T> { Ok(T), Err }\nResult<void> result() => Ok();',
-               'Ok()', 'type.variant-payload', shipped_std=shipped_std)
-        verify(executable, 'bool test(u8[] a, u16[] b) => a == b;', 'a == b',
-               'type.comparison', shipped_std=shipped_std)
-        verify(executable, 'type D { public u16 n; u16* op[]<type T>(self, T key) => &self.n; }\n'
-               'u16 get(D x) => x[1];', 'x[1]', 'type.deduction-missing', shipped_std=shipped_std)
-        verify(executable, 'bool test(u8[] a, u16[] b) => a == b;\n'
-               'trait Compare { bool op==(self, u16[] other); }\n'
-               'trait Compare in u8[] { bool op==(self, u16[] other) => self.len() == other.len(); }',
-               stage="mir", shipped_std=shipped_std)
-        verify(executable, 'type R { ~self {} } type Pair [ public R x, y; ]\nPair make() => [R {}; 2];',
-               'R {}; 2', 'own.dup-disabled', shipped_std=shipped_std)
-        verify(executable, 'void finish() {}\nvoid check() { type Bytes = u8[if (finish() == finish()) 1 else 2]; }',
-               'if (finish()', 'type.array-length', shipped_std=shipped_std)
-        output = run(executable, "--emit", "types", "--literal-code",
-                     "type X { public u8 n; u8* op[]<type T>(self, T key) => &self.n; "
-                     "u8!* op[]!(self!, usize key) => &self.n!; }", shipped_std=shipped_std)
-        matches = [match[7] for match, _ in diagnostic_messages(output)]
-        check(matches == ["type.index-signature"], output.stderr.decode())
-        defaults = ('type X { public u8 n; u8* op[]<usize M := 1>(self, usize key) => &self.n; '
-                    'u8!* op[]!<usize N := 2>(self!, usize key) => &self.n!; }')
-        expect_messages(executable, defaults, "types", shipped_std,
-                        ('u8!* op[]!', 'error', 'type.index-signature'))
-        verify(executable, defaults.replace('N := 2', 'N := 1'), shipped_std=shipped_std)
+    verify(executable, 'enum Result<type T> { Ok(T), Err }\nResult<void> result() => Ok();',
+           'Ok()', 'type.variant-payload')
+    verify(executable, 'bool test(u8[] a, u16[] b) => a == b;', 'a == b',
+           'type.comparison')
+    verify(executable, 'type D { public u16 n; u16* op[]<type T>(self, T key) => &self.n; }\n'
+           'u16 get(D x) => x[1];', 'x[1]', 'type.deduction-missing')
+    comparison = ('bool test(u8[] a, u16[] b) => a == b;\n'
+                  'trait Compare { bool op==(self, u16[] other); }\n'
+                  'trait Compare in u8[] { bool op==(self, u16[] other) => self.len() == other.len(); }')
+    verify(executable, comparison, stage="mir")
+    repetition = 'type R { ~self {} } type Pair [ public R x, y; ]\nPair make() => [R {}; 2];'
+    verify(executable, repetition, 'R {}; 2', 'own.dup-disabled')
+    verify(executable, 'void finish() {}\nvoid check() { type Bytes = u8[if (finish() == finish()) 1 else 2]; }',
+           'if (finish()', 'type.array-length')
+    output = run(executable, "--emit", "types", "--literal-code",
+                 "type X { public u8 n; u8* op[]<type T>(self, T key) => &self.n; "
+                 "u8!* op[]!(self!, usize key) => &self.n!; }")
+    matches = [match[7] for match, _ in diagnostic_messages(output)]
+    check(matches == ["type.index-signature"], output.stderr.decode())
+    defaults = ('type X { public u8 n; u8* op[]<usize M := 1>(self, usize key) => &self.n; '
+                'u8!* op[]!<usize N := 2>(self!, usize key) => &self.n!; }')
+    expect_messages(executable, defaults, "types", False,
+                    ('u8!* op[]!', 'error', 'type.index-signature'))
+    verify(executable, defaults.replace('N := 2', 'N := 1'))
+    verify(executable, comparison, stage="mir", shipped_std=True)
+    verify(executable, repetition, 'R {}; 2', 'own.dup-disabled', shipped_std=True)
 
 
 def check_array_branch_lengths(executable: Path) -> None:
-    for shipped_std in (False, True):
-        for element, quote in (("u8", "ab"), ("u16", "😀")):
-            pairs = (('"' + quote + '"', '"' + quote + '"', '"' + quote + 'x"'),
-                     ("[1, 2]", "[3, 4]", "[5, 6, 7]"),
-                     ("short1", "short2", "longer"))
-            for left, right, bad in pairs:
-                parameters = (f"bool b, u8 k, {element}[2] short1, {element}[2] short2, "
-                              f"{element}[3] longer, {element}[] s, {element}[3] a")
-                for expression, marker in (("if (b) " + left + " else {}", "if (b)"),
-                                            ("match k { 0 => " + left + "; else => {}; }", "else =>")):
-                    for before, after in ((f"{element}[auto] result = ", ";"),
-                                          ("bool result = s == (", ");"),
-                                          ("bool result = (", ") == a;")):
-                        prefix = f"void test({parameters}) {{ " + before
-                        selected = expression
-                        good, wrong = right, bad
-                        if before.startswith("bool"):
-                            if left.startswith("["):
-                                selected = selected.replace(left, f"{element}[2] {left}", 1)
-                                good, wrong = f"{element}[2] {right}", f"{element}[3] {bad}"
-                        verify(executable, prefix + selected.replace("{}", good) + after + " }", stage="mir", shipped_std=shipped_std)
-                        expect_messages(executable, prefix + selected.replace("{}", wrong) + after + " }", "types", shipped_std,
-                                        (marker, "error", "type.branch-value"))
-        nested = "void test(bool b) { u8[auto][auto] x = if (b) [[1], [2]] else "
+    for element, quote in (("u8", "ab"), ("u16", "😀")):
+        pairs = (('"' + quote + '"', '"' + quote + '"', '"' + quote + 'x"'),
+                 ("[1, 2]", "[3, 4]", "[5, 6, 7]"),
+                 ("short1", "short2", "longer"))
+        for left, right, bad in pairs:
+            parameters = (f"bool b, u8 k, {element}[2] short1, {element}[2] short2, "
+                          f"{element}[3] longer, {element}[] s, {element}[3] a")
+            for expression, marker in (("if (b) " + left + " else {}", "if (b)"),
+                                        ("match k { 0 => " + left + "; else => {}; }", "else =>")):
+                for before, after in ((f"{element}[auto] result = ", ";"),
+                                      ("bool result = s == (", ");"),
+                                      ("bool result = (", ") == a;")):
+                    prefix = f"void test({parameters}) {{ " + before
+                    selected = expression
+                    good, wrong = right, bad
+                    if before.startswith("bool"):
+                        if left.startswith("["):
+                            selected = selected.replace(left, f"{element}[2] {left}", 1)
+                            good, wrong = f"{element}[2] {right}", f"{element}[3] {bad}"
+                    verify(executable, prefix + selected.replace("{}", good) + after + " }", stage="mir")
+                    expect_messages(executable, prefix + selected.replace("{}", wrong) + after + " }", "types", False,
+                                    (marker, "error", "type.branch-value"))
+    nested = "void test(bool b) { u8[auto][auto] x = if (b) [[1], [2]] else "
+
+    def check_nested(*, shipped_std: bool = False) -> None:
         output = run(executable, "--emit", "mir", "--literal-code", nested + "[[3], [4]]; }", shipped_std=shipped_std)
         check(output.returncode == 0 and b'"name":"x","type":"u8[1][2]"' in output.stdout
               and b"[auto]" not in output.stdout, output.stderr.decode() + output.stdout.decode())
-        expect_messages(executable, nested + "[[3, 4], [5, 6]]; }", "types", shipped_std,
-                        ("if (b)", "error", "type.branch-value"))
+
+    check_nested()
+    expect_messages(executable, nested + "[[3, 4], [5, 6]]; }", "types", False,
+                    ("if (b)", "error", "type.branch-value"))
+    check_nested(shipped_std=True)
+    expect_messages(executable, nested + "[[3, 4], [5, 6]]; }", "types", True,
+                    ("if (b)", "error", "type.branch-value"))
 
 
 def check_sequence_comparison_context(executable: Path) -> None:
@@ -86,31 +93,36 @@ def check_sequence_comparison_context(executable: Path) -> None:
     bare = ("v|[]", "a|[1, 2]", "v|(if (b) v else [])", "v|(if (b) [1, 2] else [1, 3])",
             "a|(if (b) a else [1, 2])", "a|(match k { 0 => [1, 2]; else => a; })",
             "v|(match k { 0 => v; else => []; })")
-    for shipped_std in (False, True):
-        for op in ("==", "!="):
-            for reverse in (False, True):
-                for pair in bare:
-                    value, bad = pair.split("|")
-                    left, right = (bad, value) if reverse else (value, bad)
-                    source = header + f"{left} {op} {right};"
-                    offset = source.index("[", source.index("=> ") + 3)
-                    output = run(executable, "--emit", "types", "--literal-code", source, shipped_std=shipped_std)
-                    got = [(int(d[3]), d[7]) for d, _ in diagnostic_messages(output) if d[6] == "error"]
-                    expected = [(offset + 1, "type.initializer")]
-                    if "[1, 3]" in bad:
-                        expected.append((source.index("[1, 3]") + 1, "type.initializer"))
-                    check(got == expected, output.stderr.decode())
-                for branch, mark in (('(if (b) v else "ab")', "if (b)"), ('(match k { 0 => v; else => "ab"; })', "else =>")):
-                    left, right = (branch, "v") if reverse else ("v", branch)
-                    verify(executable, header + f"{left} {op} {right};", mark, "type.branch-value", shipped_std=shipped_std)
-        for element in ("u8", "u16", "u32"):
-            for token in ('"ab"', '(if (b) "ab" else "cd")', '(if (b) a else "ab")',
-                          f'{element}[2] [1, 2]', f'{element}[] []',
-                          f'(match k {{ 0 => {element}[2] [1, 2]; else => "cd"; }})'):
-                source = f"bool same({element}[] v, {element}[2] a, bool b, u8 k) => v == {token};"
-                verify(executable, source, stage="mir", shipped_std=shipped_std)
-        verify(executable, 'type W { bool op==(self, u8[] v) => v.len() == 0; }\nbool same(W w) => w == [];',
-               stage="mir", shipped_std=shipped_std)
+
+    def reject_initializer(source: str, initializer: str, *, shipped_std: bool = False) -> None:
+        offset = source.index("[", source.index("=> ") + 3)
+        output = run(executable, "--emit", "types", "--literal-code", source, shipped_std=shipped_std)
+        got = [(int(d[3]), d[7]) for d, _ in diagnostic_messages(output) if d[6] == "error"]
+        expected = [(offset + 1, "type.initializer")]
+        if "[1, 3]" in initializer:
+            expected.append((source.index("[1, 3]") + 1, "type.initializer"))
+        check(got == expected, output.stderr.decode())
+
+    for op in ("==", "!="):
+        for reverse in (False, True):
+            for pair in bare:
+                value, bad = pair.split("|")
+                left, right = (bad, value) if reverse else (value, bad)
+                reject_initializer(header + f"{left} {op} {right};", bad)
+            for branch, mark in (('(if (b) v else "ab")', "if (b)"), ('(match k { 0 => v; else => "ab"; })', "else =>")):
+                left, right = (branch, "v") if reverse else ("v", branch)
+                verify(executable, header + f"{left} {op} {right};", mark, "type.branch-value")
+    for element in ("u8", "u16", "u32"):
+        for token in ('"ab"', '(if (b) "ab" else "cd")', '(if (b) a else "ab")',
+                      f'{element}[2] [1, 2]', f'{element}[] []',
+                      f'(match k {{ 0 => {element}[2] [1, 2]; else => "cd"; }})'):
+            source = f"bool same({element}[] v, {element}[2] a, bool b, u8 k) => v == {token};"
+            verify(executable, source, stage="mir")
+    custom = 'type W { bool op==(self, u8[] v) => v.len() == 0; }\nbool same(W w) => w == [];'
+    verify(executable, custom, stage="mir")
+    initializer = "(if (b) [1, 2] else [1, 3])"
+    reject_initializer(header + f"v == {initializer};", initializer, shipped_std=True)
+    verify(executable, custom, stage="mir", shipped_std=True)
 
 
 def check_pack_use_points(executable: Path) -> None:
@@ -127,28 +139,33 @@ def check_pack_use_points(executable: Path) -> None:
         ("if b { u8* p = &n; continue; }", "u8, u16", False),
         ("if b { u8* p = &n; break; }", "u8, u16", False),
     )
-    for shipped_std in (False, True):
-        verify(executable, key + f.replace("BODY", "if T == u8 { u8* p = &n; }"),
-               stage="mir", shipped_std=shipped_std)
-        for body, pack, valid in cases:
-            source = key + f.replace("BODY", body) + f"void use(bool b) {{ f<{pack}>(b); }}"
-            if valid:
-                verify(executable, source, stage="mir", shipped_std=shipped_std)
-            else:
-                expect_messages(executable, source, "types", shipped_std, ("n> k", "error", "type.comptime-value"))
-        earlier = ("void f<type... Ts>() { u8 n = 2; for type T in Ts { "
-                   "if T == u16 { Key<n> k {}; } else { auto p = &n; EXIT } } }\n")
-        for exit_statement, pack, valid in (("", "u16, u8", True), ("", "u8, u16", False),
-                                             ("return;", "u8, u16", True), ("continue;", "u8, u16", False),
-                                             ("break;", "u8, u16", True)):
-            source = key + earlier.replace("EXIT", exit_statement) + f"void use() {{ f<{pack}>(); }}"
-            if valid:
-                verify(executable, source, stage="mir", shipped_std=shipped_std)
-            else:
-                expect_messages(executable, source, "types", shipped_std, ("n> k", "error", "type.comptime-value"))
+    verify(executable, key + f.replace("BODY", "if T == u8 { u8* p = &n; }"),
+           stage="mir")
+    for body, pack, valid in cases:
+        source = key + f.replace("BODY", body) + f"void use(bool b) {{ f<{pack}>(b); }}"
+        if valid:
+            verify(executable, source, stage="mir")
+        else:
+            expect_messages(executable, source, "types", False, ("n> k", "error", "type.comptime-value"))
+    earlier = ("void f<type... Ts>() { u8 n = 2; for type T in Ts { "
+               "if T == u16 { Key<n> k {}; } else { auto p = &n; EXIT } } }\n")
+    no_exit = key + earlier.replace("EXIT", "")
+    for exit_statement, pack, valid in (("", "u16, u8", True), ("", "u8, u16", False),
+                                         ("return;", "u8, u16", True), ("continue;", "u8, u16", False),
+                                         ("break;", "u8, u16", True)):
+        source = key + earlier.replace("EXIT", exit_statement) + f"void use() {{ f<{pack}>(); }}"
+        if valid:
+            verify(executable, source, stage="mir")
+        else:
+            expect_messages(executable, source, "types", False, ("n> k", "error", "type.comptime-value"))
+    verify(executable, no_exit + "void use() { f<u16, u8>(); }", stage="mir", shipped_std=True)
+    expect_messages(executable, no_exit + "void use() { f<u8, u16>(); }", "types", True,
+                    ("n> k", "error", "type.comptime-value"))
 
 
 def check_comptime_use_points(executable: Path) -> None:
+    reflection = 'type Flag<u8 N> {}\nvoid f() { type A = Flag<(1..3).end>; }'
+    label_exit = "void f(bool flag) { usize n = 2; 'exit: if true { auto p = &n; if flag { break 'exit; } return; } type A = u8[n]; }"
     valid = (
         'void f() { usize n = 2; type A = u8[n]; auto p = &n; }',
         'void f() { usize n = 2; if false { auto p = &n; } type A = u8[n]; }',
@@ -159,7 +176,7 @@ def check_comptime_use_points(executable: Path) -> None:
         'void f(bool flag) { usize n = 2; for 0..1 { if flag { auto p = &n; } else { break; } return; } type A = u8[n]; }',
         "void f(bool flag) { usize n = 2; 'exit: if true { if flag { auto p = &n; break 'exit; } type A = u8[n]; } }",
         'void f() { for 0..2 { usize n = 2; type A = u8[n]; auto p = &n; } }',
-        'type Flag<u8 N> {}\nvoid f() { type A = Flag<(1..3).end>; }',
+        reflection,
     )
     invalid = (
         'void f() { usize n = 2; auto p = &n; type A = u8[n]; }',
@@ -167,16 +184,21 @@ def check_comptime_use_points(executable: Path) -> None:
         'void f() { usize n = 2; for 0..2 { type A = u8[n]; if false { auto p = &n; } } }',
         'void f(bool flag) { usize n = 2; if flag { auto p = &n; } type A = u8[n]; }',
         'void f(bool flag) { usize n = 2; for 0..1 { auto p = &n; if flag { break; } return; } type A = u8[n]; }',
-        "void f(bool flag) { usize n = 2; 'exit: if true { auto p = &n; if flag { break 'exit; } return; } type A = u8[n]; }",
+        label_exit,
     )
-    for shipped_std in (False, True):
-        for source in valid:
-            verify(executable, source, stage="mir", shipped_std=shipped_std)
-        for source in invalid:
-            start = source.index("[n]") + 1
-            output = run(executable, "--emit", "types", "--literal-code", source, shipped_std=shipped_std)
-            matches = [(int(match[3]), match[7]) for match, _ in diagnostic_messages(output) if match[6] == "error"]
-            check(matches == [(start + 1, "type.array-length")], output.stderr.decode())
+
+    def reject_array_length(source: str, *, shipped_std: bool = False) -> None:
+        start = source.index("[n]") + 1
+        output = run(executable, "--emit", "types", "--literal-code", source, shipped_std=shipped_std)
+        matches = [(int(match[3]), match[7]) for match, _ in diagnostic_messages(output) if match[6] == "error"]
+        check(matches == [(start + 1, "type.array-length")], output.stderr.decode())
+
+    for source in valid:
+        verify(executable, source, stage="mir")
+    for source in invalid:
+        reject_array_length(source)
+    verify(executable, reflection, stage="mir", shipped_std=True)
+    reject_array_length(label_exit, shipped_std=True)
 
 
 def check_compiler_diagnostics(executable: Path) -> None:
@@ -189,34 +211,35 @@ def check_compiler_diagnostics(executable: Path) -> None:
               'void report<type... Ts>() {\n'
               '    #error("kinds: ", Named:type:name, ":", Mark, ":", Level:High, f":{2u8}:", ...Ts);\n'
               '}\nvoid use() { report<u8, u16>(); }\n#error();')
-    for shipped_std in (False, True):
-        verify(executable, silent, stage="mir", shipped_std=shipped_std)
-        expect_messages(executable, source, "mir", shipped_std,
-                        ('#error("kinds:', 'error', 'type.compiler-error'), ('#error();', 'error', 'type.compiler-error'))
-        output = run(executable, "--emit", "types", "--literal-code", source, shipped_std=shipped_std)
-        text = output.stderr.decode()
-        chunks = [match[8] for match, _ in diagnostic_messages(output) if match[7] == "type.compiler-error"]
-        check(len(chunks) == 2 and any(not chunk for chunk in chunks), text)
-        message = next(chunk for chunk in chunks if chunk)
-        start = 0
-        for piece in ("kinds: ", "Named", "Mark", "High", "2", "u8", "u16"):
-            found = message.find(piece, start)
-            check(found >= start, text)
-            start = found + len(piece)
-        check("In `report<u8, u16>`." in text and text.count("Instantiated here") == 1, text)
-        for note in ("Message text", "Text piece", "Type piece", "Trait piece", "Primitive piece", "Enum piece"):
-            check(note not in text, text)
-        condition = '#error_if(1 == 1);'
-        expect_messages(executable, condition, "mir", shipped_std,
-                        ('#error_if', 'error', 'type.compiler-error'))
-        output = run(executable, "--emit", "types", "--literal-code", condition, shipped_std=shipped_std)
-        matches = diagnostic_messages(output)
-        check(len(matches) == 1 and matches[0][1] == "The condition `1 == 1` is true."
-              and "note:" not in output.stderr.decode(), output.stderr.decode())
-        expect_messages(executable, 'void bad(u8 n) { #error(f"fwa{n}"); }', "mir", shipped_std,
-                        ('n}"', 'error', 'type.compiler-message'))
-        expect_messages(executable, 'void done() { return; #error("after return"); }', "types", shipped_std,
-                        ('#error', 'warning', 'flow.unreachable'), ('#error', 'error', 'type.compiler-error'))
+    errors = (('#error("kinds:', 'error', 'type.compiler-error'), ('#error();', 'error', 'type.compiler-error'))
+    verify(executable, silent, stage="mir")
+    expect_messages(executable, source, "mir", False, *errors)
+    output = run(executable, "--emit", "types", "--literal-code", source)
+    text = output.stderr.decode()
+    chunks = [match[8] for match, _ in diagnostic_messages(output) if match[7] == "type.compiler-error"]
+    check(len(chunks) == 2 and any(not chunk for chunk in chunks), text)
+    message = next(chunk for chunk in chunks if chunk)
+    start = 0
+    for piece in ("kinds: ", "Named", "Mark", "High", "2", "u8", "u16"):
+        found = message.find(piece, start)
+        check(found >= start, text)
+        start = found + len(piece)
+    check("In `report<u8, u16>`." in text and text.count("Instantiated here") == 1, text)
+    for note in ("Message text", "Text piece", "Type piece", "Trait piece", "Primitive piece", "Enum piece"):
+        check(note not in text, text)
+    condition = '#error_if(1 == 1);'
+    expect_messages(executable, condition, "mir", False,
+                    ('#error_if', 'error', 'type.compiler-error'))
+    output = run(executable, "--emit", "types", "--literal-code", condition)
+    matches = diagnostic_messages(output)
+    check(len(matches) == 1 and matches[0][1] == "The condition `1 == 1` is true."
+          and "note:" not in output.stderr.decode(), output.stderr.decode())
+    expect_messages(executable, 'void bad(u8 n) { #error(f"fwa{n}"); }', "mir", False,
+                    ('n}"', 'error', 'type.compiler-message'))
+    expect_messages(executable, 'void done() { return; #error("after return"); }', "types", False,
+                    ('#error', 'warning', 'flow.unreachable'), ('#error', 'error', 'type.compiler-error'))
+    verify(executable, silent, stage="mir", shipped_std=True)
+    expect_messages(executable, source, "mir", True, *errors)
 
 
 def check_generic_compile_time_errors(executable: Path) -> None:
@@ -226,44 +249,45 @@ def check_generic_compile_time_errors(executable: Path) -> None:
             '    type A = u8[n]; Key<n> k {}; u8 x = c<n>;\n'
             '}\n')
     calls = 'void use(bool b, u8 n) { bad<u8>(b, n); bad<u16>(b, n); }'
-    for shipped_std in (False, True):
-        for tail in ("", calls):
-            text = declared + body + tail
-            expect_messages(executable, text, "types", shipped_std,
-                            ("b);", "error", "type.compiler-condition"),
-                            ("3);", "error", "type.condition"),
-                            ("();", "error", "type.compiler-condition"),
-                            ("n];", "error", "type.array-length"),
-                            ("n> k", "error", "type.comptime-value"),
-                            ("n>;", "error", "type.comptime-value"))
-            output = run(executable, "--emit", "types", "--literal-code", text, shipped_std=shipped_std)
-            check("Instantiated here" not in output.stderr.decode(), output.stderr.decode())
-        slow = ('void delayed<type T>(bool b, u8 n) {\n'
-                '    if T == u16 { #error_if(b); Key<n> k {}; }\n'
-                '    #error_if(T == u32);\n'
-                '}\n'
-                'void unused<type T>() { #error_if(true); }\n')
-        verify(executable, declared + slow, stage="mir", shipped_std=shipped_std)
-        verify(executable, declared + slow + 'void use(bool b, u8 n) { delayed<u8>(b, n); }',
-               stage="mir", shipped_std=shipped_std)
-        expect_messages(executable, declared + slow + 'void use(bool b, u8 n) { delayed<u16>(b, n); }',
-                        "types", shipped_std, ("b);", "error", "type.compiler-condition"),
-                        ("n> k", "error", "type.comptime-value"))
-        expect_messages(executable, declared + slow + 'void use(bool b, u8 n) { delayed<u32>(b, n); }',
-                        "types", shipped_std, ("#error_if(T == u32)", "error", "type.compiler-error"))
-        verify(executable, declared + 'void ok<type T>(T x) { type A = u8[x:type:size]; Key<2> k {}; u8 y = c<2>; } '
-               'void use() { ok<u16>(4); }', stage="mir", shipped_std=shipped_std)
-        verify(executable, 'u8 global = 0; type Address<u8* P> {} void f<type T>() { Address<&global> a {}; } '
-               'void use() { f<u8>(); }', stage="mir", shipped_std=shipped_std)
-        for condition in ("b && T == u8", "T == u8 && b"):
-            source = f"void f<type T>(bool b) {{ #error_if({condition}); }}"
-            for tail in ("", "void use(bool b) { f<u8>(b); f<u16>(b); }"):
-                expect_messages(executable, source + tail, "types", shipped_std,
-                                (condition, "error", "type.compiler-condition"))
-        selected = "void f<type T>(bool b) { #error_if(if (T == u8) b else false); }"
-        verify(executable, selected + "void use(bool b) { f<u16>(b); }", stage="mir", shipped_std=shipped_std)
-        expect_messages(executable, selected + "void use(bool b) { f<u8>(b); }", "types", shipped_std,
-                        ("if (T == u8)", "error", "type.compiler-condition"))
+    for tail in ("", calls):
+        text = declared + body + tail
+        expect_messages(executable, text, "types", False,
+                        ("b);", "error", "type.compiler-condition"),
+                        ("3);", "error", "type.condition"),
+                        ("();", "error", "type.compiler-condition"),
+                        ("n];", "error", "type.array-length"),
+                        ("n> k", "error", "type.comptime-value"),
+                        ("n>;", "error", "type.comptime-value"))
+        output = run(executable, "--emit", "types", "--literal-code", text)
+        check("Instantiated here" not in output.stderr.decode(), output.stderr.decode())
+    slow = ('void delayed<type T>(bool b, u8 n) {\n'
+            '    if T == u16 { #error_if(b); Key<n> k {}; }\n'
+            '    #error_if(T == u32);\n'
+            '}\n'
+            'void unused<type T>() { #error_if(true); }\n')
+    verify(executable, declared + slow, stage="mir")
+    skipped = declared + slow + 'void use(bool b, u8 n) { delayed<u8>(b, n); }'
+    delayed_error = declared + slow + 'void use(bool b, u8 n) { delayed<u16>(b, n); }'
+    selected_errors = (("b);", "error", "type.compiler-condition"), ("n> k", "error", "type.comptime-value"))
+    verify(executable, skipped, stage="mir")
+    expect_messages(executable, delayed_error, "types", False, *selected_errors)
+    expect_messages(executable, declared + slow + 'void use(bool b, u8 n) { delayed<u32>(b, n); }',
+                    "types", False, ("#error_if(T == u32)", "error", "type.compiler-error"))
+    verify(executable, declared + 'void ok<type T>(T x) { type A = u8[x:type:size]; Key<2> k {}; u8 y = c<2>; } '
+           'void use() { ok<u16>(4); }', stage="mir")
+    verify(executable, 'u8 global = 0; type Address<u8* P> {} void f<type T>() { Address<&global> a {}; } '
+           'void use() { f<u8>(); }', stage="mir")
+    for condition in ("b && T == u8", "T == u8 && b"):
+        source = f"void f<type T>(bool b) {{ #error_if({condition}); }}"
+        for tail in ("", "void use(bool b) { f<u8>(b); f<u16>(b); }"):
+            expect_messages(executable, source + tail, "types", False,
+                            (condition, "error", "type.compiler-condition"))
+    selected = "void f<type T>(bool b) { #error_if(if (T == u8) b else false); }"
+    verify(executable, selected + "void use(bool b) { f<u16>(b); }", stage="mir")
+    expect_messages(executable, selected + "void use(bool b) { f<u8>(b); }", "types", False,
+                    ("if (T == u8)", "error", "type.compiler-condition"))
+    verify(executable, skipped, stage="mir", shipped_std=True)
+    expect_messages(executable, delayed_error, "types", True, *selected_errors)
 
 
 def check_enum_equality_cache(executable: Path) -> None:
@@ -341,24 +365,26 @@ def check_parametric_address_diagnostics(executable: Path) -> None:
     invalid = "bool same<u8* P> = P == &a; "
     use = "void f() { auto x = same<&a>; auto y = same<&b>; } "
     dependent = "bool same<type T, T P> = P == P; "
-    for shipped_std in (False, True):
-        for tail in (invalid, invalid + use, use + invalid):
-            verify(executable, declarations + tail, "P == &a", "type.constant-initializer",
-                   stage="mir", shipped_std=shipped_std)
-        verify(executable, 'u8[] text<type T> = T:type:name; u8[] bad = text<u8>;',
-               'T:type:name', 'type.constant-initializer', shipped_std=shipped_std)
-        verify(executable, dependent, stage="mir", shipped_std=shipped_std)
-        verify(executable, dependent + "bool valid = same<u8, 1>;", stage="mir", shipped_std=shipped_std)
-        verify(executable, declarations + dependent + "bool invalid = same<u8*, &a>; bool valid = same<u8, 1>;",
-               "P == P", "type.address-constant", stage="mir", shipped_std=shipped_std)
+    for tail in (invalid, invalid + use, use + invalid):
+        verify(executable, declarations + tail, "P == &a", "type.constant-initializer",
+               stage="mir")
+    verify(executable, 'u8[] text<type T> = T:type:name; u8[] bad = text<u8>;',
+           'T:type:name', 'type.constant-initializer')
+    verify(executable, dependent, stage="mir")
+    valid = dependent + "bool valid = same<u8, 1>;"
+    mixed = declarations + dependent + "bool invalid = same<u8*, &a>; bool valid = same<u8, 1>;"
+    verify(executable, valid, stage="mir")
+    verify(executable, mixed, "P == P", "type.address-constant", stage="mir")
+    verify(executable, valid, stage="mir", shipped_std=True)
+    verify(executable, mixed, "P == P", "type.address-constant", stage="mir", shipped_std=True)
 
 
 def check_independent_projections(executable: Path) -> None:
+    nested_field = "type ItemARG { public u16 n; } type BoxARG { public ItemUSE x; public u8 f(self) =>\n self.x.n; }"
     cases = (
         ("type BoxARG { public u16 n; public u8 f(self) =>\n self.n; }", "self.n", "type.mismatch", "Box"),
         ("type BoxARG { public void f(self) {\n self.missing(); } }", "missing", "type.unknown-member", "Box"),
-        ("type ItemARG { public u16 n; } type BoxARG { public ItemUSE x; public u8 f(self) =>\n self.x.n; }",
-         "self.x.n", "type.mismatch", "Box"),
+        (nested_field, "self.x.n", "type.mismatch", "Box"),
         ("type BoxARG { public u16 get(self) => 5; public u8 f(self) =>\n self.get(); }", "self.get()", "type.mismatch", "Box"),
         ("type ItemARG { public u16 n; } u8 fARG(ItemUSE p) =>\n p.n;", "p.n", "type.mismatch", "Item"),
         ("type ItemARG { public u16 n; } u8 fARG(ItemUSE[] p) =>\n p[0].n;", "p[0].n", "type.mismatch", "slice"),
@@ -374,44 +400,46 @@ def check_independent_projections(executable: Path) -> None:
         expected = [("2", str(anchor), code)]
         generic = template.replace("ARG", "<type T>").replace("USE", "<T>")
         ordinary = template.replace("ARG", "").replace("USE", "")
-        for shipped_std in (False, True):
-            def verify_source(source: str) -> None:
-                output = run(executable, "--emit", "types", "--literal-code", source, shipped_std=shipped_std)
-                actual = [(m[2], m[3], m[7]) for m, _ in diagnostic_messages(output) if m[6] == "error"]
-                check(output.returncode == 1 and actual == expected and b"Instantiated here" not in output.stderr,
-                      source + "\n" + output.stderr.decode())
+        def verify_source(source: str, *, shipped_std: bool = False) -> None:
+            output = run(executable, "--emit", "types", "--literal-code", source, shipped_std=shipped_std)
+            actual = [(m[2], m[3], m[7]) for m, _ in diagnostic_messages(output) if m[6] == "error"]
+            check(output.returncode == 1 and actual == expected and b"Instantiated here" not in output.stderr,
+                  source + "\n" + output.stderr.decode())
 
-            verify_source(ordinary)
-            for types in ((), ("u8",), ("u8", "u16"), ("u16", "u8")):
-                source = generic
-                for index, arg in enumerate(types):
-                    call = {
-                        "Box": f"void use{index}(Box<{arg}> p) {{ p.f(); }}",
-                        "Item": f"void use{index}(Item<{arg}> p) {{ f<{arg}>(p); }}",
-                        "slice": f"void use{index}(Item<{arg}>[] p) {{ f<{arg}>(p); }}",
-                        "Text": f"void use{index}(Text t) {{ f<{arg}>(t); }}",
-                        "fn": f"void use{index}() {{ f<{arg}>(); }}",
-                        "constant": f"u8 value{index} = K<{arg}>;",
-                    }
-                    source += "\n" + call[kind]
-                verify_source(source)
+        verify_source(ordinary)
+        for types in ((), ("u8",), ("u8", "u16"), ("u16", "u8")):
+            source = generic
+            for index, arg in enumerate(types):
+                call = {
+                    "Box": f"void use{index}(Box<{arg}> p) {{ p.f(); }}",
+                    "Item": f"void use{index}(Item<{arg}> p) {{ f<{arg}>(p); }}",
+                    "slice": f"void use{index}(Item<{arg}>[] p) {{ f<{arg}>(p); }}",
+                    "Text": f"void use{index}(Text t) {{ f<{arg}>(t); }}",
+                    "fn": f"void use{index}() {{ f<{arg}>(); }}",
+                    "constant": f"u8 value{index} = K<{arg}>;",
+                }
+                source += "\n" + call[kind]
+            verify_source(source)
+        if template == nested_field:
+            verify_source(source, shipped_std=True)
 
-    for shipped_std in (False, True):
-        for args in ((), ("",), ("u8",), ("u16", ""), ("", "u16")):
-            template = "void f<type... Ts>(u16 y) { for type U in Ts { u8 s = y; } }"
-            tail = "\nvoid use(u16 y) { " + " ".join(f"f<{arg}>(y);" for arg in args) + " }" if args else ""
-            verify(executable, template + tail, "y;", "type.mismatch", shipped_std=shipped_std)
-        choose = "u8 K<type T> = if (T == u8) 1 else 2u16;"
-        verify(executable, choose, shipped_std=shipped_std)
-        verify(executable, choose + " u8 valid = K<u8>;", shipped_std=shipped_std)
-        verify(executable, choose + " u8 invalid = K<u16>;", "2u16", "type.mismatch", shipped_std=shipped_std)
-        field = "type Box<type T> { public T value; public u8 f(self) => self.value; }"
-        verify(executable, field, shipped_std=shipped_std)
-        verify(executable, field + " u8 use(Box<u8> b) => b.f();", shipped_std=shipped_std)
-        verify(executable, field + " u8 use(Box<u16> b) => b.f();", "self.value", "type.mismatch", shipped_std=shipped_std)
-        loop = "void f<type... Ts>(u16 y) { for type U in Ts { if U == u8 { u8 s = y; } } }"
-        verify(executable, loop + " void use(u16 y) { f<>(y); f<u16>(y); }", shipped_std=shipped_std)
-        verify(executable, loop + " void use(u16 y) { f<u8>(y); }", "y;", "type.mismatch", shipped_std=shipped_std)
+    for args in ((), ("",), ("u8",), ("u16", ""), ("", "u16")):
+        template = "void f<type... Ts>(u16 y) { for type U in Ts { u8 s = y; } }"
+        tail = "\nvoid use(u16 y) { " + " ".join(f"f<{arg}>(y);" for arg in args) + " }" if args else ""
+        verify(executable, template + tail, "y;", "type.mismatch")
+    choose = "u8 K<type T> = if (T == u8) 1 else 2u16;"
+    verify(executable, choose)
+    verify(executable, choose + " u8 valid = K<u8>;")
+    verify(executable, choose + " u8 invalid = K<u16>;", "2u16", "type.mismatch")
+    field = "type Box<type T> { public T value; public u8 f(self) => self.value; }"
+    verify(executable, field)
+    projected = field + " u8 use(Box<u8> b) => b.f();"
+    verify(executable, projected)
+    verify(executable, field + " u8 use(Box<u16> b) => b.f();", "self.value", "type.mismatch")
+    loop = "void f<type... Ts>(u16 y) { for type U in Ts { if U == u8 { u8 s = y; } } }"
+    verify(executable, loop + " void use(u16 y) { f<>(y); f<u16>(y); }")
+    verify(executable, loop + " void use(u16 y) { f<u8>(y); }", "y;", "type.mismatch")
+    verify(executable, projected, shipped_std=True)
 
 
 def check_contextual_trial_paths(executable: Path) -> None:

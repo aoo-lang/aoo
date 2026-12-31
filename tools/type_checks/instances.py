@@ -1,8 +1,10 @@
+from collections.abc import Callable, Iterator
 import subprocess
 from pathlib import Path
 from typing import cast
 
 import check_process
+from check_runner import task
 from instantiation_cases import (
     COUNT,
     COUNTER,
@@ -72,8 +74,25 @@ def check_type_depth(executable: Path) -> None:
             check(b"A<...>" in result.stderr and b"***" not in result.stderr, result.stderr.decode())
 
 
+DEPTH_OPTION = "--instantiation-depth"
+
+
+def verify_instantiation_limit(executable: Path, source: str, expected: str | None,
+                               *depths: int, stress: bool = False) -> str:
+    flags = [part for depth in depths for part in (DEPTH_OPTION, str(depth))]
+    result = check_process.run([executable, "--no-std", "--emit", "types", "--literal-code", source, *flags],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=240 if stress else 20)
+    codes = [d[-1] for d in diagnostics(result)]
+    message = result.stderr.decode()
+    check(codes == ([expected] if expected else []) and result.returncode == int(bool(expected)),
+          f"{source[:100]} {depths}: {message}")
+    if expected == DEPTH and "stack space" not in message:
+        check(DEPTH_OPTION in message and str(depths[-1] if depths else 256) in message, message)
+    return message
+
+
 def check_instantiation_limits(executable: Path) -> None:
-    option = "--instantiation-depth"
+    option = DEPTH_OPTION
     help_text = run(executable, "--help").stdout.decode()
     row = " ".join(help_text.split(option, 1)[1].split("--no-wrappable-checks", 1)[0].split())
     check(row.startswith("N Maximum depth of nested instantiations.") and "(default: 256)" in row, help_text)
@@ -81,44 +100,42 @@ def check_instantiation_limits(executable: Path) -> None:
         bad = run(executable, option, invalid, "--emit", "types", "--literal-code", "void f() {}")
         check(bad.returncode != 0 and option.encode() in bad.stderr, invalid)
 
-    def verify(source: str, expected: str | None, *depths: int, stress: bool = False) -> str:
-        flags = [part for depth in depths for part in (option, str(depth))]
-        result = check_process.run([executable, "--no-std", "--emit", "types", "--literal-code", source, *flags],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=240 if stress else 20)
-        codes = [d[-1] for d in diagnostics(result)]
-        message = result.stderr.decode()
-        check(codes == ([expected] if expected else []) and result.returncode == int(bool(expected)),
-              f"{source[:100]} {depths}: {message}")
-        if expected == DEPTH and "stack space" not in message:
-            check(option in message and str(depths[-1] if depths else 256) in message, message)
-        return message
-
     for source in limited_cases().values():
-        verify(source, None, 4)
-        verify(source, DEPTH, 3)
+        verify_instantiation_limit(executable, source, None, 4)
+        verify_instantiation_limit(executable, source, DEPTH, 3)
     for source in evaluations(257).values():
-        verify(source, DEPTH)
+        verify_instantiation_limit(executable, source, DEPTH)
     for depth, limit in ((4, 3), (257, 256)):
         result = run(executable, "--instantiation-depth", str(limit), "--emit", "types",
                      "--literal-code", addressed_global_guards(depth))
         codes = [match[7] for match, _ in diagnostic_messages(result)]
         check(result.returncode == 0 and codes == ["flow.unreachable"] * depth, result.stderr.decode())
-    verify(COUNTER + "u64 x = count<200>;", None)
-    verify(COUNTER + "u64 x = count<300>;", DEPTH)
-    verify(COUNTER + "u64 x = count<300>;", None, 2, 400)
-    verify(COUNTER + "u64 x = count<300>;", DEPTH, 400, 2)
+    verify_instantiation_limit(executable, COUNTER + "u64 x = count<200>;", None)
+    verify_instantiation_limit(executable, COUNTER + "u64 x = count<300>;", DEPTH)
+    verify_instantiation_limit(executable, COUNTER + "u64 x = count<300>;", None, 2, 400)
+    verify_instantiation_limit(executable, COUNTER + "u64 x = count<300>;", DEPTH, 400, 2)
+
+
+def check_instantiation_stress(executable: Path, source: str, limit: int, code: str) -> None:
+    message = verify_instantiation_limit(executable, source, code, limit, stress=True)
+    if source == INFINITE:
+        check("stack space" in message and DEPTH_OPTION not in message, message)
+    if source == PAIR:
+        context, = (line for line in message.splitlines() if line.startswith("  In "))
+        notes = [line for line in message.splitlines() if line.startswith("note: ")]
+        check("Pair<...>" in context and len(context) < 400, message)
+        check(any("intermediate instantiation(s) omitted" in note for note in notes)
+              and 1 <= sum("Instantiated here" in note for note in notes) <= 8, message)
+    if code == COUNT:
+        check("65,536" in message, message)
+
+
+def instantiation_limit_checks(executable: Path) -> Iterator[tuple[str, Callable[[], None]]]:
+    yield task(check_instantiation_limits, executable)
     for source, limit, code in stress_cases():
-        message = verify(source, code, limit, stress=True)
-        if source == INFINITE:
-            check("stack space" in message and option not in message, message)
-        if source == PAIR:
-            context, = (line for line in message.splitlines() if line.startswith("  In "))
-            notes = [line for line in message.splitlines() if line.startswith("note: ")]
-            check("Pair<...>" in context and len(context) < 400, message)
-            check(any("intermediate instantiation(s) omitted" in note for note in notes)
-                  and 1 <= sum("Instantiated here" in note for note in notes) <= 8, message)
-        if code == COUNT:
-            check("65,536" in message, message)
+        declaration = source.split(" {", 1)[0]
+        label = f"check_instantiation_stress {declaration} (depth {limit})"
+        yield task(check_instantiation_stress, executable, source, limit, code, label=label)
 
 
 def check_generic_instances(executable: Path, root: Path) -> None:

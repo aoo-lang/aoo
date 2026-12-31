@@ -954,7 +954,7 @@ def no_std_if_runs(compiler: Path, cwd: Path) -> int:
     return runs
 
 
-def pack_and_format_runs(compiler: Path, cwd: Path) -> int:
+def pack_and_format_checks(compiler: Path) -> Iterator[tuple[str, Callable[[], int | None]]]:
     examples = CASES.parents[1] / "tests/examples"
     greeting = b"Hello world!\n" + b"".join(f"{n} * {n} = {n * n}\n".encode() for n in range(10))
     stream = ("x={}42\n中文|a\0b|a\0b|a\0b|true|false\n"
@@ -983,36 +983,46 @@ def pack_and_format_runs(compiler: Path, cwd: Path) -> int:
         (CASES / "variant_operands.aoo", ("--no-std",), b"", b""),
         (CASES / "nested_pack_aliases.aoo", ("--no-std",), b"", b""),
     )
+    for source, options, stdout, stderr in cases:
+        yield isolated(pack_and_format_run, compiler, source, options, stdout, stderr,
+                       label=f"pack_and_format_run {source.name}")
+    yield isolated(format_display_ir, compiler)
+
+
+def pack_and_format_run(compiler: Path, cwd: Path, source: Path, options: tuple[str, ...],
+                        stdout: bytes, stderr: bytes) -> int:
     mir = cwd / "pack-format.jsonl"
     image = cwd / "pack-format.exe"
-    for source, options, stdout, stderr in cases:
-        for flags in ((), ("-O2",)):
-            timeout = 240 if source == examples / "json.aoo" and flags == ("-O2",) else 60
-            compile_ok(compiler, cwd, source, *options, *flags, "--emit", f"mir={mir}", "--emit", f"exe={image}",
-                       unreachable=UNREACHABLE.get(source.stem, ()), timeout=timeout)
-            bodies = records("mir", mir.read_bytes())
-            incomplete = [row["function"] for row in bodies if not row["complete"]]
-            check(bodies and not incomplete, f"{source.name} {flags}: incomplete MIR {incomplete}")
-            if source.name == "format_without_std.aoo":
-                for name in ("bytes", "wide", "scalar", "emptyScalar", "fixedWide"):
-                    instances = [row for row in bodies if row["function"] == name and "instance" in row]
-                    check(len(instances) == 1, f"{name}: explicit and formatted arguments used different instances")
-            if source.name == "alias_pack_deduction.aoo":
-                instances = [row["result"] for row in bodies if row["function"] == "of"]
-                check(sorted(instances) == ["Row<u16, u8>", "Row<u8, u16>", "Row<u8>"],
-                      f"Aliased and direct calls have different instances: {instances}")
-            if source.name == "compile_time_match.aoo":
-                check(not any(row["function"] == "unused" for row in bodies), "discarded match arm instantiated unused")
-                check(not any(op["op"] == "symbol.unused" for row in bodies for block in row["blocks"]
-                              for op in block["instructions"]), "discarded match arm lowered a call")
-                switches = {row["function"] for row in bodies if any(block["exit"]["kind"] == "switch" for block in row["blocks"])}
-                check({"runtime", "recover"} <= switches and not switches & {"season", "selected", "consume", "borrow", "spread", "labeled"},
-                      repr(switches))
-            program = invoke(image, cwd=cwd)
-            check(program.returncode == 0 and program.stdout.replace(b"\r\n", b"\n") == stdout
-                  and program.stderr.replace(b"\r\n", b"\n") == stderr,
-                  f"{source.name} {flags}: exit {program.returncode}, stdout {program.stdout!r}, stderr {program.stderr!r}")
+    for flags in ((), ("-O2",)):
+        timeout = 240 if source == CASES.parents[1] / "tests/examples/json.aoo" and flags == ("-O2",) else 60
+        compile_ok(compiler, cwd, source, *options, *flags, "--emit", f"mir={mir}", "--emit", f"exe={image}",
+                   unreachable=UNREACHABLE.get(source.stem, ()), timeout=timeout)
+        bodies = records("mir", mir.read_bytes())
+        incomplete = [row["function"] for row in bodies if not row["complete"]]
+        check(bodies and not incomplete, f"{source.name} {flags}: incomplete MIR {incomplete}")
+        if source.name == "format_without_std.aoo":
+            for name in ("bytes", "wide", "scalar", "emptyScalar", "fixedWide"):
+                instances = [row for row in bodies if row["function"] == name and "instance" in row]
+                check(len(instances) == 1, f"{name}: explicit and formatted arguments used different instances")
+        if source.name == "alias_pack_deduction.aoo":
+            instances = [row["result"] for row in bodies if row["function"] == "of"]
+            check(sorted(instances) == ["Row<u16, u8>", "Row<u8, u16>", "Row<u8>"],
+                  f"Aliased and direct calls have different instances: {instances}")
+        if source.name == "compile_time_match.aoo":
+            check(not any(row["function"] == "unused" for row in bodies), "discarded match arm instantiated unused")
+            check(not any(op["op"] == "symbol.unused" for row in bodies for block in row["blocks"]
+                          for op in block["instructions"]), "discarded match arm lowered a call")
+            switches = {row["function"] for row in bodies if any(block["exit"]["kind"] == "switch" for block in row["blocks"])}
+            check({"runtime", "recover"} <= switches and not switches & {"season", "selected", "consume", "borrow", "spread", "labeled"},
+                  repr(switches))
+        program = invoke(image, cwd=cwd)
+        check(program.returncode == 0 and program.stdout.replace(b"\r\n", b"\n") == stdout
+              and program.stderr.replace(b"\r\n", b"\n") == stderr,
+              f"{source.name} {flags}: exit {program.returncode}, stdout {program.stdout!r}, stderr {program.stderr!r}")
+    return 2
 
+
+def format_display_ir(compiler: Path, cwd: Path) -> None:
     display_source = CASES / "format_display.aoo"
     ir = compile_ok(compiler, cwd, display_source, "--emit", "ir")
     display_tables = [line for line in ir.splitlines() if line.startswith(b"@trait.table") and b".format_dyn" in line]
@@ -1023,7 +1033,6 @@ def pack_and_format_runs(compiler: Path, cwd: Path) -> int:
     ir = compile_ok(compiler, cwd, "--literal-code", static, "--emit", "ir")
     check(b"@trait.table" not in ir and not re.search(rb"\bcall\b[^\n]* %[^ ]+\(", ir),
           "concrete formatting introduced indirect dispatch")
-    return 2 * len(cases)
 
 
 def pack_and_format_errors(compiler: Path, cwd: Path) -> None:
@@ -1064,7 +1073,8 @@ def pack_and_format_errors(compiler: Path, cwd: Path) -> None:
         check(result.returncode == 1 and all(part in result.stderr for part in expected), f"{source}: {result.stderr!r}")
 
 
-def standard_stream_modes(compiler: Path, cwd: Path) -> int:
+def standard_stream_modes(compiler: Path, cwd: Path, link_mode: str, subsystem: str,
+                          optimization: tuple[str, ...]) -> int:
     image = cwd / "stream.exe"
     regular = r'''import std:io:{print, eprint};
 i32 main() {
@@ -1081,30 +1091,33 @@ i32 main() { print("before:中文😀"); return divide(0); }'''
     without_std = '''i32 divide(i32 divisor) => 1 / divisor;
 i32 main() => divide(0);'''
     runs = 0
-    for link_mode, subsystem, optimization in product(("static", "dynamic"), ("console", "windows"), ((), ("-O2",))):
-        flags = ("--crt", link_mode, "--windows-subsystem", subsystem, *optimization)
-        for name, source in (("printed", regular), ("user", user), ("内建", builtin), ("独立", without_std)):
-            file = cwd / f"{name}.aoo"
-            file.write_text(source, encoding="utf-8")
-            std_options: tuple[str, ...] = ("--no-std",) if source == without_std else ()
-            compile_ok(compiler, cwd, file, *flags, *std_options, "-o", image, timeout=120)
-            split = invoke(image, cwd=cwd)
-            if source == regular:
-                check(split.returncode == 0 and split.stdout == "1.0|出😀\0\r\n".encode() + b"\xff\0\xe4"
-                      and split.stderr == "错😀\0\r\n".encode(), repr(split))
-                runs += 1
-                continue
-            if source == user:
-                expected = "panic: user:中文😀\r\n".encode()
-            else:
-                failed_line = 1 if source == without_std else 2
-                expected = f"panic: division by zero\r\nat {file}:{failed_line}:28\r\n".encode()
-            prefix = b"" if source == without_std else "before:中文😀".encode()
-            joined = check_process.run([image], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, check=False)
-            check(split.returncode == joined.returncode == 3 and split.stdout == prefix
-                  and split.stderr == expected and joined.stdout == prefix + expected,
-                  f"{link_mode} {subsystem} {name}: {split!r}, {joined!r}")
-            runs += 2
+    flags = ("--crt", link_mode, "--windows-subsystem", subsystem, *optimization)
+    for name, source in (("printed", regular), ("user", user), ("内建", builtin), ("独立", without_std)):
+        file = cwd / f"{name}.aoo"
+        file.write_text(source, encoding="utf-8")
+        std_options: tuple[str, ...] = ("--no-std",) if source == without_std else ()
+        compile_ok(compiler, cwd, file, *flags, *std_options, "-o", image, timeout=120)
+        split = invoke(image, cwd=cwd)
+        if source == regular:
+            check(split.returncode == 0 and split.stdout == "1.0|出😀\0\r\n".encode() + b"\xff\0\xe4"
+                  and split.stderr == "错😀\0\r\n".encode(), repr(split))
+            runs += 1
+            continue
+        if source == user:
+            expected = "panic: user:中文😀\r\n".encode()
+        else:
+            failed_line = 1 if source == without_std else 2
+            expected = f"panic: division by zero\r\nat {file}:{failed_line}:28\r\n".encode()
+        prefix = b"" if source == without_std else "before:中文😀".encode()
+        joined = check_process.run([image], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, check=False)
+        check(split.returncode == joined.returncode == 3 and split.stdout == prefix
+              and split.stderr == expected and joined.stdout == prefix + expected,
+              f"{link_mode} {subsystem} {name}: {split!r}, {joined!r}")
+        runs += 2
+    return runs
+
+
+def standard_stream_exports(compiler: Path, cwd: Path) -> None:
     c_export = 'module panic_export; export "C" i32 checked(~i32 divisor) => 1 / divisor;'
     for mode in ("static", "dynamic"):
         for options in ((), ("--no-std",)):
@@ -1116,7 +1129,6 @@ i32 main() => divide(0);'''
             check((hook in panic_body) == (not options), "unexpected pending-console flush dependency")
             definitions = [line for line in ir.splitlines() if line.startswith(b"define ") and hook in line]
             check(all(line.startswith(b"define internal ") for line in definitions), "the internal panic hook was exported")
-    return runs
 
 
 def exported_field_pack(compiler: Path, cwd: Path) -> int:
@@ -2105,9 +2117,13 @@ def main() -> int:
         yield isolated(allocator_runs, compiler)
         yield isolated(container_panics, compiler)
         yield isolated(pack_and_format_errors, compiler)
-        yield isolated(standard_stream_modes, compiler)
+        for link_mode, subsystem, flags in product(("static", "dynamic"), ("console", "windows"), ((), ("-O2",))):
+            optimization = flags[0] if flags else "default optimization"
+            label = f"standard_stream_modes {link_mode} {subsystem} {optimization}"
+            yield isolated(standard_stream_modes, compiler, link_mode, subsystem, flags, label=label)
+        yield isolated(standard_stream_exports, compiler)
         yield isolated(exported_field_pack, compiler)
-        yield isolated(pack_and_format_runs, compiler)
+        yield from pack_and_format_checks(compiler)
         yield isolated(visibility_runs, compiler)
         yield isolated(reexport_runs, compiler)
         yield isolated(reflection_runs, compiler)

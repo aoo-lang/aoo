@@ -28,19 +28,34 @@ def mutations(source: Path) -> Iterator[tuple[str, str]]:
         yield f"delete [{begin}, {end}) (seed {seed})", text[:begin] + text[end:]
 
 
-def check_file(compiler: Path, path: Path) -> int:
+def needs_std(compiler: Path, path: Path, directory: Path) -> bool:
+    if b"std" in path.read_bytes():
+        return True
+    try:
+        result = check_process.run(
+            [compiler, "--no-std", "--emit", "mir", path], cwd=directory, timeout=120,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise AssertionError(f"{path.relative_to(ROOT)} standard library probe timed out") from error
+    return b"error[type.iterator-step-missing]" in result.stderr
+
+
+def check_file(compiler: Path, path: Path) -> tuple[int, bool]:
     total = 0
     with TemporaryDirectory(dir=compiler.parent) as directory:
-        scratch = Path(directory) / path.name
+        cwd = Path(directory)
+        scratch = cwd / path.name
+        shipped_std = needs_std(compiler, path, cwd)
+        options = () if shipped_std else ("--no-std",)
         for edit, code in mutations(path):
             scratch.write_bytes(code.encode("utf-8"))
             description = f"{path.relative_to(ROOT)} {edit}"
-            # MIR includes the standard library and can exceed 11 MB per edit.
-            # Allow for parallel compilation and serialization before treating a check as hung.
+            # On Windows the compiler writes MIR faster to a pipe than to NUL.
             try:
                 result = check_process.run(
-                    [compiler, "--emit", "mir", scratch], cwd=Path(directory), timeout=120,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False,
+                    [compiler, *options, "--emit", "mir", scratch], cwd=cwd, timeout=120,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
                 )
             except subprocess.TimeoutExpired as error:
                 raise AssertionError(f"{description} timed out") from error
@@ -49,8 +64,9 @@ def check_file(compiler: Path, path: Path) -> int:
             if (result.returncode not in (0, 1) or (result.returncode and b": error[" not in result.stderr)
                     or b"error[mir.invalid" in result.stderr or result.stderr.startswith(b"error: ")):
                 raise AssertionError(f"{description} returned {result.returncode}\n{result.stderr[-1600:]!r}")
+            del result
             total += 1
-    return total
+    return total, shipped_std
 
 
 def main() -> None:
@@ -64,11 +80,14 @@ def main() -> None:
     checks = CheckRunner(options.jobs)
     tasks = (task(check_file, compiler, path, label=path.relative_to(ROOT).as_posix()) for path in inputs)
     total = 0
-    for i, count in enumerate(checks.iterate(tasks), 1):
+    with_std = 0
+    for i, (count, shipped_std) in enumerate(checks.iterate(tasks), 1):
         total += count
+        with_std += shipped_std
         if i % 20 == 0:
             print(f"checked {total} edits across {i} files", flush=True)
     checks.finish()
+    print(f"Checked {with_std} files with the standard library and {len(inputs) - with_std} with --no-std.")
     print(f"passed {total} truncations and deletions across {len(inputs)} files with seeds {SEEDS}")
 
 

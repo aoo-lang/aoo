@@ -1,5 +1,8 @@
+from collections.abc import Callable, Iterator
 from pathlib import Path
 import re
+
+from check_runner import task
 
 from test_frontend import ROOT, check, diagnostic_messages, diagnostics, run
 
@@ -268,11 +271,6 @@ def check_pack_variant_names(executable: Path) -> None:
 
 
 def check_dependent_variants(executable: Path) -> None:
-    check_value_if_variant_names(executable)
-    check_selected_value_if_sources(executable)
-    check_parametric_branch_sources(executable)
-    check_compile_time_match_patterns(executable)
-    check_variant_handle_sources(executable)
     header = ("enum E { One, Two } enum Maybe<type T> { Some(T), None } "
               "type Box<type T> { public T value; public E fixed; } "
               "T get<type T>(T x) => dup x; ")
@@ -552,8 +550,7 @@ void use(E x, E[] a, Cell* c, Cell*[] cells) {
         check([(line, col, code) for _, line, col, _, _, code in diagnostics(result)] == expected, result.stderr.decode())
 
 
-def check_parametric_branch_sources(executable: Path) -> None:
-    setup = """enum E { One, Two }
+PARAMETRIC_BRANCH_SETUP = """enum E { One, Two }
 enum F { One, Two }
 type Cell<type U> {
     public U value;
@@ -569,6 +566,9 @@ trait Tag<U> in Cell<type U> { U tagOf(self) => dup self.value; }
 U same<type U>(U value) => dup value;
 U V<type U, U Value> = Value;
 """
+
+
+def parametric_branch_checks(executable: Path) -> Iterator[tuple[str, Callable[[], None]]]:
     arms = (
         "v",
         "slice[0]",
@@ -593,29 +593,39 @@ U V<type U, U Value> = Value;
         "(if (N == 0) ENUM:One else ENUM:Two)",
         "*slice.ptr()",
     )
+    for arm in arms:
+        yield task(check_parametric_branch_arm, executable, arm, label=f"check_parametric_branch_arm {arm}")
+    yield task(check_parametric_branch_sources, executable)
+
+
+def check_parametric_branch_arm(executable: Path, arm: str) -> None:
+    setup = PARAMETRIC_BRANCH_SETUP
     parameters = "(E ev, F fv, E[] eslice, F[] fslice, Cell<E> ecell, Cell<F> fcell, []E() ecallback, []F() fcallback)"
     arguments = "(ev, fv, eslice, fslice, ecell, fcell, ecallback, fcallback)"
-    for arm in arms:
-        def specialize(kind: str) -> str:
-            return re.sub(r"\b(v|slice|cell|callback)\b", lambda match: kind.lower() + match[0], arm.replace("ENUM", kind))
 
-        left, right = specialize("E"), specialize("F")
-        match_left = f"0 {left}" if left.startswith("{") else f"0 => {left};"
-        match_right = f"else {right}" if right.startswith("{") else f"else => {right};"
-        for expr in (f"if (N == 0) {left} else {right}", f"if (N == 2) ev else if (N == 0) {left} else {right}",
-                     f"match N {{ {match_left} {match_right} }}"):
-            definition = f"bool checkIt<u8 N>{parameters} => ({expr}) == One;"
-            first = f"void first{parameters} {{ checkIt<0>{arguments}; }}\n"
-            second = f"void second{parameters} {{ checkIt<1>{arguments}; }}\n"
-            for applications in ("", first, first + second, second + first):
-                source = setup + definition + "\n" + applications
-                result = run(executable, "--emit", "mir", "--literal-code", source)
-                actual = [(line, col, code) for _, line, col, _, _, code in diagnostics(result)]
-                check(actual == [(setup.count("\n") + 1, definition.rindex("One") + 1, "type.unknown-name")],
-                      source + result.stderr.decode())
-                check(not any("\nIn " in message for match, message in diagnostic_messages(result) if match[6] == "error"),
-                      result.stderr.decode())
+    def specialize(kind: str) -> str:
+        return re.sub(r"\b(v|slice|cell|callback)\b", lambda match: kind.lower() + match[0], arm.replace("ENUM", kind))
 
+    left, right = specialize("E"), specialize("F")
+    match_left = f"0 {left}" if left.startswith("{") else f"0 => {left};"
+    match_right = f"else {right}" if right.startswith("{") else f"else => {right};"
+    for expr in (f"if (N == 0) {left} else {right}", f"if (N == 2) ev else if (N == 0) {left} else {right}",
+                 f"match N {{ {match_left} {match_right} }}"):
+        definition = f"bool checkIt<u8 N>{parameters} => ({expr}) == One;"
+        first = f"void first{parameters} {{ checkIt<0>{arguments}; }}\n"
+        second = f"void second{parameters} {{ checkIt<1>{arguments}; }}\n"
+        for applications in ("", first, first + second, second + first):
+            source = setup + definition + "\n" + applications
+            result = run(executable, "--emit", "mir", "--literal-code", source)
+            actual = [(line, col, code) for _, line, col, _, _, code in diagnostics(result)]
+            check(actual == [(setup.count("\n") + 1, definition.rindex("One") + 1, "type.unknown-name")],
+                  source + result.stderr.decode())
+            check(not any("\nIn " in message for match, message in diagnostic_messages(result) if match[6] == "error"),
+                  result.stderr.decode())
+
+
+def check_parametric_branch_sources(executable: Path) -> None:
+    setup = PARAMETRIC_BRANCH_SETUP
     valid = """bool uncertain<u8 N>(E[] a) => (match N { 0 => a[0]; else => missing(); }) == One;
 bool named<u8 N>(E[] a, F[] b, F One) => (match N { 0 => b[0]; else => a[0]; }) == One;
 E typed<u8 N>(E[] a) => match N { 0 => dup a[0]; else => Two; };

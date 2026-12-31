@@ -457,13 +457,13 @@ void test(Cell<Tok>! c, Holder h) {
     check(actual == [(line, "type.unknown-name") for line in unknown], result.stderr.decode())
 
 
-def check_binding_patterns(executable: Path) -> None:
+def binding_pattern_checks(executable: Path) -> Iterator[tuple[str, Callable[[], None]]]:
     def expect(source: str, lines: list[int], code: str = "type.unknown-name") -> None:
         result = run(executable, "--emit", "types", "--literal-code", source, shipped_std=True)
         actual = sorted((line, diagnostic) for _, line, _, _, _, diagnostic in diagnostics(result))
         check(actual == [(line, code) for line in lines], result.stderr.decode())
 
-    expect("""enum Tok { value(i32), last, other }
+    yield task(expect, """enum Tok { value(i32), last, other }
 enum Maybe<type T> { Some(T), None }
 enum Result<type T> { Ok(T), else: Fail }
 void check<type T>(~Maybe<T>! m, T!*? p, ~Result<T> r, ~Result<T> u, T[2]! s) {
@@ -486,9 +486,10 @@ void check<type T>(~Maybe<T>! m, T!*? p, ~Result<T> r, ~Result<T> u, T[2]! s) {
         auto edit = [] void (~T! z) { z = last; };
     }
 }
-void instantiate(Maybe<Tok> m, Tok!*? p, Result<Tok> r, Tok[2]! s) { check<Tok>(dup m, p, dup r, dup r, s!); }""", [6, 7, 9, 10, 11, 12, 14, 15, 17, 18, 20, 21])
+void instantiate(Maybe<Tok> m, Tok!*? p, Result<Tok> r, Tok[2]! s) { check<Tok>(dup m, p, dup r, dup r, s!); }""",
+               [6, 7, 9, 10, 11, 12, 14, 15, 17, 18, 20, 21], label="binding_patterns generic bindings")
 
-    expect("""enum Tok { value(i32), last, other }
+    yield task(expect, """enum Tok { value(i32), last, other }
 void probe<type T>(T(T) f, []T(T) g, T seed) {
     if T == Tok {
         f(last);
@@ -504,17 +505,18 @@ void probe<type T>(T(T) f, []T(T) g, T seed) {
         d = last;
     }
 }
-void check(Tok(Tok) f, []Tok(Tok) g, Tok seed) { probe<Tok>(f, g, seed); }""", [4, 5, 8, 9, 10, 12, 14])
+void check(Tok(Tok) f, []Tok(Tok) g, Tok seed) { probe<Tok>(f, g, seed); }""",
+               [4, 5, 8, 9, 10, 12, 14], label="binding_patterns callable signatures")
 
-    expect("""enum Tok { value(i32), last, other }
+    yield task(expect, """enum Tok { value(i32), last, other }
 void unknown<type F>(F fn) {
     fn(last);
     auto! v = fn(Tok:last);
     v = last;
 }
-void check([]Tok(Tok) f) { unknown(f); }""", [3, 5])
+void check([]Tok(Tok) f) { unknown(f); }""", [3, 5], label="binding_patterns dependent callable")
 
-    expect("""enum Tok { value(i32), last }
+    yield task(expect, """enum Tok { value(i32), last }
 type Box<type T> {
     public T x;
     T op-(self) => dup self.x;
@@ -535,9 +537,9 @@ void mainCase<type T>(Box<T> b) {
         r = last;
     }
 }
-void test(Box<Tok> b) { mainCase<Tok>(b); }""", [11, 13, 15, 17])
+void test(Box<Tok> b) { mainCase<Tok>(b); }""", [11, 13, 15, 17], label="binding_patterns operator results")
 
-    expect("""enum Tok { value(i32), last }
+    yield task(expect, """enum Tok { value(i32), last }
 type Util { V op+<type V>(self, V other) => dup other; }
 void probe<type T>(Util u, T seed) {
     if T == Tok {
@@ -551,15 +553,15 @@ void probe<type T>(Util u, T seed) {
         v = last;
     }
 }
-void test(Util u, Tok t) { probe(u,t); }""", [6, 8, 12])
+void test(Util u, Tok t) { probe(u,t); }""", [6, 8, 12], label="binding_patterns generic operator results")
 
-    expect("""enum Tok { value(i32), End }
+    yield task(expect, """enum Tok { value(i32), End }
 void take(~Tok t) {}
 void f(Tok End) {
     take(End);
     take((End));
     Tok t = End;
-}""", [4, 5, 6], "type.ambiguous-variant")
+}""", [4, 5, 6], "type.ambiguous-variant", label="binding_patterns ambiguous variant")
 
 
 def check_redundant_casts(executable: Path) -> None:
