@@ -40,8 +40,8 @@ void matched<type T>(Maybe<T>! m, ~T last) {
 }
 
 void head<type T>(T!*? p, ~T last) {
-    if (auto q = p) { *q = last; }
-    else { ~last; }
+    if (auto q = p) *q = last;
+    else ~last;
 }
 
 void unwrapped<type T>(T!*? p, ~T last) {
@@ -60,7 +60,7 @@ T blockFallback<type T>(~Outcome<T> input, T last) {
 }
 
 T loopItem<type T>(~T[2]! s, T last) {
-    for auto! x in s! { x = dup last; }
+    for (auto! x in s!) x = dup last;
     return dup s[1];
 }
 
@@ -91,37 +91,37 @@ i32 bindingContexts() {
     Tok expected = value(42);
     Maybe<Tok>! m = Some(Tok:removed);
     matched(m!, dup expected);
-    if m != Maybe<Tok>:Some(dup expected) { return 1; }
+    if (m != Maybe<Tok>:Some(dup expected)) return 1;
     head<Tok>(&slot! as Tok!*?, dup expected);
-    if slot != expected { return 2; }
+    if (slot != expected) return 2;
     slot = removed;
     unwrapped<Tok>(&slot! as Tok!*?, dup expected);
-    if slot != expected { return 3; }
-    if fallback(Outcome<Tok>:Fail, expected) != expected { return 4; }
-    if blockFallback(Outcome<Tok>:Fail, expected) != expected { return 5; }
+    if (slot != expected) return 3;
+    if (fallback(Outcome<Tok>:Fail, expected) != expected) return 4;
+    if (blockFallback(Outcome<Tok>:Fail, expected) != expected) return 5;
     Tok[2] pair = [removed, removed];
-    if loopItem(dup pair, expected) != expected { return 6; }
-    if unpack(pair, expected) != expected { return 7; }
-    if closure(Tok:removed, expected) != expected { return 8; }
-    if capture(expected) != expected || localCall(expected) != expected { return 9; }
+    if (loopItem(dup pair, expected) != expected) return 6;
+    if (unpack(pair, expected) != expected) return 7;
+    if (closure(Tok:removed, expected) != expected) return 8;
+    if (capture(expected) != expected || localCall(expected) != expected) return 9;
     return 42;
 }
 
 i32 main() {
-    if bindingContexts() != 42 { return 10; }
+    if (bindingContexts() != 42) return 10;
     Array<Tok>! a = Array<Tok>:new();
     a.push(Tok:value(1));
     a.insert(0, Tok:last);
     a.insert(1, Tok:removed);
-    if code(a.remove(1)) != 6 || code(a.pop()) != 1 || code(a.pop()) != 5 { return 1; }
+    if (code(a.remove(1)) != 6 || code(a.pop()) != 1 || code(a.pop()) != 5) return 1;
     Tok!* p = alloc(Tok:value(42)) else return 2;
     Tok t := *p;
     free(p);
-    if code(pass(dup t)) != 42 || code(choose(t, last)) != 5 { return 3; }
+    if (code(pass(dup t)) != 42 || code(choose(t, last)) != 5) return 3;
     Keeper k {};
-    if code(k.keep(dup t)) != 42 { return 4; }
-    if empty<Tok>() != Maybe<Tok>:None { return 8; }
-    if wrap(Tok:value(1)) == wrap(Tok:value(2)) { return 9; }
+    if (code(k.keep(dup t)) != 42) return 4;
+    if (empty<Tok>() != Maybe<Tok>:None) return 8;
+    if (wrap(Tok:value(1)) == wrap(Tok:value(2))) return 9;
     return match wrap(~t) {
         Some(x) => code(x);
         None => 7;

@@ -4,15 +4,15 @@ i32 main() {
     File! file = File:open("sparse.bin", writable := true) else return 1;
     u64 offset = 0x100000006;
     file.writeAt(offset, "xyz") else return 2;
-    if file.position() != 0 { return 3; }
+    if (file.position() != 0) return 3;
     u64 length = file.size() else return 4;
-    if length != offset + 3 { return 5; }
+    if (length != offset + 3) return 5;
     u8[3]! bytes = [0, 0, 0];
     usize count = file.readAt(offset, bytes[..]) else return 6;
-    if count != 3 || bytes[..] != "xyz" || file.position() != 0 { return 7; }
+    if (count != 3 || bytes[..] != "xyz" || file.position() != 0) return 7;
     file.seek(offset + 2) else return 8;
     usize last = file.read(bytes[..]) else return 9;
-    if last != 1 || bytes[0] != 'z' || file.position() != length { return 10; }
+    if (last != 1 || bytes[0] != 'z' || file.position() != length) return 10;
     match file.read(bytes[..]) {
         End {}
         else { return 11; }

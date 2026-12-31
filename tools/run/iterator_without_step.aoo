@@ -10,9 +10,9 @@ void~>^ ticks() {
 
 i32 main() {
     u32! value = 0;
-    for u32 item in once() { value += item; }
+    for (u32 item in once()) value += item;
     for u32 item in endless() { value += item; break; }
-    for usize i in 0..3 { value += i as u32; }
-    for void in ticks() { break; }
+    for (usize i in 0..3) value += i as u32;
+    for (void in ticks()) break;
     return if (value == 11u32) 42 else 2;
 }

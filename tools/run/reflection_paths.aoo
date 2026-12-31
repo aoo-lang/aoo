@@ -70,7 +70,7 @@ u16 fieldPack<type... Ts>(Rows<...Ts> row) {
     Rows<> empty = [];
     for auto item in empty.items { auto bad = E:enum:variants[2]:tag; }
     u16! total = 0;
-    for auto item in row.items { total += item as u16; }
+    for (auto item in row.items) total += item as u16;
     return total;
 }
 
@@ -101,13 +101,13 @@ i32 main() {
     FromChain values = [7, 8];
     ReflectedPoint p = {x = 18};
     Point[1] array = [p];
-    if d + values[1] != 16 || read(input) != 17 || readArray(array, 19) != 18 { return 1; }
-    if inType<E>() != 22 || inEnum<E>() != 22 || ordinary() != 22 { return 2; }
-    if dependent<u8>() != 13 || packLoops<Empty>(input.record.point) != 17 || packLoops<Point>(input.record.point) != 18 { return 3; }
-    if fieldPack(Rows<> []) != 0 || fieldPack(Rows<u8, u32> [3, 5]) != 8 { return 5; }
+    if (d + values[1] != 16 || read(input) != 17 || readArray(array, 19) != 18) return 1;
+    if (inType<E>() != 22 || inEnum<E>() != 22 || ordinary() != 22) return 2;
+    if (dependent<u8>() != 13 || packLoops<Empty>(input.record.point) != 17 || packLoops<Point>(input.record.point) != 18) return 3;
+    if (fieldPack(Rows<> []) != 0 || fieldPack(Rows<u8, u32> [3, 5]) != 8) return 5;
     bool identical = FromCall == Word && Explicit == Word && ReflectedFunction == Word && ReflectedClosure == Word;
     bool callable = Function == u16(u8) && Wrapped == u16[2];
     bool expression = make(7):x:Type == Word && input.record.point:x:Type == Word;
-    if !identical || !callable || !expression { return 4; }
+    if (!identical || !callable || !expression) return 4;
     return calls as i32;
 }

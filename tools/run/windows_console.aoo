@@ -30,10 +30,10 @@ else {
         u32[5] expected = [0xFFFD, 0xFFFD, 'x', 0x1F600, 0xFFFD];
         usize! index = 0;
         for u32 value in malformed.codePoints() {
-            if index >= expected[..].len() || value != expected[index] { return 1; }
+            if (index >= expected[..].len() || value != expected[index]) return 1;
             index++;
         }
-        if index != expected[..].len() { return 2; }
+        if (index != expected[..].len()) return 2;
 
         print("");
         eprint("");

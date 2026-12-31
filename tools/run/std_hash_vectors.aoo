@@ -13,11 +13,11 @@ i32 checkHashEntropy() {
         auto draw = [u32!* counter = &calls!, u32 failedAt = failure] Option<u32> () {
             u32 current = *counter;
             (*counter)++;
-            if current == failedAt { return Option<u32>:None; }
+            if (current == failedAt) return Option<u32>:None;
             return Option<u32>:Some(0xA0B0C0D0u32 + current);
         };
-        if (auto unexpected = module:readHashKey(draw)) { return 47; }
-        if calls != failure + 1 { return 48; }
+        if (auto unexpected = module:readHashKey(draw)) return 47;
+        if (calls != failure + 1) return 48;
     }
     u32! calls = 0;
     auto draw = [u32!* counter = &calls!] Option<u32> () {
@@ -26,7 +26,7 @@ i32 checkHashEntropy() {
         return Option<u32>:Some(0xA0B0C0D0u32 + current);
     };
     auto material = module:readHashKey(draw) else return 49;
-    if calls != 4 || material.low != 0xA0B0C0D1A0B0C0D0u64 || material.high != 0xA0B0C0D3A0B0C0D2u64 { return 50; }
+    if (calls != 4 || material.low != 0xA0B0C0D1A0B0C0D0u64 || material.high != 0xA0B0C0D3A0B0C0D2u64) return 50;
     return checkSeedEntropy();
 }
 
@@ -100,24 +100,24 @@ export i32 checkHashVectors() {
         0x958A324CEB064572u64
     ];
     u8[64]! bytes = [0; 64];
-    for usize i in 0..64 { bytes[i] = i as u8; }
+    for (usize i in 0..64) bytes[i] = i as u8;
     for usize length in 0..64 {
         module:SipHash! state = module:SipHash:new(0x0706050403020100u64, 0x0F0E0D0C0B0A0908u64);
-        if state.finishBytes(bytes[..length], 0) != expected[length] { return 40; }
+        if (state.finishBytes(bytes[..length], 0) != expected[length]) return 40;
     }
 
     u64 seed = 0x1122334455667788u64;
-    if knownHash(seed, "") != 0x34BDE4ED24343161u64 { return 41; }
+    if (knownHash(seed, "") != 0x34BDE4ED24343161u64) return 41;
     u64 first = knownHash(seed, "a\0b");
-    if first != 0x98BB2659C2544BE4u64 || knownHash(seed + 1u64, "a\0b") != 0x25524621F056B798u64 { return 42; }
+    if (first != 0x98BB2659C2544BE4u64 || knownHash(seed + 1u64, "a\0b") != 0x25524621F056B798u64) return 42;
     u8[513]! longBytes = [0; 513];
-    for usize i in 0..513 { longBytes[i] = ((i * 37) & 0xFFusize) as u8; }
-    if knownHash(seed, longBytes[..]) != 0x4A7F7499D619156Eu64 { return 43; }
+    for (usize i in 0..513) longBytes[i] = ((i * 37) & 0xFFusize) as u8;
+    if (knownHash(seed, longBytes[..]) != 0x4A7F7499D619156Eu64) return 43;
     u8[2] suffix = [0xFE, 0x12];
-    if knownHash(first, suffix[..]) != 0x0E174566288D4703u64 { return 44; }
+    if (knownHash(first, suffix[..]) != 0x0E174566288D4703u64) return 44;
 
     u64 before = hashSeed();
     module:Hash:hash("between seed queries", before);
-    if hashSeed() != before { return 46; }
+    if (hashSeed() != before) return 46;
     return checkHashEntropy();
 }

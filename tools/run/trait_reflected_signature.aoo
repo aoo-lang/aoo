@@ -10,6 +10,6 @@ i32 main() {
     Renamed renamed = {};
     u32 a = seven.apply(widen), b = renamed.apply(widen);
     bool c = seven.apply(isSeven), d = renamed.apply(isSeven);
-    if a != 7 || b != 7 || !c || !d { return 1; }
+    if (a != 7 || b != 7 || !c || !d) return 1;
     return 42;
 }

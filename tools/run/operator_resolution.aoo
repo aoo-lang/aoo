@@ -65,24 +65,24 @@ type Second { trait DefaultValue {} }
 
 i32 main() {
     Count count {n = 3};
-    if !count { return 1; }
-    if (count != 3 || !(count <= 3) || !(count < 4)) { return 7; }
-    if !bool:op if(Count:op if(count)) { return 3; }
+    if (!count) return 1;
+    if (count != 3 || !(count <= 3) || !(count < 4)) return 7;
+    if (!bool:op if(Count:op if(count))) return 3;
     Bits bits {n = 0};
     Bits flipped = !bits;
-    if flipped.n != -1 || !(Invert in bits) { return 4; }
-    if (Scale in bits) { return 5; }
+    if (flipped.n != -1 || !(Invert in bits)) return 4;
+    if (Scale in bits) return 5;
     Left lhs {};
     Right rhs {};
-    if (lhs + rhs != 1) { return 8; }
+    if (lhs + rhs != 1) return 8;
     Box<i32> empty {value = 0};
-    if empty { return 9; }
+    if (empty) return 9;
     Box<i16> full {value = 5};
-    if (!(ReadValue in full) || -full != 5 || -empty != 0) { return 10; }
+    if (!(ReadValue in full) || -full != 5 || -empty != 0) return 10;
     First first {};
     Second second {};
-    if (-first != 11 || -second != 11) { return 6; }
-    if !(Scale in count) { return 2; }
+    if (-first != 11 || -second != 11) return 6;
+    if (!(Scale in count)) return 2;
     Count left = count * 4;
     Count right = 4 * count;
     Count explicit = (Scale in Count):op*(4, count);

@@ -7,10 +7,10 @@ trait D {
 
     i32 check(self, type(self) other) {
         auto p = &self;
-        if other.f() != 7 || p->f() != 7 { return 1; }
-        if self.n + other.n + p->n != 21 { return 2; }
-        if self + self != 14 || -self != 7 || !(self == other) { return 3; }
-        if constrained(self) != 7 || unconstrained(self) != 7 { return 4; }
+        if (other.f() != 7 || p->f() != 7) return 1;
+        if (self.n + other.n + p->n != 21) return 2;
+        if (self + self != 14 || -self != 7 || !(self == other)) return 3;
+        if (constrained(self) != 7 || unconstrained(self) != 7) return 4;
         return other.f() + p->f();
     }
 }
@@ -59,8 +59,8 @@ type Value {
 
 i32 main() {
     Value value {};
-    if value.f() != 1 || value + value != 1 || -value != 2 || value == value { return 5; }
-    if value.readOther(value, 1u8) != 7 { return 6; }
-    if ((Select<u8> in value).selected() + (Select<u16> in value).selected() != 42) { return 7; }
+    if (value.f() != 1 || value + value != 1 || -value != 2 || value == value) return 5;
+    if (value.readOther(value, 1u8) != 7) return 6;
+    if ((Select<u8> in value).selected() + (Select<u16> in value).selected() != 42) return 7;
     return value.check(value) + value.throughPointer();
 }

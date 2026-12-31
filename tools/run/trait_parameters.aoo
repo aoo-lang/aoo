@@ -26,16 +26,16 @@ i32 main() {
     Square s {side = 21};
     Scale* p = &s as Scale*;
     Figure shape = Figure:Box(Square {side = 21});
-    if s.scaled() != 42 || s.scaled(factor := 2) != 42 { return 1; }
-    if ((Scale in s).scaled(factor := 2) != 42) { return 2; }
-    if ((Scale in Square):scaled(s) != 42) { return 3; }
-    if p->scaled() != 42 || p->scaled(factor := 2) != 42 { return 4; }
-    if generic(s) != 42 || shape.scaled() != 42 { return 5; }
+    if (s.scaled() != 42 || s.scaled(factor := 2) != 42) return 1;
+    if ((Scale in s).scaled(factor := 2) != 42) return 2;
+    if ((Scale in Square):scaled(s) != 42) return 3;
+    if (p->scaled() != 42 || p->scaled(factor := 2) != 42) return 4;
+    if (generic(s) != 42 || shape.scaled() != 42) return 5;
     Separate obj {};
-    if obj.scaled() != 3 || obj.scaled(own := 1) != 1 { return 7; }
-    if ((Scale in obj).scaled() != 42) { return 8; }
+    if (obj.scaled() != 3 || obj.scaled(own := 1) != 1) return 7;
+    if ((Scale in obj).scaled() != 42) return 8;
     Base base {};
-    if base.scale() != 21 || base.twice() != 42 { return 9; }
-    if base.add() != 4 || base.add<N := 21>() != 42 { return 6; }
+    if (base.scale() != 21 || base.twice() != 42) return 9;
+    if (base.add() != 4 || base.add<N := 21>() != 42) return 6;
     return (Offset in base).add<N := 2>(x := 40);
 }

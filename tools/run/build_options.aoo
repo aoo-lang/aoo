@@ -1,7 +1,7 @@
 import std:io:print;
 
 void selected<type T>() {
-    for auto f in T:type:fields { print(#build:option(f:name)); }
+    for (auto f in T:type:fields) print(#build:option(f:name));
 }
 
 type Options { public u8 flavor; }

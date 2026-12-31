@@ -59,12 +59,12 @@ bool borrow<u8 N>(Season[] values) => (match N { 0 => values[0]; else => missing
 usize facts() => factorial<4> + capacity<Other(7)> + capacity<None>;
 
 i32 main() {
-    if season<-2>() != Spring || season<11>() != Autumn { return 1; }
-    if facts() != 47 || stored.size != 2 { return 2; }
-    if selected<5>() != 4 || consume() != 8 { return 3; }
-    if runtime(Other(6)) != 12 || runtime(None) != 3 || recover() != 9 { return 4; }
-    if spread<Some(2), Other(3), None>() != 5 || spread<Other(8), Some(1)>() != 9 { return 5; }
-    if labeled<0>(true) != 6 || labeled<0>(false) != 7 { return 6; }
+    if (season<-2>() != Spring || season<11>() != Autumn) return 1;
+    if (facts() != 47 || stored.size != 2) return 2;
+    if (selected<5>() != 4 || consume() != 8) return 3;
+    if (runtime(Other(6)) != 12 || runtime(None) != 3 || recover() != 9) return 4;
+    if (spread<Some(2), Other(3), None>() != 5 || spread<Other(8), Some(1)>() != 9) return 5;
+    if (labeled<0>(true) != 6 || labeled<0>(false) != 7) return 6;
     Season[1] seasons = [Spring];
     return if (borrow<0>(seasons[..])) 0 else 7;
 }

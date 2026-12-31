@@ -44,43 +44,43 @@ void early(~Digit first, ~Digit second) {
 
 i32 main() {
     early(digit(1), digit(2));
-    if trace != 3421 { return 1; }
+    if (trace != 3421) return 1;
     trace = 0;
     {
         Digit[3] digits = [digit(1), digit(2), digit(3)];
         ~digits[1];
         digits[1] = digit(4);
     }
-    if trace != 2341 { return 2; }
+    if (trace != 2341) return 2;
     trace = 0;
     {
         Guard guard {field = digit(5)};
         Slot slot = Full(digit(6));
     }
-    if trace != 695 { return 3; }
+    if (trace != 695) return 3;
     trace = 0;
     inspect(digit(1), digit(2));
-    if trace != 21 { return 4; }
+    if (trace != 21) return 4;
     trace = 0;
     maybe(false);
-    if trace != 0 { return 5; }
+    if (trace != 0) return 5;
     maybe(true);
-    if trace != 87 { return 6; }
+    if (trace != 87) return 6;
     trace = 0;
     unpack(Full(digit(7)));
-    if trace != 7 { return 7; }
+    if (trace != 7) return 7;
     trace = 0;
     {
         Box<Digit> box {value = digit(3)};
     }
-    if trace != 93 { return 8; }
+    if (trace != 93) return 8;
     trace = 0;
     for auto i in 0i32..3 {
         Digit item = digit(i + 1);
-        if i == 0 { continue; }
+        if (i == 0) continue;
         break;
     }
-    if trace != 12 { return 9; }
+    if (trace != 12) return 9;
     {
         Container<i32> nested {stored = {value = 42}};
     }

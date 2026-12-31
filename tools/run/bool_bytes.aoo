@@ -11,22 +11,22 @@ i32 check(u8 byte) {
     u8 raw = returned(byte);
     bool* pointer = &raw as void* as bool*;
     bool expected = byte != 0;
-    if (if (*pointer) !expected else expected) { return 1; }
-    if (!*pointer == expected || *pointer != expected || (*pointer && true) != expected || take(*pointer) != expected) { return 2; }
+    if (if (*pointer) !expected else expected) return 1;
+    if (!*pointer == expected || *pointer != expected || (*pointer && true) != expected || take(*pointer) != expected) return 2;
     bool copy = *pointer;
-    if *(&copy as void* as u8*) != (if (expected) 1u8 else 0u8) { return 3; }
+    if (*(&copy as void* as u8*) != (if (expected) 1u8 else 0u8)) return 3;
 
     Flag! field {value = false};
     u8!* fieldByte = &field.value! as void* as u8!*;
     *fieldByte = raw;
     Flag copied = aggregate(field);
-    if field.value != expected || copied.value != expected { return 4; }
+    if (field.value != expected || copied.value != expected) return 4;
 
     bool[1]! elements = [false];
     u8!* itemByte = &elements[0]! as void* as u8!*;
     *itemByte = raw;
     bool[1] copiedElements = arrayValue(elements);
-    if elements[0] != expected || copiedElements[0] != expected { return 5; }
+    if (elements[0] != expected || copiedElements[0] != expected) return 5;
 
     Choice! choice = Some(false);
     match choice! {
@@ -38,7 +38,7 @@ i32 check(u8 byte) {
     };
     Choice copiedChoice = variantValue(choice);
     bool obtained = match copiedChoice { Some(payload) => payload; None => !expected; };
-    if obtained != expected { return 6; }
+    if (obtained != expected) return 6;
     return 0;
 }
 
@@ -46,7 +46,7 @@ i32 main() {
     u8[6] bytes = [0, 1, 2, 4, 128, 255];
     for u8 byte in bytes {
         i32 result = check(byte);
-        if result != 0 { return result; }
+        if (result != 0) return result;
     }
     return 42;
 }

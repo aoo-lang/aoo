@@ -2,32 +2,32 @@ import std:text:String;
 
 i32 main() {
     String! text = String:new("  ÄA\0树  ");
-    if !text.startsWith("  Ä") || !text.endsWith("树  ") || !text.contains("\0树") { return 1; }
+    if (!text.startsWith("  Ä") || !text.endsWith("树  ") || !text.contains("\0树")) return 1;
     usize located = text.find("树") else return 2;
-    if located != 6 || text.trim() != "ÄA\0树" { return 3; }
-    if usize missing = text.find("leaf") { return 4; }
+    if (located != 6 || text.trim() != "ÄA\0树") return 3;
+    if (usize missing = text.find("leaf")) return 4;
     text.toLowerCase();
-    if text != "  Äa\0树  " { return 5; }
+    if (text != "  Äa\0树  ") return 5;
     usize! seen = 0;
     for u8[] word in text.words() {
-        if word != "Äa\0树" { return 6; }
+        if (word != "Äa\0树") return 6;
         seen++;
     }
     for u8[] segment in text.split("\0") {
-        if seen == 1 && segment != "  Äa" { return 7; }
-        if seen == 2 && segment != "树  " { return 8; }
+        if (seen == 1 && segment != "  Äa") return 7;
+        if (seen == 2 && segment != "树  ") return 8;
         seen++;
     }
     String lines = String:new("a\rb\r\n\nend");
     for u8[] line in lines.lines() {
-        if seen == 3 && line != "a\rb" { return 9; }
-        if seen == 4 && line.len() != 0 { return 10; }
-        if seen == 5 && line != "end" { return 11; }
+        if (seen == 3 && line != "a\rb") return 9;
+        if (seen == 4 && line.len() != 0) return 10;
+        if (seen == 5 && line != "end") return 11;
         seen++;
     }
-    if seen != 6 || text.len() != 11 { return 12; }
+    if (seen != 6 || text.len() != 11) return 12;
     String! source = String:new("TREE");
     String:toLowerCase(source!);
-    if source != "tree" { return 13; }
+    if (source != "tree") return 13;
     return 42;
 }

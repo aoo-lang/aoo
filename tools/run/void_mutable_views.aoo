@@ -10,8 +10,8 @@ void argument<type T>(~T a, ~T b) { T! x = a; set<T>(x!, ~b); }
 void element<type T>(T![] items, ~T value) { items[0] = value; }
 void loop<type T>(T![] items, T value) {
     for auto! x in items {
-        if T:type:needs_destroy { x = T {}; }
-        else { x = value; }
+        if (T:type:needs_destroy) x = T {};
+        else x = value;
     }
 }
 
@@ -52,11 +52,11 @@ i32 main() {
     callables<u8>(1, 2, 3, 4);
     sliceViews<void>(void, void, void);
     sliceViews<u8>(1, 2, 3);
-    if drops != 0 { return 1; }
+    if (drops != 0) return 1;
     argument<Tracked>(Tracked {}, Tracked {});
-    if drops != 2 { return 2; }
+    if (drops != 2) return 2;
     callables<Tracked>(Tracked {}, Tracked {}, Tracked {}, Tracked {});
-    if drops != 6 { return 3; }
+    if (drops != 6) return 3;
     sliceViews<Tracked>(Tracked {}, Tracked {}, Tracked {});
     return if (drops == 10) 0 else 4;
 }

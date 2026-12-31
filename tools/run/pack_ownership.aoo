@@ -12,7 +12,7 @@ Digit digit(u32 n) => {n = n};
 Pair movePair<type... Ts>(~Ts... values) => Pair [...values];
 
 void bump<type... Ts>(Ts!... values) {
-    for auto! value in values! { value += 1; }
+    for (auto! value in values!) value += 1;
 }
 
 void nested<type... Ts>(Ts... values) {
@@ -20,8 +20,8 @@ void nested<type... Ts>(Ts... values) {
         Digit outer = digit(value);
         for auto other in values {
             Digit inner = digit(other + 3);
-            if value == 1 { continue 'outer; }
-            if value == 2 { break 'outer; }
+            if (value == 1) continue 'outer;
+            if (value == 2) break 'outer;
         }
     }
 }
@@ -29,7 +29,7 @@ void nested<type... Ts>(Ts... values) {
 void early<type... Ts>(~Ts... values) {
     for auto value in values {
         Digit scoped = digit(9);
-        if value.n == 1 { return; }
+        if (value.n == 1) return;
     }
 }
 
@@ -37,21 +37,21 @@ i32 main() {
     u8! small = 1;
     u16! large = 2;
     bump(small!, large!);
-    if small != 2 || large != 3 { return 1; }
+    if (small != 2 || large != 3) return 1;
     {
         Digit first = digit(1), second = digit(2);
         Pair pair = movePair(~first, ~second);
         Digit moved = pair.first;
-        if moved.n != 1 { return 2; }
+        if (moved.n != 1) return 2;
     }
-    if trace != 12 { return 3; }
+    if (trace != 12) return 3;
 
     trace = 0;
     nested(1u32, 2u32, 3u32);
-    if trace != 4142 { return 4; }
+    if (trace != 4142) return 4;
 
     trace = 0;
     early(digit(1), digit(2), digit(3));
-    if trace != 9321 { return 5; }
+    if (trace != 9321) return 5;
     return 0;
 }

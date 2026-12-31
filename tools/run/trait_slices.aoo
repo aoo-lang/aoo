@@ -17,7 +17,7 @@ i32 main() {
     u8[] all = b[..];
     u8[] tail = b[2..];
     u8![] part = b[1..=2];
-    if calls != 2 || part.len() != 2 || all.len() != 4 || tail.len() != 2 { return 1; }
+    if (calls != 2 || part.len() != 2 || all.len() != 4 || tail.len() != 2) return 1;
     b[1] += 1;
     part[1] = 39;
     return (b[1] as i32) + (tail[0] as i32);

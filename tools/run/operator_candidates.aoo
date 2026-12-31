@@ -24,13 +24,13 @@ type Both {
 i32 main() {
     A a {};
     B b {};
-    if a + b != 6 || a + 1u8 != 5 || a + 1u16 != 5 { return 1; }
-    if a - b != 8 || a * b != 7 { return 2; }
+    if (a + b != 6 || a + 1u8 != 5 || a + 1u16 != 5) return 1;
+    if (a - b != 8 || a * b != 7) return 2;
     Left l {};
     Right r {};
-    if l + r != 11 || l + 1u8 != 10 { return 3; }
+    if (l + r != 11 || l + 1u8 != 10) return 3;
     Both x {};
     Both y {};
-    if x + y != 13 || Both:op+(x, y) != 13 { return 4; }
+    if (x + y != 13 || Both:op+(x, y) != 13) return 4;
     return 42;
 }

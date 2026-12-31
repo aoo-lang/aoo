@@ -7,25 +7,25 @@ u32~>void sequence(~u32 seed) {
 }
 
 u32~>void nested(~u32 seed) {
-    for auto item in sequence(seed) { yield item; }
+    for (auto item in sequence(seed)) yield item;
 }
 
 u32~>void recursive(~u32 depth) {
     yield depth;
     if depth != 0u32 {
-        for auto item in recursive(depth - 1u32) { yield item; }
+        for (auto item in recursive(depth - 1u32)) yield item;
     }
 }
 
 u32 sum(u32~>void values) {
     u32! result = 0;
-    for auto item in values { result += item; }
+    for (auto item in values) result += item;
     return result;
 }
 
 u32 sumPointers(u32*~>void values) {
     u32! result = 0;
-    for auto pointer in values { result += *pointer; }
+    for (auto pointer in values) result += *pointer;
     return result;
 }
 
@@ -37,14 +37,14 @@ i32 main() {
     startCountingCaptureAllocations();
 
     u32! total = 0;
-    for auto n in nested(1) { total += n; }
+    for (auto n in nested(1)) total += n;
     total += sum(sequence(3));
     total += sumPointers(in (0u32..4));
-    for auto cp in text.codePoints() { total += cp; }
-    for auto x in array { total += x; }
-    if total != 152u32 || captureAllocations() != 0 || captureReleases() != 0 { return 1; }
+    for (auto cp in text.codePoints()) total += cp;
+    for (auto x in array) total += x;
+    if (total != 152u32 || captureAllocations() != 0 || captureReleases() != 0) return 1;
 
-    for auto n in recursive(3) { total += n; }
-    if total != 158u32 || captureAllocations() != 3 || captureReleases() != 3 { return 2; }
+    for (auto n in recursive(3)) total += n;
+    if (total != 158u32 || captureAllocations() != 3 || captureReleases() != 3) return 2;
     return 42;
 }

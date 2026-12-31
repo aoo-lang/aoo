@@ -45,10 +45,10 @@ type Absent { trait D {} }
 i32 main() {
     Present! a {};
     Absent! b {};
-    if a.g() != 2 || a.read() != 1 || b.g() != 0 { return 1; }
-    if a.viaType() != 2 || b.viaType() != 0 { return 2; }
+    if (a.g() != 2 || a.read() != 1 || b.g() != 0) return 1;
+    if (a.viaType() != 2 || b.viaType() != 0) return 2;
     a.update();
     b.update();
-    if a.n != 2 || a.g() != 4 || b.g() != 0 { return 3; }
+    if (a.n != 2 || a.g() != 4 || b.g() != 0) return 3;
     return 42;
 }

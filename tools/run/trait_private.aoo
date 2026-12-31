@@ -23,6 +23,6 @@ trait R in Box<type U> if U == i32 {
 i32 main() {
     Item a {};
     Box<i32> b = Box<i32>:make(42);
-    if a.f() != 42 { return 1; }
+    if (a.f() != 42) return 1;
     return b.f();
 }

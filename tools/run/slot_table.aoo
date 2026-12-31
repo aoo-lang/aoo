@@ -29,32 +29,32 @@ bool absent<type T>(~Option<T> option) {
 i32 addresses() {
     SlotTable<u32>! table = SlotTable<u32>:new();
     SlotHandle<u32> invalid = {};
-    if table.len() != 0 || table.get(invalid) != void || table.getMut(invalid) != void || !absent(table.remove(invalid)) { return 1; }
+    if (table.len() != 0 || table.get(invalid) != void || table.getMut(invalid) != void || !absent(table.remove(invalid))) return 1;
 
     SlotHandle<u32> first = table.insert(100);
     SlotHandle<u32> removed = table.insert(200);
     u32* firstAddress = table.get(first) else return 2;
     SlotHandle<u32>! distant = invalid;
-    for u32 i in 0..257 { distant = table.insert(i); }
+    for (u32 i in 0..257) distant = table.insert(i);
     u32!* distantAddress = table.getMut(distant) else return 3;
 
-    for u32 i in 0..4096 { table.insert(300 + i); }
+    for (u32 i in 0..4096) table.insert(300 + i);
     u32* firstAgain = table.get(first) else return 4;
     u32!* distantAgain = table.getMut(distant) else return 4;
-    if firstAgain != firstAddress || distantAgain != distantAddress || *firstAddress != 100 || *distantAddress != 256 { return 5; }
-    if table.len() != 4355 { return 6; }
+    if (firstAgain != firstAddress || distantAgain != distantAddress || *firstAddress != 100 || *distantAddress != 256) return 5;
+    if (table.len() != 4355) return 6;
 
     u32 taken = table.remove(removed) else return 7;
-    if taken != 200 || table.get(removed) != void || table.getMut(removed) != void || !absent(table.remove(removed)) { return 8; }
+    if (taken != 200 || table.get(removed) != void || table.getMut(removed) != void || !absent(table.remove(removed))) return 8;
     SlotHandle<u32> replacement = table.insert(201);
-    if replacement == removed || table[replacement] != 201 || table.get(removed) != void || table.getMut(removed) != void || !absent(table.remove(removed)) { return 9; }
+    if (replacement == removed || table[replacement] != 201 || table.get(removed) != void || table.getMut(removed) != void || !absent(table.remove(removed))) return 9;
 
     u32* firstAfterReuse = table.get(first) else return 10;
     u32!* distantAfterReuse = table.getMut(distant) else return 10;
-    if firstAfterReuse != firstAddress || distantAfterReuse != distantAddress { return 11; }
+    if (firstAfterReuse != firstAddress || distantAfterReuse != distantAddress) return 11;
     *distantAfterReuse = 9000;
     table[first] = 101;
-    if *firstAddress != 101 || *distantAddress != 9000 || table[distant] != 9000 || table.len() != 4355 { return 12; }
+    if (*firstAddress != 101 || *distantAddress != 9000 || table[distant] != 9000 || table.len() != 4355) return 12;
     return 0;
 }
 
@@ -64,37 +64,37 @@ i32 slotOrder() {
     SlotHandle<u32> gap = table.insert(20);
     SlotHandle<u32> last = table.insert(30);
     u32 dropped = table.remove(gap) else return 1;
-    if dropped != 20 { return 2; }
+    if (dropped != 20) return 2;
 
     u32[2] sparseOrder = [10, 30];
     usize! seen = 0;
     for u32 value in table {
-        if seen >= 2 || value != sparseOrder[seen] { return 3; }
+        if (seen >= 2 || value != sparseOrder[seen]) return 3;
         seen++;
     }
-    if seen != 2 { return 4; }
+    if (seen != 2) return 4;
 
     SlotHandle<u32> middle = table.insert(40);
     SlotHandle<u32>[3] expectedHandles = [first, middle, last];
     u32[3] expectedValues = [10, 40, 30];
     seen = 0;
     for u32! value in table! {
-        if seen >= 3 || value != expectedValues[seen] { return 5; }
+        if (seen >= 3 || value != expectedValues[seen]) return 5;
         value++;
         seen++;
     }
-    if seen != 3 { return 6; }
+    if (seen != 3) return 6;
 
     seen = 0;
     for SlotHandle<u32> handle in table.handles() {
-        if seen >= 3 || handle != expectedHandles[seen] { return 7; }
+        if (seen >= 3 || handle != expectedHandles[seen]) return 7;
         u32 value = table.remove(handle) else return 8;
-        if value != expectedValues[seen] + 1 { return 9; }
+        if (value != expectedValues[seen] + 1) return 9;
         seen++;
     }
-    if seen != 3 || table.len() != 0 { return 10; }
-    for void in table.handles() { return 11; }
-    for void in table { return 12; }
+    if (seen != 3 || table.len() != 0) return 10;
+    for (void in table.handles()) return 11;
+    for (void in table) return 12;
     return 0;
 }
 
@@ -110,29 +110,29 @@ i32 identityAndSelfReference() {
     };
     SlotHandle<Actors> id = actors.insertWith(~make);
     Actor* actor = actors.get(id) else return 1;
-    if calls != 1 || actor->selfHandle != id || actor->value != 42 || actors[actor->selfHandle].value != 42 { return 2; }
+    if (calls != 1 || actor->selfHandle != id || actor->value != 42 || actors[actor->selfHandle].value != 42) return 2;
     SlotHandle<Actors> later = actors.insert(Actor {selfHandle = {}, value = 43});
-    if !(id < later) { return 3; }
+    if (!(id < later)) return 3;
     Actor removed = actors.remove(id) else return 4;
     SlotHandle<Actors> reused = actors.insert(~removed);
     SlotHandle<Actors> duplicate = reused;
-    if duplicate != reused || reused == id || !(id < reused) || !(reused < later) { return 5; }
-    if Hash:hash(reused, 7) != Hash:hash(duplicate, 7) || Hash:hash(reused, 123) != Hash:hash(duplicate, 123) { return 6; }
+    if (duplicate != reused || reused == id || !(id < reused) || !(reused < later)) return 5;
+    if (Hash:hash(reused, 7) != Hash:hash(duplicate, 7) || Hash:hash(reused, 123) != Hash:hash(duplicate, 123)) return 6;
 
     HashMap<SlotHandle<Actors>, u32>! mapping = HashMap<SlotHandle<Actors>, u32>:new();
     mapping.insert(reused, 88);
     mapping.insert(id, 89);
-    if mapping[duplicate] != 88 || mapping[id] != 89 { return 7; }
+    if (mapping[duplicate] != 88 || mapping[id] != 89) return 7;
 
     SortedSet<SlotHandle<Actors>>! handles = SortedSet<SlotHandle<Actors>>:new();
-    if !handles.insert(later) || !handles.insert(reused) || !handles.insert(id) || handles.insert(duplicate) { return 8; }
+    if (!handles.insert(later) || !handles.insert(reused) || !handles.insert(id) || handles.insert(duplicate)) return 8;
     SlotHandle<Actors>* minimum = handles.first() else return 9;
     SlotHandle<Actors>* maximum = handles.last() else return 9;
-    if *minimum != id || *maximum != later { return 10; }
+    if (*minimum != id || *maximum != later) return 10;
 
     SlotTable<Actor, Actors>! other = SlotTable<Actor, Actors>:new();
     SlotHandle<Actors> otherFirst = other.insert(Actor {selfHandle = {}, value = 77});
-    if id != otherFirst || other[id].value != 77 || actors.get(id) != void { return 11; }
+    if (id != otherFirst || other[id].value != 77 || actors.get(id) != void) return 11;
     return 0;
 }
 
@@ -143,20 +143,20 @@ i32 removalAndClear() {
     SlotHandle<Owner> third = table.insert(Owner {id = 2});
 
     Owner saved = table.remove(second) else return 1;
-    if saved.id != 1 || destroyed[1] != 0 || !absent(table.remove(second)) { return 2; }
+    if (saved.id != 1 || destroyed[1] != 0 || !absent(table.remove(second))) return 2;
     ~saved;
-    if destroyed[1] != 1 || destroyed[0] != 0 || destroyed[2] != 0 { return 3; }
+    if (destroyed[1] != 1 || destroyed[0] != 0 || destroyed[2] != 0) return 3;
     table.clear();
-    if table.len() != 0 || destroyed[0] != 1 || destroyed[2] != 1 { return 4; }
-    if table.get(first) != void || table.getMut(third) != void || !absent(table.remove(first)) { return 5; }
-    for void in table.handles() { return 6; }
+    if (table.len() != 0 || destroyed[0] != 1 || destroyed[2] != 1) return 4;
+    if (table.get(first) != void || table.getMut(third) != void || !absent(table.remove(first))) return 5;
+    for (void in table.handles()) return 6;
     SlotHandle<Owner> fresh = table.insert(Owner {id = 3});
-    if fresh == first || fresh == second || fresh == third || table.get(first) != void || table.get(second) != void || table.get(third) != void { return 7; }
+    if (fresh == first || fresh == second || fresh == third || table.get(first) != void || table.get(second) != void || table.get(third) != void) return 7;
     table.clear();
     table.clear();
-    if table.len() != 0 || destroyed[3] != 1 || table.get(fresh) != void { return 8; }
+    if (table.len() != 0 || destroyed[3] != 1 || table.get(fresh) != void) return 8;
     for usize id in 0..4 {
-        if destroyed[id] != 1 { return 9; }
+        if (destroyed[id] != 1) return 9;
     }
     return 0;
 }
@@ -167,75 +167,75 @@ i32 cloneTables() {
     SlotHandle<DupOnly> numeric = originals.insert(DupOnly {number = 17});
     SlotTable<DupOnly>! explicit = originals.clone();
     explicit[numeric].number = 18;
-    if originals[numeric].number != 17 || explicit[numeric].number != 18 { return 1; }
+    if (originals[numeric].number != 17 || explicit[numeric].number != 18) return 1;
 
     SlotTable<Option<String>>! source = SlotTable<Option<String>>:new();
     SlotHandle<Option<String>> before = source.insert(Option<String>:Some(String:new("oak")));
     SlotHandle<Option<String>> hole = source.insert(Option<String>:Some(String:new("old")));
     SlotHandle<Option<String>> after = source.insert(Option<String>:Some(String:new("ash")));
-    if absent(source.remove(hole)) { return 2; }
+    if (absent(source.remove(hole))) return 2;
 
     Array<SlotTable<Option<String>>>! outer = Array<SlotTable<Option<String>>>:new();
     outer.push(~source);
     Array<SlotTable<Option<String>>>! copy = Clone:clone(outer);
-    if copy[0].len() != 2 || copy[0].get(hole) != void || copy[0].get(before) == void || copy[0].get(after) == void { return 3; }
+    if (copy[0].len() != 2 || copy[0].get(hole) != void || copy[0].get(before) == void || copy[0].get(after) == void) return 3;
     SlotHandle<Option<String>> newSlot = copy[0].insert(Option<String>:Some(String:new("pine")));
-    if newSlot == hole || copy[0].get(hole) != void || outer[0].get(newSlot) != void || outer[0].len() != 2 { return 4; }
+    if (newSlot == hole || copy[0].get(hole) != void || outer[0].get(newSlot) != void || outer[0].len() != 2) return 4;
 
     Option<String> fromCopy = copy[0].remove(before) else return 5;
-    if outer[0].get(before) == void || copy[0].get(before) != void { return 6; }
+    if (outer[0].get(before) == void || copy[0].get(before) != void) return 6;
     Option<String> fromOriginal = outer[0].remove(before) else return 7;
     String copied = fromCopy else return 8;
     String original = fromOriginal else return 9;
-    if copied != "oak" || original != "oak" || &copied[0] == &original[0] { return 10; }
+    if (copied != "oak" || original != "oak" || &copied[0] == &original[0]) return 10;
 
     copy[0].clear();
-    if copy[0].get(after) != void || outer[0].get(after) == void { return 11; }
+    if (copy[0].get(after) != void || outer[0].get(after) == void) return 11;
     return 0;
 }
 
 i32 voidSlots() {
     SlotTable<void>! table = SlotTable<void>:new();
     SlotHandle<void> invalid = {};
-    if table.get(invalid) != void || table.getMut(invalid) != void || !absent(table.remove(invalid)) { return 1; }
+    if (table.get(invalid) != void || table.getMut(invalid) != void || !absent(table.remove(invalid))) return 1;
     SlotHandle<void> first = table.insert(void);
     usize! called = 0;
     auto! make = [usize!* counter = &called!] void (SlotHandle<void> reserved) {
-        if (reserved != SlotHandle<void> {}) { (*counter)++; }
+        if (reserved != SlotHandle<void> {}) (*counter)++;
     };
     SlotHandle<void> second = table.insertWith(~make);
-    if called != 1 || first == second || table.get(first) == void || table.getMut(second) == void || table.len() != 2 { return 2; }
+    if (called != 1 || first == second || table.get(first) == void || table.getMut(second) == void || table.len() != 2) return 2;
     usize! visits = 0;
-    for void in table { visits++; }
-    if visits != 2 { return 8; }
+    for (void in table) visits++;
+    if (visits != 2) return 8;
 
     SlotTable<void>! branch = Clone:clone(table);
     SlotTable<void>! direct = table.clone();
-    if branch.len() != 2 || direct.len() != 2 || branch.get(first) == void || direct.get(second) == void { return 3; }
+    if (branch.len() != 2 || direct.len() != 2 || branch.get(first) == void || direct.get(second) == void) return 3;
     usize! count = 0;
     for SlotHandle<void> key in branch.handles() {
-        if void payload = branch.remove(key) { count++; }
-        else { return 4; }
+        if (void payload = branch.remove(key)) count++;
+        else return 4;
     }
-    if count != 2 || branch.len() != 0 || table.len() != 2 || direct.len() != 2 { return 5; }
+    if (count != 2 || branch.len() != 0 || table.len() != 2 || direct.len() != 2) return 5;
     table.clear();
-    if table.len() != 0 || table.get(first) != void || table.getMut(second) != void { return 6; }
-    if table.insert(void) == first { return 7; }
+    if (table.len() != 0 || table.get(first) != void || table.getMut(second) != void) return 6;
+    if (table.insert(void) == first) return 7;
     return 0;
 }
 
 bool report(u8[] name, i32 status) {
-    if status == 0 { return true; }
+    if (status == 0) return true;
     eprintln(name, " failed at check ", status);
     return false;
 }
 
 i32 main() {
-    if !report("Stable addresses", addresses()) { return 1; }
-    if !report("Slot order and removal during iteration", slotOrder()) { return 2; }
-    if !report("Handle identity and self-reference", identityAndSelfReference()) { return 3; }
-    if !report("Removal and clear ownership", removalAndClear()) { return 4; }
-    if !report("Clone and nested values", cloneTables()) { return 5; }
-    if !report("Void slots", voidSlots()) { return 6; }
+    if (!report("Stable addresses", addresses())) return 1;
+    if (!report("Slot order and removal during iteration", slotOrder())) return 2;
+    if (!report("Handle identity and self-reference", identityAndSelfReference())) return 3;
+    if (!report("Removal and clear ownership", removalAndClear())) return 4;
+    if (!report("Clone and nested values", cloneTables())) return 5;
+    if (!report("Void slots", voidSlots())) return 6;
     return 0;
 }

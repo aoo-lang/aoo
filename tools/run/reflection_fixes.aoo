@@ -35,7 +35,7 @@ Point point() { calls += 1; return Point:new(); }
 
 bool grouped() {
     for auto v in Tagged:enum:variants {
-        if v:tag == k { return (v):type:is_enum; }
+        if (v:tag == k) return (v):type:is_enum;
     }
     return false;
 }
@@ -43,29 +43,29 @@ bool grouped() {
 i32 main() {
     u8! count = 0;
     bool plainType = type(count) == u8;
-    if !plainType { return 1; }
+    if (!plainType) return 1;
     auto choice = Empty:Some;
     auto zero = Empty:Some(done());
-    if plain(choice) != 1 || path(zero) != 1 || indexed(choice) != 1 || loop(zero) != 1 { return 2; }
-    if plain(Empty:None) != 0 || path(Empty:None) != 0 || indexed(Empty:None) != 0 || loop(Empty:None) != 0 { return 3; }
+    if (plain(choice) != 1 || path(zero) != 1 || indexed(choice) != 1 || loop(zero) != 1) return 2;
+    if (plain(Empty:None) != 0 || path(Empty:None) != 0 || indexed(Empty:None) != 0 || loop(Empty:None) != 0) return 3;
     auto selected = (Empty:enum:variants[0])(done());
-    if consume(~selected) != 1 || consume(Empty:None) != 0 || byte(Byte:Some(9)) != 9 { return 4; }
+    if (consume(~selected) != 1 || consume(Empty:None) != 0 || byte(Byte:Some(9)) != 9) return 4;
     {
         auto owned = make();
-        if firstTag(owned) != 12 || (Tagged:enum:tag_of)(value := owned) != 12 || drops != 0 { return 5; }
-        match ~owned { Tagged:With(payload) { if payload.digit != 2 { return 6; } } else { return 7; } };
+        if (firstTag(owned) != 12 || (Tagged:enum:tag_of)(value := owned) != 12 || drops != 0) return 5;
+        match ~owned { Tagged:With(payload) { if (payload.digit != 2) return 6; } else { return 7; } };
     }
-    if drops != 2 || calls != 3 || k != 7 { return 8; }
+    if (drops != 2 || calls != 3 || k != 7) return 8;
     u8 madeTag = Tagged:enum:tag_of(make());
-    if madeTag != 12 || drops != 22 || calls != 4 { return 9; }
+    if (madeTag != 12 || drops != 22 || calls != 4) return 9;
     Point p = Point:new();
     type Number = p:x:Type;
     Number n = p.(p:x);
-    if n != 3 || p:hidden:name != "hidden" || !fieldName() || calls != 4 { return 10; }
+    if (n != 3 || p:hidden:name != "hidden" || !fieldName() || calls != 4) return 10;
     auto e = Tagged:None;
-    if e:With:tag != 12 || !grouped() { return 11; }
+    if (e:With:tag != 12 || !grouped()) return 11;
     bool indexValue = (Tagged:enum:variants[0]):type:is_enum;
     bool namedValue = ((Tagged:None)):type:is_enum;
-    if !indexValue || !namedValue { return 12; }
+    if (!indexValue || !namedValue) return 12;
     return 0;
 }

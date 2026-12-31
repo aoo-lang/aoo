@@ -13,7 +13,7 @@ else:
 
 Job next(u32! state) {
     state++;
-    if state < 5u32 { return Job:Run(Event {number = state}); }
+    if (state < 5u32) return Job:Run(Event {number = state});
     return Job:Done;
 }
 
@@ -24,8 +24,8 @@ type Node {
 
 u32 unwind(u32! state) {
     for auto job = next(state!) {
-        if job.number == 1u32 { continue; }
-        if job.number == 2u32 { break; }
+        if (job.number == 1u32) continue;
+        if (job.number == 2u32) break;
         return 99;
     }
     for (auto job = next(state!)) return job.number;
@@ -36,16 +36,16 @@ i32 main() {
     u32! index = 0;
     for ; index < 3u32; index++ {}
     for (index > 1u32) index--;
-    if index != 1u32 { return 1; }
+    if (index != 1u32) return 1;
     Node tail = {next = void, number = 7};
     Node head = {next = &tail, number = 5};
     Node*?! cursor = &head;
     u32! sum = 0;
     for auto node = cursor { sum += node->number; cursor = node->next; }
-    if sum != 12u32 { return 2; }
+    if (sum != 12u32) return 2;
     u32! state = 0;
-    if unwind(state!) != 3u32 || trace != 123u64 { return 3; }
-    for auto job = next(state!) { if job.number != 4u32 { return 4; } }
-    if trace != 1234u64 || state != 5u32 { return 5; }
+    if (unwind(state!) != 3u32 || trace != 123u64) return 3;
+    for auto job = next(state!) { if (job.number != 4u32) return 4; }
+    if (trace != 1234u64 || state != 5u32) return 5;
     return 42;
 }

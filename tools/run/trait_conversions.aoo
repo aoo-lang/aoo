@@ -11,7 +11,7 @@ type Value {
 }
 enum Forward for Convert { Item(Value) }
 i32 main() {
-    if (Value {n = 7} as i32 != 7) { return 1; }
+    if (Value {n = 7} as i32 != 7) return 1;
     auto first = Forward:Item(Value {n = 20});
     auto second = Forward:Item(Value {n = 20});
     return (first as i32) + ((second as u8) as i32);

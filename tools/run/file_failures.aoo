@@ -28,9 +28,9 @@ bool accessDenied(~Result<void, IoError> result) {
 i32 partial() {
     resetFileCalls(1);
     File! file = File:create("ignored") else return 1;
-    if !inUse(file.write("sample")) { return 2; }
-    if file.position() != 2 || fileWriteCalls() != 2 || fileWrittenBytes() != 2 { return 3; }
-    if !accessDenied(file.close()) || fileCloseCalls() != 1 { return 4; }
+    if (!inUse(file.write("sample"))) return 2;
+    if (file.position() != 2 || fileWriteCalls() != 2 || fileWrittenBytes() != 2) return 3;
+    if (!accessDenied(file.close()) || fileCloseCalls() != 1) return 4;
     return 0;
 }
 
@@ -40,10 +40,10 @@ i32 firstError() {
     Writer! writer = Writer:new(~file);
     u8[4098]! bytes = [65; 4098];
     writer.append(bytes[..]);
-    if fileWriteCalls() != 2 || fileWrittenBytes() != 2 { return 12; }
+    if (fileWriteCalls() != 2 || fileWrittenBytes() != 2) return 12;
     writer.append("later");
-    if !inUse(writer.flush()) || fileWriteCalls() != 2 || fileCloseCalls() != 0 { return 13; }
-    if !inUse(writer.close()) || fileWriteCalls() != 2 || fileCloseCalls() != 1 { return 14; }
+    if (!inUse(writer.flush()) || fileWriteCalls() != 2 || fileCloseCalls() != 0) return 13;
+    if (!inUse(writer.close()) || fileWriteCalls() != 2 || fileCloseCalls() != 1) return 14;
     return 0;
 }
 
@@ -52,11 +52,11 @@ i32 closeFailure() {
     File file = File:create("ignored") else return 21;
     Writer! writer = Writer:new(~file);
     writer.append("first");
-    if fileWriteCalls() != 0 { return 22; }
+    if (fileWriteCalls() != 0) return 22;
     writer.flush() else return 23;
-    if fileWriteCalls() != 1 || fileWrittenBytes() != 5 { return 24; }
+    if (fileWriteCalls() != 1 || fileWrittenBytes() != 5) return 24;
     writer.append("last");
-    if !accessDenied(writer.close()) || fileWriteCalls() != 2 || fileWrittenBytes() != 9 || fileCloseCalls() != 1 { return 25; }
+    if (!accessDenied(writer.close()) || fileWriteCalls() != 2 || fileWrittenBytes() != 9 || fileCloseCalls() != 1) return 25;
     return 0;
 }
 
@@ -66,9 +66,9 @@ i32 dropped() {
         File file = File:create("ignored") else return 31;
         Writer! writer = Writer:new(~file);
         writer.append("last");
-        if fileWriteCalls() != 0 || fileCloseCalls() != 0 { return 32; }
+        if (fileWriteCalls() != 0 || fileCloseCalls() != 0) return 32;
     }
-    if fileWriteCalls() != 1 || fileWrittenBytes() != 4 || fileCloseCalls() != 1 { return 33; }
+    if (fileWriteCalls() != 1 || fileWrittenBytes() != 4 || fileCloseCalls() != 1) return 33;
     resetFileCalls(3);
     {
         File file = File:create("ignored") else return 34;
@@ -77,25 +77,25 @@ i32 dropped() {
         match writer.flush() {
             Err(error) {
                 match error {
-                    Other(code) { if code != 29 { return 35; } }
+                    Other(code) { if (code != 29) return 35; }
                     else { return 35; }
                 };
             }
             Ok { return 36; }
         };
     }
-    if fileWriteCalls() != 1 || fileCloseCalls() != 1 { return 37; }
+    if (fileWriteCalls() != 1 || fileCloseCalls() != 1) return 37;
     return 0;
 }
 
 i32 main() {
     i32 first = partial();
-    if first != 0 { return first; }
+    if (first != 0) return first;
     i32 second = firstError();
-    if second != 0 { return second; }
+    if (second != 0) return second;
     i32 third = closeFailure();
-    if third != 0 { return third; }
+    if (third != 0) return third;
     i32 fourth = dropped();
-    if fourth != 0 { return fourth; }
+    if (fourth != 0) return fourth;
     return 42;
 }

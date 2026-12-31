@@ -21,7 +21,7 @@ type Scaled<Shape T> {
 
 u32 total<Shape T>(T[] items) {
     u32! result = 0;
-    for T item in items { result += item.area(); }
+    for (T item in items) result += item.area();
     return result;
 }
 u32 adjusted<Shape T>(T shape) => shape.adjusted();
@@ -40,16 +40,16 @@ i32 main() {
     Square square {side = 3};
     Shape* shape = &square as Shape*;
     Shape*[2] shapes = [shape, shape];
-    if total(shapes[..]) != 18 { return 1; }
-    if adjusted(square) != adjusted(shape) { return 2; }
-    if scaled(square) != scaled(shape) { return 3; }
+    if (total(shapes[..]) != 18) return 1;
+    if (adjusted(square) != adjusted(shape)) return 2;
+    if (scaled(square) != scaled(shape)) return 3;
     Scaled<Shape*> wrapped {value = shape};
     Shape* nested = &wrapped as Shape*;
     Shape*[1] more = [nested];
-    if total(more[..]) != 18 { return 4; }
+    if (total(more[..]) != 18) return 4;
     Seed! seed {size = 1};
     Grow!*! pointer = &seed! as Grow!*;
     grow(pointer!);
-    if seed.size != 2 { return 5; }
+    if (seed.size != 2) return 5;
     return 0;
 }

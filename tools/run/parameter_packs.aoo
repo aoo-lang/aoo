@@ -20,7 +20,7 @@ u8 next(u8 n) {
 
 u32 sum(u32... values := 40; 2) {
     u32! total = 0;
-    for u32 n in values { total += n; }
+    for (u32 n in values) total += n;
     return total;
 }
 
@@ -49,20 +49,20 @@ usize countBytes(u8... values) => values:len;
 u32 knownDefaults<type... Ts>(Ts... values := 19; 23) => forward(...values);
 
 i32 main() {
-    if !empty() || sum(auto) != 42 || sum(values := auto) != 42 { return 1; }
-    if lengths<auto>() != 2 || lengths<Ts := auto>() != 2 { return 2; }
-    if forward(1u8, 2u16, 39u32) != 42 { return 3; }
-    if !locks(1u8, 2u16, Separator {}, 2u32, 1u8) { return 4; }
-    if packThenLast(1, 2, 3) != 3 { return 5; }
+    if (!empty() || sum(auto) != 42 || sum(values := auto) != 42) return 1;
+    if (lengths<auto>() != 2 || lengths<Ts := auto>() != 2) return 2;
+    if (forward(1u8, 2u16, 39u32) != 42) return 3;
+    if (!locks(1u8, 2u16, Separator {}, 2u32, 1u8)) return 4;
+    if (packThenLast(1, 2, 3) != 3) return 5;
     Alias<u8, u16> pair = [2, 40];
-    if forward(pair.first, pair.second) != 42 || !mark(Mark {}) { return 6; }
-    if !order(next(1), right := next(2), left := next(3)) || trace != 123 { return 7; }
+    if (forward(pair.first, pair.second) != 42 || !mark(Mark {})) return 6;
+    if (!order(next(1), right := next(2), left := next(3)) || trace != 123) return 7;
 
     []usize() zero = countTyped<>;
     []usize(u8, bool) explicitTypes = countTyped<u8, bool>;
     []usize(u8, bool) deducedTypes = countTyped;
     []usize(u8, u8) bytes = countBytes;
-    if zero() != 0 || explicitTypes(1, true) != 2 || deducedTypes(1, false) != 2 || bytes(1, 2) != 2 { return 8; }
-    if knownDefaults<u8, u16>(auto) != 42 { return 9; }
+    if (zero() != 0 || explicitTypes(1, true) != 2 || deducedTypes(1, false) != 2 || bytes(1, 2) != 2) return 8;
+    if (knownDefaults<u8, u16>(auto) != 42) return 9;
     return 0;
 }

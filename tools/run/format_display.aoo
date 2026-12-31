@@ -36,7 +36,7 @@ i32 main() {
     String! text = staticPoint(point);
     Display* item = &point as Display*;
     text.appendFormat(f" = {item}");
-    if text != "(3, 4) = (3, 4)" { return 1; }
+    if (text != "(3, 4) = (3, 4)") return 1;
     println(text);
 
     Label label = {};
@@ -46,7 +46,7 @@ i32 main() {
     Buffer! buffer = Buffer:new();
     buffer.appendFormat(f"{label}|{editable}|");
     Formatter! formatter = Formatter:new(&buffer! as ByteSink!*);
-    for Display* value in items[..] { formatter.appendFormat(value); }
-    if buffer.copy() != "label|label|(3, 4)label" { return 2; }
+    for (Display* value in items[..]) formatter.appendFormat(value);
+    if (buffer.copy() != "label|label|(3, 4)label") return 2;
     return 0;
 }

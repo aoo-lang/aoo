@@ -25,8 +25,8 @@ enum Generic<type T> { Some(T), Nothing }
 void parts<type T>(T obj) if T:type:is_compound {
     for auto f in T:type:fields {
         if f:is_public {
-            if f:is_named { println(f:name, "=", obj.(f)); }
-            else { println("[", f:index, "]=", obj.(f)); }
+            if (f:is_named) println(f:name, "=", obj.(f));
+            else println("[", f:index, "]=", obj.(f));
         }
     }
 }
@@ -50,13 +50,13 @@ u32 overlap(Color value) {
 }
 
 void colors(Color a, Color b) {
-    if Color:enum:tag_of(a) == 0 && Color:enum:tag_of(b) == 1 { effects += 100; }
+    if (Color:enum:tag_of(a) == 0 && Color:enum:tag_of(b) == 1) effects += 100;
 }
 
 u32 debug<enum E>(E value) {
     for auto v in E:enum:variants {
         if v:PayloadType == void {
-            if E:enum:tag_of(value) == v:tag { return 2; }
+            if (E:enum:tag_of(value) == v:tag) return 2;
         } else {
             if v:PayloadType == u32 {
                 match value {
@@ -73,7 +73,7 @@ bool rebuild<enum E>(E input) {
     for auto v in E:enum:variants {
         if v:PayloadType == void {
             E variant = ((v));
-            if E:enum:tag_of(input) == E:enum:tag_of(variant) { return true; }
+            if (E:enum:tag_of(input) == E:enum:tag_of(variant)) return true;
         } else if v:PayloadType == u32 {
             match input {
                 (v)(p) {
@@ -126,13 +126,13 @@ void sortBy<type T, usize field>(T![] items) if T:type:is_compound && field < T:
 }
 
 i32 main() {
-    if sizeWithoutCalling() != 24 || effects != 0 { return 1; }
+    if (sizeWithoutCalling() != 24 || effects != 0) return 1;
     auto! account = Account:new();
     account.(Account:id) = 43;
     Account!* pointer = &account!;
     pointer->(Account:type:fields[1]) = 44;
-    if account.id != 44 || *(&account.(Account:id)) != 44 || &account.id != &pointer->(Account:id) { return 2; }
-    if ((&account.id as void* as u8*) - (&account as void* as u8*) != Account:id:offset as isize) { return 3; }
+    if (account.id != 44 || *(&account.(Account:id)) != 44 || &account.id != &pointer->(Account:id)) return 2;
+    if ((&account.id as void* as u8*) - (&account as void* as u8*) != Account:id:offset as isize) return 3;
     parts(account);
     Mixed<u16, u32> mixed = [7, 8, 9];
     parts(mixed);
@@ -140,36 +140,36 @@ i32 main() {
     accounts[0].id = 99;
     Account![] slice = accounts[..];
     sortBy<Account, Account:id:index>(slice);
-    if accounts[0].id != 42 || accounts[1].id != 99 { return 4; }
+    if (accounts[0].id != 42 || accounts[1].id != 99) return 4;
     auto circle = ((Shape:enum:variants[1]))(6u32);
     auto empty = (Shape:enum:variants[0]);
-    if debug(circle) != 6 || debug(empty) != 2 || !rebuild(circle) || !rebuild(empty) { return 5; }
-    if !distinctPatterns(Named:Other) || distinctPatterns(Named:v) { return 6; }
+    if (debug(circle) != 6 || debug(empty) != 2 || !rebuild(circle) || !rebuild(empty)) return 5;
+    if (!distinctPatterns(Named:Other) || distinctPatterns(Named:v)) return 6;
     colors(...'v((Color:enum:variants'v)));
-    if expandedPatterns(Color:Red) != 0 || expandedPatterns(Color:Green) != 1 { return 15; }
-    if overlap(Color:Red) != 12 || overlap(Color:Green) != 31 { return 17; }
+    if (expandedPatterns(Color:Red) != 0 || expandedPatterns(Color:Green) != 1) return 15;
+    if (overlap(Color:Red) != 12 || overlap(Color:Green) != 31) return 17;
     Generic<u32>! regular = (Generic:Some)(9u32);
-    if match regular { Generic:Some(p) => p; Generic:Nothing => 0; } != 9 { return 16; }
+    if (match regular { Generic:Some(p) => p; Generic:Nothing => 0; } != 9) return 16;
     auto read = Shape:enum:tag_of;
-    if read(runtimeShape()) != 4 || effects != 110 { return 7; }
+    if (read(runtimeShape()) != 4 || effects != 110) return 7;
     auto nothing = (Generic<void>:enum:variants[0]);
-    if tagOfNothing(nothing) != 0 { return 8; }
+    if (tagOfNothing(nothing) != 0) return 8;
     {
         auto owned = (Shape:enum:variants[2])(Owned {n = 3});
-        if Shape:enum:tag_of(owned) != 5 || read(owned) != 5 || dropped != 0 { return 9; }
+        if (Shape:enum:tag_of(owned) != 5 || read(owned) != 5 || dropped != 0) return 9;
         match ~owned {
             (Shape:enum:variants[2])(payload) {
-                if payload.n != 3 { return 10; }
+                if (payload.n != 3) return 10;
             }
             else { return 11; }
         };
     }
-    if dropped != 3 { return 12; }
+    if (dropped != 3) return 12;
     {
         Pair digits = {first = {n = 5}, second = {n = 6}};
         consume(~digits.(Pair:type:fields[0]));
-        if dropped != 35 || digits.second.n != 6 { return 13; }
+        if (dropped != 35 || digits.second.n != 6) return 13;
     }
-    if dropped != 356 { return 14; }
+    if (dropped != 356) return 14;
     return 0;
 }

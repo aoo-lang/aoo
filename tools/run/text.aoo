@@ -4,24 +4,24 @@ bool splitAndBorrow() {
     u8[9]! storage = "::a::::b:";
     u8![] bytes = storage[..];
     String copy = String:new(bytes as u8[]);
-    if !bytes.startsWith("::") || !bytes.endsWith("b:") || !bytes.contains("a::") { return false; }
+    if (!bytes.startsWith("::") || !bytes.endsWith("b:") || !bytes.contains("a::")) return false;
     usize offset = bytes.find("b:") else return false;
-    if offset != 7 { return false; }
+    if (offset != 7) return false;
     auto owned = copy.split("::");
     usize! count = 0;
     for u8[] part in (dup bytes).split("::") {
         u8[] expected = owned() else return false;
-        if part != expected { return false; }
-        if count == 1 && (part != "a" || part.ptr() != bytes.ptr() + 2usize) { return false; }
-        if count == 3 && part != "b:" { return false; }
+        if (part != expected) return false;
+        if (count == 1 && (part != "a" || part.ptr() != bytes.ptr() + 2usize)) return false;
+        if (count == 3 && part != "b:") return false;
         count++;
     }
-    if u8[] extra = owned() { return false; }
-    if count != 4 { return false; }
+    if (u8[] extra = owned()) return false;
+    if (count != 4) return false;
     u8[] empty = "";
     usize! emptyParts = 0;
-    for u8[] part in empty.split(",") { if part.len() != 0 { return false; } emptyParts++; }
-    if emptyParts != 1 { return false; }
+    for u8[] part in empty.split(",") { if (part.len() != 0) return false; emptyParts++; }
+    if (emptyParts != 1) return false;
     String mixed = String:new("中a中中b中");
     u8[] view = "中a中中b中";
     auto compare = mixed.split("中");
@@ -29,7 +29,7 @@ bool splitAndBorrow() {
     usize! index = 0;
     for u8[] part in view.split("中") {
         u8[] fromString = compare() else return false;
-        if index >= 5 || part != fromString || part != expected[index] { return false; }
+        if (index >= 5 || part != fromString || part != expected[index]) return false;
         index++;
     }
     return index == 5;
@@ -42,28 +42,28 @@ bool linesAndWords() {
     usize! count = 0;
     for u8[] line in text.lines() {
         u8[] expected = matching() else return false;
-        if line != expected { return false; }
-        if count == 0 && line != "a\rb" { return false; }
-        if ((count == 1 || count == 2) && line.len() != 0) { return false; }
-        if count == 3 && line != "z" { return false; }
+        if (line != expected) return false;
+        if (count == 0 && line != "a\rb") return false;
+        if ((count == 1 || count == 2) && line.len() != 0) return false;
+        if (count == 3 && line != "z") return false;
         count++;
     }
-    if count != 4 { return false; }
-    if u8[] extra = matching() { return false; }
+    if (count != 4) return false;
+    if (u8[] extra = matching()) return false;
 
     u8[] padded = " \t\n  中 \r\n leaf \x0B";
     String copied = String:new(padded);
-    if padded.trim() != copied.trim() || padded.trim() != "中 \r\n leaf" { return false; }
+    if (padded.trim() != copied.trim() || padded.trim() != "中 \r\n leaf") return false;
     usize! words = 0;
     for u8[] word in padded.trim().words() {
-        if words == 0 && word != "中" { return false; }
-        if words == 1 && word != "leaf" { return false; }
+        if (words == 0 && word != "中") return false;
+        if (words == 1 && word != "leaf") return false;
         words++;
     }
     u8[] allSpace = " \t\n\r";
-    for u8[] word in (dup allSpace).words() { return false; }
+    for (u8[] word in (dup allSpace).words()) return false;
     u8[] empty = "";
-    for u8[] line in empty.lines() { return false; }
+    for (u8[] line in empty.lines()) return false;
     return words == 2 && allSpace.trim().len() == 0;
 }
 
@@ -71,16 +71,16 @@ bool copies() {
     u8[3]! input = [255, 65, 128];
     CString data = toCString(input[..]) else return false;
     input[1]! = 66;
-    if data.ptr()[0usize] != 255 || data.ptr()[1usize] != 65 || data.ptr()[2usize] != 128 || data.ptr()[3usize] != 0 { return false; }
+    if (data.ptr()[0usize] != 255 || data.ptr()[1usize] != 65 || data.ptr()[2usize] != 128 || data.ptr()[3usize] != 0) return false;
     CString empty = toCString("") else return false;
-    if *empty.ptr() != 0 { return false; }
-    if CString forbidden = toCString("a\0b") { return false; }
+    if (*empty.ptr() != 0) return false;
+    if (CString forbidden = toCString("a\0b")) return false;
     String raw = String:new(input[..]);
-    if !raw.contains(input[..]) || raw.len() != 3 { return false; }
+    if (!raw.contains(input[..]) || raw.len() != 3) return false;
     u32! characters = 0;
     for u32 cp in raw.codePoints() {
-        if characters == 1 && cp != 66 { return false; }
-        if characters != 1 && cp != 0xFFFD { return false; }
+        if (characters == 1 && cp != 66) return false;
+        if (characters != 1 && cp != 0xFFFD) return false;
         characters++;
     }
     u8[] spaced = "  +007 \t";
@@ -89,8 +89,8 @@ bool copies() {
 }
 
 i32 main() {
-    if !splitAndBorrow() { return 1; }
-    if !linesAndWords() { return 2; }
-    if !copies() { return 3; }
+    if (!splitAndBorrow()) return 1;
+    if (!linesAndWords()) return 2;
+    if (!copies()) return 3;
     return 42;
 }

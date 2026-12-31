@@ -12,8 +12,8 @@ i32 main() {
     {
         Item! value {n = 1};
         replace(&value!);
-        if trace != 21 { return 1; }
+        if (trace != 21) return 1;
     }
-    if trace != 213 { return 2; }
+    if (trace != 213) return 2;
     return 42;
 }

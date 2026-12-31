@@ -20,11 +20,11 @@ i32 main() {
     Array<Entry>! v = Array<Entry>:new();
     v.push(Entry {n = 1});
     (Up in v[first()]).up();
-    if calls != 1 || (Up in v[0]).n != 11 { return 1; }
+    if (calls != 1 || (Up in v[0]).n != 11) return 1;
     (Up in v[first()]).n = 32;
-    if calls != 2 || read(v) != 32 || calls != 3 { return 2; }
+    if (calls != 2 || read(v) != 32 || calls != 3) return 2;
     Wrapper! w = {items = v};
     (Up in w.items[first()]).up();
-    if calls != 4 { return 3; }
+    if (calls != 4) return 3;
     return (Up in w.items[0]).read();
 }

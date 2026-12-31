@@ -21,7 +21,7 @@ void synchronized(i32... xs, Sep sep, i32... ys) {
 }
 
 void row(i32... values) {
-    for i32 value in values { note(value); }
+    for (i32 value in values) note(value);
 }
 void nested(i32... xs, Sep sep, i32... ys) {
     ...'a(row(...(xs'a + ys)));
@@ -41,26 +41,26 @@ void conditioned(bool enabled, i32... xs) {
 
 i32 main() {
     temporary(1, 2);
-    if trace != 5162 { return 1; }
+    if (trace != 5162) return 1;
     trace = 0;
     synchronized(1, 2, Sep {}, 3, 4);
     synchronized(Sep {});
-    if trace != 46 { return 2; }
+    if (trace != 46) return 2;
     trace = 0;
     nested(1, 2, Sep {}, 3, 4);
-    if trace != 4556 { return 3; }
+    if (trace != 4556) return 3;
     i32! total = 1;
     sum(total!, 2, 3);
     sum(total!);
-    if total != 6 { return 4; }
+    if (total != 6) return 4;
     trace = 0;
     destroyAll(Item {id = 1}, Item {id = 2});
     consumeAll(Item {id = 3}, Item {id = 4});
-    if trace != 1234 { return 5; }
+    if (trace != 1234) return 5;
     conditioned(false, 7, 8);
-    if trace != 1234 { return 6; }
+    if (trace != 1234) return 6;
     trace = 0;
     conditioned(true, 7, 8);
-    if trace != 78 || conditions != 2 { return 7; }
+    if (trace != 78 || conditions != 2) return 7;
     return 0;
 }

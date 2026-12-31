@@ -29,8 +29,8 @@ i32 main() {
     type(consume(~moved)) other = moved;
     u8[2] input = [value, other];
     []u8(u8[2]) element = first<u8[2]>;
-    if calls != 0 { return 1; }
+    if (calls != 0) return 1;
     u8[5] name = Named:trait:name;
-    if readTag(State:Done) != 301 { return 2; }
+    if (readTag(State:Done) != 301) return 2;
     return (element(input) + other) as i32 + (name[0] as i32 - 78);
 }

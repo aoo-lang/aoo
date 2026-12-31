@@ -4,36 +4,36 @@ import std:{container:Array, text:String, file:File, io:{ByteSink, Reader, Write
 i32 unbuffered() {
     File! f = File:create("random.bin") else return 1;
     f.write("a\0b\r\n") else return 2;
-    if f.position() != 5 { return 3; }
+    if (f.position() != 5) return 3;
     u64 length = f.size() else return 4;
-    if length != 5 { return 5; }
+    if (length != 5) return 5;
     f.seek(1) else return 6;
     u8[2]! bytes = [0xFF, 0xFF];
     usize count = f.readAt(3, bytes[..]) else return 7;
-    if count != 2 || bytes[..] != "\r\n" || f.position() != 1 { return 8; }
+    if (count != 2 || bytes[..] != "\r\n" || f.position() != 1) return 8;
     usize next = f.read(bytes[..]) else return 9;
-    if next != 2 || bytes[..] != "\0b" || f.position() != 3 { return 10; }
+    if (next != 2 || bytes[..] != "\0b" || f.position() != 3) return 10;
     f.writeAt(0, "X") else return 11;
-    if f.position() != 3 { return 12; }
+    if (f.position() != 3) return 12;
     f.write("Z") else return 13;
-    if f.position() != 4 { return 14; }
+    if (f.position() != 4) return 14;
     u64 high = 0x100000006;
     f.seek(high) else return 15;
     match f.read(bytes[..]) {
         End {}
         else { return 16; }
     };
-    if f.position() != high { return 17; }
+    if (f.position() != high) return 17;
     match f.seek(!0u64) {
         Err(error) {
             match error {
-                Other(code) { if code != 87 { return 18; } }
+                Other(code) { if (code != 87) return 18; }
                 else { return 18; }
             };
         }
         Ok { return 18; }
     };
-    if f.position() != high { return 19; }
+    if (f.position() != high) return 19;
     f.close() else return 20;
 
     File! readOnly = File:open("random.bin") else return 21;
@@ -46,13 +46,13 @@ i32 unbuffered() {
         }
         Ok { return 22; }
     };
-    if readOnly.position() != 0 { return 23; }
+    if (readOnly.position() != 0) return 23;
     readOnly.close() else return 24;
 
     File! writable = File:open("random.bin", writable := true) else return 25;
     writable.seek(2) else return 26;
     usize distant = writable.readAt(0, bytes[..]) else return 27;
-    if distant != 2 || bytes[..] != "X\0" || writable.position() != 2 { return 28; }
+    if (distant != 2 || bytes[..] != "X\0" || writable.position() != 2) return 28;
     Writer! middle = Writer:new(~writable);
     ByteSink:append(middle!, "Y");
     middle.close() else return 29;
@@ -61,20 +61,20 @@ i32 unbuffered() {
     u64 end = tail.size() else return 31;
     tail.seek(end) else return 32;
     usize head = tail.readAt(0, bytes[..]) else return 33;
-    if head != 2 || tail.position() != end { return 34; }
+    if (head != 2 || tail.position() != end) return 34;
     {
         Writer! appending = Writer:new(~tail);
         appending.append("🍁");
     }
     String written = file:read("random.bin") else return 35;
-    if written != "X\0YZ\n🍁" { return 36; }
+    if (written != "X\0YZ\n🍁") return 36;
     return 0;
 }
 
 i32 directory() {
-    if file:exists("missing") || file:exists("bad\0name") { return 101; }
+    if (file:exists("missing") || file:exists("bad\0name")) return 101;
     u8[1]! bad = [255];
-    if file:exists(bad[..]) { return 102; }
+    if (file:exists(bad[..])) return 102;
     match File:open("missing/deeper") {
         Err(reason) {
             match reason {
@@ -87,7 +87,7 @@ i32 directory() {
     match File:create(bad[..]) {
         Err(reason) {
             match reason {
-                Other(code) { if code != 123 { return 104; } }
+                Other(code) { if (code != 123) return 104; }
                 else { return 104; }
             };
         }
@@ -102,23 +102,23 @@ i32 directory() {
     writer.close() else return 110;
     Reader! reader = file:open("目录🍁/文本🌍") else return 111;
     String line = reader.readLine() else return 112;
-    if line != "oak" { return 113; }
+    if (line != "oak") return 113;
     String raw = file:read("目录🍁/文本🌍") else return 114;
     u8[][3] expected = ["oak", "", "leaf"];
     usize! count = 0;
     for u8[] item in raw.lines() {
-        if count >= 3 || item != expected[count] { return 115; }
+        if (count >= 3 || item != expected[count]) return 115;
         count++;
     }
-    if count != 3 { return 116; }
+    if (count != 3) return 116;
     Array<String> names = file:entries("目录🍁/") else return 117;
-    if names.len() != 2 { return 118; }
+    if (names.len() != 2) return 118;
     bool! child = false, nested = false;
     for auto name in names {
-        if name == "文本🌍" { child = true; }
-        if name == "nested" { nested = true; }
+        if (name == "文本🌍") child = true;
+        if (name == "nested") nested = true;
     }
-    if !child || !nested { return 119; }
+    if (!child || !nested) return 119;
     file:write("source.bin", "old\0\r\n\xFF") else return 120;
     file:write("target.bin", "unchanged") else return 121;
     match file:copy("source.bin", "target.bin") {
@@ -131,10 +131,10 @@ i32 directory() {
         Ok { return 122; }
     };
     String beforeCopy = file:read("target.bin") else return 123;
-    if beforeCopy != "unchanged" { return 124; }
+    if (beforeCopy != "unchanged") return 124;
     file:copy("source.bin", "target.bin", overwrite := true) else return 125;
     String copy = file:read("target.bin") else return 126;
-    if copy != "old\0\r\n\xFF" || copy.len() != 7 { return 127; }
+    if (copy != "old\0\r\n\xFF" || copy.len() != 7) return 127;
     file:write("source.bin", "replacement") else return 128;
     match file:rename("source.bin", "target.bin") {
         Err(reason) {
@@ -146,27 +146,27 @@ i32 directory() {
         Ok { return 129; }
     };
     String beforeRename = file:read("target.bin") else return 130;
-    if beforeRename != "old\0\r\n\xFF" { return 131; }
+    if (beforeRename != "old\0\r\n\xFF") return 131;
     file:rename("source.bin", "target.bin", overwrite := true) else return 132;
-    if file:exists("source.bin") { return 133; }
+    if (file:exists("source.bin")) return 133;
     String moved = file:read("target.bin") else return 134;
-    if moved != "replacement" { return 135; }
+    if (moved != "replacement") return 135;
     file:remove("target.bin") else return 136;
-    if file:exists("target.bin") { return 137; }
+    if (file:exists("target.bin")) return 137;
     file:createDirectory("empty") else return 138;
     Array<String> empty = file:entries("empty") else return 139;
-    if empty.len() != 0 { return 140; }
+    if (empty.len() != 0) return 140;
     file:remove("empty") else return 141;
     file:write("empty.bin", "") else return 142;
     String zero = file:read("empty.bin") else return 143;
-    if zero.len() != 0 { return 144; }
+    if (zero.len() != 0) return 144;
     return 0;
 }
 
 i32 main() {
     i32 first = unbuffered();
-    if first != 0 { return first; }
+    if (first != 0) return first;
     i32 second = directory();
-    if second != 0 { return second; }
+    if (second != 0) return second;
     return 42;
 }

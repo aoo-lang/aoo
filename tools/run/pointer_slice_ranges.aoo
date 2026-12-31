@@ -6,17 +6,17 @@ u8[] signedInclusive(u8* p, isize a, isize b) => p[a..=b];
 i32 main() {
     u8[4] array = [1, 2, 3, 4];
     u8* pointer = &array[1];
-    if exclusive(pointer, 2, 0).len() != 0 || exclusive(pointer, 1, 1).len() != 0
-        || exclusive(pointer, 0, 2).len() != 2 { return 1; }
-    if inclusive(pointer, 2, 0).len() != 0 || inclusive(pointer, 1, 1).len() != 1
-        || inclusive(pointer, 0, 2).len() != 3 { return 2; }
-    if signedExclusive(pointer, 1, -1).len() != 0 || signedExclusive(pointer, -1, -1).len() != 0
-        || signedExclusive(pointer, -1, 1).len() != 2 { return 3; }
-    if signedInclusive(pointer, 1, -1).len() != 0 || signedInclusive(pointer, -1, -1).len() != 1
-        || signedInclusive(pointer, -1, 1).len() != 3 { return 4; }
-    if signedInclusive(pointer, 9223372036854775807, 9223372036854775807).len() != 1 { return 5; }
+    if (exclusive(pointer, 2, 0).len() != 0 || exclusive(pointer, 1, 1).len() != 0
+        || exclusive(pointer, 0, 2).len() != 2) return 1;
+    if (inclusive(pointer, 2, 0).len() != 0 || inclusive(pointer, 1, 1).len() != 1
+        || inclusive(pointer, 0, 2).len() != 3) return 2;
+    if (signedExclusive(pointer, 1, -1).len() != 0 || signedExclusive(pointer, -1, -1).len() != 0
+        || signedExclusive(pointer, -1, 1).len() != 2) return 3;
+    if (signedInclusive(pointer, 1, -1).len() != 0 || signedInclusive(pointer, -1, -1).len() != 1
+        || signedInclusive(pointer, -1, 1).len() != 3) return 4;
+    if (signedInclusive(pointer, 9223372036854775807, 9223372036854775807).len() != 1) return 5;
 
-    for u8 unused in exclusive(pointer, 2, 0) { return 6; }
-    for u8 unused in signedInclusive(pointer, 0, -2) { return 7; }
+    for (u8 unused in exclusive(pointer, 2, 0)) return 6;
+    for (u8 unused in signedInclusive(pointer, 0, -2)) return 7;
     return 42;
 }

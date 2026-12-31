@@ -5,8 +5,8 @@ type Nums<usize... Ns> {
 
 type Tail<type A, type... Ts> {
     public usize bytes() {
-        if Ts:len == 0 { return A:type:size; }
-        else { return A:type:size + Tail<...Ts>:bytes(); }
+        if (Ts:len == 0) return A:type:size;
+        else return A:type:size + Tail<...Ts>:bytes();
     }
 }
 

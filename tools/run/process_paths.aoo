@@ -2,45 +2,45 @@ import module std:{path, process};
 import std:{container:Array, text:String, io:print};
 
 i32 paths() {
-    if path:join("", "a") != "a" || path:join("a/", "b") != "a/b" { return 1; }
-    if path:join("C:\\base", "D:\\root") != "D:\\root" || path:join("base", "\\root") != "\\root" { return 2; }
-    if path:join("base", "\\\\server\\share") != "\\\\server\\share" || path:join("C:", "leaf") != "C:leaf" { return 3; }
+    if (path:join("", "a") != "a" || path:join("a/", "b") != "a/b") return 1;
+    if (path:join("C:\\base", "D:\\root") != "D:\\root" || path:join("base", "\\root") != "\\root") return 2;
+    if (path:join("base", "\\\\server\\share") != "\\\\server\\share" || path:join("C:", "leaf") != "C:leaf") return 3;
     String relative = path:parent("x/y///") else return 4;
     String driveRoot = path:parent("C:/x/") else return 5;
     String unc = path:parent("\\\\server\\share\\child\\") else return 6;
-    if relative != "x" || driveRoot != "C:/" || unc != "\\\\server\\share\\" { return 7; }
-    if String wrong = path:parent("C:/") { return 8; }
-    if String wrong = path:parent("\\\\server\\share\\") { return 9; }
-    if String wrong = path:parent("relative") { return 10; }
+    if (relative != "x" || driveRoot != "C:/" || unc != "\\\\server\\share\\") return 7;
+    if (String wrong = path:parent("C:/")) return 8;
+    if (String wrong = path:parent("\\\\server\\share\\")) return 9;
+    if (String wrong = path:parent("relative")) return 10;
     String ext = path:extension("a.tar.gz") else return 11;
     String dot = path:extension(".env.local") else return 12;
-    if ext != "gz" || dot != "local" { return 13; }
-    if String wrong = path:extension(".env") { return 14; }
-    if String wrong = path:extension("file.") { return 15; }
+    if (ext != "gz" || dot != "local") return 13;
+    if (String wrong = path:extension(".env")) return 14;
+    if (String wrong = path:extension("file.")) return 15;
     return 0;
 }
 
 i32 main() {
     i32 pathStatus = paths();
-    if pathStatus != 0 { return pathStatus; }
+    if (pathStatus != 0) return pathStatus;
     Array<String> first = process:args();
     Array<String>! second = process:args();
-    if first.len() != 8 || second.len() != 8 || first[0].len() == 0 || first[0] != second[0] { return 16; }
+    if (first.len() != 8 || second.len() != 8 || first[0].len() == 0 || first[0] != second[0]) return 16;
     u8[][7] expected = ["", "two words", "a\"b", "x\\\\\"y", "ends\\", "中文", "🍁"];
     for usize i in 0..7 {
-        if first[i + 1] != expected[i] || second[i + 1] != expected[i] { return 17; }
+        if (first[i + 1] != expected[i] || second[i + 1] != expected[i]) return 17;
     }
     String!* changed = &second[2usize]!;
     changed->append("!");
-    if first[2usize] != "two words" || *changed != "two words!" { return 24; }
+    if (first[2usize] != "two words" || *changed != "two words!") return 24;
     String value = process:env("AOO_ROUND15_VALUE") else return 18;
     String empty = process:env("AOO_ROUND15_EMPTY") else return 19;
     String! repeated = process:env("AOO_ROUND15_VALUE") else return 20;
-    if value != "字符🍁" || empty.len() != 0 || repeated != value { return 21; }
-    if String missing = process:env("AOO_ROUND15_MISSING") { return 22; }
-    if String invalid = process:env("AOO_ROUND15_VALUE\0x") { return 23; }
+    if (value != "字符🍁" || empty.len() != 0 || repeated != value) return 21;
+    if (String missing = process:env("AOO_ROUND15_MISSING")) return 22;
+    if (String invalid = process:env("AOO_ROUND15_VALUE\0x")) return 23;
     repeated.append("!");
-    if value != "字符🍁" || repeated != "字符🍁!" { return 25; }
+    if (value != "字符🍁" || repeated != "字符🍁!") return 25;
     print("process exit");
     process:exit(42);
 }

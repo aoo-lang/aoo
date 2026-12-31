@@ -11,6 +11,6 @@ i32 main() {
         takeFirst(~pair);
         pair.first = Item {n = 3};
     }
-    if trace != 123 { return 1; }
+    if (trace != 123) return 1;
     return 42;
 }

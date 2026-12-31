@@ -19,11 +19,11 @@ i32 main() {
     auto direct = Map:of(1u16, 6u8);
     []Map<u16, u8>(~u16, ~u8) build = NumTo:of;
     auto built = build(1, 6);
-    if part.key != 1 || renamed.value != 6 || contextual.value != 6 || direct.value != 6 || built.value != 6 { return 1; }
+    if (part.key != 1 || renamed.value != 6 || contextual.value != 6 || direct.value != 6 || built.value != 6) return 1;
     #error_if(type(part) != Map<u16, u8> || type(renamed) != Map<u16, u8>);
-    if NumTo:op+(part, 2u8) != 8 { return 2; }
+    if (NumTo:op+(part, 2u8) != 8) return 2;
     []u8(Map<u16, u8>, u8) combine = NumTo:op+;
-    if combine(part, 3) != 9 { return 3; }
+    if (combine(part, 3) != 9) return 3;
 
     Res<u8, u16>! raw = Res:Good(4);
     Res<u8, u16>! forwarded = ResAlias:Good(4);
@@ -33,6 +33,6 @@ i32 main() {
     u8 a = match raw { Res:Good(v) => v; Bad(e) => 0; };
     u8 b = match forwarded { ResAlias:Good(v) => v; Bad(e) => 0; };
     u8 c = match inferred { NumRes:Good(v) => v; Bad(e) => 0; };
-    if a != 4 || b != 4 || c != 4 { return 4; }
+    if (a != 4 || b != 4 || c != 4) return 4;
     return 42;
 }

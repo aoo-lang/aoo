@@ -25,8 +25,8 @@ i32 main() {
     println(character('A'), character('中'), character(0x1F642), character(0), character(0x10FFFF), character(0xD800), character(0xDFFF), character(0x110000), "/", 65u32);
     println("[", alignRight("中", 4), "][", alignLeft("中", 4), "][", alignCenter("中", 4), "][", alignCenter("e\u{0301}", 3), "][", alignCenter("👩‍💻", 6), "][", alignCenter("abc", 4), "][", alignRight("abcd", 0), "][", alignRight("abcd", 1), "][", storedAlignment(), "]");
     String extended = String:fromFormat(fixed(0.5f64, 1076));
-    if extended.len() != 1078 || extended[0] != '0' || extended[1] != '.' || extended[2] != '5' || extended[1077] != '0' { return 1; }
+    if (extended.len() != 1078 || extended[0] != '0' || extended[1] != '.' || extended[2] != '5' || extended[1077] != '0') return 1;
     String wide = String:fromFormat(hex(0u8, 129));
-    if wide.len() != 129 || wide[0] != '0' || wide[128] != '0' { return 2; }
+    if (wide.len() != 129 || wide[0] != '0' || wide[128] != '0') return 2;
     return 0;
 }

@@ -14,6 +14,6 @@ i32 main() {
     Value v {};
     Pair<i32, Value> a {item = Value {}};
     Wrap<Into<i32>, Value> b {item = Value {}};
-    if a.get() != 21 || b.get() != 21 { return 1; }
+    if (a.get() != 21 || b.get() != 21) return 1;
     return conv<i32>(v) + read<Into<i32>>(v);
 }

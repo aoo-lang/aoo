@@ -39,19 +39,19 @@ bool verifyLocal<type T>(T value, usize size) {
 }
 
 i32 main() {
-    if Both<u8, u16> != Tuple<u8, u16> || Forward<u8> != Same<u8> || ID<ID<u8>> != u8 || Forward<u8> != Tuple<u8, u8> { return 1; }
-    if ID<u8!*> != u8!* { return 2; }
-    if !verifyLocal(7u16, 2) || !verifyLocal(77u32, 4) { return 3; }
+    if (Both<u8, u16> != Tuple<u8, u16> || Forward<u8> != Same<u8> || ID<ID<u8>> != u8 || Forward<u8> != Tuple<u8, u8>) return 1;
+    if (ID<u8!*> != u8!*) return 2;
+    if (!verifyLocal(7u16, 2) || !verifyLocal(77u32, 4)) return 3;
     Both<u8, u16> tuple {first = 8, second = 9};
-    if tuple.first != 8 || tuple.second != 9 { return 4; }
+    if (tuple.first != 8 || tuple.second != 9) return 4;
     Same<u8> pair {first = 40, second = 7};
-    if firstOf(pair) != 40 { return 5; }
+    if (firstOf(pair) != 40) return 5;
     Bytes two = [1, 2];
     More<2> three = [2, 3, 4];
-    if Bytes<auto>:type:len != 2 || More<2> != Bytes<N := 3> || two[1] != 2 || three[2] != 4 { return 6; }
-    if !(Two in u16) || !(Two in ID<u16>) || Two in u32 || tuple.second.two() != 2 { return 7; }
+    if (Bytes<auto>:type:len != 2 || More<2> != Bytes<N := 3> || two[1] != 2 || three[2] != 4) return 6;
+    if (!(Two in u16) || !(Two in ID<u16>) || Two in u32 || tuple.second.two() != 2) return 7;
     Forward<u16> equal {first = 18, second = 19};
-    if !(First in Tuple<u16, u16>) || First in Tuple<u16, u8> || equal.firstValue() != 18 { return 8; }
+    if (!(First in Tuple<u16, u16>) || First in Tuple<u16, u8> || equal.firstValue() != 18) return 8;
     Callback<u8> callback = identity;
     return (callback(pair.first) + two[1]) as i32;
 }

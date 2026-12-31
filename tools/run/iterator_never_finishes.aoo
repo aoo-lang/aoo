@@ -83,7 +83,7 @@ i32 main() {
         Yielded {}
         Returned(last) { return last; }
     };
-    for void in timer { break; }
+    for (void in timer) break;
     timer() else return 8;
     if (pulseCount != 3u32) return 9;
 

@@ -11,14 +11,14 @@ public:
 
     trait ByteSource {
         ReadResult<usize> read(self!, u8![] destination) {
-            if destination.len() == 0 { return Data(0); }
+            if (destination.len() == 0) return Data(0);
             (*self.reads)++;
-            if *self.reads == self.failOn { return Failed(Other(12345)); }
+            if (*self.reads == self.failOn) return Failed(Other(12345));
             usize! count = self.bytes.len() - self.offset;
-            if count > self.chunk { count = self.chunk; }
-            if count > destination.len() { count = destination.len(); }
-            if count == 0 { return End; }
-            for usize i in 0..count { destination[i]! = self.bytes[self.offset + i]; }
+            if (count > self.chunk) count = self.chunk;
+            if (count > destination.len()) count = destination.len();
+            if (count == 0) return End;
+            for (usize i in 0..count) destination[i]! = self.bytes[self.offset + i];
             self.offset += count;
             return Data(count);
         }
@@ -32,33 +32,33 @@ i32 counted() {
     u32! reads = 0, drops = 0;
     {
         Reader! reader = Reader:new(Scripted {bytes = "abcd\nuv\tw", chunk = 2, reads = &reads!, drops = &drops!});
-        if captureAllocations() != 1 || captureReleases() != 0 || reads != 0 || drops != 0 { return 1; }
+        if (captureAllocations() != 1 || captureReleases() != 0 || reads != 0 || drops != 0) return 1;
         u8[0]! empty = [];
         usize zero = reader.read(empty[..]) else return 2;
-        if zero != 0 || reads != 0 { return 3; }
+        if (zero != 0 || reads != 0) return 3;
         u8 a = reader.peekByte() else return 4;
         u8 again = reader.peekByte() else return 5;
         u8 first = reader.readByte() else return 6;
         u8 second = reader.readByte() else return 7;
-        if a != 'a' || again != a || first != a || second != 'b' || reads != 1 || captureAllocations() != 1 { return 8; }
+        if (a != 'a' || again != a || first != a || second != 'b' || reads != 1 || captureAllocations() != 1) return 8;
         u8[3]! bytes = [0, 0, 0];
         usize count = reader.read(bytes[..]) else return 9;
-        if count != 3 || bytes[..] != "cd\n" || reads != 3 || captureAllocations() != 1 { return 10; }
+        if (count != 3 || bytes[..] != "cd\n" || reads != 3 || captureAllocations() != 1) return 10;
         {
             String word = reader.readWord() else return 11;
-            if word != "uv" || reads != 4 || captureAllocations() != 3 || captureReleases() != 1 { return 12; }
+            if (word != "uv" || reads != 4 || captureAllocations() != 3 || captureReleases() != 1) return 12;
         }
         {
             String line = reader.readLine() else return 13;
-            if line != "\tw" || reads != 6 || captureAllocations() != 5 || captureReleases() != 3 { return 14; }
+            if (line != "\tw" || reads != 6 || captureAllocations() != 5 || captureReleases() != 3) return 14;
         }
         match reader.peekByte() {
             End {}
             else { return 15; }
         };
-        if reads != 6 || drops != 0 || captureReleases() != 4 { return 16; }
+        if (reads != 6 || drops != 0 || captureReleases() != 4) return 16;
     }
-    if drops != 1 || captureAllocations() != 5 || captureReleases() != 5 { return 17; }
+    if (drops != 1 || captureAllocations() != 5 || captureReleases() != 5) return 17;
     return 0;
 }
 
@@ -67,24 +67,24 @@ i32 failures() {
     Reader! reader = Reader:new(Scripted {bytes = "abcd", chunk = 2, reads = &reads!, drops = &drops!, failOn = 2});
     u8[4]! bytes = [0, 0, 0, 0];
     usize count = reader.read(bytes[..]) else return 21;
-    if count != 2 || bytes[..2usize] != "ab" || reads != 2 { return 22; }
+    if (count != 2 || bytes[..2usize] != "ab" || reads != 2) return 22;
     match reader.readByte() {
         Failed(error) {
             match error {
-                Other(code) { if code != 12345 { return 23; } }
+                Other(code) { if (code != 12345) return 23; }
                 else { return 23; }
             };
         }
         else { return 24; }
     };
-    if reads != 2 { return 25; }
+    if (reads != 2) return 25;
     usize continued = reader.read(bytes[..]) else return 26;
-    if continued != 2 || bytes[..2usize] != "cd" || reads != 4 { return 27; }
+    if (continued != 2 || bytes[..2usize] != "cd" || reads != 4) return 27;
     match reader.read(bytes[..]) {
         End {}
         else { return 28; }
     };
-    if reads != 4 { return 29; }
+    if (reads != 4) return 29;
     reads = 0;
     Reader! line = Reader:new(Scripted {bytes = "ab\r\nend", chunk = 3, reads = &reads!, drops = &drops!, failOn = 2});
     match line.readLine() {
@@ -92,7 +92,7 @@ i32 failures() {
         else { return 30; }
     };
     String empty = line.readLine() else return 31;
-    if empty.len() != 0 { return 32; }
+    if (empty.len() != 0) return 32;
     reads = 0;
     Reader! word = Reader:new(Scripted {bytes = "abc def", chunk = 2, reads = &reads!, drops = &drops!, failOn = 2});
     match word.readWord() {
@@ -100,7 +100,7 @@ i32 failures() {
         else { return 33; }
     };
     String remaining = word.readWord() else return 34;
-    if remaining != "c" { return 35; }
+    if (remaining != "c") return 35;
     return 0;
 }
 
@@ -119,10 +119,10 @@ i32 textParity() {
     usize! lineCount = 0;
     for u8[] line in (dup view).lines() {
         String actual = lines.readLine() else return 41;
-        if actual != line { return 43; }
+        if (actual != line) return 43;
         lineCount++;
     }
-    if lineCount != 3 || reads != 10 { return 44; }
+    if (lineCount != 3 || reads != 10) return 44;
     match lines.readLine() {
         End {}
         else { return 45; }
@@ -131,10 +131,10 @@ i32 textParity() {
     usize! wordCount = 0;
     for u8[] word in view.words() {
         String actual = words.readWord() else return 46;
-        if actual != word { return 47; }
+        if (actual != word) return 47;
         wordCount++;
     }
-    if wordCount != 4 { return 48; }
+    if (wordCount != 4) return 48;
     match words.readWord() {
         End {}
         else { return 49; }
@@ -144,10 +144,10 @@ i32 textParity() {
 
 i32 main() {
     i32 cost = counted();
-    if cost != 0 { return cost; }
+    if (cost != 0) return cost;
     i32 errors = failures();
-    if errors != 0 { return errors; }
+    if (errors != 0) return errors;
     i32 parity = textParity();
-    if parity != 0 { return parity; }
+    if (parity != 0) return parity;
     return 42;
 }

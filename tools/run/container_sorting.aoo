@@ -22,10 +22,10 @@ public:
 i32 defaultSort() {
     Array<Record>! records = Array<Record>:new();
     records.sort();
-    if records.len() != 0 || records.capacity() != 0 { return 1; }
+    if (records.len() != 0 || records.capacity() != 0) return 1;
     records.push(Record {key = 2, position = 0});
     records.sort();
-    if records[0].key != 2 || records[0].position != 0 { return 2; }
+    if (records[0].key != 2 || records[0].position != 0) return 2;
     records.push(Record {key = 1, position = 1});
     records.push(Record {key = 2, position = 2});
     records.push(Record {key = 2, position = 3});
@@ -36,9 +36,9 @@ i32 defaultSort() {
     usize capacity = records.capacity();
     Record* first = &records[0];
     records.sort();
-    if records.len() != 7 || records.capacity() != capacity || first != &records[0] { return 3; }
+    if (records.len() != 7 || records.capacity() != capacity || first != &records[0]) return 3;
     for usize i in 0..7 {
-        if records[i].position != position[i] { return 4; }
+        if (records[i].position != position[i]) return 4;
     }
     return 0;
 }
@@ -58,10 +58,10 @@ i32 ownedSort() {
         return a.key + guard.key > b.key;
     };
     records.sortBy(~compare);
-    if calls == 0 || destroyed[6] != 1 { return 1; }
+    if (calls == 0 || destroyed[6] != 1) return 1;
     u32[6] position = [2, 5, 0, 3, 1, 4];
     for usize i in 0..6 {
-        if records[i].position != position[i] || destroyed[i] != 0 { return 2; }
+        if (records[i].position != position[i] || destroyed[i] != 0) return 2;
     }
     return 0;
 }
@@ -72,42 +72,42 @@ i32 floatingSort() {
     values.push(-2.0);
     values.push(0.5);
     values.sort();
-    if values[0] != -2.0 || values[1] != 0.5 || values[2] != 3.5 { return 1; }
+    if (values[0] != -2.0 || values[1] != 0.5 || values[2] != 3.5) return 1;
     values.push(f64:fromBits(0x7FF8000000000000));
     values.sort();
     usize! nans = 0;
     for f64 value in values {
-        if value != value { nans++; }
+        if (value != value) nans++;
     }
-    if nans != 1 || values.len() != 4 { return 2; }
+    if (nans != 1 || values.len() != 4) return 2;
     return 0;
 }
 
 usize comparisonCount() {
     Array<u32>! values = Array<u32>:new();
     // This permutation of 257 values crosses the 256-element merge boundary.
-    for u32 i in 0..257 { values.push((i * 73 + 19) % 257); }
+    for (u32 i in 0..257) values.push((i * 73 + 19) % 257);
     usize! calls = 0;
     values.sortBy([usize!* counter = &calls!] bool (u32 left, u32 right) {
         (*counter)++;
         return left < right;
     });
     for usize i in 0..257 {
-        if values[i] != i as u32 { return 0; }
+        if (values[i] != i as u32) return 0;
     }
     return calls;
 }
 
 bool different(String low, String high, u8[] lowBytes, u8[] highBytes) {
-    if !(low < high && low <= high && !(low > high) && !(low >= high) && high > low && high >= low && low != high && !(high == low)) { return false; }
-    if !(low < highBytes && low <= highBytes && !(low > highBytes) && !(low >= highBytes)) { return false; }
-    if !(lowBytes < high && lowBytes <= high && !(lowBytes > high) && !(lowBytes >= high)) { return false; }
+    if (!(low < high && low <= high && !(low > high) && !(low >= high) && high > low && high >= low && low != high && !(high == low))) return false;
+    if (!(low < highBytes && low <= highBytes && !(low > highBytes) && !(low >= highBytes))) return false;
+    if (!(lowBytes < high && lowBytes <= high && !(lowBytes > high) && !(lowBytes >= high))) return false;
     return high > lowBytes && high >= lowBytes && highBytes > low && highBytes >= low && lowBytes != high && highBytes != low;
 }
 
 bool same(String left, String right, u8[] bytes) {
-    if (!(left == right && left <= right && left >= right && !(left < right) && !(left > right))) { return false; }
-    if (!(bytes == left && left == bytes && bytes <= left && bytes >= left && left <= bytes && left >= bytes)) { return false; }
+    if (!(left == right && left <= right && left >= right && !(left < right) && !(left > right))) return false;
+    if (!(bytes == left && left == bytes && bytes <= left && bytes >= left && left <= bytes && left >= bytes)) return false;
     return !(bytes < left) && !(bytes > left) && !(left < bytes) && !(left > bytes) && !(bytes != left);
 }
 
@@ -119,30 +119,30 @@ i32 stringOrdering() {
     u8[2] edge = [0xE4, 0xFF];
     String invalid = String:new(edge[..]);
     String nul = String:new("ab\0");
-    if !different(empty, ascii, "", "ab") || !different(ascii, prefix, "ab", "abc") { return 1; }
-    if !different(ascii, chinese, "ab", "中") || !different(chinese, invalid, "中", edge[..]) { return 2; }
-    if !different(ascii, nul, "ab", "ab\0") || !same(invalid, String:new(edge[..]), edge[..]) { return 3; }
-    if !("ab" < prefix && prefix > "ab" && "中" == chinese && invalid >= edge) { return 4; }
+    if (!different(empty, ascii, "", "ab") || !different(ascii, prefix, "ab", "abc")) return 1;
+    if (!different(ascii, chinese, "ab", "中") || !different(chinese, invalid, "中", edge[..])) return 2;
+    if (!different(ascii, nul, "ab", "ab\0") || !same(invalid, String:new(edge[..]), edge[..])) return 3;
+    if (!("ab" < prefix && prefix > "ab" && "中" == chinese && invalid >= edge)) return 4;
     u8[2]! mutable = [0xE4, 0xFF];
     u8![] mutableBytes = mutable[..];
-    if !same(invalid, invalid, mutableBytes as u8[]) || !(chinese < mutableBytes && mutableBytes > chinese && mutableBytes == invalid && invalid == mutableBytes && invalid >= mutableBytes && mutableBytes <= invalid) { return 5; }
+    if (!same(invalid, invalid, mutableBytes as u8[]) || !(chinese < mutableBytes && mutableBytes > chinese && mutableBytes == invalid && invalid == mutableBytes && invalid >= mutableBytes && mutableBytes <= invalid)) return 5;
     return 0;
 }
 
 i32 main() {
     i32 ordinary = defaultSort();
-    if ordinary != 0 { return 10 + ordinary; }
+    if (ordinary != 0) return 10 + ordinary;
     i32 owned = ownedSort();
-    if owned != 0 { return 20 + owned; }
+    if (owned != 0) return 20 + owned;
     for usize id in 0..7 {
-        if destroyed[id] != 1 { return 30 + id as i32; }
+        if (destroyed[id] != 1) return 30 + id as i32;
     }
     i32 floating = floatingSort();
-    if floating != 0 { return 40 + floating; }
+    if (floating != 0) return 40 + floating;
     i32 text = stringOrdering();
-    if text != 0 { return 50 + text; }
+    if (text != 0) return 50 + text;
     usize comparisons = comparisonCount();
-    if comparisons == 0 || comparisons > 257 * 9 { return 60; }
+    if (comparisons == 0 || comparisons > 257 * 9) return 60;
     println(comparisons);
     return 0;
 }

@@ -106,19 +106,19 @@ bool variants<type T, E V>(T other, bool expected) {
     Tuple<E, T> tuple = [V, dup other];
     Box<T> box {e = V};
     Cell<T> cell {e = V};
-    if a<V>() != expected || writer.step() != (if (expected) 4 else 1) { return false; }
-    if fixed(V) != expected || tupleFixed<T>(tuple) != expected { return false; }
-    if boxAdd(box) != expected || index(box) != expected { return false; }
-    if method(cell) != expected || operation(cell) != expected { return false; }
+    if (a<V>() != expected || writer.step() != (if (expected) 4 else 1)) return false;
+    if (fixed(V) != expected || tupleFixed<T>(tuple) != expected) return false;
+    if (boxAdd(box) != expected || index(box) != expected) return false;
+    if (method(cell) != expected || operation(cell) != expected) return false;
     return boundValue<V>(V) && boundPack(V, V) && boundBox(box, V);
 }
 
 i32 main() {
-    if !variants<E, E:One>(E:Two, true) || !variants<u8, E:Two>(3, false) { return 5; }
+    if (!variants<E, E:One>(E:Two, true) || !variants<u8, E:Two>(3, false)) return 5;
     Impl obj {};
-    if obj.a() != 1 || obj.b() != 1 || obj.c(true) != 1 || obj.c(false) != 2 || obj.d() != 1 { return 1; }
-    if obj.e() != 0 || obj.f() != 1 { return 2; }
-    if !obj.g() || obj.h() || !obj.i() || !obj.j() || !obj.k() { return 3; }
+    if (obj.a() != 1 || obj.b() != 1 || obj.c(true) != 1 || obj.c(false) != 2 || obj.d() != 1) return 1;
+    if (obj.e() != 0 || obj.f() != 1) return 2;
+    if (!obj.g() || obj.h() || !obj.i() || !obj.j() || !obj.k()) return 3;
     E value = E:Two;
     X<u8> first {pointer = &value};
     X<E> second {pointer = &value};

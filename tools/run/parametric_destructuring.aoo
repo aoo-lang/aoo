@@ -18,7 +18,7 @@ i32 generic<type T>(~Pair<T> input, ~View<T> view) {
     auto {data, ptr} = full;
     T[2] items = dup data;
     T* target = ptr;
-    if c != first || second != b || left != head || items[0] != *target { return -1; }
+    if (c != first || second != b || left != head || items[0] != *target) return -1;
     return left + items[1];
 }
 
@@ -26,7 +26,7 @@ void moveFields<type T>(~Pair<T> p, ~T replacement) {
     auto [first, void] = p;
     Pair<T> q {... = p, a = replacement};
     auto {second = b} = q;
-    if trace != 0 { trace = -1; }
+    if (trace != 0) trace = -1;
 }
 
 i32 main() {
@@ -37,26 +37,26 @@ i32 main() {
     auto [void, tail] = p;
     Pair<i32> copy {... = p};
     Pair<i32> changed {... = p, b = 5};
-    if c + b != 42 || first != 40 || second != 2 || tail != 2 { return 1; }
-    if changed.a != 40 || changed.b != 5 || copy.b != 2 || p.b != 2 { return 2; }
+    if (c + b != 42 || first != 40 || second != 2 || tail != 2) return 1;
+    if (changed.a != 40 || changed.b != 5 || copy.b != 2 || p.b != 2) return 2;
 
     View<i32> v {data = [40, 2], ptr = &c};
     View<i32> full {... = v};
     auto {data, ptr} = full;
     i32[2] items = data;
     i32* target = ptr;
-    if items[1] + *target != 42 || generic(dup p, dup v) != 42 { return 3; }
+    if (items[1] + *target != 42 || generic(dup p, dup v) != 42) return 3;
 
     {
         Pair<Digit> owned {a = Digit {n = 1}, b = Digit {n = 2}};
         auto [one, void] = owned;
         Pair<Digit> moved {... = owned, a = Digit {n = 3}};
         auto {two = b} = moved;
-        if one.n != 1 || two.n != 2 || moved.a.n != 3 || trace != 0 { return 4; }
+        if (one.n != 1 || two.n != 2 || moved.a.n != 3 || trace != 0) return 4;
     }
-    if trace != 231 { return 5; }
+    if (trace != 231) return 5;
     trace = 0;
     moveFields(Pair<Digit> {a = Digit {n = 1}, b = Digit {n = 2}}, Digit {n = 3});
-    if trace != 231 { return 6; }
+    if (trace != 231) return 6;
     return 42;
 }

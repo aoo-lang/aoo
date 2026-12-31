@@ -29,7 +29,7 @@ u32 firstType<type... Ts>(Ts[0]... values) => ...+(values as u32);
 u32 firstValue<type... Ts>(Ts[0] value) => value as u32;
 
 void clear<type... Ts>(Maybe<Ts>!... values) {
-    for auto! value in values! { value = type(value):None; }
+    for (auto! value in values!) value = type(value):None;
 }
 
 u8! dropped = 0;

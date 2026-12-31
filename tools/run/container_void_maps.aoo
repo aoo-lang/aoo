@@ -1,44 +1,44 @@
 import std:{Clone, Option, Pair, container:{Entry, Map, HashMap, SortedMap}, io:eprintln};
 
 bool present(~Option<void> option) {
-    if void payload = option { return true; }
+    if (void payload = option) return true;
     return false;
 }
 
 i32 voidMap<Clone M>() {
     M! map = M:new();
-    if map.get(7) != void || map.getMut(7) != void || present(map.remove(7)) { return 1; }
-    if present(map.insert(7, void)) || !present(map.insert(7, void)) || map.len() != 1 { return 2; }
+    if (map.get(7) != void || map.getMut(7) != void || present(map.remove(7))) return 1;
+    if (present(map.insert(7, void)) || !present(map.insert(7, void)) || map.len() != 1) return 2;
 
     void* found = map.get(7) else return 3;
     void* mutableValue = map.getMut(7) else return 4;
-    if found != mutableValue || map.getOrInsert(7, void) != found { return 5; }
+    if (found != mutableValue || map.getOrInsert(7, void) != found) return 5;
     void* fresh = map.getOrInsert(8, void);
-    if fresh != map.get(8) || map.len() != 2 { return 6; }
+    if (fresh != map.get(8) || map.len() != 2) return 6;
 
     u64! keys = 0;
-    for Entry<u64, void> entry in map { keys += *entry.key(); }
-    if keys != 15 { return 7; }
+    for (Entry<u64, void> entry in map) keys += *entry.key();
+    if (keys != 15) return 7;
 
     M! copied = Clone:clone(map);
-    if !present(map.remove(7)) || map.get(7) != void || copied.get(7) == void { return 8; }
+    if (!present(map.remove(7)) || map.get(7) != void || copied.get(7) == void) return 8;
     map.clear();
-    if map.len() != 0 || copied.len() != 2 { return 9; }
+    if (map.len() != 0 || copied.len() != 2) return 9;
     u64! ownedKeys = 0;
-    for Pair<u64, void> entry in copied.intoEntries() { ownedKeys += entry.first; }
-    if ownedKeys != 15 { return 10; }
+    for (Pair<u64, void> entry in copied.intoEntries()) ownedKeys += entry.first;
+    if (ownedKeys != 15) return 10;
     return 0;
 }
 
 bool report(u8[] name, i32 status) {
-    if status == 0 { return true; }
+    if (status == 0) return true;
     eprintln(name, " failed at check ", status);
     return false;
 }
 
 i32 main() {
-    if !report("Map with void values", voidMap<Map<u64, void>>()) { return 1; }
-    if !report("HashMap with void values", voidMap<HashMap<u64, void>>()) { return 2; }
-    if !report("SortedMap with void values", voidMap<SortedMap<u64, void>>()) { return 3; }
+    if (!report("Map with void values", voidMap<Map<u64, void>>())) return 1;
+    if (!report("HashMap with void values", voidMap<HashMap<u64, void>>())) return 2;
+    if (!report("SortedMap with void values", voidMap<SortedMap<u64, void>>())) return 3;
     return 0;
 }

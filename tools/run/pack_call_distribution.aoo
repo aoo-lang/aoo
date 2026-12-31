@@ -60,24 +60,24 @@ void copyItem(Item... ys) { useItem(...(dup ys)); useItem(...(dup ys)); }
 void moveItem(~Item... ys) { useItem(...(~ys)); }
 
 i32 main() {
-    if !same(1, Sep {}, 2u8) || !same(1u8, Sep {}, 2) { return 1; }
-    if !same(mark(1), sep := Sep {}, ys := mark(2)) || trace != 12 { return 2; }
-    if !defaults<auto>(auto) || !defaults<u8, bool>(auto) || !defaults() || !defaults(xs := auto) { return 3; }
-    if typedDefaults(auto) != 9 || defaultType(5) != 5 { return 4; }
-    if !kinds<u8, Marker>() || !numbers<2u16, true>() || !text(f"x") || !text<"x">() { return 5; }
-    if !arrays([4]) || !records({a = 5}) || !variants(One) || !nested(result(1u8)) { return 6; }
-    if !arrayPattern([4]) || !arrayPatternTail([5; 2]) || !arrayPatternTail(pair(5u8)) { return 10; }
-    if !traitCombination<Marker | Other>() { return 11; }
+    if (!same(1, Sep {}, 2u8) || !same(1u8, Sep {}, 2)) return 1;
+    if (!same(mark(1), sep := Sep {}, ys := mark(2)) || trace != 12) return 2;
+    if (!defaults<auto>(auto) || !defaults<u8, bool>(auto) || !defaults() || !defaults(xs := auto)) return 3;
+    if (typedDefaults(auto) != 9 || defaultType(5) != 5) return 4;
+    if (!kinds<u8, Marker>() || !numbers<2u16, true>() || !text(f"x") || !text<"x">()) return 5;
+    if (!arrays([4]) || !records({a = 5}) || !variants(One) || !nested(result(1u8))) return 6;
+    if (!arrayPattern([4]) || !arrayPatternTail([5; 2]) || !arrayPatternTail(pair(5u8))) return 10;
+    if (!traitCombination<Marker | Other>()) return 11;
     trace = 0;
     read(3);
-    if trace != 33 { return 7; }
+    if (trace != 33) return 7;
     u8! n = 1;
     forward(n!);
-    if n != 2 { return 8; }
+    if (n != 2) return 8;
     trace = 0;
     Item item = {value = 4};
     copyItem(item);
     moveItem(~item);
-    if trace != 444 { return 9; }
+    if (trace != 444) return 9;
     return 0;
 }

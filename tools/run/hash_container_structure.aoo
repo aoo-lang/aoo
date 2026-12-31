@@ -125,38 +125,38 @@ public:
 Key probeKey(usize id) => {id = id};
 
 HashMetrics metrics<type C>(C container, Key query) {
-    if C == module:Map<Key, usize> { return (MapInspection<Key, usize> in C):inspect(container, query); }
-    else if C == module:HashMap<Key, usize> { return (HashMapInspection<Key, usize> in C):inspect(container, query); }
-    else if C == module:Set<Key> { return (SetInspection<Key> in C):inspect(container, query); }
-    else { return (HashSetInspection<Key> in C):inspect(container, query); }
+    if (C == module:Map<Key, usize>) return (MapInspection<Key, usize> in C):inspect(container, query);
+    else if (C == module:HashMap<Key, usize>) return (HashMapInspection<Key, usize> in C):inspect(container, query);
+    else if (C == module:Set<Key>) return (SetInspection<Key> in C):inspect(container, query);
+    else return (HashSetInspection<Key> in C):inspect(container, query);
 }
 
 C fixed<type C>(u64 seed) {
-    if C == module:Map<Key, usize> { return (MapInspection<Key, usize> in C):seeded(seed); }
-    else if C == module:HashMap<Key, usize> { return (HashMapInspection<Key, usize> in C):seeded(seed); }
-    else if C == module:Set<Key> { return (SetInspection<Key> in C):seeded(seed); }
-    else { return (HashSetInspection<Key> in C):seeded(seed); }
+    if (C == module:Map<Key, usize>) return (MapInspection<Key, usize> in C):seeded(seed);
+    else if (C == module:HashMap<Key, usize>) return (HashMapInspection<Key, usize> in C):seeded(seed);
+    else if (C == module:Set<Key>) return (SetInspection<Key> in C):seeded(seed);
+    else return (HashSetInspection<Key> in C):seeded(seed);
 }
 
 bool insert<type C>(C! container, usize id) {
     if C == module:Map<Key, usize> || C == module:HashMap<Key, usize> {
-        if usize old = container.insert(probeKey(id), id) { return false; }
+        if (usize old = container.insert(probeKey(id), id)) return false;
         return true;
     }
-    else { return container.insert(probeKey(id)); }
+    else return container.insert(probeKey(id));
 }
 
 bool erase<type C>(C! container, usize id) {
     if C == module:Map<Key, usize> || C == module:HashMap<Key, usize> {
-        if usize removed = container.remove(probeKey(id)) { return removed == id; }
+        if (usize removed = container.remove(probeKey(id))) return removed == id;
         return false;
     }
-    else { return container.remove(probeKey(id)); }
+    else return container.remove(probeKey(id));
 }
 
 i32 trace<type C>(u8[] label, u64 seed) {
     C! container = fixed<C>(seed);
-    for usize id in 0..3 { if !insert(container!, id) { return 10; } }
+    for usize id in 0..3 { if (!insert(container!, id)) return 10; }
     usize! rebuilds = 0, sameCapacity = 0;
     usize! firstHit = 0, firstMiss = 0, firstInsert = 0;
     for usize stage in 0..4 {
@@ -165,20 +165,20 @@ i32 trace<type C>(u8[] label, u64 seed) {
             usize previous = stage * 128 + sample;
             usize newest = previous + 3;
             auto before = metrics(container, probeKey(previous));
-            if before.live != 3 || before.probes == 0 || !container.get(probeKey(previous)) { return 11; }
+            if (before.live != 3 || before.probes == 0 || !container.get(probeKey(previous))) return 11;
             hits += before.probes;
             misses += metrics(container, probeKey(previous + 5000)).probes;
-            if container.get(probeKey(previous + 5000)) || !erase(container!, previous) { return 12; }
+            if (container.get(probeKey(previous + 5000)) || !erase(container!, previous)) return 12;
             auto deleted = metrics(container, probeKey(newest));
-            if deleted.live != 2 || deleted.deleted != before.deleted + 1 { return 13; }
+            if (deleted.live != 2 || deleted.deleted != before.deleted + 1) return 13;
             inserts += deleted.probes;
-            if !insert(container!, newest) || !container.get(probeKey(newest)) { return 14; }
+            if (!insert(container!, newest) || !container.get(probeKey(newest))) return 14;
             auto after = metrics(container, probeKey(newest));
-            if after.live != 3 || after.live + after.deleted > after.slots - after.slots / 4 { return 15; }
+            if (after.live != 3 || after.live + after.deleted > after.slots - after.slots / 4) return 15;
             if after.indexAddress != before.indexAddress {
                 rebuilds++;
-                if before.slots == after.slots { sameCapacity++; }
-                if after.deleted != 0 { return 16; }
+                if (before.slots == after.slots) sameCapacity++;
+                if (after.deleted != 0) return 16;
             }
         }
         if stage == 0 {
@@ -187,81 +187,81 @@ i32 trace<type C>(u8[] label, u64 seed) {
             firstInsert = inserts;
         }
         else {
-            if hits > firstHit + 128 || misses > firstMiss + 256 || inserts > firstInsert + 256 { return 17; }
+            if (hits > firstHit + 128 || misses > firstMiss + 256 || inserts > firstInsert + 256) return 17;
         }
         auto end = metrics(container, probeKey((stage + 1) * 128));
         println(f"{label} {seed} {stage} {hits} {misses} {inserts} {end.deleted} {rebuilds}");
     }
-    if sameCapacity == 0 { return 18; }
+    if (sameCapacity == 0) return 18;
     return 0;
 }
 
 i32 orderedRows() {
     for usize removedCount in 3..5 {
         auto! map = (MapInspection<Key, usize> in module:Map<Key, usize>):seeded(0);
-        for usize id in 0..8 { map.insert(probeKey(id), id); }
+        for (usize id in 0..8) map.insert(probeKey(id), id);
         auto full = metrics(map, probeKey(7));
-        if full.rowCapacity != 8 || full.rowTail != 8 { return 21; }
-        for usize id in 0..removedCount { map.remove(probeKey(id)); }
+        if (full.rowCapacity != 8 || full.rowTail != 8) return 21;
+        for (usize id in 0..removedCount) map.remove(probeKey(id));
         usize* anchor = map.get(probeKey(7)) else return 22;
         map.insert(probeKey(7), 7);
         auto overwritten = metrics(map, probeKey(7));
-        if overwritten.rowCapacity != 8 || overwritten.rowTail != 8 || map.get(probeKey(7)) != anchor { return 23; }
+        if (overwritten.rowCapacity != 8 || overwritten.rowTail != 8 || map.get(probeKey(7)) != anchor) return 23;
         map.insert(probeKey(8), 8);
         auto after = metrics(map, probeKey(8));
         if removedCount == 4 {
-            if after.rowCapacity != 8 || after.rowAddress != full.rowAddress || after.rowTail != 5 { return 24; }
+            if (after.rowCapacity != 8 || after.rowAddress != full.rowAddress || after.rowTail != 5) return 24;
         }
         else {
-            if after.rowCapacity != 16 || after.rowTail != 9 { return 25; }
+            if (after.rowCapacity != 16 || after.rowTail != 9) return 25;
         }
         usize! wanted = removedCount;
         for module:Entry<Key, usize> entry in map {
-            if entry.key()->id != wanted { return 26; }
+            if (entry.key()->id != wanted) return 26;
             wanted++;
         }
-        if wanted != 9 { return 27; }
+        if (wanted != 9) return 27;
     }
 
     auto! map = (MapInspection<Key, usize> in module:Map<Key, usize>):seeded(0);
-    for usize id in 0..9 { map.insert(probeKey(id), id); }
-    for usize id in 0..6 { map.remove(probeKey(id)); }
+    for (usize id in 0..9) map.insert(probeKey(id), id);
+    for (usize id in 0..6) map.remove(probeKey(id));
     for usize id in 9..12 { map.insert(probeKey(id), id); map.remove(probeKey(id)); }
     auto before = metrics(map, probeKey(7));
     usize* keep = map.get(probeKey(7)) else return 28;
     map.insert(probeKey(12), 12);
     auto clean = metrics(map, probeKey(7));
-    if before.slots != 16 || before.deleted != 9 || clean.slots != 16 || clean.deleted != 0 || before.indexAddress == clean.indexAddress || before.rowAddress != clean.rowAddress || map.get(probeKey(7)) != keep || *keep != 7 { return 29; }
+    if (before.slots != 16 || before.deleted != 9 || clean.slots != 16 || clean.deleted != 0 || before.indexAddress == clean.indexAddress || before.rowAddress != clean.rowAddress || map.get(probeKey(7)) != keep || *keep != 7) return 29;
     usize! wanted = 6;
     for module:Entry<Key, usize> entry in map {
-        if entry.key()->id != wanted { return 30; }
-        if wanted == 8 { wanted = 12; }
-        else { wanted++; }
+        if (entry.key()->id != wanted) return 30;
+        if (wanted == 8) wanted = 12;
+        else wanted++;
     }
-    if wanted != 13 { return 31; }
+    if (wanted != 13) return 31;
     return 0;
 }
 
 i32 collisions<type C>() {
     C! map = C:new();
-    for usize id in 0..5 { map.insert(Colliding {id = id}, id); }
+    for (usize id in 0..5) map.insert(Colliding {id = id}, id);
     usize* keep = map.get(Colliding {id = 4}) else return 32;
     usize removed = map.remove(Colliding {id = 1}) else return 33;
-    if removed != 1 || *keep != 4 || map.get(Colliding {id = 4}) != keep { return 34; }
+    if (removed != 1 || *keep != 4 || map.get(Colliding {id = 4}) != keep) return 34;
     usize old = map.insert(Colliding {id = 4}, 40) else return 35;
-    if old != 4 || map.len() != 4 || *keep != 40 || map.get(Colliding {id = 4}) != keep { return 36; }
+    if (old != 4 || map.len() != 4 || *keep != 40 || map.get(Colliding {id = 4}) != keep) return 36;
     map.insert(Colliding {id = 7}, 7);
-    if map.len() != 5 || map[Colliding {id = 4}] != 40 || map[Colliding {id = 7}] != 7 { return 37; }
+    if (map.len() != 5 || map[Colliding {id = 4}] != 40 || map[Colliding {id = 7}] != 7) return 37;
     return 0;
 }
 
 i32 setCollisions<type C>() {
     C! set = C:new();
-    for usize id in 0..5 { if !set.insert(Colliding {id = id}) { return 38; } }
+    for usize id in 0..5 { if (!set.insert(Colliding {id = id})) return 38; }
     Colliding* keep = set.get(Colliding {id = 4}) else return 39;
-    if !set.remove(Colliding {id = 1}) || set.get(Colliding {id = 4}) != keep || keep->id != 4 { return 40; }
-    if set.insert(Colliding {id = 4}) || set.len() != 4 || set.get(Colliding {id = 4}) != keep { return 41; }
-    if !set.insert(Colliding {id = 7}) || set.len() != 5 || !set.contains(Colliding {id = 7}) { return 42; }
+    if (!set.remove(Colliding {id = 1}) || set.get(Colliding {id = 4}) != keep || keep->id != 4) return 40;
+    if (set.insert(Colliding {id = 4}) || set.len() != 4 || set.get(Colliding {id = 4}) != keep) return 41;
+    if (!set.insert(Colliding {id = 7}) || set.len() != 5 || !set.contains(Colliding {id = 7})) return 42;
     return 0;
 }
 
@@ -276,41 +276,41 @@ i32 seedOrder(u64 seed) {
     usize[3] expected = [7, 3, 2];
     usize! index = 0;
     for module:Entry<Key, usize> entry in map {
-        if entry.key()->id != expected[index] || entry.value != expected[index] { return 43; }
+        if (entry.key()->id != expected[index] || entry.value != expected[index]) return 43;
         index++;
     }
-    if index != 3 { return 44; }
+    if (index != 3) return 44;
     index = 0;
     for Key entry in set {
-        if entry.id != expected[index] { return 45; }
+        if (entry.id != expected[index]) return 45;
         index++;
     }
-    if index != 3 { return 46; }
+    if (index != 3) return 46;
     return 0;
 }
 
 export i32 runHashStructure() {
     i32 ordered = orderedRows();
-    if ordered != 0 { return ordered; }
+    if (ordered != 0) return ordered;
     i32 collisionMap = collisions<module:Map<Colliding, usize>>();
-    if collisionMap != 0 { return collisionMap; }
+    if (collisionMap != 0) return collisionMap;
     i32 collisionHashMap = collisions<module:HashMap<Colliding, usize>>();
-    if collisionHashMap != 0 { return collisionHashMap; }
+    if (collisionHashMap != 0) return collisionHashMap;
     i32 collisionSet = setCollisions<module:Set<Colliding>>();
-    if collisionSet != 0 { return collisionSet; }
+    if (collisionSet != 0) return collisionSet;
     i32 collisionHashSet = setCollisions<module:HashSet<Colliding>>();
-    if collisionHashSet != 0 { return collisionHashSet; }
+    if (collisionHashSet != 0) return collisionHashSet;
     for u64 seed in (u64[2] [0, 41]) {
         i32 order = seedOrder(seed);
-        if order != 0 { return order; }
+        if (order != 0) return order;
         i32 map = trace<module:Map<Key, usize>>("Map", seed);
-        if map != 0 { return map; }
+        if (map != 0) return map;
         i32 set = trace<module:Set<Key>>("Set", seed);
-        if set != 0 { return set; }
+        if (set != 0) return set;
         i32 hashMap = trace<module:HashMap<Key, usize>>("HashMap", seed);
-        if hashMap != 0 { return hashMap; }
+        if (hashMap != 0) return hashMap;
         i32 hashSet = trace<module:HashSet<Key>>("HashSet", seed);
-        if hashSet != 0 { return hashSet; }
+        if (hashSet != 0) return hashSet;
     }
     return 0;
 }

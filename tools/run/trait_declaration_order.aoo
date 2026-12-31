@@ -33,9 +33,9 @@ i32 main() {
     Alias e {};
     Nested f {};
     W<Q> w {value = Q {}};
-    if t.g(q) != 6 || a.g(Later {}) != 7 { return 1; }
-    if b.g(q) != 6 || c.g(9) != 9 { return 2; }
-    if d.g(d) != 8 || e.g(q) != 6 { return 3; }
-    if f.read(w) != 6 || w.read() != 6 { return 4; }
+    if (t.g(q) != 6 || a.g(Later {}) != 7) return 1;
+    if (b.g(q) != 6 || c.g(9) != 9) return 2;
+    if (d.g(d) != 8 || e.g(q) != 6) return 3;
+    if (f.read(w) != 6 || w.read() != 6) return 4;
     return 42;
 }

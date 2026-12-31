@@ -19,7 +19,7 @@ bool odd(u32 value) {
 u32 drainToken(~Token token) => token.id;
 
 u32~>u8 numbers(~u32 length) {
-    for u32 i in 0..length { yield i + 1; }
+    for (u32 i in 0..length) yield i + 1;
     return 42;
 }
 
@@ -29,7 +29,7 @@ u32~>^ endless(~u32 first) {
 }
 
 bool~>u16 booleans(~u32 length) {
-    for u32 i in 0..length { yield i != 0; }
+    for (u32 i in 0..length) yield i != 0;
     return 98;
 }
 
@@ -50,30 +50,30 @@ Token~>Token withCapture(~Token retained) {
 bool preservedReturns() {
     u32~>u8 mapped = numbers(1).map(double);
     u32 m = mapped() else return false;
-    if m != 2 { return false; }
+    if (m != 2) return false;
     match mapped() {
         Yielded(item) { return false; }
-        Returned(result) { if result != 42 { return false; } }
+        Returned(result) { if (result != 42) return false; }
     };
     u32~>u8 filtered = numbers(2).filter(odd);
     u32 f = filtered() else return false;
-    if f != 1 { return false; }
+    if (f != 1) return false;
     match filtered() {
         Yielded(item) { return false; }
-        Returned(result) { if result != 42 { return false; } }
+        Returned(result) { if (result != 42) return false; }
     };
     u32~>u8 skip = numbers(1).skip(20);
     match skip() {
         Yielded(item) { return false; }
-        Returned(result) { if result != 42 { return false; } }
+        Returned(result) { if (result != 42) return false; }
     };
     Tuple<usize, u32>~>u8 enumerated = numbers(2).skip(1).enumerate();
     Tuple<usize, u32> tuple = enumerated() else return false;
     auto [index, item] = tuple;
-    if index != 0 || item != 2 { return false; }
+    if (index != 0 || item != 2) return false;
     match enumerated() {
         Yielded(extra) { return false; }
-        Returned(result) { if result != 42 { return false; } }
+        Returned(result) { if (result != 42) return false; }
     };
     u32~>^ permanent = endless(10).map(double).filter([] bool(u32 n) => n % 4 == 0).skip(1);
     Tuple<usize, u32>~>^ number = permanent.enumerate();
@@ -86,15 +86,15 @@ bool preservedReturns() {
 }
 
 bool scalarAdapters() {
-    if numbers(4).map([u32! total = 2] u32(u32 next) { total += next; return total; }).sum() != 28 { return false; }
-    if numbers(0).sum() != 0 || numbers(0).count() != 0 || numbers(3).skip(2).count() != 1 { return false; }
+    if (numbers(4).map([u32! total = 2] u32(u32 next) { total += next; return total; }).sum() != 28) return false;
+    if (numbers(0).sum() != 0 || numbers(0).count() != 0 || numbers(3).skip(2).count() != 1) return false;
     comparisons = 0;
-    if !numbers(4).any(odd) || comparisons != 1 { return false; }
+    if (!numbers(4).any(odd) || comparisons != 1) return false;
     comparisons = 0;
-    if numbers(4).all(odd) || comparisons != 2 { return false; }
+    if (numbers(4).all(odd) || comparisons != 2) return false;
     comparisons = 0;
-    if numbers(0).any(odd) || !numbers(0).all(odd) || comparisons != 0 { return false; }
-    if numbers(2).chain(endless(9).take(2)).sum() != 22 { return false; }
+    if (numbers(0).any(odd) || !numbers(0).all(odd) || comparisons != 0) return false;
+    if (numbers(2).chain(endless(9).take(2)).sum() != 22) return false;
     Array<u32> array = numbers(3).toArray();
     return array.len() == 3 && array[0] == 1 && array[2] == 3;
 }
@@ -103,12 +103,12 @@ bool zipTypes() {
     usize! count = 0;
     for auto group in numbers(3).zip(booleans(2), endless(10), numbers(5)) {
         auto [a, b, c, d] = group;
-        if a != count as u32 + 1 || b != (count == 1) || c != 10 + count as u32 || d != a { return false; }
+        if (a != count as u32 + 1 || b != (count == 1) || c != 10 + count as u32 || d != a) return false;
         count++;
     }
-    if count != 2 || numbers(0).zip(endless(9), numbers(2)).count() != 0 { return false; }
-    if numbers(1).zip(numbers(4), numbers(4)).count() != 1 || numbers(4).zip(numbers(4), numbers(1)).count() != 1 { return false; }
-    if numbers(2).zip().count() != 2 || endless(10).zip(endless(20), endless(30)).take(5).count() != 5 { return false; }
+    if (count != 2 || numbers(0).zip(endless(9), numbers(2)).count() != 0) return false;
+    if (numbers(1).zip(numbers(4), numbers(4)).count() != 1 || numbers(4).zip(numbers(4), numbers(1)).count() != 1) return false;
+    if (numbers(2).zip().count() != 2 || endless(10).zip(endless(20), endless(30)).take(5).count() != 5) return false;
     return true;
 }
 
@@ -116,32 +116,32 @@ bool ownership() {
     Token~>Token skipped = tracked(0, 1, 1).skip(2);
     match skipped() {
         Yielded(item) { return false; }
-        Returned(result) { if result.id != 8 || drops[8] != 0 || drops[1] != 1 { return false; } }
+        Returned(result) { if (result.id != 8 || drops[8] != 0 || drops[1] != 1) return false; }
     };
-    if drops[8] != 1 || resumes[0] != 2 { return false; }
-    if tracked(1, 10, 3).map(drainToken).sum() != 33 { return false; }
-    if drops[10] != 1 || drops[11] != 1 || drops[12] != 1 || drops[17] != 1 || resumes[1] != 4 { return false; }
-    if tracked(2, 20, 3).zip(tracked(3, 30, 1), tracked(4, 40, 2)).count() != 1 { return false; }
-    if resumes[2] != 2 || resumes[3] != 2 || resumes[4] != 1 { return false; }
-    if drops[20] != 1 || drops[21] != 1 || drops[30] != 1 || drops[37] != 1 || drops[40] != 1 { return false; }
-    if tracked(5, 50, 1).take(0).count() != 0 || resumes[5] != 0 { return false; }
-    if withCapture(Token {id = 59}).take(0).count() != 0 || drops[59] != 1 || drops[57] != 0 { return false; }
-    if tracked(7, 45, 0).take(2).count() != 0 || resumes[7] != 1 || drops[52] != 1 { return false; }
-    if tracked(7, 46, 0).chain(tracked(7, 47, 0)).count() != 0 || resumes[7] != 3 || drops[53] != 1 || drops[54] != 1 { return false; }
+    if (drops[8] != 1 || resumes[0] != 2) return false;
+    if (tracked(1, 10, 3).map(drainToken).sum() != 33) return false;
+    if (drops[10] != 1 || drops[11] != 1 || drops[12] != 1 || drops[17] != 1 || resumes[1] != 4) return false;
+    if (tracked(2, 20, 3).zip(tracked(3, 30, 1), tracked(4, 40, 2)).count() != 1) return false;
+    if (resumes[2] != 2 || resumes[3] != 2 || resumes[4] != 1) return false;
+    if (drops[20] != 1 || drops[21] != 1 || drops[30] != 1 || drops[37] != 1 || drops[40] != 1) return false;
+    if (tracked(5, 50, 1).take(0).count() != 0 || resumes[5] != 0) return false;
+    if (withCapture(Token {id = 59}).take(0).count() != 0 || drops[59] != 1 || drops[57] != 0) return false;
+    if (tracked(7, 45, 0).take(2).count() != 0 || resumes[7] != 1 || drops[52] != 1) return false;
+    if (tracked(7, 46, 0).chain(tracked(7, 47, 0)).count() != 0 || resumes[7] != 3 || drops[53] != 1 || drops[54] != 1) return false;
     {
         Tuple<Token, Token>~>void paired = withCapture(Token {id = 60}).zip(withCapture(Token {id = 61}));
         Tuple<Token, Token> first = paired() else return false;
-        if drops[60] != 0 || drops[61] != 0 { return false; }
+        if (drops[60] != 0 || drops[61] != 0) return false;
     }
-    if drops[60] != 1 || drops[61] != 1 || drops[57] != 2 { return false; }
+    if (drops[60] != 1 || drops[61] != 1 || drops[57] != 2) return false;
     Array<Token> items = tracked(6, 4, 2).toArray();
     return items.len() == 2 && items[0].id == 4 && items[1].id == 5 && drops[4] == 0 && drops[11] == 2;
 }
 
 i32 main() {
-    if !preservedReturns() { return 1; }
-    if !scalarAdapters() { return 2; }
-    if !zipTypes() { return 3; }
-    if !ownership() { return 4; }
+    if (!preservedReturns()) return 1;
+    if (!scalarAdapters()) return 2;
+    if (!zipTypes()) return 3;
+    if (!ownership()) return 4;
     return 42;
 }

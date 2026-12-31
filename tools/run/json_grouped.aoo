@@ -17,27 +17,27 @@ String mismatchText<type T>(~Result<T, JsonError> result) {
 
 bool setRoundTrip<type T>() {
     T original = json:parse<T>("[3,1,2]") else return false;
-    if original.len() != 3 || !original.contains(1u8) || !original.contains(2u8) || !original.contains(3u8) { return false; }
+    if (original.len() != 3 || !original.contains(1u8) || !original.contains(2u8) || !original.contains(3u8)) return false;
     Json encoded = json:from(original);
     T restored = json:to<T>(encoded) else return false;
-    if restored.len() != 3 || !restored.contains(1u8) || !restored.contains(2u8) || !restored.contains(3u8) { return false; }
+    if (restored.len() != 3 || !restored.contains(1u8) || !restored.contains(2u8) || !restored.contains(3u8)) return false;
     return mismatchText<T>(json:parse<T>("[3,1,3]")) == "[2]: duplicate set element";
 }
 
 i32 main() {
-    if !setRoundTrip<Set<u8>>() || !setRoundTrip<HashSet<u8>>() || !setRoundTrip<SortedSet<u8>>() { return 71; }
+    if (!setRoundTrip<Set<u8>>() || !setRoundTrip<HashSet<u8>>() || !setRoundTrip<SortedSet<u8>>()) return 71;
     Set<u8> ordered = json:parse<Set<u8>>("[3,1,2]") else return 72;
     SortedSet<u8> sorted = json:parse<SortedSet<u8>>("[3,1,2]") else return 73;
-    if json:format(ordered) != "[3,1,2]" || json:format(sorted) != "[1,2,3]" { return 74; }
+    if (json:format(ordered) != "[3,1,2]" || json:format(sorted) != "[1,2,3]") return 74;
     Tuple<String, void, u16> data = json:parse<Tuple<String, void, u16>>("[\"oak\",null,42]") else return 75;
-    if json:format(data) != "[\"oak\",null,42]" { return 76; }
-    if mismatchText<Tuple<String, bool>>(json:parse<Tuple<String, bool>>("[\"oak\",1]")) != "[1]: expected a boolean, found an integer" { return 77; }
-    if mismatchText<Tuple<u8>>(json:parse<Tuple<u8>>("[]")) != "expected 1 elements, found 0" { return 78; }
-    if mismatchText<Tuple<>>(json:parse<Tuple<>>("[0]")) != "expected 0 elements, found 1" { return 79; }
+    if (json:format(data) != "[\"oak\",null,42]") return 76;
+    if (mismatchText<Tuple<String, bool>>(json:parse<Tuple<String, bool>>("[\"oak\",1]")) != "[1]: expected a boolean, found an integer") return 77;
+    if (mismatchText<Tuple<u8>>(json:parse<Tuple<u8>>("[]")) != "expected 1 elements, found 0") return 78;
+    if (mismatchText<Tuple<>>(json:parse<Tuple<>>("[0]")) != "expected 0 elements, found 1") return 79;
     Tuple<> empty = json:parse<Tuple<>>("[]") else return 80;
-    if json:format(empty) != "[]" { return 81; }
-    if mismatchText<Set<String>>(json:parse<Set<String>>("[\"a\",\"a\"]")) != "[1]: duplicate set element" { return 84; }
+    if (json:format(empty) != "[]") return 81;
+    if (mismatchText<Set<String>>(json:parse<Set<String>>("[\"a\",\"a\"]")) != "[1]: duplicate set element") return 84;
     Empty record = json:parse<Empty>("{}") else return 82;
-    if json:format(record) != "{}" { return 83; }
+    if (json:format(record) != "{}") return 83;
     return 42;
 }

@@ -21,19 +21,19 @@ u64~>u32 finite() { yield 3; return 8; }
 
 i32 main() {
     u64! sum = 0;
-    for auto value in infinite().taking(2) { sum += value; }
-    for auto value in infinite().localTaking(2) { sum += value; }
-    for auto value in finite().taking(3) { sum += value; }
-    for auto value in finite().localTaking(3) { sum += value; }
+    for (auto value in infinite().taking(2)) sum += value;
+    for (auto value in infinite().localTaking(2)) sum += value;
+    for (auto value in finite().taking(3)) sum += value;
+    for (auto value in finite().localTaking(3)) sum += value;
     u64~>u32 source = finite();
     u64 first = source() else return 1;
-    if first != 3 { return 2; }
+    if (first != 3) return 2;
     match source() {
         Yielded(value) { return 3; }
-        Returned(last) { if last != 8 { return 4; } }
+        Returned(last) { if (last != 8) return 4; }
     };
-    if sum != 34 { return 5; }
-    for auto value in infinite().takeOne() { sum += value; }
-    if sum != 41 { return 6; }
+    if (sum != 34) return 5;
+    for (auto value in infinite().takeOne()) sum += value;
+    if (sum != 41) return 6;
     return 42;
 }

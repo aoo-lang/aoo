@@ -135,7 +135,7 @@ u16 blockInferred(bool a, bool b) {
 u16 earlierExit(bool a, bool c, bool d) {
     auto arrow = 'q: if (a) (if (c) 1u8 else if (d) { break 'q 300u16; } else 3u8) else 4u8;
     auto block = 'q: if (a) {
-        if c { break 1u8; }
+        if (c) break 1u8;
         break (if (d) { break 'q 300u16; } else 3u8);
     } else 4u8;
     #error_if(type(arrow) != u16 || type(block) != u16);
@@ -183,7 +183,7 @@ K shortVariant(bool leave) {
         1 { break (if (leave) { break 'q A; } else B); }
         else => C;
     };
-    if arrow != block { return C; }
+    if (arrow != block) return C;
     return arrow;
 }
 
@@ -196,29 +196,29 @@ u8 blockMoved(bool leave) {
 }
 
 i32 main() {
-    if literalMatch() != 2 || nestedIf() != 2 || immutableMatch(true) != 5 || immutableMatch(false) != 6 { return 1; }
-    if runtimeMatch(0, true) != 8 || runtimeMatch(0, false) != 9 || runtimeMatch(1, false) != 10 || runtimeMatch(2, false) != 11 { return 2; }
-    if operators<1>() != 12 || operators<2>() != 13 || operators<3>() != 5 { return 3; }
-    if inferred(true, true) != 300 || inferred(true, false) != 3 || inferred(false, true) != 4 { return 4; }
-    if moved(true) != 14 || destroyed != 1 { return 5; }
-    if moved(false) != 15 || destroyed != 2 { return 6; }
-    if statement(true) != 17 || statement(false) != 17 || returned(true) != 18 || returned(false) != 19 { return 7; }
-    if loopExit(true) != 0 || loopExit(false) != 6 || innerLabel() != 21 { return 8; }
-    if blockLiteralMatch() != literalMatch() { return 9; }
-    if blockRuntimeMatch(0, true) != 8 || blockRuntimeMatch(0, false) != 9 ||
-        blockRuntimeMatch(1, false) != 10 || blockRuntimeMatch(2, false) != 11 { return 10; }
-    if blockOperators<1>() != 12 || blockOperators<2>() != 13 || blockOperators<3>() != 5 { return 11; }
-    if knownIf(true) != 1 || knownIf(false) != 2 { return 12; }
-    if runtimeIf(true, true) != 1 || runtimeIf(true, false) != 2 ||
-        runtimeIf(false, true) != 3 || runtimeIf(false, false) != 4 { return 13; }
-    if blockInferred(true, true) != 300 || blockInferred(true, false) != 3 || blockInferred(false, true) != 4 ||
+    if (literalMatch() != 2 || nestedIf() != 2 || immutableMatch(true) != 5 || immutableMatch(false) != 6) return 1;
+    if (runtimeMatch(0, true) != 8 || runtimeMatch(0, false) != 9 || runtimeMatch(1, false) != 10 || runtimeMatch(2, false) != 11) return 2;
+    if (operators<1>() != 12 || operators<2>() != 13 || operators<3>() != 5) return 3;
+    if (inferred(true, true) != 300 || inferred(true, false) != 3 || inferred(false, true) != 4) return 4;
+    if (moved(true) != 14 || destroyed != 1) return 5;
+    if (moved(false) != 15 || destroyed != 2) return 6;
+    if (statement(true) != 17 || statement(false) != 17 || returned(true) != 18 || returned(false) != 19) return 7;
+    if (loopExit(true) != 0 || loopExit(false) != 6 || innerLabel() != 21) return 8;
+    if (blockLiteralMatch() != literalMatch()) return 9;
+    if (blockRuntimeMatch(0, true) != 8 || blockRuntimeMatch(0, false) != 9 ||
+        blockRuntimeMatch(1, false) != 10 || blockRuntimeMatch(2, false) != 11) return 10;
+    if (blockOperators<1>() != 12 || blockOperators<2>() != 13 || blockOperators<3>() != 5) return 11;
+    if (knownIf(true) != 1 || knownIf(false) != 2) return 12;
+    if (runtimeIf(true, true) != 1 || runtimeIf(true, false) != 2 ||
+        runtimeIf(false, true) != 3 || runtimeIf(false, false) != 4) return 13;
+    if (blockInferred(true, true) != 300 || blockInferred(true, false) != 3 || blockInferred(false, true) != 4 ||
         earlierExit(true, true, true) != 1 || earlierExit(true, false, true) != 300 ||
-        earlierExit(true, false, false) != 3 || earlierExit(false, false, false) != 4 { return 14; }
-    if matchOperand(true) != 2 || matchOperand(false) != 3 { return 15; }
+        earlierExit(true, false, false) != 3 || earlierExit(false, false, false) != 4) return 14;
+    if (matchOperand(true) != 2 || matchOperand(false) != 3) return 15;
     u8 stored = 3;
-    if unwrapExit(void, true) != 1 || unwrapExit(void, false) != 2 || unwrapExit(&stored as u8*?, true) != 3 { return 16; }
-    if shortVariant(true) != K:A || shortVariant(false) != K:B { return 17; }
-    if blockMoved(true) != 14 || destroyed != 3 { return 18; }
-    if blockMoved(false) != 15 || destroyed != 4 { return 19; }
+    if (unwrapExit(void, true) != 1 || unwrapExit(void, false) != 2 || unwrapExit(&stored as u8*?, true) != 3) return 16;
+    if (shortVariant(true) != K:A || shortVariant(false) != K:B) return 17;
+    if (blockMoved(true) != 14 || destroyed != 3) return 18;
+    if (blockMoved(false) != 15 || destroyed != 4) return 19;
     return 0;
 }

@@ -56,9 +56,9 @@ i32 main() {
     #error_if(!((Map | User) in Map<u16, u8>) || !((User | Map) in User) || (Map & Draw) in Map<u16, u8>);
 
     u8 n = 3;
-    if !callable([] u8 (u8 x) => x) || !callable([n] u8 (u8 x) => x + n) { return 1; }
-    if !plain([] u8 (u8 x) => x) || plain([n] u8 (u8 x) => x + n) { return 2; }
-    if !drawable<Draw & Click>() || drawable<Click>() || !meets<Draw, User>() { return 3; }
-    if !maps<Map<u16, u8>>() || maps<User>() || !into<User>() || !into<Multiple>() || into<Disabled>() { return 4; }
+    if (!callable([] u8 (u8 x) => x) || !callable([n] u8 (u8 x) => x + n)) return 1;
+    if (!plain([] u8 (u8 x) => x) || plain([n] u8 (u8 x) => x + n)) return 2;
+    if (!drawable<Draw & Click>() || drawable<Click>() || !meets<Draw, User>()) return 3;
+    if (!maps<Map<u16, u8>>() || maps<User>() || !into<User>() || !into<Multiple>() || into<Disabled>()) return 4;
     return 42;
 }

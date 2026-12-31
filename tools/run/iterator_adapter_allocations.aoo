@@ -2,13 +2,13 @@ import "C":{startCountingCaptureAllocations, captureAllocations, captureReleases
 import std:iterator:Iterator;
 
 u32~>void sequence(~u32 n) {
-    for u32 value in 0..n { yield value; }
+    for (u32 value in 0..n) yield value;
 }
 
 u32~>void recursive(~u32 depth) {
     yield depth;
     if depth != 0 {
-        for auto item in recursive(depth - 1) { yield item; }
+        for (auto item in recursive(depth - 1)) yield item;
     }
 }
 
@@ -19,17 +19,17 @@ i32 main() {
     startCountingCaptureAllocations();
     u32 closureSum = sequence(3).map([u32! offset = 2] u32(u32 value) { offset++; return value + offset; }).filter(keep).take(3).sum();
     // The sequence and three adapters each own a frame.
-    if closureSum != 15 || captureAllocations() != 4 || captureReleases() != 4 { return 1; }
+    if (closureSum != 15 || captureAllocations() != 4 || captureReleases() != 4) return 1;
 
     {
         u32(u32) function = ([u32! offset = 2] u32(u32 value) { offset++; return value + offset; }) as auto;
-        if captureAllocations() != 5 || captureReleases() != 4 { return 2; }
+        if (captureAllocations() != 5 || captureReleases() != 4) return 2;
         u32 functionSum = sequence(3).map(~function).filter(keep).take(3).sum();
-        if functionSum != 15 || captureAllocations() != 9 || captureReleases() != 9 { return 3; }
+        if (functionSum != 15 || captureAllocations() != 9 || captureReleases() != 9) return 3;
     }
 
     u32 frameSum = recursive(3).map(plusOne).filter(keep).sum();
     // Three additional source frames are made by recursive resumption.
-    if frameSum != 10 || captureAllocations() != 15 || captureReleases() != 15 { return 4; }
+    if (frameSum != 10 || captureAllocations() != 15 || captureReleases() != 15) return 4;
     return 42;
 }

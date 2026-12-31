@@ -3,7 +3,7 @@ import std:{Tuple, iterator:Iterator};
 type Empty {}
 
 void~>u16 signals(~u32 n) {
-    for void in 0..n { yield; }
+    for (void in 0..n) yield;
     return 91;
 }
 
@@ -14,18 +14,18 @@ bool accept<type T>(T value) => true;
 
 i32 main() {
     usize! walked = 0;
-    for void in signals(2) { walked++; }
-    if walked != 2 || signals(2).map(measure<void>).sum() != 2 { return 1; }
-    if signals(3).filter(accept<void>).skip(1).take(1).count() != 1 { return 2; }
-    if signals(1).chain(signals(2)).count() != 3 || !signals(1).all(accept<void>) { return 3; }
+    for (void in signals(2)) walked++;
+    if (walked != 2 || signals(2).map(measure<void>).sum() != 2) return 1;
+    if (signals(3).filter(accept<void>).skip(1).take(1).count() != 1) return 2;
+    if (signals(1).chain(signals(2)).count() != 3 || !signals(1).all(accept<void>)) return 3;
     Tuple<usize, void>~>u16 again = signals(1).enumerate();
     auto pair = again() else return 4;
     auto [index, void] = pair;
-    if index != 0 { return 5; }
+    if (index != 0) return 5;
     match again() {
         Yielded(extra) { return 6; }
-        Returned(done) { if done != 91 { return 7; } }
+        Returned(done) { if (done != 91) return 7; }
     };
-    if emptyValues().skip(1).take(1).count() != 1 || emptyValues().zip(signals(1)).count() != 1 { return 8; }
+    if (emptyValues().skip(1).take(1).count() != 1 || emptyValues().zip(signals(1)).count() != 1) return 8;
     return 42;
 }

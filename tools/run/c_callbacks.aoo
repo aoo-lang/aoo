@@ -19,7 +19,7 @@ export "C" i32 callbacks(~Transform callback) {
     Vector v = {x = 10.0, y = 20.0, z = 1.0};
     Point p = {x = 4, y = 6};
     Handlers handlers = {run = f};
-    if handlers.extra != void { return 1; }
+    if (handlers.extra != void) return 1;
     auto result = handlers.run??(v, p);
     auto increment = plusOne as i32(~i32);
     return increment((result.x + result.y + result.z) as i32);

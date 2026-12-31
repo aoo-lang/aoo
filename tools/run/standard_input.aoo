@@ -26,9 +26,9 @@ else {
     bool matchFirst(String line) => line == "甲🍁";
 
     i32 finish(String line, Reader!* reader) {
-        if line != "\x1A" { return 9; }
+        if (line != "\x1A") return 9;
         String remaining = reader->readLine() else return 10;
-        if remaining != "x\0\xFF" { return 11; }
+        if (remaining != "x\0\xFF") return 11;
         match reader->readByte() {
             End { return 42; }
             else { return 12; }
@@ -39,13 +39,13 @@ else {
 i32 main() {
     auto first = input();
     auto second = input();
-    if first != second { return 1; }
+    if (first != second) return 1;
     String line = readLine() else return 2;
-    if !matchFirst(line) { return 3; }
+    if (!matchFirst(line)) return 3;
     String word = first->readWord() else return 4;
-    if word != "leaf" { return 5; }
+    if (word != "leaf") return 5;
     String middle = readLine() else return 6;
-    if middle != " ending" { return 7; }
+    if (middle != " ending") return 7;
     String bytes = second->readLine() else return 8;
     return finish(bytes, first);
 }

@@ -46,25 +46,25 @@ enum Wrapper for Ops { Held(Cell) }
 
 i32 main() {
     B plain {};
-    if plain + 1u8 != 5 || B:op+(plain, 1u8) != 5 { return 11; }
+    if (plain + 1u8 != 5 || B:op+(plain, 1u8) != 5) return 11;
     Box<u8>! b {value = 5};
-    if b + 1u8 != 6 || b + 300u16 != 305 || 8u16 + b != 3 { return 1; }
-    if b != 5u8 || b == 3u8 || b >= 6u8 { return 2; }
-    if Box<u8>:op+(b, 4u16) != 9 || Box<u8>:op+(8u16, b) != 3 { return 3; }
+    if (b + 1u8 != 6 || b + 300u16 != 305 || 8u16 + b != 3) return 1;
+    if (b != 5u8 || b == 3u8 || b >= 6u8) return 2;
+    if (Box<u8>:op+(b, 4u16) != 9 || Box<u8>:op+(8u16, b) != 3) return 3;
     Item item {n = 3};
-    if b * item != 15 { return 4; }
+    if (b * item != 15) return 4;
     u8[3] a = [1, 2, 3];
-    if b - a != 2 || b[0usize] != 5 { return 5; }
+    if (b - a != 2 || b[0usize] != 5) return 5;
     b[0usize] = 7;
-    if b[0usize] != 7 || b != 7u8 { return 6; }
+    if (b[0usize] != 7 || b != 7u8) return 6;
     Cell c {n = 9};
     Wrapper w = Wrapper:Held(Cell {n = 10});
-    if c + 2u8 != 11 || 4u16 + c != 8 || c[0usize] != 9 || c != 4u8 { return 7; }
-    if w + 3u16 != 13 || 6u8 + w != 12 || w[0usize] != 10 || !(Ops in Wrapper):op==(w, 4u16) { return 8; }
-    if ((Ops in Cell):op+(c, 5u8) != 14 || c.twice() != 11 || w.twice() != 12) { return 9; }
+    if (c + 2u8 != 11 || 4u16 + c != 8 || c[0usize] != 9 || c != 4u8) return 7;
+    if (w + 3u16 != 13 || 6u8 + w != 12 || w[0usize] != 10 || !(Ops in Wrapper):op==(w, 4u16)) return 8;
+    if ((Ops in Cell):op+(c, 5u8) != 14 || c.twice() != 11 || w.twice() != 12) return 9;
     Left l {};
     Right<u8> r {};
-    if l + r != 2 { return 12; }
-    if b { return 42; }
+    if (l + r != 2) return 12;
+    if (b) return 42;
     return 10;
 }

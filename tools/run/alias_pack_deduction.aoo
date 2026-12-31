@@ -5,7 +5,7 @@ public:
 
     Row<...Ts> of(Ts... values) {
         u32! digits = 0;
-        for auto value in values { digits = 10 * digits + (value as u32); }
+        for (auto value in values) digits = 10 * digits + (value as u32);
         return {count = Ts:len, digits = digits};
     }
 
