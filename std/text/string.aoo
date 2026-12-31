@@ -199,11 +199,11 @@ public:
     /// The first differing byte decides the order. A shorter prefix sorts first.
     ///
     /// Compares raw bytes in either operand order, including zeros and invalid UTF-8.
-    bool op<<type U>(self, U other) if U == String || is_bytes<U> { return self.compareBytes(other[..] as u8[]) < 0; }
+    bool op<<type U>(self, U other) if U == String || is_bytes<U> => self.compareBytes(other[..] as u8[]) < 0;
 
     /// Tests whether this string sorts after a byte slice or byte array.
-    bool op><type U>(self, U other) if is_bytes<U> { return self.compareBytes(other[..] as u8[]) > 0; }
+    bool op><type U>(self, U other) if is_bytes<U> => self.compareBytes(other[..] as u8[]) > 0;
 
     /// Compares bytes with a string, a byte slice or a byte array.
-    bool op==<type U>(self, U other) if U == String || is_bytes<U> { return self[..] == (other[..] as u8[]); }
+    bool op==<type U>(self, U other) if U == String || is_bytes<U> => self[..] == (other[..] as u8[]);
 }

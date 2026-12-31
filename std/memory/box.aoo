@@ -44,9 +44,7 @@ public:
     }
 
     /// Allocates independent storage and copies the value with [`std:Clone`] or `dup`.
-    Box<T> clone(self) if canCopy<T> {
-        return self:adopt(copyValue(*self.get()));
-    }
+    Box<T> clone(self) if canCopy<T> => self:adopt(copyValue(*self.get()));
 
     trait Clone if canCopy<T> {
         Box<T> clone(self) => self.clone();

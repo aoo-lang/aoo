@@ -204,7 +204,7 @@ public:
     /// Copies the keys using [`std:Clone`] where available and `dup` otherwise.
     ///
     /// Pointers and slices are copied as views.
-    HashSet<K> clone(self) if canCopy<K> { return {items = self.items.clone()}; }
+    HashSet<K> clone(self) if canCopy<K> => {items = self.items.clone()};
 
     trait Clone if canCopy<K> {
         HashSet<K> clone(self) => self.clone();
