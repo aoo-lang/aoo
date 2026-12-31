@@ -11,12 +11,8 @@ void~>^ ticks() {
 i32 main() {
     u32! value = 0;
     for u32 item in once() { value += item; }
-    auto iterator = endless();
-    if iterator() != 5u32 { return 1; }
-    for void in iterator { value++; break; }
+    for u32 item in endless() { value += item; break; }
     for usize i in 0..3 { value += i as u32; }
-    auto timer = ticks();
-    timer();
-    for void in timer { break; }
-    return if (value == 7u32) 42 else 2;
+    for void in ticks() { break; }
+    return if (value == 11u32) 42 else 2;
 }

@@ -31,10 +31,7 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 }
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
-DEFERRED: dict[str, dict[int, set[int]]] = {
-    "program/standard_library-2.aoo": {16: {17}},
-    "types/noreturn_type.aoo": {16: {44, 45, 93}},
-}
+DEFERRED: dict[str, dict[int, set[int]]] = {}
 # Generator/iteration diagnostics are checked as exact sets to catch errors on nearby positive cases
 # and extra errors after recovering from a malformed loop head. Holes are filtered below.
 ROUND_13_DIAGNOSTICS: dict[str, dict[int, set[str]]] = {
@@ -46,7 +43,7 @@ ROUND_13_DIAGNOSTICS: dict[str, dict[int, set[str]]] = {
         156: {"own.pointer-escape"}, 167: {"own.missing-void-marker"}, 199: {"own.pointer-escape"},
         209: {"type.literal-type"}, 213: {"type.yield-value"}, 225: {"type.mismatch"}, 270: {"type.generator-contract"},
     },
-    "program/standard_library-2.aoo": {7: {"type.iterator-step-missing"}},
+    "program/standard_library-2.aoo": {7: {"type.iterator-step-missing"}, 17: {"type.iterator-step-missing"}},
     "program/standard_library-3.aoo": {14: {"type.iterator-step-shape"}},
     "statements/loops.aoo": {
         125: {"type.iteration-result"}, 129: {"type.iteration-result"}, 134: {"type.iteration-result"},
@@ -58,7 +55,7 @@ ROUND_13_DIAGNOSTICS: dict[str, dict[int, set[str]]] = {
         365: {"parse.for-condition-declaration"}, 366: {"parse.expected-token", "parse.unexpected-token"},
         371: {"parse.loop-binding-type"}, 394: {"own.merge-state"}, 401: {"own.use-void"},
     },
-    "types/noreturn_type.aoo": {40: {"type.return-path"}},
+    "types/noreturn_type.aoo": {40: {"type.return-path"}, 44: {"type.mismatch"}, 93: {"type.mismatch"}},
 }
 # An unlisted Error in the checking core must be diagnosed by the type checker.
 FAMILIES: dict[str, dict[str, set[int]]] = {

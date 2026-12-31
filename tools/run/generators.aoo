@@ -94,9 +94,11 @@ i32 main() {
     for void in it { return 7; }
 
     auto endless = naturals();
-    if endless() != 0u32 { return 8; }
+    u32 firstEndless = endless() else return 8;
+    if firstEndless != 0u32 { return 8; }
     for auto n in endless { if n != 1u32 { return 9; } break; }
-    if endless() != 2u32 { return 10; }
+    u32 thirdEndless = endless() else return 10;
+    if thirdEndless != 2u32 { return 10; }
 
     u32! total = 0;
     for void in forward(once(unit())) { total++; }

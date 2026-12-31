@@ -168,22 +168,17 @@ namespace AOO::Backend {
 
         inline void iteratorResume(const Frontend::MIR::Exit& e) {
             const auto& iterator = e.inputs.front().place;
-            const auto& signature = shape(iterator.type);
             const auto& destination = *e.result;
             auto* frame = load(iterator);
             auto* target = address(destination);
-            if (types.valueType(destination.type) == types.valueType(signature.parts.front())) {
-                resumeFrame(frame, target, nullPointer(), true);
-            } else {
-                const auto& step = mir.records.at(types.valueType(destination.type));
-                write(llvm::Constant::getNullValue(type(destination.type)), target);
-                auto* payload = offset(target, layout.get(destination.type).offsets[1]);
-                auto* status = resumeFrame(frame, payload, payload, true);
-                auto* tag = type(*step.tag);
-                auto* discriminant = ir.CreateSelect(ir.CreateICmpEQ(status, ir.getInt8(yielded)),
-                    bits(tag, step.variants[0].tag), bits(tag, step.variants[1].tag));
-                write(discriminant, target);
-            }
+            const auto& step = mir.records.at(types.valueType(destination.type));
+            write(llvm::Constant::getNullValue(type(destination.type)), target);
+            auto* payload = offset(target, layout.get(destination.type).offsets[1]);
+            auto* status = resumeFrame(frame, payload, payload, true);
+            auto* tag = type(*step.tag);
+            auto* discriminant = ir.CreateSelect(ir.CreateICmpEQ(status, ir.getInt8(yielded)),
+                bits(tag, step.variants[0].tag), bits(tag, step.variants[1].tag));
+            write(discriminant, target);
             ir.CreateBr(blocks.at(e.edges.front()));
         }
 

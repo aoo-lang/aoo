@@ -139,11 +139,11 @@ def functions(data: bytes) -> list[Function]:
     return [cast(Function, row) for row in records("mir", data)]
 
 
-def probe(exe: Path, source: str, codes: tuple[str, ...] = ()) -> list[Function]:
-    dump = run(exe, "--emit", "mir", "--literal-code", source)
+def probe(exe: Path, source: str, codes: tuple[str, ...] = (), *inputs: Path) -> list[Function]:
+    dump = run(exe, "--emit", "mir", "--literal-code", source, *inputs)
     actual = tuple(row[-1] for row in diagnostics(dump))
     check(actual == codes and dump.returncode == int(bool(codes)), f"{source}\n{dump.stderr.decode()}")
-    regular = run(exe, "--emit", "ir", "--literal-code", source)
+    regular = run(exe, "--emit", "ir", "--literal-code", source, *inputs)
     check(regular.returncode == dump.returncode and regular.stderr == dump.stderr, "native and MIR diagnostics differ")
     return functions(dump.stdout)
 
@@ -823,7 +823,8 @@ def focused(exe: Path) -> None:
     probe(exe, prefix + view + "void f(~Pair p) { auto {first} = p; auto x = p.first; }", ("own.use-void",))
     probe(exe, prefix + "type Guard { public Box x; ~self {} } void f(~Guard g) { auto {x} = g; }", ("own.destructor-field",))
     probe(exe, prefix + "Box item {n = 2}; type Holder {public Box item;} Holder f() => Holder {item};", ("own.not-owned",))
-    probe(exe, "void f(~u32*~>^ numbers) { auto rest = in numbers; numbers(); }", ("own.use-void",))
+    probe(exe, "void f(~u32*~>^ numbers) { auto rest = in numbers; numbers(); }", ("own.use-void",),
+          ROOT / "tools/fixtures/std/iterator.aoo")
     probe(exe, "u32~>void g() { yield 1; } void f() { auto it = g(); auto k = in it; for void in it {} }", ("own.use-void",))
     probe(exe, "void f(u32[4]! items) { for auto n in items { u32!* p = &n!; } }", ("own.immutable",))
     probe(exe, "type Inner { public u8* p; } type Outer { public Inner inner; } "

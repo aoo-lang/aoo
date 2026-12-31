@@ -879,12 +879,7 @@ namespace AOO::Frontend {
             if (shape.form == TypeForm::Iterator) {
                 if (!call.arguments.items.empty()) return fail(call.arguments.at.source, "type.argument-count", "An iterator is resumed without arguments.");
                 record(file, id).builtin = "iterator-resume";
-                const auto resultType = shape.parts.back();
-                if (result.table[resultType].name == "^") {
-                    const auto& pattern = result.table[expressionPattern(file, calleeID)];
-                    if (pattern.form == TypeForm::Iterator && pattern.parts.back() == resultType) return shape.parts.front();
-                }
-                return iteratorStep(ast(file).exprs[id.index].source, shape.parts.front(), resultType);
+                return iteratorStep(ast(file).exprs[id.index].source, shape.parts.front(), shape.parts.back());
             }
             if (shape.name == "^") return callee;
             if (shape.form != TypeForm::Function && shape.form != TypeForm::Closure)

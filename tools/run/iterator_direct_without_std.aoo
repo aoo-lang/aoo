@@ -1,9 +1,0 @@
-u8~>^ items() { for { yield 7; } }
-
-i32 main() {
-    u8~>^ source = items();
-    u8 first = source();
-    if first != 7 { return 1; }
-    for auto value in source { if value != 7 { return 2; } break; }
-    return 42;
-}

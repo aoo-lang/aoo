@@ -1,0 +1,116 @@
+import std:iterator:Step;
+
+u32~>^ naturals() {
+    u32! number = 0;
+    for {
+        yield number;
+        number++;
+    }
+}
+
+type Holder<type I> {
+    public I source;
+
+    public u32 first(self) {
+        #error_if(type(self.source()) != Step<u32, ^>, "holder resume type");
+        return match self.source() {
+            Yielded(item) => item;
+            Returned(last) => last;
+        };
+    }
+}
+
+u32 next<type I>(I it) {
+    #error_if(type(it()) != Step<u32, ^>, "generic resume type");
+    u32 item = it() else match { Returned(last) => last; };
+    return item;
+}
+
+u32 throughFactory([](u32~>^)() make) {
+    auto it = make();
+    #error_if(type(it()) != Step<u32, ^>, "concrete resume type");
+    u32 item = it() else match { Returned(last) => last; };
+    return item;
+}
+
+u32! pulseCount = 0;
+void~>^ pulses() {
+    for {
+        pulseCount++;
+        yield;
+    }
+}
+
+u8~>^ bytes() { for { yield 255; } }
+
+u32*~>^ pointers() {
+    u32 value = 1234;
+    for { yield &value; }
+}
+
+u32! drops = 0;
+u32! dropped = 0;
+type Tracked {
+    public u32 value;
+    ~self { drops++; dropped += self.value; }
+}
+
+Tracked~>^ objects() {
+    u32! value = 1;
+    for {
+        yield Tracked {value};
+        value++;
+    }
+}
+
+i32 main() {
+    Holder<u32~>^> holder = {source = naturals()};
+    if (holder.first() != 0u32) return 1;
+    u32 second = holder.source() else match { Returned(last) => last; };
+    if (second != 1u32) return 2;
+    if (auto n = holder.source()) {
+        if (n != 2u32) return 3;
+    } else return 4;
+    for auto n in holder.source {
+        if (n != 3u32) return 5;
+        break;
+    }
+    if (next(holder.source) != 4u32 || holder.first() != 5u32) return 6;
+    if (throughFactory(naturals) != 0u32) return 7;
+
+    auto timer = pulses();
+    match timer() {
+        Yielded {}
+        Returned(last) { return last; }
+    };
+    for void in timer { break; }
+    timer() else return 8;
+    if (pulseCount != 3u32) return 9;
+
+    auto small = bytes();
+    u8 byte = small() else return 10;
+    if (byte != 255u8) return 11;
+    auto addresses = pointers();
+    u32* address = addresses() else return 12;
+    if (*address != 1234u32) return 13;
+
+    {
+        auto owned = objects();
+        {
+            Tracked first = owned() else return 14;
+            if (first.value != 1u32 || drops != 0u32) return 15;
+        }
+        if (drops != 1u32 || dropped != 1u32) return 16;
+        match owned() {
+            Yielded(item) { if (item.value != 2u32) return 17; }
+            Returned(last) { return last; }
+        };
+        if (drops != 2u32 || dropped != 3u32) return 18;
+        for auto item in owned {
+            if (item.value != 3u32) return 19;
+            break;
+        }
+    }
+    if (drops != 3u32 || dropped != 6u32) return 20;
+    return 42;
+}

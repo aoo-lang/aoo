@@ -1156,6 +1156,7 @@ i32 main() {
 def iterator_runs(compiler: Path, cwd: Path, allocator: tuple[Path, Path]) -> int:
     ordinary: tuple[tuple[str, tuple[str | Path, ...]], ...] = (
         ("generators", ()),
+        ("iterator_never_finishes", ()),
         ("iterator_lifetimes", ()),
         ("iterator_lifetimes", ("--no-std", CASES.parent / "fixtures" / "std" / "iterator.aoo")),
         ("builtin_iterators", ()),
@@ -1386,7 +1387,6 @@ def standard_library_foundation_runs(compiler: Path, cwd: Path) -> int:
         ("trait_reflected_signature", ("--no-std",)),
         ("constructed_iterator_receiver", ()),
         ("expanded_match_payload", ("--no-std",)),
-        ("iterator_direct_without_std", ("--no-std",)),
         ("reflection_field_defaults", ("--no-std", header)),
     )
     image = cwd / "program.exe"
@@ -1409,6 +1409,12 @@ def standard_library_foundation_runs(compiler: Path, cwd: Path) -> int:
 def standard_library_foundation_errors(compiler: Path, cwd: Path) -> None:
     step_source = """u8~>void items() { yield 7; }
 void read() { u8~>void source = items(); source(); }"""
+    endless_source = """u8~>^ items() { for { yield 7; } }
+void read() {
+    auto source = items();
+    for auto item in source { break; }
+    source();
+}"""
     cases: tuple[tuple[str, tuple[tuple[int, int, str], ...]], ...] = (
         ("""
 trait Apply<type Y> { F:type:ReturnType apply<type F, type G>(self, F f, G g); }
@@ -1425,14 +1431,7 @@ trait Apply<type Y> { F:type:ReturnType apply<type F>(self, F f); }
 type Seven { trait Apply<u8> { F:type:ElementType apply<type F>(self, F f) => f[0]; } }
 """.strip(), ((2, 51, "type.trait-signature"),)),
         (step_source, ((2, 42, "type.iterator-step-missing"),)),
-        ("""
-trait Taking<type Y> { Y~>void taking(~self); }
-trait Taking<Y> in type Y~>^ {
-    Y~>void taking(~self) { Y value = self() else return; yield value; }
-}
-u8~>^ items() { for { yield 7; } }
-void use() { for void in items().taking() {} }
-""".strip(), ((3, 39, "type.unwrap"),)),
+        (endless_source, ((5, 5, "type.iterator-step-missing"),)),
         ("""
 type First { public u8 number = Second:number:default_value; }
 type Second { public u8 number = First:number:default_value; }
@@ -1481,9 +1480,19 @@ i32 main() { check(Digit {n = 1}, Digit {n = 2}); return 0; }
     step = cwd / "step.aoo"
     step.write_text("""module std:iterator;
 export enum Step<type Y, type R> { Yielded(Y), Returned(R) }""", encoding="utf-8")
-    result = invoke(compiler, "--no-std", "--literal-code", step_source, step, "--emit", "mir", cwd=cwd)
+    for source, line, column in ((step_source, 2, 42), (endless_source, 5, 5)):
+        result = invoke(compiler, "--no-std", "--literal-code", source, step, "--emit", "mir", cwd=cwd)
+        issues = tuple((int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result))
+        check(result.returncode == 1 and issues == ((line, column, "type.iterator-step-shape"),), result.stderr.decode())
+
+    direct = """u32~>^ items() { for { yield 7; } }
+void read() {
+    auto it = items();
+    u32 n = it();
+}"""
+    result = invoke(compiler, "--literal-code", direct, "--emit", "mir", cwd=cwd)
     issues = tuple((int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result))
-    check(result.returncode == 1 and issues == ((2, 42, "type.iterator-step-shape"),), result.stderr.decode())
+    check(result.returncode == 1 and issues == ((4, 13, "type.mismatch"),), result.stderr.decode())
 
 
 def language_identity_runs(compiler: Path, cwd: Path) -> int:

@@ -11,6 +11,10 @@ trait LocalTaking<Y> in type Y~>type R {
         for void in 0..count { Y x = source() else return; yield x; }
     }
 }
+trait EndlessTaking<type Y> { Y~>void takeOne(~self); }
+trait EndlessTaking<Y> in type Y~>^ {
+    Y~>void takeOne(~self) { Y value = self() else return; yield value; }
+}
 
 u64~>^ infinite() { for { yield 7; } }
 u64~>u32 finite() { yield 3; return 8; }
@@ -29,5 +33,7 @@ i32 main() {
         Returned(last) { if last != 8 { return 4; } }
     };
     if sum != 34 { return 5; }
+    for auto value in infinite().takeOne() { sum += value; }
+    if sum != 41 { return 6; }
     return 42;
 }

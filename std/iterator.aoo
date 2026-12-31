@@ -3,7 +3,7 @@ module std:iterator;
 
 import std:{Tuple, container:Array, primitive:Number};
 
-/// The result of resuming an iterator that can finish, or an iterator whose return type is known through a compile-time parameter.
+/// The result of resuming an iterator.
 ///
 /// `Y` is the yielded type and `R` is the return type. When `R` is `^`, the iterator never constructs `Returned`.
 ///
