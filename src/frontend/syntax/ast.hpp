@@ -126,4 +126,29 @@ namespace AOO::Frontend {
         std::vector<ASTNode<PatternSyntax>> patterns;
         std::vector<ExprID> compilerStatements{};
     };
+
+    inline const SpelledName* bareRuntimePackName(const AST& ast, const Interner& interner, TypeOrExpr operand) {
+        for (;;) {
+            if (const auto* id = std::get_if<TypeID>(&operand)) {
+                const auto& syntax = ast.types[id->index].syntax;
+                if (const auto* group = std::get_if<GroupType>(&syntax)) operand = group->type;
+                else if (const auto* qualifier = std::get_if<QualifierType>(&syntax);
+                         qualifier && interner.text(qualifier->qualifier) == "!") operand = qualifier->type;
+                else {
+                    const auto* named = std::get_if<NamedType>(&syntax);
+                    return named && named->name && !named->arguments ? &*named->name : nullptr;
+                }
+            } else {
+                const auto& syntax = ast.exprs[std::get<ExprID>(operand).index].syntax;
+                if (const auto* group = std::get_if<GroupExpr>(&syntax)) operand = group->expression;
+                else if (const auto* wrapped = std::get_if<TypeOperandExpr>(&syntax)) operand = wrapped->type;
+                else if (const auto* postfix = std::get_if<PostfixExpr>(&syntax);
+                         postfix && interner.text(postfix->operation) == "!") operand = postfix->operand;
+                else {
+                    const auto* named = std::get_if<NameExpr>(&syntax);
+                    return named && named->name && !named->arguments ? &*named->name : nullptr;
+                }
+            }
+        }
+    }
 } // namespace AOO::Frontend

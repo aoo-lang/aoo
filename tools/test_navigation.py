@@ -92,8 +92,12 @@ from navigation_checks.operators import (
     comparison_operators,
 )
 from navigation_checks.packs import (
+    element_pack_hovers,
+    forwarded_pack_hovers,
     pack_colors,
     pack_hovers,
+    separate_pack_parameter_hovers,
+    signature_expansion_hovers,
     expansion_labels,
     standard_forwarded_packs,
     computed_packs,
@@ -225,6 +229,10 @@ def main() -> None:
         isolated(generic_contexts, compiler),
         isolated(pack_colors, compiler),
         isolated(pack_hovers, compiler),
+        isolated(element_pack_hovers, compiler),
+        isolated(separate_pack_parameter_hovers, compiler),
+        isolated(signature_expansion_hovers, compiler),
+        isolated(forwarded_pack_hovers, compiler),
         isolated(control_labels, compiler),
         isolated(expansion_labels, compiler),
         isolated(comptime_mutability, compiler),

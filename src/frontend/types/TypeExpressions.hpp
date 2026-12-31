@@ -246,7 +246,9 @@ namespace AOO::Frontend {
             if (const auto* array = std::get_if<IndexExpr>(&node.syntax); array && !array->slice) {
                 const auto* name = operandName(file, array->operand);
                 const auto pack = packBinding(name);
-                if (packParameters.contains(pack)) return packElementPattern(file, pack, array->index);
+                if (packParameters.contains(pack) || (result.table[pack].form == TypeForm::Pack
+                    && (!result.table.knownPackLength(pack) || !listPackPatterns.empty())))
+                    return packElementPattern(file, pack, array->index);
                 if (result.table[pack].form == TypeForm::Pack) {
                     if (const auto index = packIndex(file, *array, pack)) return result.table[pack].parts[*index];
                     return error;
@@ -294,7 +296,7 @@ namespace AOO::Frontend {
         }
 
         inline ID type(FileID file, TypeID id) {
-            if (readingPackPattern) return readType(file, id);
+            if (readingPackPattern || runtimePackPattern || !listPackPatterns.empty()) return readType(file, id);
             const auto at = ast(file).types[id.index].source;
             auto& lexical = scope(at);
             const auto resolve = [&](auto& cached, auto key) {
@@ -390,7 +392,9 @@ namespace AOO::Frontend {
                         : fail(node.source, "type.name-category", "A reflection handle does not denote a type.");
                 if (array->length) {
                     const auto pack = packBinding(operandName(file, array->element));
-                    if (packParameters.contains(pack)) return packElementPattern(file, pack, *array->length);
+                    if (packParameters.contains(pack) || (result.table[pack].form == TypeForm::Pack
+                        && (!result.table.knownPackLength(pack) || !listPackPatterns.empty())))
+                        return packElementPattern(file, pack, *array->length);
                     if (result.table[pack].form == TypeForm::Pack) {
                         if (const auto index = packIndex(file, IndexExpr{{}, *array->length, false}, pack)) return result.table[pack].parts[*index];
                         return error;
@@ -474,7 +478,21 @@ namespace AOO::Frontend {
             using Kind = DependentExpression::Kind;
             const auto operand = bound.kind == Kind::Type ? TypeOrExpr{TypeID{bound.node}} : TypeOrExpr{ExprID{bound.node}};
             const auto at = operandRange(bound.file, operand);
-            auto [it, fresh] = evaluatedExpressions.try_emplace(std::pair{bound, want});
+            const auto key = std::pair{bound, want};
+            if (const auto failed = dependentFailures.find(key); failed != dependentFailures.end()) {
+                const auto& [range, code, use] = failed->second;
+                if (std::ranges::any_of(result.diagnostics, [&](const Diagnostic& issue) {
+                    return issue.range == range && issue.code == code && (!use || std::ranges::any_of(issue.related, [&](const auto& note) {
+                        const auto* site = std::get_if<SourceRange>(&note.location);
+                        return site && *site == *use;
+                    }));
+                })) {
+                    explainFailure();
+                    return error;
+                }
+                dependentFailures.erase(failed);
+            }
+            auto [it, fresh] = evaluatedExpressions.try_emplace(key);
             if (!fresh) {
                 if (it->second) return *it->second;
                 if (bound.kind != Kind::Value || want != deferred)
@@ -527,15 +545,22 @@ namespace AOO::Frontend {
                 evaluatedExpressions.erase(it);
                 throw;
             }
-            if (bound.kind != Kind::Value && dependentUse)
+            if (dependentUse)
                 for (auto& diagnostic : result.diagnostics | std::views::drop(firstDiagnostic))
                     if (diagnostic.range != *dependentUse && std::ranges::none_of(diagnostic.related, [&](const auto& note) {
                         const auto* range = std::get_if<SourceRange>(&note.location);
                         return range && *range == *dependentUse;
                     }))
                         diagnostic.related.push_back({*dependentUse, "Instantiated here"});
-            // A successful evaluation is independent of its use. A failure
-            // belongs to this request and must retain the current caller.
+            // A failure can only be reused while the diagnostic that explains
+            // it is still published. Trials discard their copy of this cache.
+            if (value == error && !speculative && std::ranges::all_of(bound.bindings, [&](const auto& binding) { return concreteType(binding.second); })) {
+                const auto emitted = result.diagnostics | std::views::drop(firstDiagnostic);
+                const auto issue = std::ranges::find_if(emitted, [](const Diagnostic& issue) {
+                    return issue.severity == DiagnosticSeverity::Error;
+                });
+                if (issue != emitted.end()) dependentFailures.emplace(key, DependentFailure{issue->range, issue->code, dependentUse});
+            }
             if (value.index > inferred.index && concreteType(value)) it->second = value;
             else evaluatedExpressions.erase(it);
             return value;

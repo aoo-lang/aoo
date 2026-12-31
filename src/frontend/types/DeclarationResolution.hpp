@@ -179,6 +179,22 @@ namespace AOO::Frontend {
                 return resolved(name, true, deferred);
             }
             const auto value = appliedType(file, *ref, args);
+            if (value == deferred && std::ranges::any_of(args.items, [&](const auto& item) {
+                const auto* argument = std::get_if<ComptimeArgument>(&item);
+                return argument && argument->expansion && !checker().symbolicListSources(argument->at.source).empty();
+            })) {
+                const auto syntax = [&](auto id) -> ID {
+                    if (auto expression = checker().dependentSyntax(file, id)) {
+                        expression->elementSite = args.at.source;
+                        const auto at = operandRange(file, id);
+                        const auto& source = index.files.at(file)->sourceBytes;
+                        return checker().deferredType(std::move(*expression), std::string(source.substr(at.begin, at.end - at.begin)));
+                    }
+                    return deferred;
+                };
+                if (const auto* type = std::get_if<TypeID>(&name->node)) return syntax(*type);
+                if (const auto* expr = std::get_if<ExprID>(&name->node)) return syntax(*expr);
+            }
             const auto* alias = std::get_if<AliasDecl>(&syntaxOf(*ref));
             if (alias && !alias->trait) rememberAlias(*name, value);
             return value;
@@ -213,7 +229,7 @@ namespace AOO::Frontend {
             std::vector<bool> supplied(shape.parts.size());
             std::vector<ID> patterns(current ? shape.parts.size() : 0, deferred);
             ComptimeDefaultSites defaults;
-            if (auto issue = checker().explicitArguments(file, args, params, generic, shape.parts, supplied, defaults, {}, {}, nullptr, &patterns)) return *issue;
+            if (auto issue = checker().explicitArguments(file, args, params, generic, shape.parts, supplied, defaults, {}, {}, nullptr, &patterns, {}, nullptr, true)) return *issue;
             for (std::size_t i = 0; i < shape.parts.size(); ++i) {
                 if (shape.parts[i] != deferred) continue;
                 if (params.items[i].defaults.empty() && !params.items[i].pack)
@@ -304,7 +320,7 @@ namespace AOO::Frontend {
             const auto owner = enclosing ? enclosing->owner : std::nullopt;
             const auto trait = enclosing ? enclosing->trait : std::nullopt;
             ComptimeDefaultSites defaults;
-            if (auto issue = checker().explicitArguments(file, args, params, generic, values, supplied, defaults, owner, trait, nullptr, &patterns)) return *issue;
+            if (auto issue = checker().explicitArguments(file, args, params, generic, values, supplied, defaults, owner, trait, nullptr, &patterns, {}, nullptr, true)) return *issue;
             for (std::size_t i = 0; i < values.size(); ++i) {
                 if (values[i] != deferred) continue;
                 if (params.items[i].defaults.empty() && !params.items[i].pack) return fail(args.at.source, "type.deduction-missing", "Supply the missing compile-time argument.");
@@ -622,8 +638,11 @@ namespace AOO::Frontend {
                 if (target.kind == "pack") {
                     const auto value = packBinding(entry);
                     if (result.table[value].form == TypeForm::Pack || packParameters.contains(value)) {
-                        if (readingPackPattern) return value;
-                        return fail(entry->range, "type.bare-pack", "A pack must be expanded, indexed, iterated or queried.");
+                        if (readingPackPattern || entry->range == bareRuntimePack) return value;
+                        const auto hint = runtimePackPattern && runtimePackPattern->begin <= entry->range.begin
+                            && entry->range.end <= runtimePackPattern->end && runtimePackPattern->file == entry->range.file
+                            ? "To apply a type constructor to every element, write an alias such as `Slice<Ts>... values`." : "";
+                        return fail(entry->range, "type.bare-pack", "A pack must be expanded, indexed, iterated or queried.", hint);
                     }
                     if (const auto known = valueBinding(entry); known != deferred)
                         return asType ? fail(entry->range, "type.name-category", "This pack contains values.") : result.table[known].parts.front();

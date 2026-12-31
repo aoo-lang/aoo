@@ -219,7 +219,7 @@ namespace AOO::Frontend {
             if (!normalized) return before == result.diagnostics.size() ? deferred : error;
             const auto& items = normalized->arguments.items;
             const auto firstNamed = std::ranges::find_if(items, [](const auto& arg) { return arg.name.has_value(); });
-            const auto misplaced = std::find_if(firstNamed, items.end(), [](const auto& arg) { return !arg.name; });
+            const auto misplaced = std::find_if(firstNamed, items.end(), [](const auto& arg) { return !arg.name && !arg.continuation; });
             if (misplaced != items.end())
                 return fail(misplaced->at.source, "type.argument-style", "A positional argument cannot follow a named argument.");
             if (firstNamed == items.begin())

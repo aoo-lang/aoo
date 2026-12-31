@@ -214,8 +214,25 @@ namespace AOO::Frontend {
             const auto& want = result.table[parameter];
             const auto* expr = std::get_if<ExprID>(&operand);
             const auto* name = expr ? use(file, ungroup(file, *expr)) : use(file, std::get<TypeID>(operand));
+            const auto* indexedPack = [&]() -> const NameUse* {
+                if (expr) {
+                    const auto& syntax = ast(file).exprs[ungroup(file, *expr).index].syntax;
+                    if (const auto* index = std::get_if<IndexExpr>(&syntax); index && !index->slice)
+                        return operandName(file, index->operand);
+                } else {
+                    const auto& syntax = ast(file).types[std::get<TypeID>(operand).index].syntax;
+                    if (const auto* index = std::get_if<ArrayType>(&syntax); index && index->length)
+                        return operandName(file, index->element);
+                }
+                return nullptr;
+            }();
+            if (const auto declared = declaredComptimePack(indexedPack); declared != deferred) {
+                if (result.table[declared].form == TypeForm::ValueParameter) return want.form == TypeForm::ValueParameter;
+                return want.form != TypeForm::ValueParameter && traitKindParameters.contains(declared) == traitKindParameters.contains(parameter);
+            }
             const auto* ref = identity(name);
             bool trait = writtenTraitCombination(file, operand);
+            bool typePackElement = false;
             if (ref) {
                 const auto& node = syntaxOf(*ref);
                 const auto* alias = std::get_if<AliasDecl>(&node);
@@ -226,6 +243,7 @@ namespace AOO::Frontend {
                 if (form == TypeForm::ValueArgument || form == TypeForm::ValueParameter || form == TypeForm::ValueExpression)
                     return want.form == TypeForm::ValueParameter;
                 trait |= form == TypeForm::Trait || form == TypeForm::TraitCombination;
+                typePackElement = pack.index > inferred.index && form != TypeForm::Pack;
             }
             if (name && name->target.binding) {
                 const auto& bindings = lexicalBindings(*name);
@@ -236,12 +254,81 @@ namespace AOO::Frontend {
                     trait |= traitKindParameters.contains(bound) || form == TypeForm::Trait || form == TypeForm::TraitCombination;
                 }
             }
-            const bool typeKind = trait || !expr || namesType(file, *expr);
+            const bool typeKind = trait || typePackElement || !expr || namesType(file, *expr);
             if (expr && std::holds_alternative<LiteralExpr>(ast(file).exprs[expr->index].syntax) &&
                 interner.text(std::get<LiteralExpr>(ast(file).exprs[expr->index].syntax).spelling) == "void")
                 return !traitKindParameters.contains(parameter);
             if (want.form == TypeForm::ValueParameter) return !typeKind;
             return typeKind && traitKindParameters.contains(parameter) == trait;
+        }
+
+        inline std::vector<ID> symbolicListSources(SourceRange at) {
+            const auto& resolved = names.at(at.file);
+            const auto selected = resolved.expansionUses.find(at.begin);
+            if (selected == resolved.expansionUses.end()) return {};
+            std::vector<ID> sources;
+            for (const auto used : selected->second) {
+                const auto& name = resolved.uses[used];
+                if (name.target.kind != "pack") return {};
+                const auto pack = packBinding(&name, true);
+                if (!packParameters.contains(pack) && result.table[pack].form != TypeForm::Pack) return {};
+                if (std::ranges::find(sources, pack) == sources.end()) sources.push_back(pack);
+            }
+            if (std::ranges::all_of(sources, [&](ID pack) { return result.table.knownPackLength(pack).has_value(); })) return {};
+            return sources;
+        }
+
+        inline ID symbolicListArgument(FileID file, const ComptimeArgument& arg, std::vector<ID> sources,
+            const GenericFunction& generic, const std::vector<ID>& types, std::size_t slot,
+            std::optional<ID> owner, std::optional<ID> trait) {
+            const auto operand = *arg.value;
+            const auto parameter = generic.parameters[slot];
+            const auto& kind = result.table[parameter];
+            using Kind = DependentExpression::Kind;
+            std::optional<ID> valueType;
+            if (kind.form == TypeForm::ValueParameter) {
+                valueType = specializeMember(substitute(generic, kind.parts.front(), types, nullptr, true), owner, trait);
+                if (*valueType == error) return error;
+            }
+            const auto* name = operandName(file, operand);
+            if (sources.size() == 1 && name && name->target.kind == "pack" && name->expansion == arg.at.source) {
+                const auto at = *name->target.binding;
+                const auto declared = global.bindings.find({at.file, at.begin});
+                const auto source = declared == global.bindings.end() ? sources.front() : declared->second;
+                const auto& element = result.table[source];
+                if (valueType ? element.form == TypeForm::ValueParameter && element.parts.front() == *valueType
+                    : element.form == TypeForm::Parameter && traitKindParameters.contains(source) == traitKindParameters.contains(parameter))
+                    return sources.front();
+            }
+            listPackPatterns.push_back(arg.at.source);
+            struct RestoreBoundary {
+                std::vector<SourceRange>& boundaries;
+                ~RestoreBoundary() { boundaries.pop_back(); }
+            } restore{listPackPatterns};
+            const auto pattern = comptimeArgument(file, operand, generic, types, slot, owner, trait);
+            if (pattern == error) return error;
+            const auto form = valueType ? Kind::Value : std::holds_alternative<TypeID>(operand) ? Kind::Type : Kind::TypePath;
+            auto expression = checker().captureDependent(file, operand, form);
+            if (!expression) return deferred;
+            expression->expansion = expansionContext().path;
+            const auto at = arg.at.source;
+            expression->elementSite = at;
+            const auto& source = index.files.at(file)->sourceBytes;
+            SemanticType shape{TypeForm::Pack, std::string(source.substr(at.begin, at.end - at.begin)), {pattern}};
+            if (valueType) shape.parts.push_back(*valueType);
+            shape.dependentExpression = std::move(expression);
+            return result.table.intern(std::move(shape));
+        }
+
+        inline void appendListPack(std::vector<ID>& into, ID pack) {
+            const auto& shape = result.table[pack];
+            if (result.table.packExpansion(pack)) into.push_back(pack);
+            else if (shape.form == TypeForm::Pack) into.insert(into.end(), shape.parts.begin(), shape.parts.end());
+            else {
+                SemanticType identity{TypeForm::Pack, {}, {pack}};
+                identity.packPatternParameter = pack;
+                into.push_back(result.table.intern(std::move(identity)));
+            }
         }
 
         inline std::optional<ID> explicitArguments(
@@ -257,99 +344,12 @@ namespace AOO::Frontend {
             std::vector<PendingComptimeArgument>* pending = nullptr,
             std::vector<ID>* patterns = nullptr,
             const std::vector<FormatPieceArgument>& pieces = {},
-            std::vector<ValueSpelling>* spellings = nullptr
+            std::vector<ValueSpelling>* spellings = nullptr,
+            bool typeApplication = false
         ) {
             // On a method, only the trailing parameters are named by this list.
             // Keep the outer slots available to substitute dependent value types.
             const auto offset = types.size() - params.items.size();
-            // With a single destination pack, positional arguments and mapped
-            // fragments can be placed before the source pack lengths are known.
-            if (params.items.size() == 1 && params.items.front().pack && pieces.empty()
-                && std::ranges::all_of(list.items, [](const auto& item) {
-                    const auto* arg = std::get_if<ComptimeArgument>(&item);
-                    return arg && arg->value && !arg->name && !arg->useDefault;
-                })) {
-                const auto& resolved = names.at(file);
-                std::vector<ID> sources;
-                for (const auto& item : list.items) {
-                    const auto& arg = std::get<ComptimeArgument>(item);
-                    auto source = deferred;
-                    if (arg.expansion) {
-                        const auto selected = resolved.expansionUses.find(arg.at.source.begin);
-                        if (selected != resolved.expansionUses.end() && selected->second.size() == 1) {
-                            const auto& use = resolved.uses[selected->second.front()];
-                            const auto pack = packBinding(&use, true);
-                            const auto& shape = result.table[pack];
-                            if (packParameters.contains(pack) && shape.form == TypeForm::Parameter) source = pack;
-                            // A forwarded alias can already have fixed elements on either
-                            // side of an expansion whose length is still unknown.
-                            else if (shape.form == TypeForm::Pack
-                                && (shape.packPatternParameter || std::ranges::any_of(shape.parts, [&](ID part) {
-                                    return result.table[part].packPatternParameter.has_value();
-                                }))) source = pack;
-                        }
-                    }
-                    sources.push_back(source);
-                }
-                if (std::ranges::any_of(sources, [&](ID source) { return source != deferred; })) {
-                    std::vector<ID> elements;
-                    for (std::size_t i = 0; i < list.items.size(); ++i) {
-                        const auto& arg = std::get<ComptimeArgument>(list.items[i]);
-                        if (const auto source = sources[i]; source != deferred) {
-                            const auto previous = std::exchange(readingPackPattern, true);
-                            const auto pattern = typeArgument(file, *arg.value);
-                            readingPackPattern = previous;
-                            if (pattern.index <= inferred.index) return pattern;
-                            if (list.items.size() == 1 && pattern == source) {
-                                types[offset] = source;
-                                fixed[offset] = true;
-                                return {};
-                            }
-                            if (const auto& shape = result.table[source]; shape.form == TypeForm::Pack) {
-                                // Map each fixed type now and compose the remaining
-                                // pattern without treating it as a concrete type.
-                                const GenericFunction projection{deferred, {source}};
-                                const auto append = [&](ID item) {
-                                    if (pattern == source) {
-                                        elements.push_back(item);
-                                        return;
-                                    }
-                                    const auto& part = result.table[item];
-                                    const auto element = part.packPatternParameter ? part.parts.front() : item;
-                                    const auto projected = substitute(projection, pattern, {element});
-                                    if (!part.packPatternParameter) elements.push_back(projected);
-                                    else {
-                                        SemanticType mapped{TypeForm::Pack, {}, {projected}};
-                                        mapped.packPatternParameter = part.packPatternParameter;
-                                        elements.push_back(result.table.intern(std::move(mapped)));
-                                    }
-                                };
-                                if (shape.packPatternParameter) append(source);
-                                else for (const auto item : shape.parts) append(item);
-                                continue;
-                            }
-                            SemanticType mapped{TypeForm::Pack, {}, {pattern}};
-                            mapped.packPatternParameter = source;
-                            elements.push_back(result.table.intern(std::move(mapped)));
-                        }
-                        else {
-                            const auto count = result.diagnostics.size();
-                            const auto frames = arg.expansion ? expand(arg.at.source) : std::optional{std::vector{expansionContext()}};
-                            if (!frames) return result.diagnostics.size() == count ? deferred : error;
-                            for (const auto& frame : *frames) {
-                                const auto element = inExpansion(frame, [&] {
-                                    return comptimeArgument(file, *arg.value, generic, types, offset, owner, trait, arg.expansion);
-                                });
-                                if (element.index <= inferred.index) return element;
-                                elements.push_back(element);
-                            }
-                        }
-                    }
-                    types[offset] = elements.size() == 1 ? elements.front() : result.table.pack(std::move(elements));
-                    fixed[offset] = true;
-                    return {};
-                }
-            }
             if (checkingDefinitions) {
                 std::vector<ComptimeArgument> written;
                 bool expanded = false;
@@ -364,6 +364,7 @@ namespace AOO::Frontend {
             std::vector<ExpansionFrame> frames;
             std::vector<const FormatPieceArgument*> text;
             std::vector<ID> declaredArguments;
+            std::map<std::size_t, std::vector<ID>> symbolic;
             const auto append = [&](const ComptimeArgument& arg, const ComptimeArgument* from, ExpansionFrame frame,
                 const FormatPieceArgument* piece = nullptr, ID declared = deferred) {
                 arguments.push_back(arg);
@@ -388,6 +389,11 @@ namespace AOO::Frontend {
                     if (!arg->value) return error;
                     const auto at = arg->at.source;
                     if (sawNamed) return fail(at, "type.positional-argument-order", "Positional arguments must precede named arguments.");
+                    if (typeApplication) if (auto sources = symbolicListSources(at); !sources.empty()) {
+                        symbolic.emplace(arguments.size(), std::move(sources));
+                        append(*arg, arg, expansionContext());
+                        continue;
+                    }
                     const auto count = result.diagnostics.size();
                     const auto expanded = expand(at);
                     if (!expanded) return result.diagnostics.size() == count ? deferred : error;
@@ -433,13 +439,27 @@ namespace AOO::Frontend {
                 const auto limit = namedSuffix(arguments, params, slots, fixed, offset);
                 if (!limit) return error;
                 const auto count = static_cast<std::size_t>(std::ranges::find_if(arguments, [](const auto& a) { return a.name.has_value(); }) - arguments.begin());
+                std::optional<std::size_t> symbolicSlot;
+                if (!symbolic.empty()) {
+                    // A required prefix and suffix consume their own arguments at
+                    // either end. They must be present even if a source pack is empty.
+                    for (std::size_t i = 0; i < *limit; ++i) {
+                        if (params.items[i].pack) {
+                            if (symbolicSlot) return deferred;
+                            symbolicSlot = i;
+                        } else if (!params.items[i].defaults.empty()) return deferred;
+                    }
+                    if (!symbolicSlot || symbolic.begin()->first < *symbolicSlot
+                        || count - symbolic.rbegin()->first - 1 < *limit - *symbolicSlot - 1) return deferred;
+                }
                 std::vector<ArgumentSlot> available;
                 std::vector<bool> defaults;
-                for (std::size_t i = 0; i < *limit; ++i) available.push_back({params.items[i].pack, true});
+                for (std::size_t i = 0; i < *limit; ++i) available.push_back({params.items[i].pack, !symbolicSlot});
                 for (const auto& arg : arguments) defaults.push_back(arg.useDefault);
                 std::map<std::pair<std::size_t, std::size_t>, bool> compatibility;
                 const auto plan = distributePrefix(available, count, defaults, [&](std::size_t slot, std::size_t arg, std::size_t, bool started) {
                     const auto id = generic.parameters[offset + slot];
+                    if (symbolic.contains(arg)) return slot == symbolicSlot;
                     if (arguments[arg].useDefault) return !started && !params.items[slot].defaults.empty();
                     if (declaredArguments[arg] != deferred) return compatibleDeclaration(declaredArguments[arg], id)
                         && (!packParameters.contains(declaredArguments[arg]) || params.items[slot].pack);
@@ -490,13 +510,22 @@ namespace AOO::Frontend {
                     }
                     std::vector<ID> elements;
                     ID declaredPack = deferred;
+                    std::optional<ID> wholePack;
                     for (const auto item : received[i]) {
                         if (spellings) {
                             if (params.items[i].pack) (*spellings)[slot].elements.push_back(sourceSpelling(item));
                             else (*spellings)[slot] = sourceSpelling(item);
                         }
                         const auto& parameter = result.table[generic.parameters[slot]];
-                        if (declaredArguments[item] != deferred) {
+                        if (const auto fragment = symbolic.find(item); fragment != symbolic.end()) {
+                            const auto pack = inExpansion(frames[item], [&] {
+                                return symbolicListArgument(file, arguments[item], fragment->second, generic, types, slot, owner, trait);
+                            });
+                            if (pack.index <= inferred.index) return pack;
+                            if (received[i].size() == 1) wholePack = pack;
+                            else appendListPack(elements, pack);
+                        }
+                        else if (declaredArguments[item] != deferred) {
                             const auto declared = declaredValue(item, slot);
                             if (declared == error) return error;
                             if (!packParameters.contains(declared)) elements.push_back(declared);
@@ -525,12 +554,14 @@ namespace AOO::Frontend {
                         }
                         if (!elements.empty() && elements.back().index <= inferred.index) return elements.back();
                     }
-                    if (params.items[i].pack) types[slot] = declaredPack != deferred && elements.size() == 1
+                    if (wholePack) types[slot] = *wholePack;
+                    else if (params.items[i].pack) types[slot] = declaredPack != deferred && elements.size() == 1
                         ? declaredPack : result.table.pack(std::move(elements));
                     else if (!elements.empty()) types[slot] = elements.front();
                 }
                 return {};
             }
+            if (!symbolic.empty()) return deferred;
             std::vector<std::size_t> frameOf(types.size(), arguments.size());
             bool named = false;
             for (std::size_t i = 0; i < arguments.size(); ++i) {

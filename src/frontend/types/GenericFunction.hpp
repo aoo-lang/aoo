@@ -41,14 +41,20 @@ namespace AOO::Frontend {
                 if (to.form == TypeForm::DependentType && to.dependentExpression->callableForm == kind)
                     return match(table, from.parts.front(), to.parts.front(), arguments, fixed);
             }
-            if (from.form == TypeForm::ValueExpression || from.form == TypeForm::DependentType) return Match::Success;
+            if (from.form == TypeForm::ValueExpression || from.form == TypeForm::DependentType || from.form == TypeForm::PackElement)
+                return Match::Success;
             if (from.form == TypeForm::Mutable && to.form == TypeForm::Primitive && to.name == "void")
                 return match(table, from.parts.front(), actual, arguments, fixed, returnContext);
             if (returnContext && to.form == TypeForm::Nullable && from.form != TypeForm::Nullable)
                 return match(table, pattern, to.parts.front(), arguments, fixed, true);
             if (from.form == TypeForm::Pack && to.form == TypeForm::Pack) {
+                if (from.dependentExpression) return Match::Success;
+                if (const auto whole = table.identityPackExpansion(pattern))
+                    return match(table, *whole, actual, arguments, fixed);
+                const auto variable = [&](ID part) { return table.packExpansion(part); };
+                const auto fragments = std::ranges::count_if(from.parts, variable);
                 const auto expansion = std::ranges::find_if(from.parts, [&](ID part) { return table.identityPackExpansion(part).has_value(); });
-                if (expansion != from.parts.end()) {
+                if (fragments == 1 && expansion != from.parts.end()) {
                     if (to.parts.size() + 1 < from.parts.size()) return Match::ShapeMismatch;
                     const auto first = static_cast<std::size_t>(expansion - from.parts.begin());
                     const auto count = to.parts.size() + 1 - from.parts.size();
@@ -57,6 +63,22 @@ namespace AOO::Frontend {
                             : to.parts[i < first ? i : i + count - 1];
                         const auto expected = i == first ? *table.identityPackExpansion(*expansion) : from.parts[i];
                         const auto fit = match(table, expected, item, arguments, fixed);
+                        if (fit != Match::Success) return fit;
+                    }
+                    return Match::Success;
+                }
+                if (fragments) {
+                    const auto first = std::ranges::find_if(from.parts, variable);
+                    const auto last = std::ranges::find_if(from.parts | std::views::reverse, variable).base();
+                    const auto prefix = static_cast<std::size_t>(first - from.parts.begin());
+                    const auto suffix = static_cast<std::size_t>(from.parts.end() - last);
+                    if (to.parts.size() < prefix + suffix) return Match::ShapeMismatch;
+                    for (std::size_t i = 0; i < prefix; ++i) {
+                        const auto fit = match(table, from.parts[i], to.parts[i], arguments, fixed);
+                        if (fit != Match::Success) return fit;
+                    }
+                    for (std::size_t i = 0; i < suffix; ++i) {
+                        const auto fit = match(table, last[i], to.parts[to.parts.size() - suffix + i], arguments, fixed);
                         if (fit != Match::Success) return fit;
                     }
                     return Match::Success;
@@ -108,12 +130,12 @@ namespace AOO::Frontend {
                 for (auto pack : expansion.packs) {
                     const auto param = std::ranges::find(parameters, pack);
                     if (param != parameters.end()) pack = arguments[param - parameters.begin()];
-                    if (table[pack].form != TypeForm::Pack || table[pack].packPatternParameter
-                        || (length && *length != table[pack].parts.size())) {
+                    const auto known = table.knownPackLength(pack);
+                    if (!known || (length && *length != *known)) {
                         length = {};
                         break;
                     }
-                    length = table[pack].parts.size();
+                    length = known;
                 }
                 auto& width = widths[expansion.offset];
                 if (width && length) *width += *length;

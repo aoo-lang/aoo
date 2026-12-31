@@ -113,7 +113,7 @@ namespace AOO::LSP {
             return id;
         }
 
-        inline std::string typeArgument(Frontend::FileID file, Frontend::TypeOrExpr id, Frontend::SourceRange binding, std::optional<Frontend::ExprID> receiver = {}) {
+        inline std::pair<const Entry*, const Frontend::ComptimeArgumentList*> writtenArguments(Frontend::FileID file, Frontend::TypeOrExpr id) const {
             const auto& tree = session.index->files.at(file)->ast;
             const Frontend::ComptimeArgumentList* arguments = nullptr;
             while (const auto* type = std::get_if<Frontend::TypeID>(&id)) {
@@ -129,6 +129,11 @@ namespace AOO::LSP {
             if (const auto* expr = std::get_if<Frontend::ExprID>(&id); expr && file == ast.file) arguments = callArguments(*expr);
             const auto* use = declarations.primary(file, id);
             const auto* owner = use ? declarations.find(use->target) : nullptr;
+            return {owner, arguments};
+        }
+
+        inline std::string typeArgument(Frontend::FileID file, Frontend::TypeOrExpr id, Frontend::SourceRange binding, std::optional<Frontend::ExprID> receiver = {}) {
+            const auto [owner, arguments] = writtenArguments(file, id);
             const auto at = actual(owner, arguments, binding);
             // The receiver can itself be a field of another generic type.
             if (!at) return {};
@@ -227,6 +232,7 @@ namespace AOO::LSP {
                 const auto it = uses.find(at.begin);
                 if (it == uses.end()) continue;
                 const auto& use = *it->second;
+                if (use.target.kind != "comptime-parameter") continue;
                 if (use.target.binding->file != binding.file || use.target.binding->begin != binding.begin) continue;
                 auto suffix = declarations.text({at.file, use.range.end, at.end});
                 if (suffix.ends_with('!')) suffix.pop_back();
@@ -240,9 +246,52 @@ namespace AOO::LSP {
             auto [file, added] = parameterUses.try_emplace(id);
             if (added) {
                 for (const auto& use : session.resolved.at(id).uses)
-                    if (use.target.kind == "comptime-parameter" && use.target.binding) file->second.emplace(use.range.begin, &use);
+                    if ((use.target.kind == "comptime-parameter" || use.target.kind == "pack") && use.target.binding)
+                        file->second.emplace(use.range.begin, &use);
             }
             return file->second;
+        }
+
+        inline std::string forwardedPackName(const Entry* entry, const Frontend::ComptimeArgumentList* arguments, Frontend::SourceRange binding) const {
+            if (!entry || !entry->comptime || !arguments) return {};
+            const auto& parameters = entry->comptime->items;
+            const auto destination = std::ranges::find_if(parameters, [&](const auto& param) {
+                return param.pack && param.name && param.name->at.source == binding;
+            });
+            if (destination == parameters.end() || std::ranges::count_if(parameters, &Frontend::ComptimeParameter::pack) != 1) return {};
+            const auto prefix = static_cast<std::size_t>(destination - parameters.begin());
+            if (arguments->items.size() != parameters.size()) return {};
+            for (std::size_t i = 0; i < parameters.size(); ++i) {
+                const auto* arg = std::get_if<Frontend::ComptimeArgument>(&arguments->items[i]);
+                if (!arg || !arg->value || arg->name || arg->useDefault || arg->expansion != (i == prefix)) return {};
+                if (i != prefix && !parameters[i].defaults.empty()) return {};
+            }
+            const auto& arg = std::get<Frontend::ComptimeArgument>(arguments->items[prefix]);
+            const auto* use = declarations.primary(arg.at.source.file, *arg.value);
+            if (!use || use->target.kind != "pack" || use->expansion != arg.at.source || !use->target.binding
+                || source(session.index->files.at(arg.at.source.file)->ast, *arg.value) != use->range) return {};
+            return declarations.text(use->range);
+        }
+
+        inline std::string packSubstitution(Frontend::ExprID reference, const Entry& entry, Frontend::SourceRange binding) const {
+            if (entry.comptime && entry.comptime->at.source.file == binding.file
+                && entry.comptime->at.source.begin <= binding.begin && binding.end <= entry.comptime->at.source.end)
+                return forwardedPackName(&entry, callArguments(reference), binding);
+            const auto& syntax = ast.exprs[reference.index].syntax;
+            if (const auto* access = std::get_if<Frontend::MemberExpr>(&syntax)) {
+                const auto receiver = origin(access->operand);
+                const auto* base = resolved[receiver.index];
+                if (!base || instanceMembers.contains(receiver.index)) return {};
+                if (base->kind == SymbolKind::Self) return declarations.text(binding);
+                if (!base->type) return {};
+                const auto [owner, arguments] = writtenArguments(base->name.file, *base->type);
+                return forwardedPackName(owner, arguments, binding);
+            }
+            if (const auto* path = std::get_if<Frontend::PathExpr>(&syntax)) {
+                const auto [owner, arguments] = writtenArguments(ast.file, path->base);
+                return forwardedPackName(owner, arguments, binding);
+            }
+            return {};
         }
 
         inline std::string substitution(Frontend::ExprID reference, const Entry& entry, Frontend::SourceRange binding) {
@@ -449,23 +498,29 @@ namespace AOO::LSP {
             if (instanceMembers.contains(reference.index)) return {};
             const auto* entry = resolved[reference.index];
             if (!entry || (!entry->owner && !entry->comptime)) return declarations.text(at);
-            return substituteType(at, [&](Frontend::SourceRange binding) { return substitution(reference, *entry, binding); });
+            return substituteType(at, [&](Frontend::SourceRange binding) { return substitution(reference, *entry, binding); },
+                [&](Frontend::SourceRange binding) { return packSubstitution(reference, *entry, binding); });
         }
 
-        inline std::string substituteType(Frontend::SourceRange at, auto bindingValue) {
+        inline std::string substituteType(Frontend::SourceRange at, auto bindingValue, auto packValue) {
             const auto& uses = parameters(at.file);
             std::string result;
             for (auto it = uses.lower_bound(at.begin); it != uses.end() && it->first < at.end; ++it) {
                 const auto& use = *it->second;
-                auto value = bindingValue(*use.target.binding);
+                const bool pack = use.target.kind == "pack";
+                auto value = pack ? packValue(*use.target.binding) : bindingValue(*use.target.binding);
                 if (value.empty() || value == "auto") return {};
                 const auto suffix = declarations.text({at.file, use.range.end, at.end});
-                if (const auto tail = llvm::StringRef(suffix).ltrim(); !tail.empty() && std::string_view("*?![").contains(tail.front()))
+                if (const auto tail = llvm::StringRef(suffix).ltrim(); !pack && !tail.empty() && std::string_view("*?![").contains(tail.front()))
                     value = suffixBase(std::move(value));
                 result += declarations.text({at.file, at.begin, use.range.begin}) + value;
                 at.begin = use.range.end;
             }
             return result + declarations.text(at);
+        }
+
+        inline std::string substituteType(Frontend::SourceRange at, auto bindingValue) {
+            return substituteType(at, bindingValue, [&](Frontend::SourceRange binding) { return declarations.text(binding); });
         }
 
         inline bool slicing(const Frontend::IndexExpr& index) {

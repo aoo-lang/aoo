@@ -440,7 +440,7 @@ namespace AOO::Frontend {
             // A direct length parameter retains its binding identity even if
             // substitution must later reevaluate the source of its use.
             if (shape.lengthParameter) shape.dependentExpression.reset();
-            if (shape.form == TypeForm::PackElement) shape.packIndexSource.reset();
+            if (shape.form == TypeForm::PackElement) shape.packSite.reset();
             for (auto& part : shape.parts) part = canonicalDefinitionType(part, checked);
             for (auto& capture : shape.captures) capture = canonicalDefinitionType(capture, checked);
             const auto canonical = result.table.intern(std::move(shape));

@@ -319,7 +319,8 @@ namespace AOO::Frontend {
             const auto& node = ast(file).exprs[id.index];
             const auto expected = targetType.type;
             const auto* base = operandName(file, subscript.operand);
-            if (const auto pack = packBinding(base); result.table[pack].form == TypeForm::Pack) {
+            const auto pack = packBinding(base);
+            if (result.table.knownPackLength(pack)) {
                 const auto index = packIndex(file, subscript, pack);
                 if (!index) return error;
                 record(file, id).packElement = *index;
@@ -335,6 +336,15 @@ namespace AOO::Frontend {
                 record(file, subscript.operand).packElement = *index;
                 record(file, subscript.operand).type = result.table.valueType(element);
                 return result.table.valueType(element);
+            }
+            const auto declared = declaredComptimePack(base);
+            if (const auto& value = result.table[declared]; value.form == TypeForm::ValueParameter) {
+                const auto usize = result.table.primitive("usize");
+                const auto index = constantExpression(file, subscript.index, fixedType(usize));
+                if (index == error) return error;
+                if (subscript.slice || (concreteType(index) && (!integerType(index) || !result.table[index].name.starts_with('u'))))
+                    return fail(ast(file).exprs[subscript.index.index].source, "type.pack-index", "A parameter pack index must be an unsigned compile-time value.");
+                return specializeBinding(value.parts.front(), base->range);
             }
             const auto container = expression(file, subscript.operand, fixedType(deferred), false, ExpressionUse::Projection);
             const auto& shape = result.table[container];

@@ -302,8 +302,18 @@ namespace AOO::Frontend {
                 if (argument.index <= inferred.index) continue;
                 expression.bindings.emplace(site, argument);
                 dependent |= !concreteType(argument);
+                if (runtimePackPattern && name.expansion == runtimePackPattern && !selectedPackElement(name)) {
+                    const auto selection = packBinding(&name);
+                    if (result.table[selection].runtimePackSource
+                        && std::ranges::find(expression.runtimeSelections, selection) == expression.runtimeSelections.end()) {
+                        expression.runtimeBoundary = runtimePackPattern;
+                        expression.runtimeSelections.push_back(selection);
+                        dependent = true;
+                    }
+                }
             }
             if (!dependent) return {};
+            if (expression.runtimeBoundary) expression.expansion = expansionContext().path;
             if (typed && current && current->contains(at)) {
                 expression.owner = current->owner;
                 expression.trait = current->trait;
@@ -346,9 +356,8 @@ namespace AOO::Frontend {
                     continue;
                 }
                 if (param.defaults.empty()) continue;
-                const auto previous = std::exchange(readingPackPattern, param.pack);
-                const auto expected = type(file, *param.type);
-                readingPackPattern = previous;
+                const auto expected = runtimeParameterType(file, param);
+                if (param.pack && !concreteType(expected)) continue;
                 for (auto expr : param.defaults) checkGenericDefault(file, expr, expected);
             }
         }

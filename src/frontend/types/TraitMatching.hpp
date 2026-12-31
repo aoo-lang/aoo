@@ -1,5 +1,6 @@
 #pragma once
 
+#include "syntax/lexer.hpp"
 #include "TypeExpressions.hpp"
 
 namespace AOO::Frontend {
@@ -327,7 +328,7 @@ namespace AOO::Frontend {
             std::vector<ID> values(params->items.size(), deferred);
             std::vector<bool> supplied(values.size());
             ComptimeDefaultSites defaults;
-            if (auto issue = checker().explicitArguments(file, args, *params, pattern->second, values, supplied, defaults)) return *issue;
+            if (auto issue = checker().explicitArguments(file, args, *params, pattern->second, values, supplied, defaults, {}, {}, nullptr, nullptr, {}, nullptr, !path)) return *issue;
             for (std::size_t i = 0; i < values.size(); ++i) {
                 if (values[i] == deferred && (params->items[i].pack || !params->items[i].defaults.empty())) values[i] = defaultArgument(*params, pattern->second, values, i);
                 if (values[i] == deferred) return path ? missingPathTraitArguments(args.at.source)
@@ -929,7 +930,8 @@ namespace AOO::Frontend {
                             std::vector<ID> arguments(pattern.parameters.size(), deferred);
                             const std::vector<bool> fixed(arguments.size());
                             if (pattern.match(result.table, pattern.signature, owner, arguments, fixed) != GenericFunction::Match::Success
-                                || std::ranges::any_of(arguments, [&](ID value) { return !concreteType(value); })) continue;
+                                || std::ranges::any_of(arguments, [&](ID value) { return !concreteType(value); })
+                                || runtimeType(substitute(pattern, pattern.signature, arguments)) != owner) continue;
                             ArgumentFailure ignored;
                             const auto at = ast(impl.implementation.file).decls[impl.implementation.declaration.index].source;
                             if (!requirements(*impl.parameters, arguments, at, {}, {}, &ignored)) continue;
@@ -1199,6 +1201,66 @@ namespace AOO::Frontend {
             }
         }
 
+        struct SignatureParameter {
+            ID type;
+            std::size_t slot;
+            bool pack = false;
+            bool ownerSized = false;
+        };
+
+        inline std::vector<SignatureParameter> signatureParameters(const Parameters& params, ID signature,
+            const std::vector<ID>& methodParameters = {}) {
+            const auto& table = result.table;
+            const auto& parts = table[signature].parts;
+            std::vector<SignatureParameter> parameters;
+            if (parts.size() != params.items.size() + 1) return parameters;
+            const GenericFunction generic;
+            const ComptimeParameterList empty{};
+            const Deduction deduction{empty, generic};
+            for (std::size_t slot = 0; slot < params.items.size(); ++slot) {
+                const auto type = parts[slot + 1];
+                if (!params.items[slot].pack) {
+                    parameters.push_back({type, slot});
+                    continue;
+                }
+                const auto written = table.valueType(type);
+                const auto pack = checker().runtimePack(written, generic, true);
+                const auto length = pack.length(table, deduction);
+                const auto bound = [&](ID element) { return bindingType(element, table[type].form == TypeForm::Mutable); };
+                if (length && std::ranges::all_of(pack.sources, [&](const auto& source) {
+                    return source.length(table, deduction) == length;
+                })) {
+                    for (std::size_t i = 0; i < *length; ++i)
+                        parameters.push_back({bound(checker().instantiatedRuntimeElement(pack, written, i, *length, {})), slot});
+                    continue;
+                }
+                const bool ownerSized = std::ranges::any_of(pack.sources, [&](const auto& source) {
+                    return source.remainder && std::ranges::find(methodParameters, *source.remainder) == methodParameters.end();
+                });
+                // A source can have fixed ends even when its middle has no
+                // length yet. Keep the selected element type around that middle.
+                if (pack.sources.size() == 1 && pack.sources.front().remainder && !pack.calculationBoundary) {
+                    const auto& source = pack.sources.front();
+                    const auto project = [&](ID element) {
+                        return bound(checker().projectRuntimePack(pack, written, [&](const auto&) { return element; }));
+                    };
+                    for (const auto element : source.fixed | std::views::take(source.prefix))
+                        parameters.push_back({project(element), slot});
+                    auto selection = source.selection;
+                    if (selection == written) selection = *source.remainder;
+                    else if (!source.fixed.empty()) {
+                        auto marker = table[selection];
+                        marker.runtimePackSource = source.remainder;
+                        selection = result.table.intern(std::move(marker));
+                    }
+                    parameters.push_back({project(selection), slot, true, ownerSized});
+                    for (const auto element : source.fixed | std::views::drop(source.prefix))
+                        parameters.push_back({project(element), slot});
+                } else parameters.push_back({type, slot, true, ownerSized});
+            }
+            return parameters;
+        }
+
         inline std::optional<TraitTarget> traitMethod(
             ID owner,
             const ImplementedTrait& impl,
@@ -1232,15 +1294,45 @@ namespace AOO::Frontend {
             }
             const auto& params = methodParameters(ref);
             if ((params ? params->items.size() : 0) != args.size()) return {};
-            const auto sig = concreteSignature != deferred ? concreteSignature : traitSignature(ref, owner, impl.identity, args);
+            const auto* definition = ref != requirement && fn ? &std::get<FunctionDecl>(syntaxOf(ref)) : nullptr;
+            const bool definitionPacked = definition && runtimePacks(definition->parameters);
+            const auto sig = concreteSignature != deferred ? concreteSignature
+                : traitSignature(definitionPacked ? requirement : ref, owner, impl.identity, args);
             if (sig.index <= inferred.index) return {};
+            std::vector<std::size_t> implementationSlots;
+            // With only one pack in the same position, the signature determines
+            // every slot on both sides from the same count.
+            const bool sharedSlots = definitionPacked && std::ranges::count(fn->parameters.items, true, &Parameter::pack) == 1
+                && std::ranges::equal(fn->parameters.items, definition->parameters.items, [](const Parameter& a, const Parameter& b) {
+                    return a.pack == b.pack && !a.expansion && !b.expansion;
+                });
+            if (definitionPacked && !sharedSlots) {
+                const auto written = traitSignature(ref, owner, impl.identity, args);
+                if (written.index <= inferred.index) return {};
+                const auto parameters = signatureParameters(definition->parameters, written);
+                const auto expected = signatureParameters(fn->parameters, traitSignature(requirement, owner, impl.identity, args));
+                if (parameters.size() != expected.size()) return {};
+                for (std::size_t i = 0; i < parameters.size(); ++i) {
+                    const auto& param = parameters[i];
+                    if (param.pack != expected[i].pack) return {};
+                    if (param.pack) {
+                        const auto count = std::ranges::count(parameterSlots, expected[i].slot);
+                        implementationSlots.insert(implementationSlots.end(), count, param.slot);
+                    } else implementationSlots.push_back(param.slot);
+                }
+                if (implementationSlots.size() + 1 != result.table[sig].parts.size()) return {};
+            }
             std::vector<ID> key{owner, impl.identity};
             key.insert(key.end(), args.begin(), args.end());
-            auto id = checker().functionInstance(at, ref, key, sig, owner, parameterSlots);
+            auto id = checker().functionInstance(at, ref, key, sig, owner, definition && !sharedSlots ? implementationSlots : parameterSlots);
             if (!id) return {};
             auto& instance = result.instances[*id];
             instance.trait = impl.identity;
             instance.defaultMethod = ref == requirement;
+            if (fn) {
+                instance.traitRequirement = requirement;
+                if (definition) instance.traitParameterSlots = parameterSlots;
+            }
             if (fn && impl.pointerForwarded && checker().dispatchRestriction(requirement).empty()) {
                 instance.defaultMethod = false;
                 const auto dispatched = dispatchSignature(sig, impl.identity, fn->parameters.items.front().mutableReceiver);
@@ -1333,34 +1425,119 @@ namespace AOO::Frontend {
         }
 
         inline bool matchingSignature(DeclarationRef requirement, DeclarationRef definition, ID owner, ID trait, bool independentOnly = false) {
+            std::vector<std::pair<SourceRange, SourceRange>> listBoundaries;
+            const auto sameSyntax = [&](const DependentExpression& a, const DependentExpression& b, const auto& compare) {
+                if (a.kind != b.kind) return false;
+                const auto range = [&](const DependentExpression& value) {
+                    using Kind = DependentExpression::Kind;
+                    return operandRange(value.file, value.kind == Kind::Type ? TypeOrExpr{TypeID{value.node}} : TypeOrExpr{ExprID{value.node}});
+                };
+                const auto first = range(a);
+                const auto second = range(b);
+                const auto source = [&](SourceRange at) {
+                    return SourceFile{at.file, {}, std::string(index.files.at(at.file)->sourceBytes.substr(at.begin, at.end - at.begin))};
+                };
+                const auto left = source(first);
+                const auto right = source(second);
+                const auto lexedLeft = detail::Scanner(left).scan();
+                const auto lexedRight = detail::Scanner(right).scan();
+                const auto uses = [&](SourceRange at) {
+                    std::map<std::size_t, const NameUse*> result;
+                    for (const auto& name : names.at(at.file).uses)
+                        if (name.range.begin >= at.begin && name.range.end <= at.end && name.range.begin < at.end)
+                            result.try_emplace(name.range.begin - at.begin, &name);
+                    return result;
+                };
+                const auto leftUses = uses(first);
+                const auto rightUses = uses(second);
+                const auto selection = [&](const NameUse& l, const NameUse& r) {
+                    if (l.expansion.has_value() != r.expansion.has_value()) return false;
+                    if (!l.expansion) return true;
+                    const auto boundary = [&](const auto& pair) { return pair.first == *l.expansion && pair.second == *r.expansion; };
+                    if (std::ranges::any_of(listBoundaries, boundary)) return true;
+                    if (l.expansion->begin < first.begin || r.expansion->begin < second.begin) return false;
+                    // Within this expression, the corresponding expansion must
+                    // start at the same token, regardless of whitespace.
+                    const auto ordinal = [](const auto& lexed, SourceRange span, SourceRange expansion) {
+                        return std::ranges::lower_bound(lexed.tokens, expansion.begin - span.begin, {},
+                            [](const Token& token) { return token.range.begin; }) - lexed.tokens.begin();
+                    };
+                    return ordinal(lexedLeft, first, *l.expansion) == ordinal(lexedRight, second, *r.expansion);
+                };
+                return std::ranges::equal(lexedLeft.tokens, lexedRight.tokens, [&](const Token& l, const Token& r) {
+                    if (l.kind != r.kind) return false;
+                    const auto lUse = leftUses.find(l.range.begin);
+                    const auto rUse = rightUses.find(r.range.begin);
+                    if ((lUse == leftUses.end()) != (rUse == rightUses.end())) return false;
+                    if (lUse != leftUses.end()) {
+                        const auto& ln = *lUse->second;
+                        const auto& rn = *rUse->second;
+                        if (ln.target.binding.has_value() != rn.target.binding.has_value()) return false;
+                        if (ln.target.binding) {
+                            const auto& ls = *ln.target.binding;
+                            const auto& rs = *rn.target.binding;
+                            const auto lb = a.bindings.find({ls.file, ls.begin});
+                            const auto rb = b.bindings.find({rs.file, rs.begin});
+                            if (lb != a.bindings.end() && rb != b.bindings.end())
+                                return selection(ln, rn) && compare(lb->second, rb->second);
+                            if (ls != rs) return false;
+                        }
+                        if (ln.target.identity != rn.target.identity) return false;
+                    }
+                    return left.bytes().substr(l.range.begin, l.range.end - l.range.begin)
+                        == right.bytes().substr(r.range.begin, r.range.end - r.range.begin);
+                });
+            };
             const auto equivalent = [&](this const auto& compare, ID want, ID got) -> bool {
                 if (want == got) return true;
                 const auto& a = result.table[want];
                 const auto& b = result.table[got];
-                if (a.form != b.form || a.name != b.name) return false;
-                if (a.form == TypeForm::DependentType)
-                    return a.dependentExpression->reflectionSpace
-                        && a.dependentExpression->reflectionSpace == b.dependentExpression->reflectionSpace
-                        && compare(a.parts.front(), b.parts.front());
-                if (a.parts.empty() && a.captures.empty()) return false;
+                if (a.form != b.form) return false;
                 const auto same = [&](ID first, ID second) { return compare(first, second); };
+                if (a.form == TypeForm::Pack && (a.dependentExpression || b.dependentExpression)) {
+                    if (!a.dependentExpression || !b.dependentExpression) return false;
+                    listBoundaries.emplace_back(a.dependentExpression->elementSite, b.dependentExpression->elementSite);
+                    const auto equivalent = std::ranges::equal(a.parts, b.parts, same)
+                        && (a.parts.front().index > inferred.index || sameSyntax(*a.dependentExpression, *b.dependentExpression, same));
+                    listBoundaries.pop_back();
+                    return equivalent;
+                }
+                if (a.runtimePackSource || b.runtimePackSource) {
+                    if (!a.runtimePackSource || !b.runtimePackSource || a.packSite.has_value() != b.packSite.has_value()) return false;
+                    const auto matches = [&](const auto& boundary) { return boundary.first == *a.packSite && boundary.second == *b.packSite; };
+                    return (!a.packSite || std::ranges::any_of(listBoundaries, matches))
+                        && compare(*a.runtimePackSource, *b.runtimePackSource) && std::ranges::equal(a.parts, b.parts, same);
+                }
+                if (a.form == TypeForm::DependentType) {
+                    const auto& from = *a.dependentExpression;
+                    const auto& to = *b.dependentExpression;
+                    if (from.reflectionSpace || to.reflectionSpace)
+                        return a.name == b.name && from.reflectionSpace == to.reflectionSpace && compare(a.parts.front(), b.parts.front());
+                    if (from.kind == DependentExpression::Kind::Type || from.kind == DependentExpression::Kind::TypePath)
+                        if (from.elementSite.end && to.elementSite.end) return sameSyntax(from, to, same);
+                    return false;
+                }
+                if (a.name != b.name) return false;
+                if (a.parts.empty() && a.captures.empty()) return false;
                 if (!std::ranges::equal(a.parts, b.parts, same) || !std::ranges::equal(a.captures, b.captures, same)) return false;
                 auto normalized = b;
                 normalized.parts = a.parts;
                 normalized.captures = a.captures;
+                if (!listBoundaries.empty()) {
+                    if (a.form == TypeForm::PackElement) normalized.packSite = a.packSite;
+                    if (a.lengthParameter && b.lengthParameter && compare(*a.lengthParameter, *b.lengthParameter))
+                        normalized.lengthParameter = a.lengthParameter;
+                    if (a.dependentExpression && b.dependentExpression
+                        && a.dependentExpression->kind == DependentExpression::Kind::Value
+                        && b.dependentExpression->kind == DependentExpression::Kind::Value
+                        && sameSyntax(*a.dependentExpression, *b.dependentExpression, same))
+                        normalized.dependentExpression = a.dependentExpression;
+                }
                 return a == normalized;
             };
             const auto matches = [&](ID want, ID got) {
                 return equivalent(want, got) || (independentOnly && (!concreteType(want) || !concreteType(got)));
             };
-            if (const auto* expected = std::get_if<FunctionDecl>(&syntaxOf(requirement))) {
-                const auto& actual = std::get<FunctionDecl>(syntaxOf(definition));
-                if (!std::ranges::equal(expected->parameters.items, actual.parameters.items, [](const Parameter& a, const Parameter& b) {
-                    return a.pack == b.pack && a.receiver == b.receiver && a.transfer == b.transfer
-                        && (!a.receiver || a.transfer || a.mutableReceiver == b.mutableReceiver);
-                })) return false;
-                if (contractPaths(*expected) != contractPaths(actual)) return false;
-            }
             const auto& declared = methodParameters(requirement);
             const auto& supplied = methodParameters(definition);
             if (declared.has_value() != supplied.has_value()) return false;
@@ -1382,12 +1559,71 @@ namespace AOO::Frontend {
             }
             const auto want = traitSignature(requirement, owner, trait, expected->parameters);
             const auto got = traitSignature(definition, owner, trait, expected->parameters);
-            if (equivalent(want, got)) return true;
-            if (!independentOnly) return false;
             const auto& a = result.table[want];
             const auto& b = result.table[got];
-            if (a.form != TypeForm::Closure || b.form != TypeForm::Closure) return true;
-            return a.transfers == b.transfers && std::ranges::equal(a.parts, b.parts, matches);
+            const auto* required = std::get_if<FunctionDecl>(&syntaxOf(requirement));
+            if (!required) {
+                if (equivalent(want, got)) return true;
+                if (!independentOnly) return false;
+                if (a.form != TypeForm::Closure || b.form != TypeForm::Closure) return true;
+                return a.transfers == b.transfers && std::ranges::equal(a.parts, b.parts, matches);
+            }
+            const auto& provided = std::get<FunctionDecl>(syntaxOf(definition));
+            const auto& left = required->parameters.items;
+            const auto& right = provided.parameters.items;
+            const auto markers = [](const Parameter& first, const Parameter& second) {
+                return first.receiver == second.receiver && first.transfer == second.transfer
+                    && (!first.receiver || first.transfer || first.mutableReceiver == second.mutableReceiver);
+            };
+            const auto leftPaths = contractPaths(*required);
+            const auto rightPaths = contractPaths(provided);
+            const bool sameLayout = std::ranges::equal(left, right, [&](const auto& first, const auto& second) {
+                return first.pack == second.pack && markers(first, second);
+            }) && leftPaths == rightPaths;
+            if (sameLayout) {
+                for (std::size_t i = 0; i < left.size(); ++i)
+                    if (left[i].pack) listBoundaries.emplace_back(left[i].at.source, right[i].at.source);
+                if (equivalent(want, got)) return true;
+                listBoundaries.clear();
+            }
+            if (a.form != TypeForm::Closure || b.form != TypeForm::Closure) return sameLayout && independentOnly;
+            if (a.parts.size() != left.size() + 1 || b.parts.size() != right.size() + 1)
+                return sameLayout && independentOnly && a.transfers == b.transfers && std::ranges::equal(a.parts, b.parts, matches);
+            const auto first = signatureParameters(required->parameters, want, expected->parameters);
+            const auto second = signatureParameters(provided.parameters, got, expected->parameters);
+            const auto compareParameter = [&](const SignatureParameter& p, const SignatureParameter& q) {
+                if (p.pack != q.pack || p.ownerSized != q.ownerSized || !markers(left[p.slot], right[q.slot])) return false;
+                // Non-owning mutability is observable even for dependent types.
+                if ((result.table[p.type].form == TypeForm::Mutable) != (result.table[q.type].form == TypeForm::Mutable)) return false;
+                const auto fields = [](const auto& paths, std::size_t slot) {
+                    return std::ranges::subrange(paths.lower_bound({slot, {}}), paths.lower_bound({slot + 1, {}}))
+                        | std::views::transform([](const auto& path) -> const auto& { return path.second; });
+                };
+                if (!std::ranges::equal(fields(leftPaths, p.slot), fields(rightPaths, q.slot))) return false;
+                if (p.pack) listBoundaries.emplace_back(left[p.slot].at.source, right[q.slot].at.source);
+                const bool match = matches(p.type, q.type);
+                if (p.pack) listBoundaries.pop_back();
+                return match;
+            };
+            if (!matches(a.parts.front(), b.parts.front())) return false;
+            if (std::ranges::equal(first, second, compareParameter)) return true;
+            if (!independentOnly) return false;
+            const auto ownerSized = &SignatureParameter::ownerSized;
+            const auto firstUnknown = std::ranges::find_if(first, ownerSized);
+            const auto secondUnknown = std::ranges::find_if(second, ownerSized);
+            if (firstUnknown == first.end() && secondUnknown == second.end()) return false;
+            if (firstUnknown == first.end() && std::ranges::count(second, false, ownerSized) > std::ssize(first)) return false;
+            if (secondUnknown == second.end() && std::ranges::count(first, false, ownerSized) > std::ssize(second)) return false;
+            // Until the owner is instantiated, compare the positions that
+            // cannot move and require the same caller-sized packs.
+            const auto prefix = std::min(firstUnknown - first.begin(), secondUnknown - second.begin());
+            if (!std::ranges::equal(first | std::views::take(prefix), second | std::views::take(prefix), compareParameter)) return false;
+            const auto tail = std::min(std::ranges::find_if(first | std::views::reverse, ownerSized) - first.rbegin(),
+                std::ranges::find_if(second | std::views::reverse, ownerSized) - second.rbegin());
+            if (!std::ranges::equal(first | std::views::reverse | std::views::take(tail),
+                second | std::views::reverse | std::views::take(tail), compareParameter)) return false;
+            const auto callerSized = [](const SignatureParameter& part) { return part.pack && !part.ownerSized; };
+            return std::ranges::equal(first | std::views::filter(callerSized), second | std::views::filter(callerSized), compareParameter);
         }
     };
 } // namespace AOO::Frontend

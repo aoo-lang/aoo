@@ -118,6 +118,8 @@ namespace AOO::Frontend {
         std::optional<TypeForm> callableForm{};
         std::optional<ReflectionSpace> reflectionSpace{};
         std::vector<CallableExpansion> callableExpansions{};
+        std::optional<SourceRange> runtimeBoundary{};
+        std::vector<SemanticTypeID> runtimeSelections{};
         inline auto operator<=>(const DependentExpression&) const = default;
     };
 
@@ -136,10 +138,11 @@ namespace AOO::Frontend {
         std::optional<ConstantTarget> variant{};
         std::optional<ConstantFunction> function{};
         std::optional<DependentExpression> dependentExpression{};
-        std::optional<SourceRange> packIndexSource{};
+        std::optional<SourceRange> packSite{};
         std::optional<SemanticTypeID> packPatternParameter{};
         bool emptySlice = false;
         std::optional<SourceRange> literalAddress{};
+        std::optional<SemanticTypeID> runtimePackSource{};
         inline std::strong_ordering operator<=>(const SemanticType&) const = default;
     };
 
@@ -165,6 +168,7 @@ namespace AOO::Frontend {
             SemanticType type;
             unsigned display;
             bool application;
+            bool knownPackLength;
         };
         std::deque<Entry> entries;
         std::map<SemanticType, SemanticTypeID> ids;
@@ -184,7 +188,7 @@ namespace AOO::Frontend {
             } else {
                 for (std::size_t i = 0; i != other.size(); ++i) {
                     const auto& item = other.at(SemanticTypeID{i});
-                    append(item.type, item.display, item.application);
+                    append(item.type, item.display, item.application, item.knownPackLength);
                 }
             }
         }
@@ -207,10 +211,10 @@ namespace AOO::Frontend {
                 if (const auto found = graph->ids.find(type); found != graph->ids.end()) return found->second;
             return {};
         }
-        inline SemanticTypeID append(SemanticType type, unsigned display, bool application) {
+        inline SemanticTypeID append(SemanticType type, unsigned display, bool application, bool knownPackLength) {
             const SemanticTypeID id{size()};
             ids.emplace(type, id);
-            entries.push_back({std::move(type), display, application});
+            entries.push_back({std::move(type), display, application, knownPackLength});
             return id;
         }
     };
@@ -266,9 +270,11 @@ namespace AOO::Frontend {
             if (const auto id = graph.find(type)) return *id;
             unsigned size = 1;
             bool application = type.form == TypeForm::Nominal || type.form == TypeForm::Trait || type.form == TypeForm::Nullable;
+            bool knownLength = type.form == TypeForm::Pack && !type.packPatternParameter && !type.dependentExpression;
             for (auto part : type.parts) {
                 size = std::min(displayLimit + 1, size + displaySize(part));
                 application |= containsApplication(part);
+                if (knownLength && packExpansion(part)) knownLength = false;
             }
             if (type.form == TypeForm::Range || type.form == TypeForm::InclusiveRange) size *= 2;
             for (auto capture : type.captures) size = std::min(displayLimit + 1, size + displaySize(capture));
@@ -295,7 +301,7 @@ namespace AOO::Frontend {
                 size = std::min(displayLimit + 1, size + copies * displaySize(element));
                 start = end;
             }
-            return graph.append(std::move(type), size, application);
+            return graph.append(std::move(type), size, application, knownLength);
         }
 
         inline void trialCopies(bool enable) { graph.trialCopies(enable); }
@@ -318,6 +324,15 @@ namespace AOO::Frontend {
             if (shape.form == TypeForm::Pack && shape.parts.size() == 1 && shape.packPatternParameter == shape.parts.front())
                 return shape.packPatternParameter;
             return {};
+        }
+        inline bool packExpansion(SemanticTypeID id) const {
+            const auto& shape = (*this)[id];
+            return shape.form == TypeForm::Pack && (shape.packPatternParameter || shape.dependentExpression);
+        }
+        inline std::optional<std::size_t> knownPackLength(SemanticTypeID id) const {
+            const auto& entry = graph.at(id);
+            if (!entry.knownPackLength) return {};
+            return entry.type.parts.size();
         }
         inline SemanticTypeID wrap(TypeForm form, SemanticTypeID element, std::optional<std::uint64_t> length = {}) {
             if (element == deferred || element == error) return element;
@@ -516,6 +531,7 @@ namespace AOO::Frontend {
                 return text + ")";
             }
             if (type.form == TypeForm::Pack) {
+                if (type.dependentExpression) return type.name;
                 std::string text;
                 for (std::size_t i = 0; i < type.parts.size(); ++i)
                     appendSpelling(text, spelling(type.parts[i], contextual,
@@ -945,6 +961,8 @@ namespace AOO::Frontend {
         std::map<ExpansionPath, TypedExpansion> expansions{};
         std::vector<std::size_t> parameterSlots{};
         std::vector<ValueSpelling> callSpelling{};
+        std::optional<DeclarationRef> traitRequirement{};
+        std::vector<std::size_t> traitParameterSlots{};
         std::map<std::size_t, SemanticTypeID> parameterDefaults{};
         std::set<std::size_t> emptyExpansions{};
         bool incompleteChecks = false;

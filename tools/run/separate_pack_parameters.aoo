@@ -1,0 +1,88 @@
+trait Sink<type... Ts> { u64 put(self, Ts... values); }
+
+type Printer {
+    trait Sink<u8, u16> { u64 put(self, u8 small, u16 large) => (small as u64) * 1000 + (large as u64); }
+    trait Sink<u64> { u64 put(self, u64 value) => value; }
+    trait Sink<> { u64 put(self) => 17; }
+}
+
+type Packed<type... Ts> {
+    trait Sink<...Ts> { u64 put(self, Ts... values) => ...+(values as u64); }
+}
+
+type Tee<type... Us> {
+    trait Sink<u8, ...Us> {
+        u64 put(self, u8 first, Us... rest) {
+            u64! total = (first as u64) + (rest:len as u64) * 100;
+            ...(total += rest as u64);
+            return total;
+        }
+    }
+}
+
+trait Single { usize size(self, u8 value); }
+type Group<type... Us> {
+    trait Single { usize size(self, Us... values) => values:len + (values[0] as usize); }
+}
+
+u32! drops = 0;
+u32! dropped = 0;
+type Tracked<u32 Bit> { ~self { drops++; dropped |= Bit; } }
+type Pair { public Tracked<4> first; public Tracked<8> second; }
+
+trait Ownership<type... Ts> {
+    void own(self, ~Ts... items);
+}
+trait Editing<type... Ts> {
+    void edit(self, Ts!... items);
+    void part(self, Ts... items, Pair pair) ~pair.first;
+    u16 defaulted(self, Ts... items, u16 tail := 1000);
+}
+type Inspector {
+    trait Ownership<Tracked<1>, Tracked<2>> {
+        void own(self, ~Tracked<1>! first, ~Tracked<2> second) {}
+    }
+    trait Editing<u8, u16> {
+        void edit(self, u8! small, u16! large) { small++; large += 2; }
+        void part(self, u8 small, u16 large, Pair both) ~both.first {}
+        u16 defaulted(self, u8 small, u16 large, u16 extra) => large + extra;
+    }
+}
+
+i32 main() {
+    Printer printer = {};
+    Packed<u8, u16> packed = {};
+    if (Sink<u8, u16>:put(printer, values := 2; 513) != 2513) return 1;
+    if ((Sink<u8, u16> in Printer):put(printer, values := 2; 513) != 2513) return 2;
+    if ((Sink<u8, u16> in printer).put(values := 2; 513) != 2513) return 3;
+    u64 large = 4294967296;
+    if (Sink<u64>:put(printer, large) != large || (Sink<u64> in printer).put(large) != large) return 4;
+    if (Sink<>:put(printer) != 17 || (Sink<> in printer).put() != 17) return 5;
+    Sink<u8, u16>* splitView = &printer as Sink<u8, u16>*;
+    Sink<u8, u16>* packedView = &packed as Sink<u8, u16>*;
+    if (splitView->put(2, 513) != 2513 || packedView->put(2, 513) != 515) return 6;
+    if ((&printer as Sink<u64>*)->put(large) != large || (&printer as Sink<>*)->put() != 17) return 7;
+
+    Tee<> none = {};
+    Tee<u16, u64> two = {};
+    if (none.put(3) != 3 || two.put(3, 513, large) != large + 716) return 8;
+    Group<u8> group = {};
+    if (group.size(42) != 43 || (&group as Single*)->size(42) != 43) return 9;
+
+    Inspector inspector = {};
+    inspector.own(Tracked<1> {}, Tracked<2> {});
+    if (drops != 2 || dropped != 3) return 10;
+    u8! small = 2;
+    u16! big = 513;
+    inspector.edit(small!, big!);
+    if (small != 3 || big != 515) return 11;
+    {
+        Pair pair = {first = Tracked<4> {}, second = Tracked<8> {}};
+        inspector.part(small, big, ~pair);
+        if (drops != 3 || dropped != 7) return 12;
+        pair.first = Tracked<4> {};
+    }
+    if (drops != 5 || dropped != 15) return 13;
+    if (inspector.defaulted(small, big) != 1515) return 14;
+    return 0;
+}

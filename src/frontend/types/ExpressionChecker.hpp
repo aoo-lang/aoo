@@ -302,6 +302,19 @@ namespace AOO::Frontend {
             const auto existing = result.table.size();
             std::map<ID, SemanticType> proof;
             std::vector<std::pair<DefinitionBranchSite, BranchSource>> nested;
+            const auto dependencies = [](auto& shape, auto visit) {
+                if (shape.runtimePackSource && !visit(*shape.runtimePackSource)) return false;
+                if (shape.dependentExpression) {
+                    auto& expression = *shape.dependentExpression;
+                    if (expression.owner && !visit(*expression.owner)) return false;
+                    if (expression.trait && !visit(*expression.trait)) return false;
+                    for (auto& [site, bound] : expression.bindings) if (!visit(bound)) return false;
+                    for (auto& part : expression.callableExpansions)
+                        for (auto& pack : part.packs) if (!visit(pack)) return false;
+                    for (auto& selection : expression.runtimeSelections) if (!visit(selection)) return false;
+                }
+                return true;
+            };
             const auto root = checker().checkingTrial([&](Derived& trial) -> ID {
                 try {
                     trial.controls.push_back({ControlKind::Value, label, {id}, fixedType(deferred)});
@@ -325,6 +338,7 @@ namespace AOO::Frontend {
                         if (!std::ranges::all_of(shape.parts, collect) || !std::ranges::all_of(shape.captures, collect)) return false;
                         if (shape.lengthParameter && !collect(*shape.lengthParameter)) return false;
                         if (shape.packPatternParameter && !collect(*shape.packPatternParameter)) return false;
+                        if (!dependencies(shape, collect)) return false;
                         for (const auto& run : shape.elements.runs) if (!collect(run.second)) return false;
                         proof.emplace(type, shape);
                         return true;
@@ -353,6 +367,7 @@ namespace AOO::Frontend {
                 for (auto& capture : shape.captures) capture = translate(capture);
                 if (shape.lengthParameter) *shape.lengthParameter = translate(*shape.lengthParameter);
                 if (shape.packPatternParameter) *shape.packPatternParameter = translate(*shape.packPatternParameter);
+                dependencies(shape, [&](ID& part) { part = translate(part); return true; });
                 for (auto& run : shape.elements.runs) run.second = translate(run.second);
                 imported.emplace(id, result.table.intern(std::move(shape)));
             }

@@ -547,11 +547,12 @@ namespace AOO::Frontend {
                 [&](FileID file, ExprID callee, const Arguments& args) {
                     return definitionArgumentTypes(file, callee, args, definitionEvaluation);
                 },
-                [&](FileID file, TypeID left, TypeID right) {
+                [&](FileID file, const Parameter& left, const Parameter& right) {
                     if (!definitionTypeEvaluation) definitionTypeEvaluation.emplace(*this);
-                    return definitionTypeEvaluation->equivalentDefinitionTypes(file, left, right);
+                    return definitionTypeEvaluation->overlappingRuntimePacks(file, left, right);
                 },
                 [&](FileID file, TypeID written) -> std::optional<bool> {
+                    if (dependsOnParameter(ast(file).types[written.index].source)) return {};
                     if (!definitionTypeEvaluation) definitionTypeEvaluation.emplace(*this);
                     auto& checker = *definitionTypeEvaluation;
                     const auto before = checker.result.diagnostics.size();
@@ -940,12 +941,12 @@ namespace AOO::Frontend {
             return types;
         }
 
-        inline bool equivalentDefinitionTypes(FileID file, TypeID left, TypeID right) {
+        inline bool overlappingRuntimePacks(FileID file, const Parameter& left, const Parameter& right) {
             const auto diagnostics = result.diagnostics.size();
             bool same = false;
             try {
-                auto a = result.table.valueType(type(file, left));
-                auto b = result.table.valueType(type(file, right));
+                auto a = result.table.valueType(runtimeParameterType(file, left));
+                auto b = result.table.valueType(runtimeParameterType(file, right));
                 if (a != b) {
                     std::map<ID, ID> checked;
                     a = canonicalDefinitionType(a, checked);
@@ -953,12 +954,121 @@ namespace AOO::Frontend {
                 }
                 same = a == b && a.index > inferred.index && (concreteType(a)
                     || (!hasTypeArgument(a, deferred) && !hasTypeArgument(a, error) && !hasTypeArgument(a, inferred)));
+                if (!same) same = overlappingPackPatterns(a, b);
             } catch (const InstantiationLimit&) {
                 // The declaration's own pass reports its instantiation limit.
             }
             const bool valid = result.diagnostics.size() == diagnostics;
             result.diagnostics.resize(diagnostics);
             return same && valid;
+        }
+
+        inline bool overlappingPackPatterns(ID left, ID right) {
+            const auto& table = result.table;
+            const auto freeType = [&](ID id) {
+                return unconstrainedTypeParameters.contains(table[id].runtimePackSource.value_or(id));
+            };
+            const auto lengthWidth = [&](ID type) -> unsigned {
+                const auto& shape = table[type];
+                return shape.form == TypeForm::Primitive && shape.name.starts_with('u') ? TypeTable::width(shape.name) : 0;
+            };
+            const auto lengthParameterWidth = [&](ID id) -> unsigned {
+                const auto& shape = table[id];
+                return shape.form == TypeForm::ValueParameter ? lengthWidth(shape.parts.front()) : 0;
+            };
+            const auto supported = [&](this const auto& supported, ID id) -> bool {
+                if (id.index <= inferred.index) return false;
+                const auto& shape = table[id];
+                if (shape.dependentExpression || shape.packPatternParameter || shape.form == TypeForm::PackElement
+                    || (shape.form == TypeForm::Parameter && !freeType(id))
+                    || (shape.lengthParameter && !lengthParameterWidth(*shape.lengthParameter))) return false;
+                return std::ranges::all_of(shape.parts, [&](ID part) { return supported(part); })
+                    && std::ranges::all_of(shape.captures, [&](ID part) { return supported(part); });
+            };
+            if (!supported(left) || !supported(right)) return false;
+            struct Term {
+                bool right;
+                ID type;
+                std::optional<std::uint64_t> length{};
+                inline auto operator<=>(const Term&) const = default;
+            };
+            std::map<Term, Term> bindings;
+            const auto lookup = [&](Term term) {
+                for (;;) {
+                    const auto bound = bindings.find(term);
+                    if (bound == bindings.end()) return term;
+                    term = bound->second;
+                }
+            };
+            const auto occurs = [&](this const auto& occurs, Term variable, Term term) -> bool {
+                term = lookup(term);
+                if (term == variable) return true;
+                if (term.length) return false;
+                const auto& shape = table[term.type];
+                const auto inside = [&](ID part) { return occurs(variable, {term.right, part}); };
+                return (shape.lengthParameter && inside(*shape.lengthParameter))
+                    || std::ranges::any_of(shape.parts, inside) || std::ranges::any_of(shape.captures, inside);
+            };
+            const auto lengthValue = [&](Term term) -> std::optional<std::uint64_t> {
+                if (term.length) return term.length;
+                const auto& shape = table[term.type];
+                if (shape.form == TypeForm::ValueArgument && lengthWidth(shape.parts.front())) return shape.bits;
+                return {};
+            };
+            const auto match = [&](this const auto& match, Term a, Term b, bool arrayLength = false) -> bool {
+                const auto valueType = [&](Term term) -> std::optional<ID> {
+                    const auto& shape = table[term.type];
+                    if (shape.form == TypeForm::ValueParameter || shape.form == TypeForm::ValueArgument)
+                        return shape.parts.front();
+                    return {};
+                };
+                if (!arrayLength) {
+                    const auto aType = valueType(a);
+                    const auto bType = valueType(b);
+                    if (aType.has_value() != bType.has_value()) return false;
+                    if (aType && !match({a.right, *aType}, {b.right, *bType})) return false;
+                }
+                a = lookup(a);
+                b = lookup(b);
+                if (a == b) return true;
+                const auto variable = [&](Term term) {
+                    return !term.length && (freeType(term.type) || table[term.type].form == TypeForm::ValueParameter);
+                };
+                if (variable(a) || variable(b)) {
+                    if (!variable(a)) std::swap(a, b);
+                    if (occurs(a, b)) return false;
+                    bindings.emplace(a, b);
+                    return true;
+                }
+                if (arrayLength || a.length || b.length) {
+                    const auto value = lengthValue(a);
+                    return value && value == lengthValue(b);
+                }
+                const auto& from = table[a.type];
+                const auto& to = table[b.type];
+                if (from.form != to.form || from.name != to.name || from.declaration != to.declaration
+                    || from.transfers != to.transfers || from.parts.size() != to.parts.size()
+                    || from.captures.size() != to.captures.size()) return false;
+                if (from.form == TypeForm::ValueArgument) {
+                    const auto value = lengthValue(a);
+                    return a.type == b.type || (value && value == lengthValue(b));
+                }
+                if (from.form == TypeForm::Array
+                    && !match({a.right, from.lengthParameter.value_or(deferred), from.length},
+                              {b.right, to.lengthParameter.value_or(deferred), to.length}, true)) return false;
+                for (std::size_t i = 0; i < from.parts.size(); ++i)
+                    if (!match({a.right, from.parts[i]}, {b.right, to.parts[i]})) return false;
+                for (std::size_t i = 0; i < from.captures.size(); ++i)
+                    if (!match({a.right, from.captures[i]}, {b.right, to.captures[i]})) return false;
+                return true;
+            };
+            if (!match({false, left}, {true, right})) return false;
+            for (const auto& [variable, target] : bindings) {
+                const auto width = lengthParameterWidth(variable.type);
+                const auto value = lengthValue(lookup(target));
+                if (width && width < 64 && value && (*value >> width)) return false;
+            }
+            return true;
         }
 
         // Only send substitution-independent inputs to the same constant
@@ -1394,8 +1504,11 @@ namespace AOO::Frontend {
             if (output && !validateSpecializedAlias(file, *output)) return;
             if (output && !parts.empty() && !checkObjectSize(parts.front(), ast(file).types[output->index].source)) return;
             if (output && !parts.empty()) requireType(file, *output, parts.front(), RequiredOperation::Signature, parts.front() == error);
+            const auto selectsElements = [&](const Parameter& param) {
+                return param.pack && names.at(file).expansionUses.contains(param.at.source.begin);
+            };
             for (const auto& param : fn.parameters.items)
-                if (param.type && !validateSpecializedAlias(file, *param.type)) return;
+                if (param.type && !selectsElements(param) && !validateSpecializedAlias(file, *param.type)) return;
             const bool packed = current && runtimePacks(fn.parameters);
             if constexpr (std::is_same_v<Callable, FunctionDecl>) {
                 if (packed && fn.comptimeParameters && std::ranges::any_of(fn.comptimeParameters->items, [&](const auto& parameter) {
@@ -1419,7 +1532,20 @@ namespace AOO::Frontend {
                 if (param.pack) {
                     if (param.name) runtimePackBindings.emplace(file, param.name->at.source.begin);
                     auto patterns = elements;
-                    if (param.type) for (auto& element : patterns) element = writtenPattern(file, *param.type, element);
+                    if (param.type) {
+                        for (std::size_t j = 0; j < patterns.size(); ++j) {
+                            if (selectsElements(param)) {
+                                auto frame = expansionContext();
+                                frame.path.emplace_back(param.at.source.begin, j);
+                                if (!inExpansion(frame, [&] {
+                                    if (!validateSpecializedAlias(file, *param.type)) return false;
+                                    requireType(file, *param.type, elements[j], RequiredOperation::Signature, elements[j] == error);
+                                    patterns[j] = writtenPattern(file, *param.type, elements[j]);
+                                    return true;
+                                })) return;
+                            } else patterns[j] = writtenPattern(file, *param.type, elements[j]);
+                        }
+                    }
                     const auto pack = result.table.pack(std::move(elements));
                     Expected packedBinding{pack, result.table.pack(std::move(patterns))};
                     packedBinding.writableBinding = mut;

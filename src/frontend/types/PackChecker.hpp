@@ -298,6 +298,7 @@ namespace AOO::Frontend {
                 else if (!param.category) return {};
                 append(*param.name, std::move(shape));
                 if (param.category && interner.text(*param.category) == "trait") traitKindParameters.insert(generic.parameters.back());
+                if (param.category && interner.text(*param.category) == "type") unconstrainedTypeParameters.insert(generic.parameters.back());
             }
             return generic;
         }
@@ -328,9 +329,33 @@ namespace AOO::Frontend {
             const auto found = bindings.find({at.file, at.begin});
             if (found == bindings.end()) return deferred;
             const auto value = specializeBinding(found->second, use->range);
-            if (!whole && result.table[value].form == TypeForm::Pack)
-                if (const auto selected = selectedPackElement(*use); selected && *selected < result.table[value].parts.size())
-                    return result.table[value].parts[*selected];
+            if (!whole) {
+                if (result.table[value].form == TypeForm::Pack)
+                    if (const auto selected = selectedPackElement(*use); selected && *selected < result.table[value].parts.size())
+                        return result.table[value].parts[*selected];
+                if (use->expansion && (use->expansion == runtimePackPattern
+                    || std::ranges::any_of(listPackPatterns, [&](SourceRange at) { return at == *use->expansion; }))) {
+                    const auto symbolic = global.bindings.find({at.file, at.begin});
+                    const bool runtime = use->expansion == runtimePackPattern;
+                    const auto source = runtime || result.table[value].form == TypeForm::Pack
+                        ? symbolic == global.bindings.end() ? found->second : symbolic->second : value;
+                    auto element = result.table[source];
+                    if (element.form == TypeForm::Pack) {
+                        element = {TypeForm::Parameter, std::string(interner.text(*use->name))};
+                        const auto& pack = result.table[value];
+                        if (!pack.parts.empty()) {
+                            const auto& first = result.table[pack.parts.front()];
+                            if (first.form == TypeForm::ValueArgument)
+                                element = {TypeForm::ValueParameter, element.name, {first.parts.front()}};
+                        }
+                    }
+                    element.runtimePackSource = value;
+                    if (!runtime) element.packSite = use->expansion;
+                    const auto selected = result.table.intern(std::move(element));
+                    if (traitKindParameters.contains(source)) traitKindParameters.insert(selected);
+                    return selected;
+                }
+            }
             return value;
         }
 
@@ -397,8 +422,9 @@ namespace AOO::Frontend {
                     size = pack->length;
                 } else {
                     const auto pack = packBinding(&name, true);
-                    if (result.table[pack].form != TypeForm::Pack) return {};
-                    size = result.table[pack].parts.size();
+                    const auto known = result.table.knownPackLength(pack);
+                    if (!known) return {};
+                    size = *known;
                 }
                 selection = name.range;
                 if (length && *length != size) {
@@ -434,7 +460,8 @@ namespace AOO::Frontend {
             if (interner.text(segment.name->symbol) != "len")
                 return fail(segment.name->at.source, "type.pack-item", "A parameter pack only has the item `len`.");
             const auto pack = packBinding(name, true);
-            if (result.table[pack].form != TypeForm::Pack) return deferred;
+            const auto length = result.table.knownPackLength(pack);
+            if (!length) return deferred;
             const auto usize = result.table.primitive("usize");
             if (checked) {
                 checked->builtin = "pack-length";
@@ -442,7 +469,7 @@ namespace AOO::Frontend {
                 // is unresolved even though the placeholder has no elements.
                 const Site binding{name->target.binding->file, name->target.binding->begin};
                 if (!checkingDefinitions || !runtimePackBindings.contains(binding))
-                    checked->constantBits = result.table[pack].parts.size();
+                    checked->constantBits = *length;
             }
             return usize;
         }
@@ -452,7 +479,7 @@ namespace AOO::Frontend {
             if (array.index <= inferred.index) return array;
             auto shape = result.table[array];
             shape.form = TypeForm::PackElement;
-            shape.packIndexSource = ast(file).exprs[bound.index].source;
+            shape.packSite = ast(file).exprs[bound.index].source;
             return result.table.intern(std::move(shape));
         }
 
@@ -467,16 +494,40 @@ namespace AOO::Frontend {
                 return {};
             }
             if (*bits >= result.table[pack].parts.size()) {
-                fail(at, "type.pack-index", "The index is outside this parameter pack.");
+                rejectPackIndex(at, pack, *bits, dependentUse);
                 return {};
             }
             return static_cast<std::size_t>(*bits);
         }
 
+        inline ID rejectPackIndex(SourceRange at, ID pack, std::uint64_t index, std::optional<SourceRange> use) {
+            if (use) {
+                const auto [failure, fresh] = failedPackIndices.try_emplace(std::tuple{at, pack, index}, *use);
+                if (!fresh) {
+                    const auto first = failure->second;
+                    if (std::ranges::any_of(result.diagnostics, [&](const Diagnostic& issue) {
+                        return issue.range == at && issue.code == "type.pack-index" && (at == first || std::ranges::any_of(issue.related, [&](const auto& note) {
+                            const auto* site = std::get_if<SourceRange>(&note.location);
+                            return site && *site == first;
+                        }));
+                    })) {
+                        explainFailure();
+                        return error;
+                    }
+                    failure->second = *use;
+                }
+            }
+            std::vector<DiagnosticRelated> related;
+            if (use && *use != at) related.push_back({*use, "Instantiated here"});
+            return fail(at, "type.pack-index", "The index is outside this parameter pack.", {}, std::move(related));
+        }
+
         inline ID valueBinding(const NameUse* use) {
             if (use && use->target.kind == "pack") {
                 const auto value = packBinding(use);
-                return result.table[value].form == TypeForm::ValueArgument ? value : deferred;
+                const auto& shape = result.table[value];
+                return shape.form == TypeForm::ValueArgument || (shape.form == TypeForm::ValueParameter && shape.runtimePackSource)
+                    ? value : deferred;
             }
             if (!use || (use->target.kind != "comptime-parameter" && use->target.kind != "loop-variable") || !use->target.binding) return deferred;
             const auto at = *use->target.binding;
@@ -486,6 +537,14 @@ namespace AOO::Frontend {
             const auto value = specializeBinding(it->second, use->range);
             const auto form = result.table[value].form;
             return form == TypeForm::ValueParameter || form == TypeForm::ValueExpression || form == TypeForm::ValueArgument ? value : deferred;
+        }
+
+        inline ID declaredComptimePack(const NameUse* name) const {
+            if (!name || name->target.kind != "pack" || !name->target.binding) return deferred;
+            const Site site{name->target.binding->file, name->target.binding->begin};
+            if (runtimePackBindings.contains(site)) return deferred;
+            const auto found = global.bindings.find(site);
+            return found == global.bindings.end() ? deferred : found->second;
         }
 
         inline ID constantExpression(FileID file, ExprID expr, Expected expected, bool exact = false) {

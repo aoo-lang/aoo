@@ -1,0 +1,32 @@
+type Nums<usize... Ns> {
+    public u8 marker;
+    public Nums<...Ns>* me(self) => &self;
+}
+
+type Tail<type A, type... Ts> {
+    public usize bytes() {
+        if Ts:len == 0 { return A:type:size; }
+        else { return A:type:size + Tail<...Ts>:bytes(); }
+    }
+}
+
+type Entry<type K, type V> { public K key; public V value; }
+type Tuple<type... Ts> [ public Ts... items; ]
+
+type Table<type... Ts> {
+    public Tuple<...Entry<Ts, Ts[0]>> rows;
+}
+
+i32 main() {
+    Nums<2, 3> numbers = {marker = 17};
+    if (numbers.me()->marker != 17) return 1;
+    #error_if(type(numbers.me()) != Nums<2, 3>*);
+    if (Tail<u8, u16, u32>:bytes() != 7) return 2;
+    Table<u8, u32>! table = {rows = [Entry<u8, u8> {key = 1, value = 2}, Entry<u32, u8> {key = 3, value = 4}]};
+    table.rows.items[0].value = 9;
+    table.rows.items[1].key = 70000;
+    #error_if(type(table.rows) != Tuple<Entry<u8, u8>, Entry<u32, u8>>);
+    #error_if(Entry<u8, u8>:type:size != 2 || Entry<u32, u8>:type:size != 8 || Table<u8, u32>:type:size != 12);
+    if (table.rows.items[0].value != 9 || table.rows.items[1].key != 70000 || table.rows.items[1].value != 4) return 3;
+    return 0;
+}

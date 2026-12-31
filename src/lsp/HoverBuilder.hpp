@@ -308,19 +308,22 @@ namespace AOO::LSP {
                     auto value = limits ? conditionValue(args[slot], *limits)
                         : argumentSpelling(args[slot], sources && slot < sources->size() ? &(*sources)[slot] : nullptr);
                     const auto& argument = session.types.table[args[slot]];
-                    if (limits && params[i].pack && argument.form == Frontend::TypeForm::Pack && !value.empty() && !value.contains("..."))
+                    if (params[i].pack && argument.form == Frontend::TypeForm::Pack && !value.empty() && !value.contains("..."))
                         displayedPackLengths.emplace(params[i].name->at.source, argument.parts.size());
                     if (limits || !value.empty()) result.emplace_back(std::move(name), std::move(value));
                 }
             };
-            if (instance.owner) {
-                const auto& owner = session.types.table[*instance.owner];
+            const auto* implementation = declarations.find(Frontend::DeclarationRef{instance.source.file, instance.declaration});
+            const auto* entry = called ? called : implementation;
+            const bool traitCall = called && instance.traitRequirement && called == declarations.find(*instance.traitRequirement);
+            const auto ownerID = traitCall ? instance.trait : instance.owner;
+            if (ownerID) {
+                const auto& owner = session.types.table[*ownerID];
                 if (owner.declaration) {
                     auto [file, decl] = *owner.declaration;
                     append(declarations.find(Frontend::DeclarationRef{file, Frontend::DeclID{decl}}), owner.parts);
                 }
             }
-            const auto* entry = called ? called : declarations.find(Frontend::DeclarationRef{instance.source.file, instance.declaration});
             append(entry, instance.arguments, spellings);
             if (entry && entry->runtime) {
                 const auto& params = entry->runtime->items;
@@ -328,7 +331,7 @@ namespace AOO::LSP {
                     const auto& param = params[i];
                     if (!param.pack || !param.name || !param.type) continue;
                     const auto& signature = session.types.table[instance.signature];
-                    const auto& slots = instance.parameterSlots;
+                    const auto& slots = traitCall && entry != implementation ? instance.traitParameterSlots : instance.parameterSlots;
                     if (slots.size() + 1 != signature.parts.size()) continue;
                     std::optional<ID> element;
                     std::size_t count = 0;
@@ -342,10 +345,18 @@ namespace AOO::LSP {
                     auto name = declarations.text(param.name->at.source) + ":len";
                     if (!homogeneous || (dependencies && !dependencies->contains(name))) continue;
                     if (!displayedPackLengths.empty()) {
-                        // A direct type pack gives one type for each runtime
-                        // element. A compressed preview can still need the count.
+                        // A complete participating pack also gives the runtime length.
+                        // A compressed preview can still need the count.
+                        const auto& names = session.resolved.at(entry->name.file);
+                        if (const auto uses = names.expansionUses.find(param.at.source.begin); uses != names.expansionUses.end()
+                            && std::ranges::any_of(uses->second, [&](std::size_t i) {
+                                const auto& target = names.uses[i].target;
+                                if (!target.binding) return false;
+                                const auto length = displayedPackLengths.find(*target.binding);
+                                return length != displayedPackLengths.end() && length->second == count;
+                            })) continue;
                         const auto* type = declarations.primary(entry->name.file, *param.type);
-                        if (type && type->target.kind == "pack" && type->target.binding
+                        if ((limits || traitCall) && type && type->target.kind == "pack" && type->target.binding
                             && type->range == session.index->files.at(entry->name.file)->ast.types[param.type->index].source) {
                             const auto length = displayedPackLengths.find(*type->target.binding);
                             if (length != displayedPackLengths.end() && length->second == count) continue;

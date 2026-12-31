@@ -612,7 +612,11 @@ namespace AOO::Frontend {
         }
         inline void walk(const Parameter& param) {
             if (param.expansion) expanding(param.at.source, param.expansionLabel, [&] { walk(param.type); });
-            else walk(param.type);
+            else if (param.pack && param.type && !bareRuntimePackName(file.ast, interner, *param.type)) {
+                expansions.push_back({param.at.source, {}});
+                walk(param.type);
+                expansions.pop_back();
+            } else walk(param.type);
             walk(param.defaults);
             bind(param.name, param.receiver ? "receiver" : param.pack ? "pack" : "parameter");
         }

@@ -80,11 +80,16 @@ namespace AOO::LSP {
             details.sourceOperandTypes.resize(ast.exprs.size());
             // Initializers and arguments may point at names later in the file.
             for (const auto& [at, entry, type, ref] : pending) {
-                auto context = details.describe(*entry, ref);
+                const auto* display = entry;
+                if (ref) {
+                    const auto& call = expressions[ref->index];
+                    if (const auto* requirement = packedTraitHover(call.requirement.ref, entry)) display = requirement;
+                }
+                auto context = details.describe(*display, ref);
                 if (ref && context.relatedAlias && conditionalTraitMembers.contains(ref->index)
                     && !hover.definitionAlias(*context.relatedAlias)) context.relatedAlias.reset();
-                if (ref) result.hovers.try_emplace(at.begin, hover.describe(at, *entry, type, expressions[ref->index].calls, context));
-                else result.hovers.try_emplace(at.begin, hover.describe(at, *entry, type, {}, context));
+                if (ref) result.hovers.try_emplace(at.begin, hover.describe(at, *display, type, expressions[ref->index].calls, context));
+                else result.hovers.try_emplace(at.begin, hover.describe(at, *display, type, {}, context));
             }
             const auto highlightRoles = documentHighlightRoles();
             DocumentSyntax{document, result, highlightRoles, names}.build();
@@ -714,7 +719,9 @@ namespace AOO::LSP {
                     if (!entry && target.status == Frontend::NameStatus::None && expr.definitionTarget.ref
                         && std::holds_alternative<Frontend::NameExpr>(syntax))
                         entry = declarations.find(*expr.definitionTarget.ref, true);
-                    if (!entry && !expr.definitionError && (access || path) && observedMember(at, *id, access, !narrowed)) {
+                    const auto* selected = expr.target.ref ? expressionTarget(*expr.target.ref) : nullptr;
+                    if (!entry && !expr.definitionError && (access || path)
+                        && !(selected && packedTraitHover(expr.requirement.ref, selected)) && observedMember(at, *id, access, !narrowed)) {
                         details.instanceMembers.insert(id->index);
                         return;
                     }
@@ -860,6 +867,15 @@ namespace AOO::LSP {
 
         // Implicit calls keep the syntax color and hover of the keyword or
         // compound operator that invokes them.
+        inline const Entry* packedTraitHover(std::optional<Frontend::DeclarationRef> requirement, const Entry* implementation) const {
+            if (!requirement) return nullptr;
+            const auto* entry = declarations.find(*requirement);
+            const auto packed = [](const Entry* callable) {
+                return callable && callable->runtime && std::ranges::any_of(callable->runtime->items, &Frontend::Parameter::pack);
+            };
+            return packed(entry) || packed(implementation) ? entry : nullptr;
+        }
+
         inline void operatorUse(Frontend::SourceRange at, const Target& target) {
             addDefinitions(at, Kind::Operator, target);
         }

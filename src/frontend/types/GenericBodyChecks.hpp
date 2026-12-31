@@ -74,7 +74,7 @@ namespace AOO::Frontend {
         struct WrittenType { FileID file; TypeID id; };
         using ImplementationDefinitions = std::map<std::pair<FileID, std::size_t>, std::vector<DeclID>>;
         using ArgumentTypes = std::function<std::vector<std::optional<WrittenType>>(FileID, ExprID, const Arguments&)>;
-        using EquivalentTypes = std::function<bool(FileID, TypeID, TypeID)>;
+        using EquivalentTypes = std::function<bool(FileID, const Parameter&, const Parameter&)>;
         using DuplicatesImplicitly = std::function<std::optional<bool>(FileID, TypeID)>;
         using IndependentOperand = std::function<std::vector<Diagnostic>(FileID, ExprID, std::optional<WrittenType>)>;
         using CompilerCondition = std::function<std::vector<Diagnostic>(FileID, ExprID)>;
@@ -168,7 +168,6 @@ namespace AOO::Frontend {
             std::optional<TypeID> element{};
         };
         std::map<std::size_t, Pack> packs;
-        std::set<std::size_t> unconstrainedTypes;
 
         inline ExprID ungroup(ExprID id) const {
             while (const auto* group = std::get_if<GroupExpr>(&tree.exprs[id.index].syntax)) id = group->expression;
@@ -280,17 +279,13 @@ namespace AOO::Frontend {
             for (const auto& param : parameters->items) if (param.name) {
                 const auto site = param.name->at.source.begin;
                 auto kind = param.category ? interner.text(*param.category) : "value";
-                if (kind == "type") unconstrainedTypes.insert(site);
                 if (!param.category && param.pack && typePack(param.name->at.source)) kind = "type";
                 if (param.pack) packs.emplace(site, Pack{kind});
             }
         }
-        inline bool sameElementType(TypeID a, TypeID b) const {
-            const auto* left = directName(a);
-            const auto* right = directName(b);
-            if (std::ranges::any_of(std::array{left, right}, [&](auto name) {
-                return name && name->target.binding && unconstrainedTypes.contains(name->target.binding->begin);
-            })) return true;
+        inline bool sameElementType(const Parameter& a, const Parameter& b) const {
+            const auto* left = directName(elementType(*a.type));
+            const auto* right = directName(elementType(*b.type));
             if (left && right) {
                 if (left->target.identity && left->target.identity == right->target.identity) return true;
                 if (left->target.binding && left->target.binding == right->target.binding) return true;
@@ -299,11 +294,11 @@ namespace AOO::Frontend {
             return equivalentTypes(tree.file, a, b);
         }
         inline void checkRuntimePacks(const Parameters& params) {
-            std::optional<TypeID> previous;
+            const Parameter* previous = nullptr;
             for (const auto& param : params.items) {
                 if (!param.type || !param.pack) {
                     if (param.type) if (const auto* name = directName(elementType(*param.type)); pack(name)) checkPackUse(name);
-                    previous.reset();
+                    previous = nullptr;
                     continue;
                 }
                 bool writable = false;
@@ -312,9 +307,9 @@ namespace AOO::Frontend {
                 if (param.name) packs.emplace(param.name->at.source.begin, Pack{"value", true, writable, pack(name) ? name->target.binding : std::nullopt, param.type});
                 if (const auto* source = pack(name); source && source->kind != "type" && source->kind != "enum")
                     diagnostics.push_back({"type.pack-kind", "A runtime parameter needs a pack of types as its element type.", name->range});
-                if (previous && sameElementType(*previous, element))
+                if (previous && sameElementType(*previous, param))
                     diagnostics.push_back({"type.pack-adjacent", "Adjacent runtime packs cannot accept the same element type.", param.at.source});
-                previous = element;
+                previous = &param;
             }
         }
         inline Binding* local(ExprID id) {

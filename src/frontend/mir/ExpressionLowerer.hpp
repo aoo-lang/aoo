@@ -891,11 +891,13 @@ namespace AOO::Frontend::MIR {
                         i < t.argumentSlots.size() ? t.argumentSlots[i] : i, expansionPath});
                 }
             }
+            const auto& parameterSlots = callee.traitDeclaration && t.instance
+                ? types.instances[*t.instance].parameterSlots : t.parameterSlots;
             for (const auto& arg : t.arguments ? *t.arguments : sourceArguments) {
                 InExpansion frame(expansionPath, arg.expansion);
                 const auto slot = arg.slot;
                 const auto argument = arg.value;
-                const auto sourceSlot = slot < t.parameterSlots.size() ? t.parameterSlots[slot] : slot;
+                const auto sourceSlot = slot < parameterSlots.size() ? parameterSlots[slot] : slot;
                 const bool marked = marker(argument, "~");
                 const bool consume = cCall || variant || (callable && slot < sig.transfers.size() && sig.transfers[slot]);
                 const bool partialSlot = target
@@ -961,7 +963,7 @@ namespace AOO::Frontend::MIR {
                 if (slot < slots.size() && !slots[slot])
                     slots[slot] = take(value(sig.parts[slot + 1], "comptime." + std::to_string(argument.index), at));
             for (std::size_t i = 0; i < slots.size(); ++i) {
-                const auto sourceSlot = i < t.parameterSlots.size() ? t.parameterSlots[i] : i;
+                const auto sourceSlot = i < parameterSlots.size() ? parameterSlots[i] : i;
                 const auto explicitDefault = t.runtimeDefaults.find(i);
                 if (!slots[i] && target && explicitDefault != t.runtimeDefaults.end()) {
                     auto p = defaultValue(callee.traitDeclaration.value_or(*t.target), explicitDefault->second, sig.parts[i + 1], at, t.instance);

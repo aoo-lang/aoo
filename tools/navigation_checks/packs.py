@@ -57,6 +57,198 @@ u32 sum(u32... parts) => ...+(parts);
             check(actual == expected, f"{snippet}: {actual} != {expected}")
 
 
+def element_pack_hovers(compiler: Path, root: Path) -> None:
+    path = root / "element-pack-hover.aoo"
+    source = """\
+enum Maybe<type T> { None, Some(T) }
+type Entry<type K, type V> { public K key; public V value; }
+type Slice<type T> = T[];
+usize count<type... Ts>(Maybe<Ts>... values) {
+    Maybe<Ts[0]> item0 = dup values[0];
+    for auto value in values { match value { None {} Some(item) {} }; }
+    return Ts:len;
+}
+usize slices<type... Ts>(Slice<Ts>... values) => values:len;
+usize uniform<type T>(Maybe<T>... values) => values:len;
+usize entries<type... Ks, type... Vs>(Entry<Ks, Vs>... pairs) => Ks:len + Vs:len;
+"""
+    path.write_text(source, encoding="utf8")
+    uri = path.as_uri()
+    program = {"name": "element pack hovers", "arguments": ["--no-std", path.name]}
+    first = ("void first(Maybe<u8> a, Maybe<u16> b, u8[] s, Entry<u8, bool> x, Entry<u16, u32> y) "
+             "{ count(a, b); uniform(a, a); slices(s, s); entries(x, y); }\n")
+    second = "void second(Maybe<u32> a, Maybe<u32> b) { count(a, b); }\n"
+    with server(compiler, root, [program], capabilities=MARKDOWN) as client:
+        client.open(path, source)
+        for version, calls in enumerate(("", first, first + second), 1):
+            code = source + calls
+            if version != 1:
+                client.edit(path, version, code)
+            issues = [d for d in client.diagnostics(path, version) if d["severity"] == 1]
+            check(not issues, repr(issues))
+            tokens = token_map(client, uri, code)
+            for use, declaration, word, kind in (
+                ("Maybe<Ts>... values", "enum Maybe", "Maybe", "enum"),
+                ("Maybe<Ts>... values", "type... Ts>(Maybe", "Ts", "typeParameter"),
+                ("Slice<Ts>... values", "type Slice", "Slice", "type"),
+            ):
+                start = code.index(use) + use.index(word)
+                declared = code.index(declaration) + declaration.index(word)
+                pos = point(code, start)
+                check(tokens.get((pos["line"], pos["character"])) == Token(word, kind, False), repr(pos))
+                target = {"uri": uri, "range": span(code, declared, word)}
+                check(definition(client, uri, code, start) == target, repr(target))
+                refs = client.request("textDocument/references", textDocument={"uri": uri}, position=pos,
+                                      context={"includeDeclaration": True})
+                check(target in refs and {"uri": uri, "range": span(code, start, word)} in refs, repr(refs))
+            if not calls:
+                continue
+            for call, name, argument in (
+                ("count(a, b);", "count", "Ts = (pack u8, u16)"),
+                ("slices(s, s);", "slices", "Ts = (pack u8, u8)"),
+                ("uniform(a, a);", "uniform", "values:len = 2"),
+            ):
+                at = code.index(call)
+                answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, at))
+                check(answer and answer["range"] == span(code, at, name), repr(answer))
+                contents = hover_text(answer)
+                check(argument in contents and ("values:len = 2" in contents) == (name == "uniform"), repr(contents))
+            hover(client, uri, code, code.index("entries(x, y);"), "entries", "Ks = (pack u8, u16)\nVs = (pack bool, u32)")
+            indexed = code.index("values[0]") + len("values")
+            hover(client, uri, code, indexed, "[", "values[0] = Maybe<u8>")
+            loop = code.index("auto value in") + len("auto ")
+            hover(client, uri, code, loop, "value", "Maybe<u8>")
+            if version == 3:
+                hover(client, uri, code, indexed, "[", "values[0] = Maybe<u32>")
+                hover(client, uri, code, loop, "value", "Maybe<u32>")
+
+
+def separate_pack_parameter_hovers(compiler: Path, root: Path) -> None:
+    path = root / "separate-pack-parameter-hovers.aoo"
+    source = """\
+trait Sink<type... Ts> { usize put(self, Ts... values); }
+type Printer {
+    trait Sink<u8, u16> { usize put(self, u8 small, u16 large) => (small as usize) + (large as usize); }
+    trait Sink<u8, u8> { usize put(self, u8 left, u8 right) => (left as usize) + (right as usize); }
+}
+type Tee<type... Us> {
+    trait Sink<u8, ...Us> { usize put(self, u8 first, Us... rest) => rest:len; }
+}
+void use(Printer printer, Tee<u16, u32> tee) {
+    Sink<u8, u16>:put(printer, values := 1; 2);
+    (Sink<u8, u8> in printer).put(values := 1; 2);
+    tee.put(1, 2, 3);
+}
+"""
+    path.write_text(source, encoding="utf8")
+    uri = path.as_uri()
+    program = {"name": "separate pack parameters", "arguments": ["--no-std", path.name]}
+    with server(compiler, root, [program], capabilities=MARKDOWN) as client:
+        client.open(path, source)
+        issues = [item for item in client.diagnostics(path) if item["severity"] == 1]
+        check(not issues, repr(issues))
+        tokens = token_map(client, uri, source)
+        for occurrence, name, written in (("u8 small", "small", "u8"), ("u16 large", "large", "u16")):
+            at = source.index(occurrence) + len(written) + 1
+            pos = point(source, at)
+            check(tokens.get((pos["line"], pos["character"])) == Token(name, "aooConstant", True), repr(pos))
+            hover(client, uri, source, at, name, occurrence)
+        for call, arguments in (
+            (":put(printer", "Ts = (pack u8, u16)"),
+            (".put(values", "Ts = (pack u8, u8)"),
+            (".put(1, 2, 3)", "Ts = (pack u8, u16, u32)"),
+        ):
+            at = source.index(call) + 1
+            answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(source, at))
+            check(answer and answer["range"] == span(source, at, "put"), repr(answer))
+            contents = hover_text(answer)
+            check("Ts... values" in contents and arguments in contents and "values:len" not in contents, contents)
+        at = source.index("rest:len") + len("rest:")
+        hover(client, uri, source, at, "len", "rest:len = 2")
+
+
+def signature_expansion_hovers(compiler: Path, root: Path) -> None:
+    path = root / "signature-expansions.aoo"
+    source = """\
+type Entry<type K, type V> { public K key; public V value; }
+type Tuple<type... Ts> [ public Ts... items; ]
+type Table<type... Ks, type... Vs> { public Tuple<...Entry<Ks, Vs>> rows; }
+Tuple<...Entry<Ks, Vs>> collect<type... Ks, type... Vs>(Tuple<...Entry<Ks, Vs>> sample) => dup sample;
+void use(Table<Ks := u8; u16, Vs := bool; u32>* table) {
+    auto result = collect<Ks := u8; u16, Vs := bool; u32>(table->rows);
+}
+"""
+    path.write_text(source, encoding="utf8")
+    uri = path.as_uri()
+    program = {"name": "signature expansion hovers", "arguments": ["--no-std", path.name]}
+    instantiation = "Tuple<Entry<u8, bool>, Entry<u16, u32>>"
+    with server(compiler, root, [program], capabilities=MARKDOWN) as client:
+        client.open(path, source)
+        issues = [d for d in client.diagnostics(path) if d["severity"] == 1]
+        check(not issues, repr(issues))
+        hover(client, uri, source, source.index("rows;"), "rows", "Tuple<...Entry<Ks, Vs>>")
+        call = source.index("collect<Ks :=")
+        hover(client, uri, source, call, "collect", "Ks = (pack u8, u16)\nVs = (pack bool, u32)")
+        field = source.index("->rows") + 2
+        hover(client, uri, source, field, "rows", "Tuple<...Entry<Ks, Vs>>")
+        hover(client, uri, source, field, "rows", "Ks = u8, u16\nVs = bool, u32")
+        hover(client, uri, source, source.index("result ="), "result", instantiation)
+
+
+def forwarded_pack_hovers(compiler: Path, root: Path) -> None:
+    path = root / "forwarded-pack-hovers.aoo"
+    source = """\
+type Tuple<type... Items> [ public Items... values; ]
+type Hold<type... Ks> {
+    public Hold<...Ks>* me(self) => &self;
+    public Tuple<...Ks*>* map(self, Tuple<...Ks*>* value) => value;
+}
+type Cell<type U> { public Cell<U>* me(self) => &self; }
+Hold<...Us>* deduce<type... Us>(Hold<...Us>* value) => value;
+void inspect<type T, type... Ts>(Hold<...Ts>* hold, Hold<bool, ...Ts>* padded, Tuple<...Ts*>* tuple, Cell<T>* cell) {
+    auto plain = hold;
+    auto method = hold->me();
+    auto mapped = hold->map(tuple);
+    auto mixed = padded->me();
+    auto inferred = deduce(hold);
+    auto cellPlain = cell;
+    auto cellMethod = cell->me();
+}
+"""
+    path.write_text(source, encoding="utf8")
+    uri = path.as_uri()
+    program = {"name": "forwarded pack hovers", "arguments": ["--no-std", path.name]}
+    call1 = "void first(Hold<u8>* a, Hold<bool, u8>* b, Tuple<u8*>* c, Cell<u8>* d) { inspect(a, b, c, d); }\n"
+    call2 = "void second(Hold<u16, u32>* a, Hold<bool, u16, u32>* b, Tuple<u16*, u32*>* c, Cell<u16>* d) { inspect(a, b, c, d); }\n"
+    with server(compiler, root, [program], capabilities=MARKDOWN) as client:
+        client.open(path, source)
+        for version, calls in enumerate(("", call1, call1 + call2), 1):
+            code = source + calls
+            if version != 1:
+                client.edit(path, version, code)
+            issues = [d for d in client.diagnostics(path, version) if d["severity"] == 1]
+            check(not issues, repr(issues))
+            for word, expected in (
+                ("plain", "Hold<...Ts>*"), ("method", "Hold<...Ts>*"), ("mapped", "Tuple<...Ts*>*"),
+                ("cellPlain", "Cell<T>*"), ("cellMethod", "Cell<T>*"),
+            ):
+                hover(client, uri, code, code.index(f"{word} ="), word, f"auto = {expected}")
+            for word, first, second in (
+                ("mixed", "Hold<bool, u8>*", "Hold<bool, u16, u32>*"),
+                ("inferred", "Hold<u8>*", "Hold<u16, u32>*"),
+            ):
+                offset = code.index(f"{word} =")
+                answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, offset))
+                contents = hover_text(answer)
+                check("...Ks" not in contents and "...Us" not in contents, repr(contents))
+                if version == 1:
+                    check("auto = " not in contents, repr(contents))
+                else:
+                    check(first in contents, repr(contents))
+                    if version == 3:
+                        check(second in contents, repr(contents))
+
+
 def pack_hovers(compiler: Path, root: Path) -> None:
     path = root / "pack_hovers.aoo"
     source = '''void collect<u8[auto]... Pieces, type... Ts>(Ts... values) {}

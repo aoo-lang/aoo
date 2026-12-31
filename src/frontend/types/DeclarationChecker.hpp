@@ -183,6 +183,11 @@ namespace AOO::Frontend {
             interfaceType(visibility, resolved, ast(file).types[written->index].source);
         }
 
+        inline void parameterInterfaceType(FileID file, Visibility visibility, const Parameter& parameter) {
+            if (parameter.type)
+                interfaceType(visibility, runtimeParameterType(file, parameter), ast(file).types[parameter.type->index].source);
+        }
+
         inline void interfaceParameters(FileID file, Visibility visibility, const std::optional<ComptimeParameterList>& parameters) {
             if (!parameters) return;
             for (const auto& parameter : parameters->items) {
@@ -223,13 +228,13 @@ namespace AOO::Frontend {
             if (const auto* fn = std::get_if<FunctionDecl>(&syntax)) {
                 interfaceParameters(file, visibility, fn->comptimeParameters);
                 writtenInterfaceType(file, visibility, fn->result);
-                for (const auto& param : fn->parameters.items) writtenInterfaceType(file, visibility, param.type, param.pack);
+                for (const auto& param : fn->parameters.items) parameterInterfaceType(file, visibility, param);
             }
             else if (const auto* op = std::get_if<OperatorDecl>(&syntax)) {
                 if (op->comptimeParameters) parameterPattern({file, ref.declaration.index}, *op->comptimeParameters);
                 interfaceParameters(file, visibility, op->comptimeParameters);
                 writtenInterfaceType(file, visibility, op->result ? op->result : op->operation.conversion);
-                for (const auto& param : op->parameters.items) writtenInterfaceType(file, visibility, param.type, param.pack);
+                for (const auto& param : op->parameters.items) parameterInterfaceType(file, visibility, param);
             }
             else if (const auto* vars = std::get_if<VariableDecl>(&syntax)) {
                 for (std::size_t i = 0; i < vars->declarators.size(); ++i) {

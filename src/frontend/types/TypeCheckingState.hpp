@@ -480,6 +480,7 @@ namespace AOO::Frontend {
         // Only a parameter declared with the meta-trait names a constraint.
         // Both 'type' and 'enum' instead supply a type for later values.
         std::set<ID> traitKindParameters;
+        std::set<ID> unconstrainedTypeParameters;
         std::vector<std::map<Site, ID>> signatureBindings;
 
         inline const std::map<Site, ID>& lexicalBindings(const NameUse& use) {
@@ -505,6 +506,12 @@ namespace AOO::Frontend {
         }
 
         bool readingPackPattern = false;
+        std::optional<SourceRange> runtimePackPattern;
+        std::optional<SourceRange> bareRuntimePack;
+        std::optional<std::pair<SourceRange, std::size_t>> projectedRuntimeElement;
+        std::vector<SourceRange> listPackPatterns;
+        std::set<std::pair<SourceRange, std::vector<ID>>> failedListExpansions;
+        std::map<std::tuple<SourceRange, ID, std::uint64_t>, SourceRange> failedPackIndices;
 
         inline bool runtimePacks(const Parameters& parameters) const {
             return std::ranges::any_of(parameters.items, &Parameter::pack);
@@ -937,7 +944,8 @@ namespace AOO::Frontend {
             if (!cached.has_value()) {
                 const auto& shape = result.table[id];
                 const auto dependent = [&](ID child) { return hasDependentType(child); };
-                cached = shape.form == TypeForm::DependentType || std::ranges::any_of(shape.parts, dependent)
+                cached = shape.form == TypeForm::DependentType || (shape.form == TypeForm::Pack && shape.dependentExpression)
+                    || std::ranges::any_of(shape.parts, dependent)
                     || std::ranges::any_of(shape.captures, dependent);
             }
             return *cached;
@@ -1018,6 +1026,12 @@ namespace AOO::Frontend {
         }
 
         std::map<std::pair<DependentExpression, ID>, std::optional<ID>> evaluatedExpressions;
+        struct DependentFailure {
+            SourceRange at;
+            std::string code;
+            std::optional<SourceRange> use;
+        };
+        std::map<std::pair<DependentExpression, ID>, DependentFailure> dependentFailures;
         std::optional<SourceRange> dependentUse;
         std::optional<SourceRange> memberAliasUse;
         bool* expressionError = nullptr;

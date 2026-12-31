@@ -10,6 +10,24 @@ namespace AOO::Frontend {
     protected:
         inline Derived& checker() { return static_cast<Derived&>(*this); }
 
+        inline ID runtimeParameterType(FileID file, const Parameter& parameter) {
+            struct RestorePackReading {
+                bool& flag;
+                bool previous;
+                ~RestorePackReading() { flag = previous; }
+            } reading{readingPackPattern, std::exchange(readingPackPattern, false)};
+            if (!parameter.pack) return checker().type(file, *parameter.type);
+            const auto* name = bareRuntimePackName(ast(file), interner, *parameter.type);
+            const auto bare = name ? std::optional{name->at.source} : std::nullopt;
+            struct Restore {
+                std::optional<SourceRange>& site;
+                std::optional<SourceRange> previous;
+                ~Restore() { site = previous; }
+            } boundary{runtimePackPattern, std::exchange(runtimePackPattern, parameter.at.source)},
+                legacy{bareRuntimePack, std::exchange(bareRuntimePack, bare)};
+            return checker().type(file, *parameter.type);
+        }
+
         inline ID nominal(DeclarationRef ref, const SpelledName& name) {
             if (
                 auto record = index.cImports.recordIdentity.find({ref.file, ref.declaration.index});
@@ -45,9 +63,7 @@ namespace AOO::Frontend {
             if (result.table.inferredArray(shape.parts.front())) return fail(ast(file).types[returns.index].source, "type.array-length", "A return type needs a fixed array length.");
             const auto append = [&](const Parameter& param) -> std::optional<ID> {
                 if (!param.type && !param.receiver) return deferred;
-                const auto pack = std::exchange(readingPackPattern, param.pack);
-                const auto parameter = param.receiver ? receiverType : checker().type(file, *param.type);
-                readingPackPattern = pack;
+                const auto parameter = param.receiver ? receiverType : runtimeParameterType(file, param);
                 if (param.receiver && parameter == deferred) return deferred;
                 if (param.type && requireWrittenCallableType(file, *param.type, parameter, false) == error) return error;
                 if (result.table.inferredArray(parameter)) return fail(param.at.source, "type.array-length", "A runtime parameter needs a fixed array length.");
@@ -100,6 +116,76 @@ namespace AOO::Frontend {
             return rejectNoreturnConstruct(at, memberAliasUse, "Instantiated here");
         }
 
+        inline ID substituteListExpansion(const GenericFunction& generic, ID pattern, const std::vector<ID>& arguments,
+            const TypeExpansion* expansion) {
+            auto& table = result.table;
+            const auto& original = table[pattern];
+            auto shape = original;
+            auto& operand = *shape.dependentExpression;
+            const auto at = operand.elementSite;
+            const auto update = [&](ID& bound) {
+                bound = substitute(generic, bound, arguments, expansion, true);
+                return bound != error;
+            };
+            for (auto& [site, bound] : operand.bindings) if (!update(bound)) return error;
+            if (operand.owner && !update(*operand.owner)) return error;
+            if (operand.trait && !update(*operand.trait)) return error;
+            const bool value = operand.kind == DependentExpression::Kind::Value;
+            if (value && !update(shape.parts.back())) return error;
+            const auto pending = [&] { return shape == original ? pattern : table.intern(std::move(shape)); };
+            const auto& resolved = names.at(at.file);
+            const auto& uses = resolved.expansionUses.at(at.begin);
+            std::vector<ID> sources;
+            std::optional<std::size_t> length;
+            bool mismatch = false;
+            for (const auto used : uses) {
+                const auto& site = *resolved.uses[used].target.binding;
+                const auto pack = operand.bindings.at({site.file, site.begin});
+                const auto size = table.knownPackLength(pack);
+                if (!size) return pending();
+                mismatch |= length && size != length;
+                length = size;
+                if (std::ranges::find(sources, pack) == sources.end()) sources.push_back(pack);
+            }
+            auto use = dependentUse;
+            if (!use && expansion) {
+                const auto owner = instantiationSites.find(expansion->owner);
+                use = owner == instantiationSites.end() ? expansion->site : owner->second;
+            }
+            if (!use && current) use = current->callSite;
+            if (mismatch) {
+                if (!failedListExpansions.emplace(at, std::move(sources)).second) {
+                    explainFailure();
+                    return error;
+                }
+                std::vector<DiagnosticRelated> related;
+                if (use && *use != at) related.push_back({*use, "Instantiated here"});
+                return fail(at, "type.pack-length", "Packs in a synchronized expansion must have the same length.", {}, std::move(related));
+            }
+            if (*length == 0) return table.pack({});
+            const auto want = value ? shape.parts.back() : deferred;
+            if (value && !concreteType(want)) return pending();
+            if (operand.expansion.size() >= maxInstantiationDepth) throw InstantiationLimit{depthDiagnostic(at)};
+            if (*length > InstantiationLimits::count || expandedInstances > InstantiationLimits::count - *length)
+                throw InstantiationLimit{{"type.instantiation-count", "Pack expansion exceeds 65,536 instantiated items.", at}};
+            expandedInstances += *length;
+            struct RestoreUse {
+                std::optional<SourceRange>& site;
+                std::optional<SourceRange> previous;
+                ~RestoreUse() { site = previous; }
+            } restore{dependentUse, std::exchange(dependentUse, use)};
+            std::vector<ID> elements;
+            elements.reserve(*length);
+            operand.expansion.emplace_back(at.begin, 0);
+            for (std::size_t i = 0; i < *length; ++i) {
+                operand.expansion.back().second = i;
+                const auto item = checker().evaluateDependent(operand, want);
+                if (item.index <= inferred.index) return item;
+                elements.push_back(item);
+            }
+            return table.pack(std::move(elements));
+        }
+
         inline ID substitute(const GenericFunction& generic, ID pattern, const std::vector<ID>& arguments,
             const TypeExpansion* expansion = nullptr, bool keepUnbound = false) {
             auto& table = result.table;
@@ -110,6 +196,15 @@ namespace AOO::Frontend {
                 return keepUnbound && (argument == deferred || argument == inferred) ? pattern : argument;
             }
             const auto& original = table[pattern];
+            if (original.form == TypeForm::Pack && original.dependentExpression)
+                return substituteListExpansion(generic, pattern, arguments, expansion);
+            if (original.runtimePackSource) {
+                const auto source = substitute(generic, *original.runtimePackSource, arguments, expansion, true);
+                if (source == *original.runtimePackSource) return pattern;
+                auto selected = original;
+                selected.runtimePackSource = source;
+                return table.intern(std::move(selected));
+            }
             // The identity of self is bound as a whole. Unknown arguments of
             // its trait do not make the receiver itself an unknown value.
             if (original.form == TypeForm::TraitSelf || (original.parts.empty() && original.captures.empty() && !original.dependentExpression)) return pattern;
@@ -117,7 +212,8 @@ namespace AOO::Frontend {
             if (shape.packPatternParameter) {
                 const auto parameter = *shape.packPatternParameter;
                 const auto pack = substitute(generic, parameter, arguments, expansion, true);
-                if (table[pack].form == TypeForm::Pack) {
+                if (table.knownPackLength(pack)) {
+                    if (table.identityPackExpansion(pattern)) return pack;
                     GenericFunction projection{deferred, {parameter}};
                     std::vector<ID> mapped;
                     for (const auto item : table[pack].parts)
@@ -164,12 +260,24 @@ namespace AOO::Frontend {
                 else shape.lengthParameter = bound;
             }
             if (shape.dependentExpression) {
+                auto& expression = *shape.dependentExpression;
+                if (expression.runtimeBoundary) {
+                    const auto boundary = expression.runtimeBoundary->begin;
+                    if (projectedRuntimeElement && projectedRuntimeElement->first == *expression.runtimeBoundary
+                        && std::ranges::find(expression.expansion, boundary, &ExpansionPath::value_type::first) == expression.expansion.end())
+                        expression.expansion.emplace_back(boundary, projectedRuntimeElement->second);
+                    for (auto& selection : expression.runtimeSelections)
+                        selection = substitute(generic, selection, arguments, expansion, true);
+                }
                 bool concrete = true;
-                for (auto& [site, argument] : shape.dependentExpression->bindings) {
+                for (auto& [site, argument] : expression.bindings) {
                     argument = substitute(generic, argument, arguments, expansion, keepUnbound);
                     if (argument.index <= inferred.index) return argument;
                     concrete &= concreteType(argument);
                 }
+                if (expression.runtimeBoundary)
+                    concrete &= std::ranges::find(expression.expansion, expression.runtimeBoundary->begin,
+                        &ExpansionPath::value_type::first) != expression.expansion.end();
                 if (shape.form == TypeForm::ValueExpression) {
                     auto& want = shape.parts.front();
                     want = substitute(generic, want, arguments, expansion, keepUnbound);
@@ -193,8 +301,8 @@ namespace AOO::Frontend {
                 if (part == TypeTable::deferred || part == TypeTable::error) return part;
                 // The signature already records which parameters were declared mutable.
                 if (callable && i != 0 && table[original.parts[i]].form != TypeForm::Mutable) part = table.valueType(part);
-                if (shape.form == TypeForm::Pack && table[original.parts[i]].packPatternParameter
-                    && table[part].form == TypeForm::Pack && !table[part].packPatternParameter) {
+                if (shape.form == TypeForm::Pack && table.packExpansion(original.parts[i])
+                    && table[part].form == TypeForm::Pack && !table.packExpansion(part)) {
                     if (!spreadPack) expandedPack.assign(shape.parts.begin(), shape.parts.begin() + i);
                     const auto& items = table[part].parts;
                     expandedPack.insert(expandedPack.end(), items.begin(), items.end());
@@ -208,10 +316,15 @@ namespace AOO::Frontend {
                 if (capture == TypeTable::deferred || capture == TypeTable::error) return capture;
                 if (table[original.captures[i]].form != TypeForm::Mutable) capture = table.valueType(capture);
             }
-            if (shape.form == TypeForm::PackElement && table[shape.parts.front()].form == TypeForm::Pack && shape.length) {
+            if (shape.form == TypeForm::PackElement && table.knownPackLength(shape.parts.front()) && shape.length) {
                 const auto& elements = table[shape.parts.front()].parts;
                 if (*shape.length < elements.size()) return elements[*shape.length];
-                return fail(*shape.packIndexSource, "type.pack-index", "The index is outside this parameter pack.");
+                auto use = dependentUse;
+                if (!use && expansion) {
+                    const auto owner = instantiationSites.find(expansion->owner);
+                    use = owner == instantiationSites.end() ? expansion->site : owner->second;
+                }
+                return rejectPackIndex(*shape.packSite, shape.parts.front(), *shape.length, use);
             }
             if (!shape.parts.empty() && (shape.form == TypeForm::Pointer || shape.form == TypeForm::Array
                 || shape.form == TypeForm::Slice || shape.form == TypeForm::Mutable || shape.form == TypeForm::Nullable)
@@ -246,6 +359,14 @@ namespace AOO::Frontend {
             const auto& shape = result.table[owner];
             if (shape.parts.empty() || !shape.declaration || !typeParameters.contains(*shape.declaration)) return pattern;
             const auto& generic = typeParameters.at(*shape.declaration);
+            const auto instantiated = instantiationSites.find(owner);
+            auto use = dependentUse;
+            if (!use && (field || site) && instantiated != instantiationSites.end()) use = instantiated->second;
+            struct RestoreUse {
+                std::optional<SourceRange>& site;
+                std::optional<SourceRange> previous;
+                ~RestoreUse() { site = previous; }
+            } restore{dependentUse, std::exchange(dependentUse, use)};
             if (!site) return substitute(generic, pattern, shape.parts);
             const TypeExpansion expansion{owner, *site, field};
             return substitute(generic, pattern, shape.parts, &expansion);
