@@ -45,6 +45,30 @@
                 "string",
                 "comment"
             ]
+        },
+        {
+            "open": "c\"",
+            "close": "\"",
+            "notIn": [
+                "string",
+                "comment"
+            ]
+        },
+        {
+            "open": "f\"",
+            "close": "\"",
+            "notIn": [
+                "string",
+                "comment"
+            ]
+        },
+        {
+            "open": "r\"",
+            "close": "\"",
+            "notIn": [
+                "string",
+                "comment"
+            ]
         }
     ],
     "surroundingPairs": [

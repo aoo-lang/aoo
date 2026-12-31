@@ -246,6 +246,16 @@ test("ordinary call, grouping, declaration and lambda parentheses stay structura
     }
 });
 
+test("a quote after a string prefix closes automatically", () => {
+    // VS Code doesn't close a lone quote after a word character, so each prefix needs its own pair.
+    const { autoClosingPairs } = require("../language-configuration.json");
+    for (const prefix of ["", "c", "f", "r", "cr", "fr"]) {
+        const pair = autoClosingPairs.find(({ open }) =>
+            open.endsWith("\"") && open.length === Math.min(prefix.length, 1) + 1 && `${prefix}"`.endsWith(open));
+        assert.deepEqual([pair?.close, pair?.notIn], ["\"", ["string", "comment"]], prefix);
+    }
+});
+
 test("only compile-time angle delimiters participate in native bracket matching", () => {
     const { brackets, colorizedBracketPairs, autoClosingPairs, surroundingPairs } = require("../language-configuration.json");
     const structuralPairs = [["{", "}"], ["[", "]"], ["(", ")"]];
