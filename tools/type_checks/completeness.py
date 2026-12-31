@@ -368,6 +368,36 @@ def check_dependent_branch_inputs(executable: Path) -> None:
         verify(executable, declaration + "\n" + instance, "nope", "type.unknown-name", stage="mir")
 
 
+def check_runtime_path_branches(executable: Path) -> None:
+    source = """enum K { A, B }
+trait Tr { K kd(self); u8 num(self); }
+void path<Tr T>(T t) { match (Tr in T):kd(t) { A { missing(); } else {} }; }
+void sum<Tr T>(T t) { match Tr:num(t) + 1 { 0 { missing(); } else {} }; }
+void local<Tr T>(T t) { K k = (Tr in T):kd(t); match k { A { missing(); } else {} }; }
+void branch<Tr T>(T t) { if Tr:num(t) == 0 { missing(); } }
+void typed<type T>(T t) { match T:num(t) { 0 { missing(); } else {} }; }
+"""
+    implementation = """type Receiver {
+    public u8 num(self) => 1;
+    trait Tr { K kd(self) => A; u8 num(self) => 1; }
+}
+"""
+    calls = "void use(Receiver t) { path(t); sum(t); local(t); branch(t); typed(t); }"
+    expected = [(number, line.index("missing") + 1, "type.unknown-name")
+                for number, line in enumerate(source.splitlines(), 1) if "missing" in line]
+    for use in ("", implementation + calls):
+        result = run(executable, "--emit", "mir", "--literal-code", source + use)
+        actual = sorted((line, column, code) for _, line, column, _, _, code in diagnostics(result))
+        check(result.returncode == 1 and actual == expected, result.stderr.decode())
+
+    accepted = """void deferred<type T>() { match T:V(3) { A { missing(); } else {} }; }
+u8 valid<type T>(T t) => match T:num(t) { 1 => 8; else => 9; };
+u8 use(Receiver t) => valid(t);
+"""
+    result = run(executable, "--emit", "mir", "--literal-code", "\n".join(source.splitlines()[:2]) + "\n" + implementation + accepted)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+
 def check_generic_binding_conditions(executable: Path) -> None:
     declarations = ("enum Op<type T> { Has(T), Not }\n"
                     "type Pair<type T> { public T a,b; }\n"

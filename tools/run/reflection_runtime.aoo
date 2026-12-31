@@ -148,7 +148,7 @@ i32 main() {
     colors(...'v((Color:enum:variants'v)));
     if expandedPatterns(Color:Red) != 0 || expandedPatterns(Color:Green) != 1 { return 15; }
     if overlap(Color:Red) != 12 || overlap(Color:Green) != 31 { return 17; }
-    Generic<u32> regular = (Generic:Some)(9u32);
+    Generic<u32>! regular = (Generic:Some)(9u32);
     if match regular { Generic:Some(p) => p; Generic:Nothing => 0; } != 9 { return 16; }
     auto read = Shape:enum:tag_of;
     if read(runtimeShape()) != 4 || effects != 110 { return 7; }

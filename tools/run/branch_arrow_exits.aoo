@@ -1,0 +1,224 @@
+u8 literalMatch() {
+    u8 result = 'q: match 1u8 {
+        1 => match 1u8 { 1 { break 'q 2; } else => 3; };
+        else => 4;
+    };
+    return result;
+}
+
+u8 immutableMatch(bool enter) {
+    u8 s = 1;
+    u8 result = 'q: match s {
+        1 => if (enter) { break 'q 5; } else 6;
+        else => 7;
+    };
+    return result;
+}
+
+u8 nestedIf() {
+    u8 result = 'q: if (true) (if (true) { break 'q 2; } else 3) else 4;
+    return result;
+}
+
+u8 runtimeMatch(u8 s, bool direction) {
+    u8 result = 'q: match s {
+        0 => if (direction) { break 'q 8; } else { break 'q 9; };
+        else => match s { 1 { break 'q 10; } else { break 'q 11; } };
+    };
+    return result;
+}
+
+u8 called(u8 value) => value + 1;
+
+u8 operators<u8 N>() {
+    u8 result = 'q: match N {
+        1 => 1 + (match N { 1 { break 'q 12; } else => 3; });
+        else => called(match N { 2 { break 'q 13; } else => 4; });
+    };
+    return result;
+}
+
+u16 inferred(bool a, bool b) {
+    auto value = 'q: if (a) (if (b) { break 'q 300u16; } else 3u8) else 4u8;
+    #error_if(type(value) != u16);
+    return value;
+}
+
+u8! destroyed = 0;
+type Owned { public u8 tag; ~self { destroyed += 1; } }
+
+u8 moved(bool leave) {
+    Owned value = 'q: match 1u8 {
+        1 => if (leave) { break 'q Owned {tag = 14}; } else Owned {tag = 15};
+        else => Owned {tag = 16};
+    };
+    return value.tag;
+}
+
+u8 statement(bool leave) {
+    u8! result = 0;
+    'q: match 1u8 {
+        1 => if (leave) { break 'q; } else { break 'q; };
+        else => result = 1;
+    };
+    return result + 17;
+}
+
+u8 returned(bool leave) {
+    u8 result = match 1u8 { 1 => if (leave) { return 18; } else 19; else => 20; };
+    return result;
+}
+
+u8 loopExit(bool leave) {
+    u8! count = 0;
+    for (; count < 6;) {
+        u8 step = match 1u8 { 1 => if (leave) { break; } else 2; else => 3; };
+        count += step;
+    }
+    return count;
+}
+
+u8 innerLabel() {
+    u8 result = 'q: match 1u8 {
+        1 => 'inner: match 1u8 { 1 { break 'inner 21; } else => 22; };
+        else => 23;
+    };
+    return result;
+}
+
+u8 blockLiteralMatch() {
+    u8 result = 'q: match 1u8 {
+        1 { break (match 1u8 { 1 { break 'q 2; } else => 3; }); }
+        else => 4;
+    };
+    return result;
+}
+
+u8 blockRuntimeMatch(u8 s, bool direction) {
+    u8 result = 'q: match s {
+        0 { break (if (direction) { break 'q 8; } else { break 'q 9; }); }
+        else { break (match s { 1 { break 'q 10; } else { break 'q 11; } }); }
+    };
+    return result;
+}
+
+u8 blockOperators<u8 N>() {
+    u8 result = 'q: match N {
+        1 { break 1 + (match N { 1 { break 'q 12; } else => 3; }); }
+        else { break called(match N { 2 { break 'q 13; } else => 4; }); }
+    };
+    return result;
+}
+
+u8 knownIf(bool d) {
+    u8 arrow = 'q: if (true) (if (d) { break 'q 1; } else { break 'q 2; })
+        else 4;
+    u8 block = 'q: if (true) { break (if (d) { break 'q 1; } else { break 'q 2; }); }
+        else 4;
+    return if (arrow == block) arrow else 0;
+}
+
+u8 runtimeIf(bool c, bool d) {
+    u8 arrow = 'q: if (c) (if (d) { break 'q 1; } else { break 'q 2; })
+        else (if (d) { break 'q 3; } else { break 'q 4; });
+    u8 block = 'q: if (c) { break (if (d) { break 'q 1; } else { break 'q 2; }); }
+        else { break 'q (if (d) { break 'q 3; } else { break 'q 4; }); };
+    return if (arrow == block) arrow else 0;
+}
+
+u16 blockInferred(bool a, bool b) {
+    auto value = 'q: if (a) { break (if (b) { break 'q 300u16; } else 3u8); } else 4u8;
+    #error_if(type(value) != u16);
+    return value;
+}
+
+u16 earlierExit(bool a, bool c, bool d) {
+    auto arrow = 'q: if (a) (if (c) 1u8 else if (d) { break 'q 300u16; } else 3u8) else 4u8;
+    auto block = 'q: if (a) {
+        if c { break 1u8; }
+        break (if (d) { break 'q 300u16; } else 3u8);
+    } else 4u8;
+    #error_if(type(arrow) != u16 || type(block) != u16);
+    return if (arrow == block) arrow else 0;
+}
+
+u8 matchOperand(bool d) {
+    u8 arrow = 1 + ('q: match 1u8 {
+        1 => match 2u8 { 2 => (if (d) { break 'q 1; } else { break 'q 2; }); else => 3; };
+        else => 4;
+    });
+    u8 block = 1 + ('q: match 1u8 {
+        1 { break (match 2u8 { 2 => (if (d) { break 'q 1; } else { break 'q 2; }); else => 3; }); }
+        else => 4;
+    });
+    return if (arrow == block) arrow else 0;
+}
+
+u8 unwrapExit(u8*? p, bool d) {
+    u8 arrow = 'q: match 1u8 {
+        1 {
+            u8* r = p else (if (d) { break 'q 1; } else { break 'q 2; });
+            break *r;
+        }
+        else => 4;
+    };
+    u8 block = 'q: match 1u8 {
+        1 {
+            u8* r = p else break (if (d) { break 'q 1; } else { break 'q 2; });
+            break *r;
+        }
+        else => 4;
+    };
+    return if (arrow == block) arrow else 0;
+}
+
+enum K { A, B, C }
+
+K shortVariant(bool leave) {
+    K arrow = 'q: match 1u8 {
+        1 => if (leave) { break 'q A; } else B;
+        else => C;
+    };
+    K block = 'q: match 1u8 {
+        1 { break (if (leave) { break 'q A; } else B); }
+        else => C;
+    };
+    if arrow != block { return C; }
+    return arrow;
+}
+
+u8 blockMoved(bool leave) {
+    Owned value = 'q: match 1u8 {
+        1 { break (if (leave) { break 'q Owned {tag = 14}; } else Owned {tag = 15}); }
+        else => Owned {tag = 16};
+    };
+    return value.tag;
+}
+
+i32 main() {
+    if literalMatch() != 2 || nestedIf() != 2 || immutableMatch(true) != 5 || immutableMatch(false) != 6 { return 1; }
+    if runtimeMatch(0, true) != 8 || runtimeMatch(0, false) != 9 || runtimeMatch(1, false) != 10 || runtimeMatch(2, false) != 11 { return 2; }
+    if operators<1>() != 12 || operators<2>() != 13 || operators<3>() != 5 { return 3; }
+    if inferred(true, true) != 300 || inferred(true, false) != 3 || inferred(false, true) != 4 { return 4; }
+    if moved(true) != 14 || destroyed != 1 { return 5; }
+    if moved(false) != 15 || destroyed != 2 { return 6; }
+    if statement(true) != 17 || statement(false) != 17 || returned(true) != 18 || returned(false) != 19 { return 7; }
+    if loopExit(true) != 0 || loopExit(false) != 6 || innerLabel() != 21 { return 8; }
+    if blockLiteralMatch() != literalMatch() { return 9; }
+    if blockRuntimeMatch(0, true) != 8 || blockRuntimeMatch(0, false) != 9 ||
+        blockRuntimeMatch(1, false) != 10 || blockRuntimeMatch(2, false) != 11 { return 10; }
+    if blockOperators<1>() != 12 || blockOperators<2>() != 13 || blockOperators<3>() != 5 { return 11; }
+    if knownIf(true) != 1 || knownIf(false) != 2 { return 12; }
+    if runtimeIf(true, true) != 1 || runtimeIf(true, false) != 2 ||
+        runtimeIf(false, true) != 3 || runtimeIf(false, false) != 4 { return 13; }
+    if blockInferred(true, true) != 300 || blockInferred(true, false) != 3 || blockInferred(false, true) != 4 ||
+        earlierExit(true, true, true) != 1 || earlierExit(true, false, true) != 300 ||
+        earlierExit(true, false, false) != 3 || earlierExit(false, false, false) != 4 { return 14; }
+    if matchOperand(true) != 2 || matchOperand(false) != 3 { return 15; }
+    u8 stored = 3;
+    if unwrapExit(void, true) != 1 || unwrapExit(void, false) != 2 || unwrapExit(&stored as u8*?, true) != 3 { return 16; }
+    if shortVariant(true) != K:A || shortVariant(false) != K:B { return 17; }
+    if blockMoved(true) != 14 || destroyed != 3 { return 18; }
+    if blockMoved(false) != 15 || destroyed != 4 { return 19; }
+    return 0;
+}

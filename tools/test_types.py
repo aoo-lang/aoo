@@ -18,6 +18,7 @@ from type_checks.completeness import (
     check_generic_implementation_modules, check_generic_trait_fields, check_independent_definition_names,
     check_independent_runtime_declaration_conditions, check_nested_implementation_patterns, check_nested_layouts,
     check_nested_implementation_packs, check_query_failures_in_declaration_conditions, check_runtime_compiler_modifiers,
+    check_runtime_path_branches,
     check_trait_field_instance_sites,
     check_noreturn_constructs, check_parameter_blocks, check_implementation_definitions, check_duplicate_implementations,
     check_object_size_uses, check_trait_condition_cycles, check_independent_implementation_conditions, check_noreturn_field_aliases,
@@ -61,7 +62,9 @@ from type_checks.operators import (
 )
 from type_checks.packs import check_parameter_packs, check_pack_calls, check_field_packs, check_alias_pack_distribution
 from type_checks.dependent_variants import check_dependent_variants, check_pack_variant_names, check_variant_operands
-from type_checks.value_if_blocks import check_value_if_blocks, check_value_if_diagnostics, check_selected_compiler_errors
+from type_checks.value_if_blocks import (
+    check_nested_break_values, check_selected_compiler_errors, check_value_if_blocks, check_value_if_diagnostics,
+)
 from type_checks.void_mutable_views import check_void_mutable_views
 from type_checks.reflection import check_reflection_errors, check_reflection_records
 from type_checks.rules import (
@@ -141,6 +144,7 @@ def main() -> None:
         task(check_selected_compiler_errors, executable),
         task(check_value_if_blocks, executable),
         task(check_value_if_diagnostics, executable),
+        task(check_nested_break_values, executable),
         task(check_void_mutable_views, executable),
         task(check_field_packs, executable),
         *type_cases(executable),
@@ -196,6 +200,7 @@ def main() -> None:
         task(check_runtime_compiler_modifiers, executable),
         task(check_dependent_branch_inputs, executable),
         task(check_generic_binding_conditions, executable),
+        task(check_runtime_path_branches, executable),
         task(check_independent_runtime_declaration_conditions, executable),
         task(check_value_completeness, executable),
         task(check_array_branch_lengths, executable),

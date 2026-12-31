@@ -80,7 +80,8 @@ namespace AOO::LSP {
             std::optional<Frontend::ExprID> reference;
         };
         std::vector<PendingHover> pending;
-        std::map<std::size_t, Frontend::TypeOrExpr> constructors;
+        using DeclaredContext = std::pair<Frontend::FileID, Frontend::TypeOrExpr>;
+        std::map<std::size_t, DeclaredContext> contextualTypes;
         std::set<std::size_t> potentialVoidMarkers;
         struct ShortPattern {
             Frontend::ExprID subject;
@@ -259,9 +260,36 @@ namespace AOO::LSP {
         }
 
         inline void initializerTypes() {
-            auto constructor = [&](Frontend::ExprID id, Frontend::TypeOrExpr type) {
+            const auto context = [&](this const auto& supply, Frontend::ExprID id, Frontend::FileID file, Frontend::TypeOrExpr type) -> void {
+                id = details.ungroup(id);
+                const auto& syntax = ast.exprs[id.index].syntax;
+                const auto arm = [&](Frontend::BodySyntax body, const std::optional<Frontend::SpelledName>& label) {
+                    if (const auto* value = std::get_if<Frontend::ExprID>(&body)) supply(*value, file, type);
+                    else if (const auto* block = std::get_if<Frontend::BlockStmt>(&ast.stmts[std::get<Frontend::StmtID>(body).index].syntax))
+                        for (auto statement : block->statements)
+                            if (const auto* exit = std::get_if<Frontend::BreakStmt>(&ast.stmts[statement.index].syntax); exit && exit->value
+                                && (!exit->label || (label && label->symbol == exit->label->symbol))) supply(*exit->value, file, type);
+                };
+                if (const auto* branch = std::get_if<Frontend::IfExpr>(&syntax)) {
+                    arm(branch->thenBranch, branch->label);
+                    arm(branch->otherwise, branch->label);
+                } else if (const auto* match = std::get_if<Frontend::MatchExpr>(&syntax)) {
+                    for (const auto& item : match->body.arms) arm(item.body, match->label);
+                } else if (const auto* initializer = std::get_if<Frontend::InitializerExpr>(&syntax)) {
+                    if (!contextualTypes.try_emplace(id.index, file, type).second) return;
+                    for (const auto& item : initializer->items) if (item.field && item.value) {
+                        const auto* field = declaredMember(file, type, item.field->symbol, {}, true);
+                        if (field && field->kind == Kind::Property && field->type && !field->fieldPack)
+                            supply(*item.value, field->name.file, *field->type);
+                    }
+                } else if (const auto* call = std::get_if<Frontend::CallExpr>(&syntax)) {
+                    const auto callee = details.ungroup(call->callee);
+                    if (std::holds_alternative<Frontend::NameExpr>(ast.exprs[callee.index].syntax)) supply(callee, file, type);
+                } else if (std::holds_alternative<Frontend::NameExpr>(syntax)) contextualTypes.try_emplace(id.index, file, type);
+            };
+            const auto constructor = [&](Frontend::ExprID id, Frontend::TypeOrExpr type) {
                 if (const auto* expected = std::get_if<Frontend::TypeID>(&type)) details.expected.emplace(id.index, *expected);
-                if (std::holds_alternative<Frontend::InitializerExpr>(ast.exprs[id.index].syntax)) constructors.emplace(id.index, type);
+                context(id, ast.file, type);
             };
             // A bare initializer can get its type from a return even before
             // there is a checked instance. Assign nested lambda returns first.
@@ -479,14 +507,19 @@ namespace AOO::LSP {
 
         // Resolve the declared receiver before looking at particular instances.
         // A constrained T and self in a default body name the trait's members.
-        inline const Entry* declaredMember(Frontend::FileID file, Frontend::TypeOrExpr base, Frontend::Symbol name, std::set<Site> aliases = {}) const {
+        inline const Entry* declaredMember(Frontend::FileID file, Frontend::TypeOrExpr base, Frontend::Symbol name,
+            std::set<Site> aliases = {}, bool valueContext = false) const {
             const auto& tree = session.index->files.at(file)->ast;
             if (const auto* type = std::get_if<Frontend::TypeID>(&base)) {
                 const auto& syntax = tree.types[type->index].syntax;
-                if (const auto* qualifier = std::get_if<Frontend::QualifierType>(&syntax)) return declaredMember(file, qualifier->type, name, std::move(aliases));
-                if (const auto* group = std::get_if<Frontend::GroupType>(&syntax)) return declaredMember(file, group->type, name, std::move(aliases));
-                if (const auto* of = std::get_if<Frontend::TypeOf>(&syntax)) return declaredMember(file, of->expression, name, std::move(aliases));
+                if (const auto* qualifier = std::get_if<Frontend::QualifierType>(&syntax)) {
+                    if (valueContext && session.names.text(qualifier->qualifier) != "!") return nullptr;
+                    return declaredMember(file, qualifier->type, name, std::move(aliases), valueContext);
+                }
+                if (const auto* group = std::get_if<Frontend::GroupType>(&syntax)) return declaredMember(file, group->type, name, std::move(aliases), valueContext);
+                if (const auto* of = std::get_if<Frontend::TypeOf>(&syntax)) return declaredMember(file, of->expression, name, std::move(aliases), valueContext);
                 if (const auto* combination = std::get_if<Frontend::TraitCombinationType>(&syntax)) {
+                    if (valueContext) return nullptr;
                     const auto* left = declaredMember(file, combination->left, name, aliases);
                     const auto* right = declaredMember(file, combination->right, name, std::move(aliases));
                     if (left && right && left != right) return nullptr;
@@ -496,8 +529,9 @@ namespace AOO::LSP {
             const auto* use = declarations.primary(file, base);
             if (!use) return nullptr;
             const auto& target = use->target;
-            if (target.kind == "receiver" && target.binding) return selfMember(*target.binding, name);
+            if (target.kind == "receiver" && target.binding) return valueContext ? nullptr : selfMember(*target.binding, name);
             if (target.kind == "comptime-parameter") {
+                if (valueContext) return nullptr;
                 const auto* param = declarations.find(target);
                 if (param && param->kind == Kind::TypeParameter && param->type)
                     return declaredMember(param->name.file, *param->type, name, std::move(aliases));
@@ -509,9 +543,17 @@ namespace AOO::LSP {
             const auto& decl = session.index->files.at(ref->file)->ast.decls[ref->declaration.index].syntax;
             if (const auto* alias = std::get_if<Frontend::AliasDecl>(&decl)) {
                 if (!aliases.insert(owner).second) return nullptr;
-                return declaredMember(ref->file, alias->target, name, std::move(aliases));
+                return declaredMember(ref->file, alias->target, name, std::move(aliases), valueContext);
             }
+            if (valueContext && !std::holds_alternative<Frontend::TypeDecl>(decl) && !std::holds_alternative<Frontend::EnumDecl>(decl)) return nullptr;
             return member(owner, name, std::holds_alternative<Frontend::TraitDecl>(decl));
+        }
+
+        inline const Entry* contextualMember(Frontend::ExprID id, Frontend::Symbol name) const {
+            const auto context = contextualTypes.find(id.index);
+            if (context == contextualTypes.end()) return nullptr;
+            const auto& [file, type] = context->second;
+            return declaredMember(file, type, name, {}, true);
         }
 
         inline const Entry* receiverMember(Frontend::ExprID base, Frontend::Symbol name) const {

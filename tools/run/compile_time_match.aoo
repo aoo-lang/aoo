@@ -1,0 +1,70 @@
+enum Season { Spring, Autumn }
+enum Limit { Some(usize), Other(usize), None }
+enum Lookup { Found(usize), else: Missing }
+type Stored { public usize size; ~self {} }
+
+Stored stored = match 0u8 { 0 => Stored {size = 2}; else => #error("unselected global initializer"); };
+
+usize factorial<usize N> = match N { 0 => 1; else => N * factorial<N - 1>; };
+usize capacity<Limit L> = match L { Some(n) | Other(n) => n; None => 16; };
+
+Season season<i8 Code>() => match Code {
+    -8..=-1 => Spring;
+    0..=12 => Autumn;
+    else => #error("unknown season");
+};
+
+usize unused<type T>() => 17;
+
+usize selected<usize End>() {
+    usize x = 4;
+    return match x {
+        0..End { break x; }
+        else => unused<u8>();
+    };
+}
+
+usize consume() {
+    Limit value = Other(7);
+    return match ~value {
+        Some(n) | Other(n) => n + 1;
+        None => #error("empty limit");
+    };
+}
+
+usize runtime(Limit value) => match value { Some(n) | Other(n) => n * 2; None => 3; };
+
+usize spread<Limit... Ls>() {
+    usize! total = 0;
+    for auto limit in Ls {
+        usize size = match limit { Some(n) | Other(n) => n; None => 0; };
+        type Row = u8[size];
+        total += Row:type:len;
+    }
+    return total;
+}
+
+u8 labeled<u8 N>(bool flag) => 'found: match N {
+    0 => if (flag) { break 'found 6; } else 7;
+    else => #error("unselected arm");
+};
+
+usize recover() {
+    Lookup value = Missing;
+    usize result = value else match { Missing => 9; };
+    return result;
+}
+
+bool borrow<u8 N>(Season[] values) => (match N { 0 => values[0]; else => missing(); }) == Spring;
+usize facts() => factorial<4> + capacity<Other(7)> + capacity<None>;
+
+i32 main() {
+    if season<-2>() != Spring || season<11>() != Autumn { return 1; }
+    if facts() != 47 || stored.size != 2 { return 2; }
+    if selected<5>() != 4 || consume() != 8 { return 3; }
+    if runtime(Other(6)) != 12 || runtime(None) != 3 || recover() != 9 { return 4; }
+    if spread<Some(2), Other(3), None>() != 5 || spread<Other(8), Some(1)>() != 9 { return 5; }
+    if labeled<0>(true) != 6 || labeled<0>(false) != 7 { return 6; }
+    Season[1] seasons = [Spring];
+    return if (borrow<0>(seasons[..])) 0 else 7;
+}

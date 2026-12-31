@@ -97,7 +97,13 @@ namespace AOO::Frontend::MIR {
             if (typed.type.index <= TypeTable::inferred.index) fn.complete = false;
             const auto at = ast.exprs[id.index].source;
             if (!open()) throw ExpressionExit{};
-            if (typed.type == TypeTable::error || (definition && typed.type.index <= TypeTable::inferred.index)
+            const auto recordArms = [&] {
+                if (!recordImplicitCopies) return false;
+                auto branch = id;
+                while (const auto* group = std::get_if<GroupExpr>(&ast.exprs[branch.index].syntax)) branch = group->expression;
+                return info(branch).instanceSelectedBranch;
+            };
+            if (typed.type == TypeTable::error || (definition && typed.type.index <= TypeTable::inferred.index && !recordArms())
                 || index.files.at(ast.file)->hasError(at)) {
                 fn.complete = false;
                 return value(TypeTable::error, "invalid", at);
@@ -574,8 +580,13 @@ namespace AOO::Frontend::MIR {
                 return value(type, "symbol." + name, at, {}, t.target);
             }
 
-            if (t.selectedBranch) return expression(*t.selectedBranch);
-            if (const auto* c = std::get_if<IfExpr>(&s)) return lowerer().conditional(id, c->head, c->thenBranch, c->otherwise);
+            if (const auto* c = std::get_if<IfExpr>(&s)) {
+                if (t.selectedBranch && !c->label) {
+                    if (info(c->head.condition).evaluatesConsumingMatch) condition(c->head.condition);
+                    return expression(*t.selectedBranch);
+                }
+                return lowerer().conditional(id, c->head, c->thenBranch, c->otherwise);
+            }
             if (const auto* m = std::get_if<MatchExpr>(&s)) {
                 const bool grants = marker(m->scrutinee, "!");
                 if (marker(m->scrutinee, "~")) {

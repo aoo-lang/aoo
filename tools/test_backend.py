@@ -90,6 +90,7 @@ UNREACHABLE = {
     "type_aliases": (42, 43, 46, 51),
     "unwrap_blocks": (25,),
     "value_if_blocks": (3, 3),
+    "branch_arrow_exits": (19, 19, 115, 117),
 }
 
 
@@ -976,6 +977,8 @@ def pack_and_format_runs(compiler: Path, cwd: Path) -> int:
         (CASES / "dispatch_slots.aoo", ("--no-std",), b"", b""),
         (CASES / "alias_pack_deduction.aoo", ("--no-std",), b"", b""),
         (CASES / "value_if_blocks.aoo", (), b"30 4 5 6 7\n", b""),
+        (CASES / "compile_time_match.aoo", ("--no-std",), b"", b""),
+        (CASES / "branch_arrow_exits.aoo", ("--no-std",), b"", b""),
         (CASES / "void_mutable_views.aoo", ("--no-std",), b"", b""),
         (CASES / "variant_operands.aoo", ("--no-std",), b"", b""),
         (CASES / "nested_pack_aliases.aoo", ("--no-std",), b"", b""),
@@ -998,6 +1001,13 @@ def pack_and_format_runs(compiler: Path, cwd: Path) -> int:
                 instances = [row["result"] for row in bodies if row["function"] == "of"]
                 check(sorted(instances) == ["Row<u16, u8>", "Row<u8, u16>", "Row<u8>"],
                       f"Aliased and direct calls have different instances: {instances}")
+            if source.name == "compile_time_match.aoo":
+                check(not any(row["function"] == "unused" for row in bodies), "discarded match arm instantiated unused")
+                check(not any(op["op"] == "symbol.unused" for row in bodies for block in row["blocks"]
+                              for op in block["instructions"]), "discarded match arm lowered a call")
+                switches = {row["function"] for row in bodies if any(block["exit"]["kind"] == "switch" for block in row["blocks"])}
+                check({"runtime", "recover"} <= switches and not switches & {"season", "selected", "consume", "borrow", "spread", "labeled"},
+                      repr(switches))
             program = invoke(image, cwd=cwd)
             check(program.returncode == 0 and program.stdout.replace(b"\r\n", b"\n") == stdout
                   and program.stderr.replace(b"\r\n", b"\n") == stderr,

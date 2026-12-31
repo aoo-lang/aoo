@@ -658,9 +658,8 @@ namespace AOO::Frontend {
                         else checker().requireExpression(file, item.initializer, initial);
                     }
                     if (body && item.name && result.table[declaredType].form != TypeForm::Mutable) {
-                        const Site site{file, item.name->at.source.begin};
                         const auto value = knownValue(file, item.initializer, declaredType);
-                        if (value != deferred && !needsRelocation(value)) constantsByBinding[{current, site}] = value;
+                        if (value != deferred && !needsRelocation(value)) rememberBindingConstant(item.name->at.source, value);
                     }
                 }
             }

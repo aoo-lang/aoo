@@ -101,6 +101,17 @@ namespace AOO::Frontend {
         inline bool activeExposure(SourceRange at) {
             auto* frame = environment(at).instance;
             if (!frame && expansionPath.empty() && result.discarded(at)) return false;
+            if (const auto matches = matchArmRanges.find(at.file); matches != matchArmRanges.end())
+                for (const auto& arms : matches->second) for (const auto& arm : arms) {
+                    if (!containsExposure(arm, at)) continue;
+                    const auto range = std::pair{arm.begin, arm.end};
+                    if (const auto* typed = observedExpansion(at.file, frame, &TypedExpansion::checkedBranches, range)) {
+                        if (!*typed) return false;
+                    } else if (frame) {
+                        const auto it = frame->checkedBranches.find(range);
+                        if (it != frame->checkedBranches.end() && !it->second) return false;
+                    }
+                }
             std::optional<std::size_t> runtimeTail;
             for (const auto& guard : guards[at.file]) {
                 if (!containsExposure(guard.arm, at)) continue;
@@ -911,6 +922,8 @@ namespace AOO::Frontend {
         inline void checkDefinitions(GenericDefinitions* definitions, const DefinitionDependencies& dependencies,
             std::vector<Diagnostic>& independent) try {
             checkingDefinitions = true;
+            recordingDefinitionBranches = definitions && !definitions->ownershipOnly;
+            definitionPendingMatches = dependencies.pendingMatches;
             std::erase_if(result.duplication, [&](const auto& item) { return !concreteType(item.first); });
             for (auto& [file, types] : result.files) types.aliasApplications.clear();
             result.checkedBranches.clear();
@@ -992,6 +1005,7 @@ namespace AOO::Frontend {
                         }
                         current = nullptr;
                         local = {};
+                        checker().editorBranchSources.clear();
                     } catch (const InstantiationLimit&) {
                         // A speculative check must not stop ordinary editor analysis.
                         if (definitions) definitions->types = std::move(result);

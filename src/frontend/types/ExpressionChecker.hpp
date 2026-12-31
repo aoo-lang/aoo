@@ -20,8 +20,23 @@ namespace AOO::Frontend {
             ID pattern = deferred;
             bool reusable = true;
             bool partial = false;
+            ID dependency = deferred;
         };
+        using DefinitionBranchSite = std::pair<std::size_t, Site>;
         std::map<Site, BranchSource> branchSources;
+        std::map<DefinitionBranchSite, BranchSource> definitionBranchSources, editorBranchSources;
+        bool replayingDefinitionBranches = false;
+
+        template<typename Infer>
+        inline BranchSource editorBranchSource(FileID file, ExprID id, Infer infer) {
+            if (!recordingDefinitionBranches || !current || !expansionContext().path.empty()) return infer();
+            const DefinitionBranchSite key{currentID, {file, id.index}};
+            if (replayingDefinitionBranches && !speculative)
+                if (const auto found = editorBranchSources.find(key); found != editorBranchSources.end()) return found->second;
+            const auto source = infer();
+            editorBranchSources.try_emplace(key, source);
+            return source;
+        }
 
         inline ID mergeBranchSources(FileID file, ExprID id, ID a, ID b) {
             std::map<std::tuple<ID, ID, ID>, ID> merged;
@@ -47,21 +62,24 @@ namespace AOO::Frontend {
                 }
                 if (same && (left.form == TypeForm::Pointer || left.form == TypeForm::Mutable || left.form == TypeForm::Nullable))
                     return entry->second = result.table.wrap(left.form, merge(left.parts.front(), right.parts.front(), deferred));
+                if (same && (left.form == TypeForm::Slice || left.form == TypeForm::Array) && left.length == right.length)
+                    return entry->second = result.table.wrap(left.form, merge(left.parts.front(), right.parts.front(), deferred), left.length);
                 if (parameter != deferred) return entry->second = parameter;
                 // This denotes the type that varies with selection. It stays
                 // symbolic even when the actual expression has a concrete type.
-                return entry->second = deferredType({file, id.index, {}, DependentExpression::Kind::BranchType}, "type(if ...)");
+                const bool match = std::holds_alternative<MatchExpr>(ast(file).exprs[id.index].syntax);
+                return entry->second = deferredType({file, id.index, {}, DependentExpression::Kind::BranchType}, match ? "type(match ...)" : "type(if ...)");
             };
             return visit(a, b, deferred);
         }
 
-        inline std::optional<ExprID> branchValue(FileID file, const IfExpr& branch, BodySyntax arm) const {
+        inline std::optional<ExprID> branchValue(FileID file, std::optional<SpelledName> label, BodySyntax arm) const {
             if (const auto* expr = std::get_if<ExprID>(&arm)) return *expr;
             const auto& tree = ast(file);
             const auto* block = std::get_if<BlockStmt>(&tree.stmts[std::get<StmtID>(arm).index].syntax);
             if (!block || block->hole || block->statements.size() != 1) return {};
             const auto* exit = std::get_if<BreakStmt>(&tree.stmts[block->statements.front().index].syntax);
-            if (!exit || (exit->label && (!branch.label || exit->label->symbol != branch.label->symbol))) return {};
+            if (!exit || (exit->label && (!label || exit->label->symbol != label->symbol))) return {};
             return exit->value;
         }
 
@@ -80,6 +98,17 @@ namespace AOO::Frontend {
             id = ungroup(file, id);
             const Site site{file, id.index};
             const bool reusable = expansionContext().path.empty();
+            if (checkingDefinitions) {
+                const auto key = std::pair{currentID, site};
+                if (reusable) if (const auto found = definitionBranchSources.find(key); found != definitionBranchSources.end()) return found->second;
+                if (!reusable || !std::holds_alternative<IfExpr>(ast(file).exprs[id.index].syntax))
+                    return branchExpressionDeclaration(file, id);
+                return editorBranchSource(file, id, [&] {
+                    const auto source = branchExpressionDeclaration(file, id);
+                    definitionBranchSources.emplace(key, source);
+                    return source;
+                });
+            }
             if (reusable) if (const auto known = branchSources.find(site); known != branchSources.end()) return known->second;
             const auto source = branchExpressionDeclaration(file, id);
             if (reusable && source.reusable && source.pattern.index > inferred.index) branchSources.emplace(site, source);
@@ -212,7 +241,7 @@ namespace AOO::Frontend {
             if (const auto* branch = std::get_if<IfExpr>(&syntax)) {
                 if (branch->head.type) return {};
                 if (const auto known = branchLiteralCondition(file, branch->head.condition)) {
-                    const auto arm = branchValue(file, *branch, *known ? branch->thenBranch : branch->otherwise);
+                    const auto arm = branchValue(file, branch->label, *known ? branch->thenBranch : branch->otherwise);
                     return arm ? branchExpressionSource(file, *arm) : BranchSource{};
                 }
                 return ifBranchSource(file, id, *branch);
@@ -267,17 +296,106 @@ namespace AOO::Frontend {
             return {form == TypeForm::Closure || form == TypeForm::Function ? result.table.valueType(result.table[pattern].parts.front()) : deferred};
         }
 
+        inline BranchSource checkedArmSource(FileID file, ExprID id, BodySyntax arm, std::optional<SpelledName> label) {
+            // The trial borrows the parent's type graph and expression inputs.
+            // Retain only the result's type shape, never its semantic records.
+            const auto existing = result.table.size();
+            std::map<ID, SemanticType> proof;
+            std::vector<std::pair<DefinitionBranchSite, BranchSource>> nested;
+            const auto root = checker().checkingTrial([&](Derived& trial) -> ID {
+                try {
+                    trial.controls.push_back({ControlKind::Value, label, {id}, fixedType(deferred)});
+                    const auto value = trial.branchType(file, arm, fixedType(deferred), false);
+                    if (value == error || std::ranges::any_of(trial.result.diagnostics, [](const Diagnostic& issue) {
+                        return issue.severity == DiagnosticSeverity::Error;
+                    })) return deferred;
+                    auto pattern = deferred;
+                    for (auto exit : trial.controls.back().values) {
+                        if (trial.result.table[trial.record(file, exit).type].name == "^") continue;
+                        const auto written = trial.expressionPattern(file, exit);
+                        if (written.index <= inferred.index) continue;
+                        const auto next = trial.result.table.valueType(written);
+                        pattern = pattern == deferred ? next : trial.mergeBranchSources(file, id, pattern, next);
+                    }
+                    if (pattern == deferred) pattern = trial.result.table.valueType(value);
+                    const auto collect = [&](this const auto& collect, ID type) -> bool {
+                        if (type.index < existing || proof.contains(type)) return true;
+                        const auto& shape = trial.result.table[type];
+                        if (shape.address || shape.function || shape.literalAddress) return false;
+                        if (!std::ranges::all_of(shape.parts, collect) || !std::ranges::all_of(shape.captures, collect)) return false;
+                        if (shape.lengthParameter && !collect(*shape.lengthParameter)) return false;
+                        if (shape.packPatternParameter && !collect(*shape.packPatternParameter)) return false;
+                        for (const auto& run : shape.elements.runs) if (!collect(run.second)) return false;
+                        proof.emplace(type, shape);
+                        return true;
+                    };
+                    if (!collect(pattern)) return deferred;
+                    if (recordingDefinitionBranches && current && expansionContext().path.empty()) {
+                        const auto range = bodyRange(file, arm);
+                        auto it = trial.editorBranchSources.lower_bound({currentID, {file, 0}});
+                        for (; it != trial.editorBranchSources.end() && it->first.first == currentID && it->first.second.first == file; ++it) {
+                            const auto& [key, source] = *it;
+                            const auto at = ast(file).exprs[key.second.second].source;
+                            if (at.begin < range.begin || at.end > range.end || editorBranchSources.contains(key)) continue;
+                            if (collect(source.pattern) && collect(source.dependency)) nested.emplace_back(key, source);
+                        }
+                    }
+                    return pattern;
+                } catch (const InstantiationLimit&) {
+                    return deferred;
+                }
+            });
+            if (root == deferred && nested.empty()) return {};
+            std::map<ID, ID> imported;
+            const auto translate = [&](ID type) { return type.index < existing ? type : imported.at(type); };
+            for (auto& [id, shape] : proof) {
+                for (auto& part : shape.parts) part = translate(part);
+                for (auto& capture : shape.captures) capture = translate(capture);
+                if (shape.lengthParameter) *shape.lengthParameter = translate(*shape.lengthParameter);
+                if (shape.packPatternParameter) *shape.packPatternParameter = translate(*shape.packPatternParameter);
+                for (auto& run : shape.elements.runs) run.second = translate(run.second);
+                imported.emplace(id, result.table.intern(std::move(shape)));
+            }
+            // Forward sources found in the trial so the editor can record the
+            // nested arms without speculatively checking those subtrees again.
+            for (auto& [key, source] : nested) {
+                source.pattern = translate(source.pattern);
+                source.dependency = translate(source.dependency);
+                editorBranchSources.try_emplace(key, source);
+            }
+            return root == deferred ? BranchSource{} : BranchSource{translate(root), false};
+        }
+
         inline BranchSource ifBranchSource(FileID file, ExprID id, const IfExpr& branch) {
-            const auto yes = branchValue(file, branch, branch.thenBranch);
-            const auto no = branchValue(file, branch, branch.otherwise);
-            auto a = yes ? branchExpressionSource(file, *yes) : BranchSource{};
-            auto b = no ? branchExpressionSource(file, *no) : BranchSource{};
-            if (a.pattern == deferred && !b.partial && yes && namedEmptyVariant(file, *yes, b.pattern)) a = b;
-            if (b.pattern == deferred && !a.partial && no && namedEmptyVariant(file, *no, a.pattern)) b = a;
-            // In a chain, an unreadable arm cannot erase evidence from the others.
-            if (a.pattern.index <= inferred.index || b.pattern.index <= inferred.index)
-                return {a.pattern.index > inferred.index ? a.pattern : b.pattern, a.reusable && b.reusable, true};
-            return {mergeBranchSources(file, id, a.pattern, b.pattern), a.reusable && b.reusable, a.partial || b.partial};
+            const auto yes = branchValue(file, branch.label, branch.thenBranch);
+            const auto no = branchValue(file, branch.label, branch.otherwise);
+            const auto source = [&](BodySyntax arm, std::optional<ExprID> value) {
+                if (checkingDefinitions) return checkedArmSource(file, id, arm, branch.label);
+                return value ? branchExpressionSource(file, *value) : BranchSource{};
+            };
+            return branchSource(file, id, {{yes, source(branch.thenBranch, yes)}, {no, source(branch.otherwise, no)}});
+        }
+
+        inline BranchSource branchSource(FileID file, ExprID id, const std::vector<std::pair<std::optional<ExprID>, BranchSource>>& arms) {
+            auto anchor = deferred;
+            for (const auto& [expr, source] : arms) {
+                if (source.pattern.index <= inferred.index || source.partial) continue;
+                anchor = anchor == deferred ? source.pattern : mergeBranchSources(file, id, anchor, source.pattern);
+            }
+            BranchSource merged;
+            for (auto [expr, source] : arms) {
+                if (source.pattern == deferred && expr && namedEmptyVariant(file, *expr, anchor)) source.pattern = anchor;
+                merged.reusable &= source.reusable;
+                merged.partial |= source.partial || source.pattern.index <= inferred.index;
+                const auto base = branchSourceBase(source.pattern);
+                const auto& shape = result.table[base];
+                if (source.dependency != deferred) merged.dependency = source.dependency;
+                else if (dependentVariantContext(base) && (!shape.dependentExpression
+                    || shape.dependentExpression->kind != DependentExpression::Kind::BranchType)) merged.dependency = source.pattern;
+                if (source.pattern.index <= inferred.index) continue;
+                merged.pattern = merged.pattern == deferred ? source.pattern : mergeBranchSources(file, id, merged.pattern, source.pattern);
+            }
+            return merged;
         }
 
         inline bool canSupplyVariantContext(ID pattern) const {
@@ -291,33 +409,59 @@ namespace AOO::Frontend {
             }
         }
 
-        inline void finishSelectedBranchSource(FileID file, ExprID id, const IfExpr& branch, BodySyntax peer, BranchSource declared) {
+        inline void finishSelectedBranchSource(FileID file, ExprID id, BranchSource declared) {
             const auto site = patternSite(file, id.index);
             const auto chosen = local.expressionPatterns.find(site);
             if (chosen == local.expressionPatterns.end()) return;
-            const auto other = branchValue(file, branch, peer);
-            const auto evidence = other ? branchExpressionSource(file, *other).pattern : deferred;
-            if (!canSupplyVariantContext(chosen->second) && !canSupplyVariantContext(evidence)) {
+            if (!canSupplyVariantContext(chosen->second) && !canSupplyVariantContext(declared.pattern)) {
                 chosen->second = declared.partial ? deferred : declared.pattern;
                 return;
             }
-            if (declared.partial) local.variantOnlyExpressions.insert(site);
-            if (evidence.index <= inferred.index) return;
-            if (chosen->second.index > inferred.index)
-                chosen->second = mergeBranchSources(file, id, chosen->second, evidence);
-            else if (dependentVariantContext(branchSourceBase(evidence)))
-                chosen->second = evidence;
+            // Only the definition check compares all available sources. A
+            // discarded arm's declaration can describe an invalid expression.
+            if (declared.partial || declared.pattern != chosen->second)
+                local.variantOnlyExpressions.insert(site);
         }
 
         inline Expected ifArmContext(FileID file, const IfExpr& branch, BodySyntax arm, BodySyntax peer, ID pattern, Expected context) {
-            if (const auto expr = branchValue(file, branch, arm); expr && namedEmptyVariant(file, *expr, pattern)) {
+            if (const auto expr = branchValue(file, branch.label, arm); expr && namedEmptyVariant(file, *expr, pattern)) {
                 if (concreteType(pattern)) return fixedType(pattern);
-                if (const auto other = branchValue(file, branch, peer)) {
+                if (const auto other = branchValue(file, branch.label, peer)) {
                     const auto type = branchBindingType(use(file, ungroup(file, *other)));
                     if (result.table[type].declaration == result.table[pattern].declaration) return {type, pattern};
                 }
             }
             return context;
+        }
+
+        inline bool unboundBranchName(FileID file, ExprID expr) const {
+            expr = ungroup(file, expr);
+            const auto* name = std::get_if<NameExpr>(&ast(file).exprs[expr.index].syntax);
+            const auto* resolved = name && !name->arguments && !name->compiler ? use(file, expr) : nullptr;
+            return resolved && resolved->target.status == NameStatus::None;
+        }
+
+        template<typename Check>
+        inline void recordDefinitionBranches(Check check) {
+            if (!recordingDefinitionBranches || speculative || validatingDefault()) return;
+            // The editor needs the expression and binding records of every
+            // arm. Their exits and diagnostics belong only to the instance
+            // that eventually selects them.
+            auto saved = controls;
+            const auto firstIssue = result.diagnostics.size();
+            const auto firstExit = operandExits.size();
+            const auto entry = reachable;
+            const auto returns = mayReturn;
+            const bool explained = expressionError && *expressionError;
+            const bool previous = std::exchange(replayingDefinitionBranches, true);
+            check();
+            replayingDefinitionBranches = previous;
+            controls = std::move(saved);
+            result.diagnostics.resize(firstIssue);
+            operandExits.resize(firstExit);
+            reachable = entry;
+            mayReturn = returns;
+            if (expressionError) *expressionError = explained;
         }
 
         inline ID infer(FileID file, ExprID id, Expected targetType, ExpressionUse context) {
@@ -505,8 +649,11 @@ namespace AOO::Frontend {
             }
             if (const auto* test = std::get_if<ComparisonExpr>(&syntax)) return comparison(file, id, *test);
             if (const auto* match = std::get_if<MatchExpr>(&syntax)) {
+                if (current && !local.variantOnlyExpressions.empty()) local.variantOnlyExpressions.erase(patternSite(file, id.index));
                 const auto source = expression(file, match->scrutinee, fixedType(deferred), false, ExpressionUse::Consuming);
-                return matchType(file, id, match->body, {source, expressionPattern(file, match->scrutinee)}, targetType, context == ExpressionUse::Discarded, match->label);
+                evaluatesConsumingMatch |= matchSubject(file, match->scrutinee) != match->scrutinee;
+                return matchType(file, id, match->body, {source, expressionPattern(file, match->scrutinee)}, targetType,
+                    context == ExpressionUse::Discarded, match->label, match->scrutinee, nullptr, false, context);
             }
             if (const auto* unwrap = std::get_if<UnwrapExpr>(&syntax)) return unwrapType(file, id, *unwrap);
             if (const auto* branch = std::get_if<IfExpr>(&syntax)) {
@@ -526,14 +673,29 @@ namespace AOO::Frontend {
                     record(file, id).instanceSelectedBranch = true;
                 const bool collectSource = !branch->head.type && (definitionChoice || (known && parameterCondition));
                 const auto declared = collectSource ? branchExpressionSource(file, id) : BranchSource{};
-                const auto source = !declared.partial || dependentVariantContext(branchSourceBase(declared.pattern)) ? declared.pattern : deferred;
+                const auto source = declared.partial ? declared.dependency : declared.pattern;
                 const auto checkArm = [&](BodySyntax arm, BodySyntax peer) {
-                    const auto target = collectSource ? ifArmContext(file, *branch, arm, peer, source, targetType) : targetType;
+                    auto target = collectSource ? ifArmContext(file, *branch, arm, peer, source, targetType) : targetType;
+                    if (known && collectSource && target.type.index <= inferred.index) {
+                        if (const auto expr = branchValue(file, branch->label, arm); expr && unboundBranchName(file, *expr)) {
+                            const auto candidate = checkedArmSource(file, id, peer, branch->label).pattern;
+                            if (concreteType(candidate) && namedEmptyVariant(file, *expr, candidate)) target = fixedType(candidate);
+                        }
+                    }
                     const auto previous = std::exchange(controls.back().expected, target);
                     const auto value = branchType(file, arm, target, false, context);
                     controls.back().expected = previous;
                     return value;
                 };
+                if (definitionChoice && !branch->head.type && source != deferred) {
+                    recordDefinitionBranches([&] {
+                        controls.push_back({ControlKind::Value, branch->label, {id}, targetType});
+                        checkArm(branch->thenBranch, branch->otherwise);
+                        checkArm(branch->otherwise, branch->thenBranch);
+                    });
+                    local.expressionPatterns[patternSite(file, id.index)] = source;
+                    return result.table[branchSourceBase(source)].form == TypeForm::Nominal ? source : deferred;
+                }
                 controls.push_back({ControlKind::Value, branch->label, {id}, targetType});
                 if (known) {
                     const auto chosen = *known ? branch->thenBranch : branch->otherwise;
@@ -544,7 +706,7 @@ namespace AOO::Frontend {
                         record(file, id).selectedBranch = *expr;
                     }
                     finishBranches(file, actual);
-                    if (collectSource) finishSelectedBranchSource(file, id, *branch, *known ? branch->otherwise : branch->thenBranch, declared);
+                    if (collectSource) finishSelectedBranchSource(file, id, declared);
                     return actual;
                 }
                 const auto dependentDup = checkingDefinitions && evaluatingDupCondition
@@ -603,23 +765,26 @@ namespace AOO::Frontend {
         }
 
         inline ID branchType(FileID file, BodySyntax body, Expected expected, bool discarded, ExpressionUse context = ExpressionUse::Value) {
+            const auto previousExits = std::exchange(controls.back().exits, false);
+            const auto previousValue = std::exchange(controls.back().value, deferred);
+            auto value = result.table.primitive("^");
+            bool normal;
             if (const auto* expr = std::get_if<ExprID>(&body)) {
-                if (!discarded) controls.back().values.push_back(*expr);
                 const auto use = discarded ? ExpressionUse::Discarded : ExpressionUse::Value;
                 const auto actual = expression(file, *expr, discarded || expected.type == inferred ? fixedType(deferred) : expected, false, context == ExpressionUse::Index ? context : use);
-                return convertedType(file, *expr, actual);
+                value = convertedType(file, *expr, actual);
+                normal = result.table[value].name != "^";
+                if (!discarded && normal) controls.back().values.push_back(*expr);
+            } else {
+                normal = checker().statement(file, std::get<StmtID>(body), returnType);
             }
-            const auto stmt = std::get<StmtID>(body);
-            const auto saved = controls.back();
-            controls.back().exits = false;
-            controls.back().value = deferred;
-            bool normal = checker().statement(file, stmt, returnType);
-            const auto branch = controls.back();
-            controls.back().value = saved.value;
-            controls.back().exits |= saved.exits;
-            if (!discarded && normal) return fail(closing(ast(file).stmts[stmt.index].source), "type.branch-value", "A path through this block ends without a value.");
-            if (!normal && !branch.exits) return result.table.primitive("^");
-            return discarded ? result.table.primitive("void") : branch.value;
+            const auto exits = controls.back().exits;
+            const auto exitValue = std::exchange(controls.back().value, previousValue);
+            controls.back().exits |= previousExits;
+            if (discarded) return result.table.primitive(normal || exits ? "void" : "^");
+            if (normal && std::holds_alternative<StmtID>(body))
+                return fail(closing(bodyRange(file, body)), "type.branch-value", "A path through this block ends without a value.");
+            return exits ? commonResult(bodyRange(file, body), value, exitValue, expected.type) : value;
         }
 
         std::map<FileID, std::map<std::size_t, SourceRange>> patternInitializers;
@@ -651,6 +816,11 @@ namespace AOO::Frontend {
             return depends(pattern);
         }
 
+        inline ExprID matchSubject(FileID file, ExprID id) const {
+            const auto* prefix = std::get_if<PrefixExpr>(&ast(file).exprs[ungroup(file, id).index].syntax);
+            return prefix && interner.text(prefix->operation) == "~" ? prefix->operand : id;
+        }
+
         inline ID matchType(
             FileID file,
             ExprID id,
@@ -659,7 +829,10 @@ namespace AOO::Frontend {
             Expected expected,
             bool discarded,
             std::optional<SpelledName> label,
-            const std::vector<DeclarationRef>* failures = nullptr
+            std::optional<ExprID> subject = {},
+            const std::vector<DeclarationRef>* failures = nullptr,
+            bool patternsOnly = false,
+            ExpressionUse context = ExpressionUse::Value
         ) {
             const auto source = scrutinee.type;
             if (source == error || source == deferred || result.table[source].name == "^") return source;
@@ -678,15 +851,31 @@ namespace AOO::Frontend {
             std::set<std::size_t> fixedVariants;
             const auto& name = result.table[source].name;
             const IntegerValue integer{enumeration ? 64 : TypeTable::width(name), !enumeration && name.starts_with('i')};
+            if (subject) subject = matchSubject(file, *subject);
+            auto known = subject ? knownValue(file, *subject, source) : deferred;
+            if (needsRelocation(known) || hasStoredResource(known)) known = deferred;
+            const auto& constant = result.table[known];
+            auto bits = constant.bits;
+            if (bits && integer.signedType) *bits ^= integer.sign();
+            bool pending = subject && known == deferred &&
+                ((checkingDefinitions && (definitionPendingMatches.contains({file, id.index})
+                    || (dependentPattern(ast(file).exprs[subject->index].source) && !runtimeInput(file, *subject))))
+                    || (validatingDefault() && pendingConstant(file, *subject)));
+            std::optional<SelectedMatch> selected;
+            bool dependentSelection = subject && dependentPattern(ast(file).exprs[subject->index].source);
+            const auto select = [&](std::size_t index, std::optional<PatternID> pattern = {}) {
+                if (!selected && !pending) selected = SelectedMatch{index, pattern};
+            };
             IntegerCoverage coverage, fixedCoverage;
             bool exhaustive = unknownVariants, fixedExhaustive = false, valid = true, normal = false;
-            ID answer = result.table.primitive("^");
-            controls.push_back({discarded ? ControlKind::Statement : ControlKind::Value, label, {id}, expected});
+            struct Payload { SpelledName name; Expected type; PatternID pattern; };
+            std::vector<std::vector<Payload>> payloads(body.arms.size());
             auto& patterns = record(file, id).patterns;
             patterns.clear();
             for (std::size_t i = 0; i < body.arms.size(); ++i) {
                 const auto& arm = body.arms[i];
                 if (arm.otherwise) {
+                    if (known != deferred) select(i);
                     if (fixedExhaustive || (!unknownVariants && enumeration && fixedVariants.size() == variantCount)) {
                         const auto count = result.diagnostics.size();
                         const auto start = arm.at.source.begin;
@@ -700,9 +889,10 @@ namespace AOO::Frontend {
                 if (!unknownVariants) for (auto pattern : arm.patterns) {
                     const auto& p = ast(file).patterns[pattern.index];
                     const bool dependent = dependentPattern(p.source);
-                    const auto redundant = [&](const char* reason) {
+                    dependentSelection |= dependent;
+                    const auto patternError = [&](const char* code, const char* reason) {
                         const auto count = result.diagnostics.size();
-                        fail(p.source, "type.unreachable-pattern", reason);
+                        fail(p.source, code, reason);
                         markDefinitionOperation(count, p.source);
                     };
                     const auto* item = std::get_if<OperandPattern>(&p.syntax);
@@ -741,35 +931,39 @@ namespace AOO::Frontend {
                             selection = direct(*entry->name);
                         }
                         if (!selection) {
-                            fail(p.source, "type.variant-pattern", "Use a variant of the matched enum.");
+                            if (known != deferred && !selected && dependent && (checkingDefinitions || patternsOnly)) pending = true;
+                            patternError("type.variant-pattern", "Use a variant of the matched enum.");
                             valid = false;
                             continue;
                         }
                         const auto ref = *selection;
                         info.variant = ref;
+                        if (constant.variant == std::optional{std::tuple{ref.file, ref.declaration.index, ref.declarator}})
+                            select(i, pattern);
                         if (failures && std::ranges::none_of(*failures, [&](auto item) { return item == ref; })) {
-                            fail(p.source, "type.failure-pattern", "Only failure variants can be matched here.");
+                            patternError("type.failure-pattern", "Only failure variants can be matched here.");
                             valid = false; continue;
                         }
                         const auto& v = variantItem(ref);
                         const auto symbol = v.name->symbol.index;
                         remaining.erase(symbol);
                         if (!dependentVariant && !fixedVariants.insert(symbol).second)
-                            redundant("An earlier pattern already handles this variant.");
+                            patternError("type.unreachable-pattern", "An earlier pattern already handles this variant.");
                         if (call) {
                             const auto payload = v.payload ? memberTypes(scrutinee, type(ref.file, *v.payload)) : fixedType(result.table.primitive("void"));
                             const auto* arg = call->arguments.items.size() == 1 ? &call->arguments.items.front() : nullptr;
                             const auto* binding = arg && arg->value && !arg->name && !arg->expansion
                                 ? std::get_if<NameExpr>(&ast(file).exprs[arg->value->index].syntax) : nullptr;
-                            if (!v.payload)
-                                fail(p.source, "type.pattern-payload", "This variant has no payload to bind.");
-                            else if (binding && binding->name && !binding->arguments) {
+                            if (!v.payload) {
+                                patternError("type.pattern-payload", "This variant has no payload to bind.");
+                            } else if (binding && binding->name && !binding->arguments) {
                                 info.binding = binding->name->at.source;
                                 info.payload = payload.type;
-                                if (bound != deferred && bound != info.payload) fail(p.source, "type.pattern-binding", "The alternatives bind different payload types.");
+                                if (bound != deferred && bound != info.payload)
+                                    patternError("type.pattern-binding", "The alternatives bind different payload types.");
                                 bound = info.payload;
-                                bind(binding->name, payload);
-                            } else if (reflected) fail(p.source, "type.pattern-payload", "Write one payload binding name in parentheses.");
+                                payloads[i].push_back({*binding->name, payload, pattern});
+                            } else if (reflected) patternError("type.pattern-payload", "Write one payload binding name in parentheses.");
                         }
                         exhaustive |= remaining.empty();
                     }
@@ -779,32 +973,120 @@ namespace AOO::Frontend {
                             auto actual = expression(file, value, fixedType(source));
                             if (actual == error) return {};
                             auto bits = record(file, value).constantBits;
-                            if (!bits && actual != deferred && !(checkingDefinitions && dependent))
+                            if (!bits && actual != deferred && !(checkingDefinitions && dependent)) {
+                                const auto before = result.diagnostics.size();
                                 failConstant(file, value, {"type.constant-pattern", "An integer pattern must be compile-time known.", p.source});
+                                markDefinitionOperation(before, p.source);
+                            }
                             if (bits && integer.signedType) *bits ^= integer.sign();
                             return bits;
                         };
                         auto low = range ? (range->first ? number(*range->first) : std::optional<std::uint64_t>{0}) : number(expr);
                         auto high = range ? (range->last ? number(*range->last) : std::optional{integer.mask()}) : low;
-                        if (!low || !high) { valid = false; continue; }
+                        if (!low || !high) {
+                            if (known != deferred && !selected && dependent) pending = true;
+                            valid = false;
+                            continue;
+                        }
                         const bool exclusive = range && range->last && !range->inclusive;
                         const bool canMatch = !exclusive || *high != 0;
+                        if (canMatch && bits && *low <= *bits && *bits <= *high - exclusive) select(i, pattern);
                         if (canMatch) coverage.insert(*low, *high - exclusive);
                         if (!dependent) {
                             if (!canMatch || !fixedCoverage.insert(*low, *high - exclusive))
-                                redundant("This pattern matches no remaining values.");
+                                patternError("type.unreachable-pattern", "This pattern matches no remaining values.");
                             fixedExhaustive |= fixedCoverage.covers(0, integer.mask());
                         }
                         exhaustive |= coverage.covers(0, integer.mask());
                     }
                     patterns.push_back(info);
                 }
-                auto value = branchType(file, arm.body, expected, discarded);
-                if (!discarded) answer = commonResult(arm.at.source, answer, value, expected.type);
+            }
+            record(file, id).selectedMatch = selected;
+            if (patternsOnly) return source;
+            const auto exhaustiveError = !exhaustive && valid;
+            if (exhaustiveError) {
+                const auto at = closing(body.at.source);
+                const auto before = result.diagnostics.size();
+                fail(at, "type.match-exhaustive", "The match must cover every possible value.");
+                markDefinitionOperation(before, at);
+            }
+            for (std::size_t i = 0; i < body.arms.size(); ++i)
+                if (!pending) markBranch(bodyRange(file, body.arms[i].body), !selected || selected->arm == i);
+            const bool inferSource = current && !discarded && expected.type.index <= inferred.index && (pending || (selected && dependentSelection));
+            if (pending && inferSource && checkingDefinitions)
+                for (const auto& arm : payloads) for (const auto& payload : arm) bind(payload.name, payload.type);
+            const auto armSources = [&] {
+                std::vector<std::pair<std::optional<ExprID>, BranchSource>> sources;
+                for (const auto& arm : body.arms) {
+                    const auto expr = branchValue(file, label, arm.body);
+                    const auto evidence = pending && checkingDefinitions ? checkedArmSource(file, id, arm.body, label)
+                        : expr ? branchExpressionSource(file, *expr) : BranchSource{};
+                    sources.emplace_back(expr, evidence);
+                }
+                return branchSource(file, id, sources);
+            };
+            const auto declared = !inferSource ? BranchSource{} : pending && checkingDefinitions
+                ? editorBranchSource(file, id, armSources) : armSources();
+            const auto pattern = declared.partial ? declared.dependency : declared.pattern;
+            if (pending) {
+                record(file, id).instanceSelectedBranch = true;
+                recordDefinitionBranches([&] {
+                    controls.push_back({discarded ? ControlKind::Statement : ControlKind::Value, label, {id}, expected});
+                    for (std::size_t i = 0; i < body.arms.size(); ++i) {
+                        for (const auto& payload : payloads[i]) bind(payload.name, payload.type);
+                        const auto& arm = body.arms[i];
+                        auto target = expected;
+                        if (const auto expr = branchValue(file, label, arm.body); expr && concreteType(pattern)
+                            && namedEmptyVariant(file, *expr, pattern)) target = fixedType(pattern);
+                        controls.back().expected = target;
+                        branchType(file, arm.body, target, discarded, context);
+                    }
+                });
+                if (pattern != deferred) local.expressionPatterns[patternSite(file, id.index)] = pattern;
+                if (expected.type.index > inferred.index) return expected.type;
+                return result.table[branchSourceBase(pattern)].form == TypeForm::Nominal ? pattern : deferred;
+            }
+            ID answer = result.table.primitive("^");
+            controls.push_back({discarded ? ControlKind::Statement : ControlKind::Value, label, {id}, expected});
+            for (std::size_t i = 0; i < body.arms.size(); ++i) {
+                if (selected && selected->arm != i) continue;
+                const auto& arm = body.arms[i];
+                const bool hasPayload = selected && selected->pattern && !constant.elements.runs.empty()
+                    && std::ranges::any_of(payloads[i], [&](const Payload& payload) { return payload.pattern == *selected->pattern; });
+                for (const auto& payload : payloads[i]) {
+                    bind(payload.name, payload.type);
+                    if (hasPayload) rememberBindingConstant(payload.name.at.source, constant.elements.at(0));
+                }
+                auto armExpected = expected;
+                if (const auto expr = branchValue(file, label, arm.body); inferSource && expr && unboundBranchName(file, *expr)) {
+                    auto candidate = pattern;
+                    if (!concreteType(candidate)) {
+                        candidate = deferred;
+                        for (std::size_t peer = 0; peer < body.arms.size(); ++peer) if (peer != i) {
+                            for (const auto& payload : payloads[peer]) bind(payload.name, payload.type);
+                            const auto evidence = checkedArmSource(file, id, body.arms[peer].body, label).pattern;
+                            if (evidence.index <= inferred.index) continue;
+                            candidate = candidate == deferred ? evidence : mergeBranchSources(file, id, candidate, evidence);
+                        }
+                    }
+                    if (concreteType(candidate) && namedEmptyVariant(file, *expr, candidate))
+                        armExpected = controls.back().expected = fixedType(candidate);
+                }
+                const auto value = branchType(file, arm.body, armExpected, discarded, selected ? context : ExpressionUse::Value);
+                if (selected) {
+                    if (const auto* expr = std::get_if<ExprID>(&arm.body)) {
+                        setConstant(file, id, knownValue(file, *expr, value));
+                        record(file, id).unevaluatedConstant = record(file, *expr).unevaluatedConstant;
+                        record(file, id).selectedBranch = *expr;
+                    }
+                    answer = value;
+                } else if (!discarded) answer = commonResult(arm.at.source, answer, value, expected.type);
                 normal |= result.table[value].name != "^";
             }
             finishBranches(file, discarded ? deferred : answer);
-            if (!exhaustive && valid) return fail(closing(body.at.source), "type.match-exhaustive", "The match must cover every possible value.");
+            if (selected && inferSource) finishSelectedBranchSource(file, id, declared);
+            if (exhaustiveError) return error;
             return discarded ? result.table.primitive(normal || !exhaustive ? "void" : "^") : answer;
         }
 
@@ -854,7 +1136,7 @@ namespace AOO::Frontend {
             if (handler.match) {
                 if (result.table[source].form == TypeForm::Nullable)
                     return fail(handler.match->arms.empty() ? handler.at.source : handler.match->arms.front().at.source, "type.unwrap-match", "A nullable value has no failure variants to match.", "Write a block handler after `else`.");
-                if (matchType(file, id, *handler.match, input, success, result.table[payload].name == "void", {}, &failures) == error) return error;
+                if (matchType(file, id, *handler.match, input, success, result.table[payload].name == "void", {}, {}, &failures) == error) return error;
             }
             else if (handler.block) {
                 const bool hasPayload = result.table[payload].name != "void";

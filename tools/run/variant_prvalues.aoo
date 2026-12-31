@@ -21,7 +21,7 @@ i32 main() {
     s.put(End);
     if calls != 4 { return 1; }
     Out out = W(End);
-    Tok t = match ~out { W(x) => x; };
+    Tok! t = match ~out { W(x) => x; };
     if t != Tok:End { return 2; }
     Array<Tok>! a = Array<Tok>:new();
     a.push(End);

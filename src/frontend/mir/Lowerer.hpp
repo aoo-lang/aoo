@@ -83,6 +83,7 @@ namespace AOO::Frontend::MIR {
             auto result = temp(type, at);
             if (types.table[type].name == "void") assign(result, "unit", at);
             if (const auto chosen = info(head.condition).compileTimeBranch) {
+                if (info(head.condition).evaluatesConsumingMatch) condition(head.condition);
                 const auto done = block();
                 controls.push_back({{id}, done, {}, scopes.size(), result});
                 scopes.emplace_back();
@@ -141,35 +142,56 @@ namespace AOO::Frontend::MIR {
             return bits(p->expression);
         }
 
+        inline std::optional<Place> matchPayload(const TypedPattern& pattern, Place subject, bool owned, bool grants, std::size_t scope) {
+            if (!pattern.binding) return {};
+            const auto* bound = binding(*pattern.binding);
+            if (!bound) return {};
+            auto src = project(subject, {ProjectionKind::Payload, pattern.payload});
+            const auto payload = local(bound->type, std::string(names.text(bound->name)), bound->site, owned, false, scope);
+            fn.locals[payload.local].writable = grants && !owned;
+            assign(payload, "payload-binding", bound->site, {Operand{src, owned ? Access::Move : Access::Read}});
+            return payload;
+        }
+
         inline Place match(ExprID id, Place subject, const MatchBody& m, bool owned, bool grants = false) {
             const auto& t = info(id);
+            const auto selectedPayload = [&](std::size_t scope) -> std::optional<Place> {
+                if (!t.selectedMatch || !t.selectedMatch->pattern) return {};
+                const auto selected = std::ranges::find(t.patterns, *t.selectedMatch->pattern, &TypedPattern::pattern);
+                if (selected == t.patterns.end()) return {};
+                const auto payload = matchPayload(*selected, subject, owned, grants, scope);
+                if (payload) for (const auto& pattern : t.patterns)
+                    if (pattern.arm == selected->arm && pattern.binding) locals[pattern.binding->begin] = payload->local;
+                return payload;
+            };
+            if (t.selectedBranch && !std::get<MatchExpr>(ast.exprs[id.index].syntax).label
+                && types.table[t.type].name != "void") {
+                selectedPayload(expressionScope.value_or(scopes.size() - 1));
+                return expression(*t.selectedBranch);
+            }
             const auto type = types.table[t.type].name == "^" ? primitive("void") : t.type;
             auto result = temp(type, m.at.source);
             if (types.table[type].name == "void") assign(result, "unit", m.at.source);
             const auto entry = current, done = block();
             Exit sw{ExitKind::Switch, m.at.source, {}, {{subject}}, "match"};
             controls.push_back({{id}, done, {}, scopes.size(), result});
-            for (const auto& arm : m.arms) {
-                const auto armBlock = block();
+            for (std::size_t i = 0; i < m.arms.size(); ++i) {
+                if (t.selectedMatch && t.selectedMatch->arm != i) continue;
+                const auto& arm = m.arms[i];
+                const auto armBlock = t.selectedMatch ? entry : block();
                 if (arm.otherwise) { sw.edges.push_back(armBlock); sw.labels.emplace_back(); }
                 current = armBlock;
                 scopes.emplace_back();
                 std::optional<Place> payload;
-                for (auto patternID : arm.patterns) {
+                if (t.selectedMatch) selectedPayload(scopes.size() - 1);
+                else for (auto patternID : arm.patterns) {
                     const auto found = std::ranges::find(t.patterns, patternID, &TypedPattern::pattern);
                     const auto* pattern = found == t.patterns.end() ? nullptr : &*found;
                     sw.edges.push_back(armBlock);
                     sw.labels.push_back(patternLabel(patternID, pattern));
                     if (pattern && pattern->binding) {
-                        auto b = binding(*pattern->binding);
-                        if (!b) continue;
-                        if (!payload) {
-                            auto src = project(subject, {ProjectionKind::Payload, pattern->payload});
-                            payload = local(b->type, std::string(names.text(b->name)), b->site, owned, false, scopes.size() - 1);
-                            fn.locals[payload->local].writable = grants && !owned;
-                            assign(*payload, "payload-binding", b->site, {Operand{src, owned ? Access::Move : Access::Read}});
-                        }
-                        locals[b->site.begin] = payload->local;
+                        if (!payload) payload = matchPayload(*pattern, subject, owned, grants, scopes.size() - 1);
+                        if (payload) locals[pattern->binding->begin] = payload->local;
                     }
                 }
                 body(arm.body, result, scopes.size() - 2);
@@ -177,9 +199,11 @@ namespace AOO::Frontend::MIR {
                 jump(done, arm.at.source);
             }
             controls.pop_back();
-            current = entry;
-            if (sw.edges.empty()) end({ExitKind::Unreachable, m.at.source});
-            else end(std::move(sw));
+            if (!t.selectedMatch) {
+                current = entry;
+                if (sw.edges.empty()) end({ExitKind::Unreachable, m.at.source});
+                else end(std::move(sw));
+            }
             current = done;
             return result;
         }

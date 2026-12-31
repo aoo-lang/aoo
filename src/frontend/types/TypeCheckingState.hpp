@@ -172,7 +172,7 @@ namespace AOO::Frontend {
         bool reachable = true;
         bool mayReturn = false;
         std::vector<Diagnostic> discardedWarnings;
-        std::map<std::pair<FunctionInstance*, Site>, ID> constantsByBinding;
+        std::map<std::tuple<FunctionInstance*, Site, ExpansionPath>, ID> constantsByBinding;
         std::map<Site, std::vector<SourceRange>> exposures;
 
         struct Guard {
@@ -183,6 +183,7 @@ namespace AOO::Frontend {
         std::map<FileID, std::vector<Guard>> guards;
         std::map<FileID, std::vector<std::pair<SourceRange, StmtID>>> loopRanges;
         std::map<FileID, std::vector<std::vector<SourceRange>>> matchArmRanges;
+        std::set<Site> definitionPendingMatches;
         std::map<FileID, std::vector<std::pair<SourceRange, StmtID>>> blockStatements;
         std::map<FileID, std::vector<StmtID>> jumpStatements;
         std::set<std::pair<Site, std::optional<SourceRange>>> queryingExposure;
@@ -244,6 +245,7 @@ namespace AOO::Frontend {
         }
 
         bool checkingDefinitions = false;
+        bool recordingDefinitionBranches = false;
         bool recordingAliasApplications = false;
         std::size_t currentID = 0;
         std::map<Site, GenericFunction> generics, typeParameters;
@@ -341,6 +343,23 @@ namespace AOO::Frontend {
         }
 
         inline Scope& scope(SourceRange at) { return *environment(at).bindings; }
+
+        inline void rememberBindingConstant(SourceRange at, ID value) {
+            auto* frame = environment(at).instance;
+            constantsByBinding.insert_or_assign({frame, Site{at.file, at.begin}, frame == expansionOwner ? expansionPath : ExpansionPath{}}, value);
+        }
+
+        inline ID storedBindingConstant(SourceRange at) {
+            auto* frame = environment(at).instance;
+            auto path = frame == expansionOwner ? expansionPath : ExpansionPath{};
+            const Site site{at.file, at.begin};
+            for (;;) {
+                const auto value = constantsByBinding.find({frame, site, path});
+                if (value != constantsByBinding.end()) return value->second;
+                if (path.empty()) return deferred;
+                path.pop_back();
+            }
+        }
 
         inline TypedExpression& record(FileID file, ExprID id) {
             const auto at = ast(file).exprs[id.index].source;
@@ -531,6 +550,7 @@ namespace AOO::Frontend {
 
         bool needConstant = false;
         bool shortCircuited = false;
+        bool evaluatesConsumingMatch = false;
         bool deferDependentDupQuery = false;
 
         inline bool typeValueParameter(ID parameter) const {

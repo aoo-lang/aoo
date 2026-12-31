@@ -77,9 +77,17 @@ namespace AOO::LSP {
                     conversionWrappers[prefix->operand.index] = Frontend::ExprID{i};
                 else if (const auto* post = std::get_if<Frontend::PostfixExpr>(&expression); post && session.names.text(post->operation) == "!")
                     conversionWrappers[post->operand.index] = Frontend::ExprID{i};
-                else if (const auto* branch = std::get_if<Frontend::IfExpr>(&expression); branch && checked(Frontend::ExprID{i}).instanceSelectedBranch) {
-                    for (const auto& arm : {branch->thenBranch, branch->otherwise})
+                else if (const auto& value = checked(Frontend::ExprID{i}); value.instanceSelectedBranch
+                    && value.expected.index <= Frontend::TypeTable::inferred.index) {
+                    const auto mark = [&](const Frontend::BodySyntax& arm) {
                         if (const auto* expr = std::get_if<Frontend::ExprID>(&arm)) instanceSelected[expr->index] = true;
+                    };
+                    if (const auto* branch = std::get_if<Frontend::IfExpr>(&expression)) {
+                        mark(branch->thenBranch);
+                        mark(branch->otherwise);
+                    } else if (const auto* match = std::get_if<Frontend::MatchExpr>(&expression)) {
+                        for (const auto& arm : match->body.arms) mark(arm.body);
+                    }
                 }
             }
         }

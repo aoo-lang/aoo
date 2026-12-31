@@ -76,7 +76,7 @@ i32 main() {
     free(allocated);
     if (destroyed != 234) return 6;
 
-    Packet<u8, u16> wanted = Fault(17);
+    Packet<u8, u16>! wanted = Fault(17);
     Packet<u16, u32> error = widen(wanted);
     if (match error { Fault(n) => n != 17; else => true; }) return 7;
     if (match wanted { Fault(n) => n != 17; else => true; }) return 8;

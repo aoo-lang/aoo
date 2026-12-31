@@ -129,6 +129,22 @@ namespace AOO::Frontend {
                     if (!std::holds_alternative<NameExpr>(calleeSyntax) && !std::holds_alternative<PathExpr>(calleeSyntax)
                         && !std::holds_alternative<MemberExpr>(calleeSyntax)) return Input::Always;
                 }
+                if (const auto* path = std::get_if<PathExpr>(&calleeSyntax)) {
+                    if (pathTraitDeclaration(file, *path)) return Input::Always;
+                    auto owner = path->base;
+                    if (const auto* expr = std::get_if<ExprID>(&owner)) {
+                        const auto& base = ast(file).exprs[ungroup(file, *expr).index].syntax;
+                        if (std::holds_alternative<TraitQueryExpr>(base)) return Input::Always;
+                        if (const auto* type = std::get_if<TypeOperandExpr>(&base)) owner = type->type;
+                    }
+                    const auto* name = operandName(file, owner);
+                    if ((!callee || callee->target.kind == "type-dependent") && name && name->target.kind == "comptime-parameter") {
+                        const auto pattern = bindingPattern(name, deferred);
+                        if (traitKindParameters.contains(pattern)) return Input::Always;
+                        if (result.table[pattern].form == TypeForm::Parameter && inputs(call->arguments.items) == Input::Always)
+                            return Input::Always;
+                    }
+                }
                 if (!callee) return Input::None;
                 const auto kind = callee->target.kind;
                 return present(kind == "FunctionDecl" || kind == "method" || kind == "member" || kind == "variable"
@@ -176,7 +192,22 @@ namespace AOO::Frontend {
                 const auto right = arm(branch->otherwise);
                 return left == right ? std::max(left, condition) : Input::Possible;
             }
-            if (std::holds_alternative<MatchExpr>(syntax) || std::holds_alternative<UnwrapExpr>(syntax)
+            if (const auto* match = std::get_if<MatchExpr>(&syntax)) {
+                const auto subject = checker().matchSubject(file, match->scrutinee);
+                const auto input = reads(subject);
+                if (input == Input::Always) return input;
+                const auto arm = [&](const MatchArm& candidate) {
+                    const auto* expr = std::get_if<ExprID>(&candidate.body);
+                    return expr ? reads(*expr) : Input::Always;
+                };
+                if (!definition) if (const auto selected = readRecord(file, id).selectedMatch)
+                    return std::max(input, arm(match->body.arms[selected->arm]));
+                if (match->body.arms.empty()) return Input::Always;
+                const auto first = arm(match->body.arms.front());
+                return std::ranges::all_of(match->body.arms, [&](const MatchArm& candidate) { return arm(candidate) == first; })
+                    ? std::max(input, first) : Input::Possible;
+            }
+            if (std::holds_alternative<UnwrapExpr>(syntax)
                 || std::holds_alternative<AssignmentExpr>(syntax) || std::holds_alternative<IterationExpr>(syntax)
                 || std::holds_alternative<FormatExpr>(syntax)) return Input::Always;
             if (const auto* op = std::get_if<PostfixExpr>(&syntax)) {
@@ -213,7 +244,8 @@ namespace AOO::Frontend {
             }
             if (definition) if (const auto runtime = definition->local(*name)) return *runtime;
             const auto kind = name->target.kind;
-            if (kind == "variable" && name->target.status == NameStatus::Local) return present(bindingValue(*name) == deferred);
+            if ((kind == "variable" || kind == "match-payload") && name->target.status == NameStatus::Local)
+                return present(bindingValue(*name) == deferred);
             if (kind == "loop-variable" && name->target.binding && names.at(file).reflectionBindings.contains(name->target.binding->begin))
                 return Input::None;
             return present(kind == "parameter" || kind == "receiver" || kind == "capture" || kind == "unwrap"
@@ -235,8 +267,17 @@ namespace AOO::Frontend {
             std::vector<bool> supplied(arguments.size());
             std::vector<ID> patterns(current ? arguments.size() : 0, deferred);
             ComptimeDefaultSites defaults;
-            if (auto issue = checker().explicitArguments(file, *args, params, *generic, arguments, supplied, defaults, {}, {}, nullptr, &patterns))
+            const auto symbolicResult = [&] {
+                if (!checkingDefinitions || !current) return;
+                const auto declared = type(ref.file, vars.type);
+                const auto written = writtenPattern(ref.file, vars.type, declared);
+                for (std::size_t i = 0; i < patterns.size(); ++i) if (patterns[i] == deferred) patterns[i] = arguments[i];
+                local.expressionPatterns[patternSite(file, id.index)] = result.table.valueType(substitute(*generic, written, patterns));
+            };
+            if (auto issue = checker().explicitArguments(file, *args, params, *generic, arguments, supplied, defaults, {}, {}, nullptr, &patterns)) {
+                if (*issue == deferred) symbolicResult();
                 return *issue;
+            }
             for (std::size_t i = 0; i < arguments.size(); ++i) {
                 if (arguments[i] != deferred) continue;
                 if (params.items[i].defaults.empty() && !params.items[i].pack)
@@ -247,7 +288,10 @@ namespace AOO::Frontend {
             recordComptimeDefaults(defaults, arguments);
             const auto lexical = environment(definition.source, ref.declaration);
             const std::optional<std::size_t> parent = lexical.instance ? std::optional{lexical.id} : std::nullopt;
-            if (!std::ranges::all_of(arguments, [&](ID argument) { return concreteType(argument); })) return deferred;
+            if (!std::ranges::all_of(arguments, [&](ID argument) { return concreteType(argument); })) {
+                symbolicResult();
+                return deferred;
+            }
             auto [cached, fresh] = constantInstances.try_emplace({site, parent, arguments});
             if (fresh) {
                 if (invalidAtConstantDefinition(ref.file, vars.type, item.initializer)) {
@@ -337,8 +381,7 @@ namespace AOO::Frontend {
             if (const auto param = valueBinding(&use); result.table[param].form == TypeForm::ValueArgument) return param;
             if (!ref) {
                 checker().bindDefinitionLocal(site);
-                const auto it = constantsByBinding.find({environment(at).instance, site});
-                return it == constantsByBinding.end() ? deferred : it->second;
+                return storedBindingConstant(at);
             }
             if (!vars || index.cImports.external(*ref)) return deferred;
             // An initializer has its own arithmetic context even if its first

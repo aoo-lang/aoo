@@ -96,14 +96,18 @@ namespace AOO::Frontend {
                     || (path && path->segment.operation && path->segment.operation->spelling)) {
                     key.emplace(file, id.index, currentID, expansionContext().path, use, wrapping, needConstant, shortCircuited, reachable);
                     auto found = checkedOperandOperators.find(*key);
-                    if (found != checkedOperandOperators.end() && readRecord(file, id).type == found->second)
+                    if (found != checkedOperandOperators.end() && readRecord(file, id).type == found->second) {
+                        evaluatesConsumingMatch |= !shortCircuited && !unevaluated && readRecord(file, id).evaluatesConsumingMatch;
                         return finishExpression(file, id, found->second, expected, exact, use);
+                    }
                 }
             }
             const auto firstDiagnostic = result.diagnostics.size();
             const auto firstExit = operandExits.size();
             auto& checked = record(file, id);
             checked.selectedBranch.reset();
+            checked.selectedMatch.reset();
+            checked.instanceSelectedBranch = false;
             if (current) local.expressionPatterns.erase(patternSite(file, id.index));
             checked.constantValue.reset();
             checked.constantBits.reset();
@@ -111,7 +115,14 @@ namespace AOO::Frontend {
             const auto pattern = result.table.valueType(context.pattern);
             context.type = expected;
             context.pattern = pattern;
+            struct EvaluationEffects {
+                bool& active;
+                const bool parent = std::exchange(active, false);
+                ~EvaluationEffects() { active |= parent; }
+            } effects{evaluatesConsumingMatch};
             auto actual = expected == error || syntaxError ? error : checker().infer(file, id, context, use);
+            checked.evaluatesConsumingMatch = evaluatesConsumingMatch && !shortCircuited && !unevaluated;
+            evaluatesConsumingMatch = checked.evaluatesConsumingMatch;
             if (actual != error && childDiverges(file, node.syntax)) actual = result.table.primitive("^");
             if (use == ExpressionUse::Discarded && actual.index > inferred.index && result.table[actual].name != "^"
                 && category(file, id) == ValueCategory::Place)

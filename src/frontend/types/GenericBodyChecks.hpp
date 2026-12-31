@@ -33,6 +33,7 @@ namespace AOO::Frontend {
         std::map<FileID, std::vector<SourceRange>> guarded;
         std::map<FileID, std::vector<SourceRange>> packBodies;
         std::map<FileID, std::vector<SourceRange>> pendingControl;
+        std::set<std::pair<FileID, std::size_t>> pendingMatches;
     };
 
     inline bool canSelectCompileTimeBranch(const ConditionHead& head, bool runtimeElseIf) {
@@ -91,6 +92,7 @@ namespace AOO::Frontend {
         struct PendingExpectedType {};
         using Expected = std::variant<NoExpectedType, PendingExpectedType, WrittenType>;
         using EvaluateCondition = std::function<std::optional<bool>(FileID, ExprID, bool)>;
+        using EvaluateMatch = std::function<std::optional<SelectedMatch>(FileID, ExprID)>;
         using RuntimeInput = std::function<RuntimePresence(FileID, ExprID, const DefinitionRuntimeInputs&)>;
         using RuntimeOperation = std::function<RuntimePresence(FileID, ExprID, bool)>;
         using ParameterDependency = std::function<bool(SourceRange)>;
@@ -105,6 +107,7 @@ namespace AOO::Frontend {
         const ImplementationDefinitions& implementationDefinitions;
         const std::set<std::size_t>& variants;
         const EvaluateCondition& evaluateCondition;
+        const EvaluateMatch& evaluateMatch;
         const RuntimeInput& runtimeInput;
         const RuntimeOperation& runtimeOperation;
         const ParameterDependency& parameterDependency;
@@ -508,14 +511,14 @@ namespace AOO::Frontend {
             if (selectedDeclaration && !pendingPackLoop) bindLocal(tree.file, *name, ValueBinding{id, initializer});
         }
         inline void bindInput(const std::optional<SpelledName>& name, std::optional<TypeID> written, ExprID source,
-                              DefinitionBinding binding, bool unrolled = false, bool writable = false) {
+                              DefinitionBinding binding, bool unrolled = false, bool writable = false, bool known = false) {
             if (!name) return;
             if (written) elementType(*written, &writable);
             const bool dependent = unrolled || dependsOnParameter(tree.exprs[source.index].source)
                 || (written && dependsOnParameter(tree.types[written->index].source));
             if (dependent) dependencies.bindings.emplace(tree.file, name->at.source.begin);
             locals[name->at.source.begin] = {!writable, true, written && copyScalar(*written),
-                unrolled ? RuntimePresence::None : RuntimePresence::Always, dependent, written};
+                unrolled || known ? RuntimePresence::None : RuntimePresence::Always, dependent, written};
             if (selectedDeclaration && !pendingPackLoop && !unrolled) bindLocal(tree.file, *name, binding);
         }
         inline void write(ExprID operand, SourceRange at) {
@@ -568,7 +571,8 @@ namespace AOO::Frontend {
             return selectedDeclaration && !pendingPackLoop && !index.files.at(tree.file)->hasError(at);
         }
         inline void failConstant(ExprID id, Diagnostic diagnostic) {
-            const auto block = constantBranch(tree, id, [&](ExprID test) { return knownBool(test); });
+            const auto block = constantBranch(tree, id, [&](ExprID test) { return knownBool(test); },
+                [&](ExprID match) { return evaluateMatch(tree.file, match); });
             diagnostics.push_back(constantBranchDiagnostic(std::move(diagnostic), block));
         }
         inline void requireConstant(ExprID id, RuntimeProof proof, std::string_view code, std::string_view message) {
@@ -898,10 +902,28 @@ namespace AOO::Frontend {
                 walk(subscript->index, operatorContext(subscript->operand));
             } else if (const auto* path = std::get_if<PathExpr>(&s)) checkPath(id, path->segment, path->base);
             else if (const auto* match = std::get_if<MatchExpr>(&s)) {
+                auto subject = match->scrutinee;
+                if (const auto* prefix = std::get_if<PrefixExpr>(&tree.exprs[ungroup(subject).index].syntax);
+                    prefix && interner.text(prefix->operation) == "~") subject = prefix->operand;
+                const auto input = runtime(subject);
+                const auto selected = input == RuntimePresence::None && !pendingPackLoop ? evaluateMatch(tree.file, id) : std::nullopt;
+                const bool pending = !selected && input != RuntimePresence::Always && (dependsOnParameter(tree.exprs[subject.index].source)
+                    || std::ranges::any_of(match->body.arms, [&](const MatchArm& arm) {
+                        return std::ranges::any_of(arm.patterns, [&](PatternID pattern) {
+                            return dependsOnParameter(tree.patterns[pattern.index].source);
+                        });
+                    }));
+                const auto* viewed = subject == match->scrutinee ? local(subject) : nullptr;
+                const bool wasLive = viewed && viewed->live;
                 walk(match->scrutinee);
+                if (viewed) if (auto* binding = local(subject)) binding->live = wasLive;
                 const auto* grant = std::get_if<PostfixExpr>(&tree.exprs[ungroup(match->scrutinee).index].syntax);
                 const bool writable = grant && interner.text(grant->operation) == "!";
-                matchArms(match->body, match->scrutinee, expected, writable);
+                if (pending) {
+                    dependencies.pendingMatches.emplace(tree.file, id.index);
+                    dependencies.pendingControl[tree.file].push_back(node.source);
+                }
+                matchArms(match->body, match->scrutinee, expected, writable, selected, pending);
             } else if (const auto* unwrap = std::get_if<UnwrapExpr>(&s)) {
                 walk(unwrap->operand);
                 walkUnwrap(unwrap->handler, unwrap->operand);
@@ -926,8 +948,28 @@ namespace AOO::Frontend {
             } else walk(s);
         }
 
-        inline void matchArms(const MatchBody& match, ExprID scrutinee, Expected expected, bool writable = false) {
-            for (const auto& item : match.arms) {
+        inline void matchArms(const MatchBody& match, ExprID scrutinee, Expected expected, bool writable = false,
+            std::optional<SelectedMatch> selected = {}, bool pending = false) {
+            const bool runtimeArms = !selected && !pending;
+            auto before = runtimeArms ? locals : Locals{};
+            auto merged = before;
+            for (std::size_t i = 0; i < match.arms.size(); ++i) {
+                const auto& item = match.arms[i];
+                const auto range = std::visit([&](auto id) {
+                    if constexpr (std::is_same_v<decltype(id), StmtID>) return tree.stmts[id.index].source;
+                    else return tree.exprs[id.index].source;
+                }, item.body);
+                if (pending || (selected && selected->arm != i)) {
+                    dependencies.guarded[tree.file].push_back(range);
+                    if (selectedDeclaration) checkedBranches.mark(range, false);
+                    auto use = std::ranges::lower_bound(localUses, range.begin, {}, [](const NameUse* name) { return name->range.begin; });
+                    if (pending) for (; use != localUses.end() && (*use)->range.begin < range.end; ++use) {
+                        if ((*use)->target.binding) if (auto binding = locals.find((*use)->target.binding->begin); binding != locals.end())
+                            binding->second.live = false;
+                    }
+                    continue;
+                }
+                if (selected && selectedDeclaration) checkedBranches.mark(range, true);
                 for (const auto pattern : item.patterns) {
                     const auto* operand = std::get_if<OperandPattern>(&tree.patterns[pattern.index].syntax);
                     if (!operand) continue;
@@ -937,13 +979,15 @@ namespace AOO::Frontend {
                         const auto* binding = argument.value && !argument.name && !argument.expansion
                             ? std::get_if<NameExpr>(&tree.exprs[argument.value->index].syntax) : nullptr;
                         if (binding && !binding->arguments)
-                            bindInput(binding->name, {}, scrutinee, PayloadBinding{scrutinee, call->callee}, false, writable);
+                            bindInput(binding->name, {}, scrutinee, PayloadBinding{scrutinee, call->callee}, false, writable, selected.has_value());
                     }
                     // The resolver takes the payload name from the first alternative.
                     break;
                 }
                 arm(item.body, expected);
+                if (runtimeArms) merge(merged, std::exchange(locals, before));
             }
+            if (runtimeArms) locals = std::move(merged);
         }
 
         inline Flow arm(BodySyntax body, Expected expected, bool runtimeElseIf = false) {
@@ -1314,7 +1358,7 @@ namespace AOO::Frontend {
     public:
         inline GenericBodyChecks(const NameIndex& index, const AST& tree, const std::map<FileID, FileNames>& names, const Interner& interner,
                                  const Exposures& exposures, const ImplementationDefinitions& implementationDefinitions,
-                                 const std::set<std::size_t>& variants, const EvaluateCondition& evaluateCondition,
+                                 const std::set<std::size_t>& variants, const EvaluateCondition& evaluateCondition, const EvaluateMatch& evaluateMatch,
                                  const RuntimeInput& runtimeInput, const RuntimeOperation& runtimeOperation, const ParameterDependency& parameterDependency,
                                  const TypePack& typePack, const ArgumentTypes& argumentTypes, const EquivalentTypes& equivalentTypes,
                                  const DuplicatesImplicitly& duplicatesImplicitly, const IndependentOperand& independentOperand,
@@ -1324,7 +1368,7 @@ namespace AOO::Frontend {
                                  std::vector<Diagnostic>& writes, FileBranches& checkedBranches, DefinitionDependencies& dependencies)
             : index(index), tree(tree), allNames(names), names(names.at(tree.file)), interner(interner), exposures(exposures),
               implementationDefinitions(implementationDefinitions), variants(variants),
-              evaluateCondition(evaluateCondition), runtimeInput(runtimeInput), runtimeOperation(runtimeOperation), parameterDependency(parameterDependency), typePack(typePack),
+              evaluateCondition(evaluateCondition), evaluateMatch(evaluateMatch), runtimeInput(runtimeInput), runtimeOperation(runtimeOperation), parameterDependency(parameterDependency), typePack(typePack),
               argumentTypes(argumentTypes), equivalentTypes(equivalentTypes),
               duplicatesImplicitly(duplicatesImplicitly), independentOperand(independentOperand), compilerCondition(compilerCondition), inspectReflection(inspectReflection),
               bindLocal(bindLocal), countPackIterations(countPackIterations),
@@ -1343,7 +1387,7 @@ namespace AOO::Frontend {
 
         static inline void check(const NameIndex& index, const std::map<FileID, FileNames>& names,
                                  const Interner& interner, const Exposures& exposures,
-                                 const ImplementationDefinitions& implementationDefinitions, const EvaluateCondition& evaluateCondition,
+                                 const ImplementationDefinitions& implementationDefinitions, const EvaluateCondition& evaluateCondition, const EvaluateMatch& evaluateMatch,
                                  const RuntimeInput& runtimeInput, const RuntimeOperation& runtimeOperation, const ParameterDependency& parameterDependency,
                                  const ArgumentTypes& argumentTypes, const EquivalentTypes& equivalentTypes,
                                  const DuplicatesImplicitly& duplicatesImplicitly, const IndependentOperand& independentOperand,
@@ -1357,7 +1401,7 @@ namespace AOO::Frontend {
                     if (target.kind == "variant") variants.insert(name.index);
             std::vector<Diagnostic> definitions;
             for (const auto& [file, input] : index.files) {
-                GenericBodyChecks checker(index, input->ast, names, interner, exposures, implementationDefinitions, variants, evaluateCondition,
+                GenericBodyChecks checker(index, input->ast, names, interner, exposures, implementationDefinitions, variants, evaluateCondition, evaluateMatch,
                     runtimeInput, runtimeOperation, parameterDependency, typePack, argumentTypes,
                     equivalentTypes, duplicatesImplicitly, independentOperand, compilerCondition, inspectReflection, bindLocal, countPackIterations,
                     definitions, result.definitionWrites, result.checkedBranches[file], dependencies);

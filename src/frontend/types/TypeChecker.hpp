@@ -66,6 +66,9 @@ namespace AOO::Frontend {
                 arm(branch->thenBranch);
                 arm(branch->otherwise);
             }
+            else if (const auto* match = std::get_if<MatchExpr>(&syntax)) {
+                for (const auto& candidate : match->body.arms) arm(candidate.body);
+            }
             else if (const auto* call = std::get_if<CallExpr>(&syntax)) {
                 // A call-shaped construction can be an enum variant. Other
                 // calls cannot produce a compile-time known global value.
@@ -501,6 +504,23 @@ namespace AOO::Frontend {
                     checker.result.diagnostics.resize(before);
                     return value;
                 },
+                [&](FileID file, ExprID id) -> std::optional<SelectedMatch> {
+                    if (const auto& checked = record(file, id); checked.type != deferred) return checked.selectedMatch;
+                    auto& checker = reflectionEvaluation();
+                    const auto& match = std::get<MatchExpr>(ast(file).exprs[id.index].syntax);
+                    const auto before = checker.result.diagnostics.size();
+                    std::optional<SelectedMatch> selected;
+                    try {
+                        checker.record(file, id).selectedMatch.reset();
+                        const auto source = checker.expression(file, match.scrutinee, fixedType(deferred), false, ExpressionUse::Consuming);
+                        checker.matchType(file, id, match.body, fixedType(source), fixedType(deferred), true, match.label, match.scrutinee, nullptr, true);
+                        selected = checker.record(file, id).selectedMatch;
+                    } catch (const InstantiationLimit&) {
+                        // The normal check owns diagnostics and instantiation limits.
+                    }
+                    checker.result.diagnostics.resize(before);
+                    return selected;
+                },
                 [&](FileID file, ExprID id, const DefinitionRuntimeInputs& inputs) {
                     auto& checker = reflectionEvaluation();
                     const auto before = checker.result.diagnostics.size();
@@ -759,7 +779,7 @@ namespace AOO::Frontend {
             }
             if (concreteType(declared)) {
                 global.bindings.emplace(site, bindingType(declared, mut));
-                if (value != deferred) constantsByBinding.emplace(std::pair{nullptr, site}, value);
+                if (value != deferred) rememberBindingConstant({file, site.second, site.second}, value);
             }
         }
 
@@ -851,13 +871,18 @@ namespace AOO::Frontend {
                     fail(at, "type.break-target", "This exit cannot supply the value required by its target.");
                     return {};
                 }
+                bool reachesTarget = true;
                 if (value) {
                     const auto typed = expression(file, *value, frame.expected.type == inferred ? fixedType(deferred) : frame.expected);
                     const auto actual = convertedType(file, *value, typed);
-                    controls[n - 1].value = frame.value == deferred ? actual : commonResult(at, frame.value, actual, frame.expected.type);
-                    controls[n - 1].values.push_back(*value);
+                    reachesTarget = result.table[actual].name != "^";
+                    if (reachesTarget) {
+                        auto& target = controls[n - 1];
+                        target.value = target.value == deferred ? actual : commonResult(at, target.value, actual, frame.expected.type);
+                        target.values.push_back(*value);
+                    }
                 }
-                if (reachable) {
+                if (reachable && reachesTarget) {
                     if (continuing) controls[n - 1].continues = true;
                     else controls[n - 1].exits = true;
                 }

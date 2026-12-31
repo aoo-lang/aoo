@@ -143,6 +143,108 @@ T variant<type T>() => A;
         check(answer and "(field) i32 Holder:field" in hover_text(answer), repr(answer))
 
 
+def discarded_variant_contexts(compiler: Path, root: Path) -> None:
+    path = root / "discarded.aoo"
+    base = """enum Kind { One, Two(i32) }
+type Holder { public Kind k; }
+Kind pick<u8 N>() => match N { 0 => One; else => Two(1); };
+Holder make<u8 N>() {
+    match N { 0 { return {k = One}; } else { return {k = Two(1)}; } };
+}
+void plain() {
+    if false { Kind n = One; Holder h = {k = One}; }
+    Kind s = One;
+    match s { One {} Two(n) { Kind t = Two(1); Holder h = {k = One}; } };
+}
+Kind fixed() => if (false) One else Two(2);
+"""
+    first = "void first() { pick<0>(); make<0>(); }\n"
+    second = "void second() { pick<1>(); make<1>(); }\n"
+    occurrences = {name: [match.start() for match in re.finditer(rf"\b{name}\b", base)] for name in ("One", "Two", "k")}
+    program = {"name": "discarded arms", "arguments": ["--no-std", path.name]}
+    path.write_text(base, encoding="utf-8")
+    with server(compiler, root, [program], capabilities=MARKDOWN) as client:
+        for version, calls in enumerate(("", first, second, first + second, second + first), 1):
+            code = base + calls
+            if version == 1:
+                client.open(path, code)
+            else:
+                client.edit(path, version, code)
+            issues = client.diagnostics(path, version)
+            check(all(issue["severity"] != 1 for issue in issues), repr(issues))
+            tokens = token_map(client, path.as_uri(), code)
+            for name, offsets in occurrences.items():
+                spans = [span(code, offset, name) for offset in offsets]
+                target = {"uri": path.as_uri(), "range": spans[0]}
+                marker = "(field) Kind Holder:k" if name == "k" else f"(variant) Kind:{name}"
+                for offset, occurrence in zip(offsets[1:], spans[1:]):
+                    pos = point(code, offset)
+                    check(tokens.get((pos["line"], pos["character"])) ==
+                          Token(name, "property" if name == "k" else "enumMember", False), f"{version}: {name} {pos}")
+                    check(definition(client, path.as_uri(), code, offset) == target, f"{version}: {name} {pos}")
+                    answer = client.request("textDocument/hover", **at(path, code, offset))
+                    check(answer and answer["range"] == occurrence and marker in hover_text(answer), repr(answer))
+                refs = client.request("textDocument/references", **at(path, code, offsets[1]), context={"includeDeclaration": True})
+                check(refs == [{"uri": path.as_uri(), "range": location} for location in spans], repr(refs))
+                highlights = client.request("textDocument/documentHighlight", **at(path, code, offsets[-1]))
+                check([item["range"] for item in highlights] == spans, repr(highlights))
+
+
+def pending_branch_variant_contexts(compiler: Path, root: Path) -> None:
+    path = root / "pending_variants.aoo"
+    prelude = """enum Kind { One, Two(i32) }
+enum Choice { Yes(u8), No }
+void take(Kind value) {}
+void takeCount(u8 value) {}
+Kind mk() => One;
+"""
+    body = "take(One); Kind! item = One; item = Two(2); bool same = item == One;"
+    base = prelude + f"""void statementMatch<u8 N>() {{ match N {{ 0 {{}} else {{ {body} }} }}; }}
+void statementIf<u8 N>() {{ if N == 0 {{}} else {{ {body} }} }}
+void valueMatch<u8 N>() {{
+    auto x = match N {{ 0 => mk(); else {{ {body} break mk(); }} }};
+    Kind y = match N {{ 0 => mk(); else => if (N == 1) One else Two(2); }};
+}}
+void valueIf<u8 N>() {{
+    auto x = if (N == 0) mk() else if (N == 1) {{ {body} break mk(); }} else mk();
+    Kind y = if (N == 0) mk() else if (N == 1) One else Two(2);
+}}
+void payload<Choice C>() {{ match C {{ Yes(n) {{ {body} takeCount(n); }} No {{}} }}; }}
+"""
+    first = "void first() { statementMatch<0>(); statementIf<0>(); valueMatch<0>(); valueIf<0>(); payload<No>(); }\n"
+    second = "void second() { statementMatch<1>(); statementIf<1>(); valueMatch<1>(); valueIf<1>(); payload<Yes(7)>(); }\n"
+    variants = {name: [match.start() for match in re.finditer(rf"\b{name}\b", base)] for name in ("One", "Two")}
+    program = {"name": "pending branch references", "arguments": ["--no-std", path.name]}
+    path.write_text(base, encoding="utf-8")
+    with server(compiler, root, [program], capabilities=MARKDOWN) as client:
+        for version, calls in enumerate(("", first, second, first + second), 1):
+            code = base + calls
+            if version == 1:
+                client.open(path, code)
+            else:
+                client.edit(path, version, code)
+            issues = client.diagnostics(path, version)
+            check(not any(issue["severity"] == 1 for issue in issues), repr(issues))
+            tokens = token_map(client, path.as_uri(), code)
+            for name, offsets in variants.items():
+                expected = [span(code, offset, name) for offset in offsets]
+                target = {"uri": path.as_uri(), "range": expected[0]}
+                for offset, occurrence in zip(offsets[1:], expected[1:]):
+                    pos = point(code, offset)
+                    check(tokens.get((pos["line"], pos["character"])) == Token(name, "enumMember", False), f"{version} {name} {pos}")
+                    check(definition(client, path.as_uri(), code, offset) == target, f"{version} {name} {pos}")
+                    response = client.request("textDocument/hover", **at(path, code, offset))
+                    check(response and response["range"] == occurrence and f"(variant) Kind:{name}" in hover_text(response), repr(response))
+                refs = client.request("textDocument/references", **at(path, code, offsets[-1]), context={"includeDeclaration": True})
+                check(refs == [{"uri": path.as_uri(), "range": location} for location in expected], repr(refs))
+                highlights = client.request("textDocument/documentHighlight", **at(path, code, offsets[-1]))
+                check([item["range"] for item in highlights] == expected, repr(highlights))
+            use = code.index("takeCount(n)") + len("takeCount(")
+            binding = code.index("Yes(n)") + len("Yes(")
+            check(definition(client, path.as_uri(), code, use) == {"uri": path.as_uri(), "range": span(code, binding, "n")},
+                  "discarded arm lost the payload binding")
+
+
 def colliding_patterns(compiler: Path, root: Path) -> None:
     path = root / "match.aoo"
     imported = root / "library.aoo"

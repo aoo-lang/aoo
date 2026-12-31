@@ -25,10 +25,10 @@ i32 main() {
     []u8(Map<u16, u8>, u8) combine = NumTo:op+;
     if combine(part, 3) != 9 { return 3; }
 
-    Res<u8, u16> raw = Res:Good(4);
-    Res<u8, u16> forwarded = ResAlias:Good(4);
+    Res<u8, u16>! raw = Res:Good(4);
+    Res<u8, u16>! forwarded = ResAlias:Good(4);
     auto deduced = NumRes:Good(4u8);
-    NumRes<u8> inferred = NumRes:Good(4);
+    NumRes<u8>! inferred = NumRes:Good(4);
     #error_if(type(deduced) != Res<u8, u16>);
     u8 a = match raw { Res:Good(v) => v; Bad(e) => 0; };
     u8 b = match forwarded { ResAlias:Good(v) => v; Bad(e) => 0; };

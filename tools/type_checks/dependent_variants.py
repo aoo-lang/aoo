@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 
 from test_frontend import ROOT, check, diagnostic_messages, diagnostics, run
 
@@ -269,6 +270,8 @@ def check_pack_variant_names(executable: Path) -> None:
 def check_dependent_variants(executable: Path) -> None:
     check_value_if_variant_names(executable)
     check_selected_value_if_sources(executable)
+    check_parametric_branch_sources(executable)
+    check_compile_time_match_patterns(executable)
     check_variant_handle_sources(executable)
     header = ("enum E { One, Two } enum Maybe<type T> { Some(T), None } "
               "type Box<type T> { public T value; public E fixed; } "
@@ -498,8 +501,7 @@ U V1<type U, U V> = V;
 
     existing = """bool both<type T>(E[] x, E[] y) => (if (T == u8) x[0] else y[0]) == One;
 bool chain<usize N>(E x, E[] y) => (if (N > 2) y[0] else if (N == 1) x else y[0]) == One;
-bool partial<type T>(E x, F[] y) => (if (T == u8) x else y[0]) == One;
-void use(E x, E[] a, F[] other) { both<u8>(a, a); both<u16>(a, a); chain<3>(x, a); chain<1>(x, a); chain<0>(x, a); partial<u8>(x, other); }
+void use(E x, E[] a) { both<u8>(a, a); both<u16>(a, a); chain<3>(x, a); chain<1>(x, a); chain<0>(x, a); }
 """
     result = run(executable, "--emit", "mir", "--literal-code", header + existing)
     check(result.returncode == 0 and not result.stderr, result.stderr.decode())
@@ -516,27 +518,26 @@ void use(E x, E[] a, Cell* c, Cell*[] cells) {
     result = run(executable, "--emit", "mir", "--literal-code", header + casts)
     check(result.returncode == 0 and not result.stderr, result.stderr.decode())
 
-    for definition, call, independent in (
-        ("bool f<type T, usize N>(T a, E[] b) => (if (N == 0) a else b[0]) == One;", "f<E, STEP>(E:One, a);", True),
-        ("bool f<type T, usize N>(T[] a, T[] b) => (if (N == 0) a[0] else b[0]) == One;", "f<E, STEP>(a, a);", True),
-        ("bool f<type T, usize N>(T[] a, E[] b) => (if (N == 0) a[0] else b[0]) == One;", "f<E, STEP>(a, a);", False),
-        ("bool f<type T, T V, usize N>(E e) => (if (N == 0) V1<T, V> else e) == One;", "f<E, E:One, STEP>(E:One);", False),
+    for definition, call in (
+        ("bool f<type T, usize N>(T a, E[] b) => (if (N == 0) a else b[0]) == One;", "f<E, STEP>(E:One, a);"),
+        ("bool f<type T, usize N>(T[] a, T[] b) => (if (N == 0) a[0] else b[0]) == One;", "f<E, STEP>(a, a);"),
+        ("bool f<type T, usize N>(T[] a, E[] b) => (if (N == 0) a[0] else b[0]) == One;", "f<E, STEP>(a, a);"),
+        ("bool f<type T, T V, usize N>(E e) => (if (N == 0) V1<T, V> else e) == One;", "f<E, E:One, STEP>(E:One);"),
         ("bool f<type T, usize N>(T a, E x, E[] b) => (if (N == 0) x else if (N == 1) a else b[0]) == One;",
-         "f<E, STEP>(E:One, E:One, a);", True),
+         "f<E, STEP>(E:One, E:One, a);"),
         ("bool f<usize N>(E x, F y, E[] a) => (if (N == 0) a[0] else if (N == 1) x else y) == One;",
-         "f<STEP>(E:One, F:One, a);", True),
+         "f<STEP>(E:One, F:One, a);"),
     ):
         first = "void first(E[] a) { " + call.replace("STEP", "0") + " }"
         second = "void second(E[] a) { " + call.replace("STEP", "1") + " }"
         for applications in ("", first, first + "\n" + second, second + "\n" + first):
             source = "\n".join((header, definition, applications))
             result = run(executable, "--emit", "mir", "--literal-code", source)
-            expected = [(header.count("\n") + 2, definition.rindex("One") + 1, "type.unknown-name")] if applications or independent else []
+            expected = [(header.count("\n") + 2, definition.rindex("One") + 1, "type.unknown-name")]
             check([(line, col, code) for _, line, col, _, _, code in diagnostics(result)] == expected,
                   source + result.stderr.decode())
-            if independent:
-                check(not any("\nIn " in message for match, message in diagnostic_messages(result) if match[6] == "error"),
-                      result.stderr.decode())
+            check(not any("\nIn " in message for match, message in diagnostic_messages(result) if match[6] == "error"),
+                  result.stderr.decode())
 
     # These two uses share the constant value and its instance. Only the
     # declaration that spells its type with T must reject the short name.
@@ -549,6 +550,166 @@ void use(E x, E[] a, Cell* c, Cell*[] cells) {
                      header + fixed + varying + f"void use() {{ {calls} }}")
         expected = [(header.count("\n") + 2, varying.rindex("One") + 1, "type.unknown-name")]
         check([(line, col, code) for _, line, col, _, _, code in diagnostics(result)] == expected, result.stderr.decode())
+
+
+def check_parametric_branch_sources(executable: Path) -> None:
+    setup = """enum E { One, Two }
+enum F { One, Two }
+type Cell<type U> {
+    public U value;
+    public U[2] items;
+    public U pick<type S>(self) => dup self.value;
+    public U make(Cell<U> c) => dup c.value;
+    U* op[](self, u8 index) => &self.value;
+    U op+(self, u8 amount) => dup self.value;
+    op U(~self) => dup self.value;
+}
+trait Tag<type U> { U tagOf(self); U defaultTag(self) => self.tagOf(); }
+trait Tag<U> in Cell<type U> { U tagOf(self) => dup self.value; }
+U same<type U>(U value) => dup value;
+U V<type U, U Value> = Value;
+"""
+    arms = (
+        "v",
+        "slice[0]",
+        "cell.items[0]",
+        "slice[0..1][0]",
+        "cell[0]",
+        "callback()",
+        "([] ENUM () => ENUM:One)()",
+        "cell.tagOf()",
+        "cell.defaultTag()",
+        "Tag<ENUM>:tagOf(cell)",
+        "(Tag<ENUM> in Cell<ENUM>):tagOf(cell)",
+        "cell.pick<u8>()",
+        "same(v)",
+        "cell + 1",
+        "dup cell as ENUM",
+        "(match v { One => ENUM:One; Two => ENUM:Two; })",
+        "{ ENUM temporary = ENUM:One; break dup temporary; }",
+        "(Cell<ENUM> {value = ENUM:One, items = [ENUM:One, ENUM:Two]}).value",
+        "V<ENUM, ENUM:One>",
+        "Cell<ENUM>:make(cell)",
+        "(if (N == 0) ENUM:One else ENUM:Two)",
+        "*slice.ptr()",
+    )
+    parameters = "(E ev, F fv, E[] eslice, F[] fslice, Cell<E> ecell, Cell<F> fcell, []E() ecallback, []F() fcallback)"
+    arguments = "(ev, fv, eslice, fslice, ecell, fcell, ecallback, fcallback)"
+    for arm in arms:
+        def specialize(kind: str) -> str:
+            return re.sub(r"\b(v|slice|cell|callback)\b", lambda match: kind.lower() + match[0], arm.replace("ENUM", kind))
+
+        left, right = specialize("E"), specialize("F")
+        match_left = f"0 {left}" if left.startswith("{") else f"0 => {left};"
+        match_right = f"else {right}" if right.startswith("{") else f"else => {right};"
+        for expr in (f"if (N == 0) {left} else {right}", f"if (N == 2) ev else if (N == 0) {left} else {right}",
+                     f"match N {{ {match_left} {match_right} }}"):
+            definition = f"bool checkIt<u8 N>{parameters} => ({expr}) == One;"
+            first = f"void first{parameters} {{ checkIt<0>{arguments}; }}\n"
+            second = f"void second{parameters} {{ checkIt<1>{arguments}; }}\n"
+            for applications in ("", first, first + second, second + first):
+                source = setup + definition + "\n" + applications
+                result = run(executable, "--emit", "mir", "--literal-code", source)
+                actual = [(line, col, code) for _, line, col, _, _, code in diagnostics(result)]
+                check(actual == [(setup.count("\n") + 1, definition.rindex("One") + 1, "type.unknown-name")],
+                      source + result.stderr.decode())
+                check(not any("\nIn " in message for match, message in diagnostic_messages(result) if match[6] == "error"),
+                      result.stderr.decode())
+
+    valid = """bool uncertain<u8 N>(E[] a) => (match N { 0 => a[0]; else => missing(); }) == One;
+bool named<u8 N>(E[] a, F[] b, F One) => (match N { 0 => b[0]; else => a[0]; }) == One;
+E typed<u8 N>(E[] a) => match N { 0 => dup a[0]; else => Two; };
+bool inferred<u8 N>(E[] a) => (match N { 0 => a[0]; else => Two; }) == One;
+bool inferredIf<u8 N>(E[] a) => (if (N == 0) a[0] else Two) == One;
+F bad(u8 input) => One;
+bool badCall<u8 N>(E[] a) => (match N { 0 => a[0]; else => bad("wrong"); }) == One;
+bool known(u8 argument) {
+    return (match 4u8 { 4 => E:One; else => missing(); }) == One;
+}
+void calls(E[] a, F[] b) { uncertain<0>(a); named<0>(a, b, F:One); typed<1>(a); inferred<1>(a); inferredIf<1>(a); badCall<0>(a); }
+"""
+    result = run(executable, "--emit", "mir", "--literal-code", setup + valid)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+    partial = "bool partial<type T>(E x, F[] y) => (if (T == u8) x else y[0]) == One;"
+    first = "void first(E x, F[] y) { partial<u8>(x, y); }\n"
+    second = "void second(E x, F[] y) { partial<u16>(x, y); }\n"
+    for calls in ("", first, first + second, second + first):
+        result = run(executable, "--emit", "mir", "--literal-code", setup + partial + "\n" + calls)
+        actual = [(line, col, code) for _, line, col, _, _, code in diagnostics(result)]
+        check(actual == [(setup.count("\n") + 1, partial.rindex("One") + 1, "type.unknown-name")], result.stderr.decode())
+        check(not any("\nIn " in message for match, message in diagnostic_messages(result) if match[6] == "error"),
+              result.stderr.decode())
+
+    bad_projection = """type Box<type T> { public T value; }
+Box<F> badBox(u8 n) => {value = F:One};
+bool keepIf<u8 N>(Box<E> x) => (if (N == 0) x else badBox("wrong")).value == One;
+bool keepMatch<u8 N>(Box<E> x) => (match N { 0 => x; else => badBox("wrong"); }).value == One;
+void useBoxes(Box<E> x) { keepIf<0>(x); keepMatch<0>(x); }
+"""
+    result = run(executable, "--emit", "mir", "--literal-code", setup + bad_projection)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+
+def check_compile_time_match_patterns(executable: Path) -> None:
+    for subject, pattern, code in (
+        ("E s = A;", "B(payload)", "type.pattern-payload"),
+        ("E s = A;", "Unknown", "type.variant-pattern"),
+        ("E s = V;", "B(payload)", "type.pattern-payload"),
+        ("E s = V;", "Unknown", "type.variant-pattern"),
+    ):
+        source = f"enum E {{ A, B }} void checkIt<E V>() {{ {subject} match s {{ A {{}} {pattern} {{}} else {{}} }}; }}"
+        if pattern.startswith("B("):
+            source = source.replace(" else {}", "")
+        expected = [(source.index(pattern) + 1, code)]
+        for call in ("", "void first() { checkIt<E:A>(); }"):
+            result = run(executable, "--emit", "mir", "--literal-code", source + call)
+            check([(col, actual) for _, _, col, _, _, actual in diagnostics(result)] == expected, result.stderr.decode())
+
+    previously_discarded = """enum E { A, B }
+void checkIt<type T>() {
+    E e = A;
+    match e { A {} B { missing(); } };
+    match e { A {} B { missing(); } };
+    usize n = 4;
+    match n { 4 {} else { usize* pointer = &n; } };
+    type Known = u8[n];
+}
+void use() { checkIt<u8>(); }
+"""
+    result = run(executable, "--emit", "mir", "--literal-code", previously_discarded)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+    outer_in_loop = """void checkIt(bool running) {
+    usize n = 4;
+    for (; running;) {
+        match n { 4 {} else { usize* pointer = &n; } };
+        type Unknown = u8[n];
+    }
+}
+"""
+    result = run(executable, "--emit", "mir", "--literal-code", outer_in_loop)
+    check([(line, code) for _, line, _, _, _, code in diagnostics(result)] == [(5, "type.array-length")], result.stderr.decode())
+
+    consuming_condition = """enum E { A, B }
+void test() {
+    E e = A;
+    if ((match ~e { A => 1; B => 2; }) == 1) {}
+    E moved = e;
+}
+"""
+    result = run(executable, "--emit", "mir", "--literal-code", consuming_condition)
+    check([(line, code) for _, line, _, _, _, code in diagnostics(result)] == [(5, "own.use-void")], result.stderr.decode())
+
+    address = """u8 anchor = 1;
+enum Limit { Address(u8*), Empty }
+void test<Limit L>() {
+    match L { Address(p) {} Empty { missing(); } };
+}
+void use() { test<Limit:Address(&anchor)>(); }
+"""
+    result = run(executable, "--emit", "mir", "--literal-code", address)
+    check([(line, code) for _, line, _, _, _, code in diagnostics(result)] == [(4, "type.unknown-name")], result.stderr.decode())
 
 
 def check_variant_handle_sources(executable: Path) -> None:

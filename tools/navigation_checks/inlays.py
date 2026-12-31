@@ -262,6 +262,42 @@ void recover(u8*? q, u8* p, u8!* m, ~Result r) {
         check(not hints(client, path, explicit), "branch hints survived their explicit spelling")
 
 
+def pending_branch_inlay_hints(compiler: Path, root: Path) -> None:
+    path = root / "pending_inlays.aoo"
+    body = "Q g = {a = 1}; Q h = {|dup |}g; u8* r = w{| as u8*|};"
+    marked = """type Q { dup = auto; public u8 a; }
+enum Choice { Yes(u8), No }
+u8* identity(u8!* w) => w{| as u8*|};
+""" + f"""void statementMatch<u8 N>(u8!* w) {{ match N {{ 0 {{}} else {{ {body} }} }}; }}
+void statementIf<u8 N>(u8!* w) {{ if N == 0 {{}} else {{ {body} }} }}
+void valueMatch<u8 N>(u8!* w) {{ auto x = match N {{ 0 => identity(w); else {{ {body} break identity(w); }} }}; }}
+void valueIf<u8 N>(u8!* w) {{ auto x = if (N == 0) identity(w) else if (N == 1) {{ {body} break identity(w); }} else identity(w); }}
+void payload<Choice C>(u8!* w) {{ match C {{ Yes(n) {{ {body} }} No {{}} }}; }}
+""" + """u8* arrowMatch<u8 N>(u8!* w) => match N { 0 => identity(w); else => w{| as u8*|}; };
+u8* arrowIf<u8 N>(u8!* w) => if (N == 0) identity(w) else w{| as u8*|};
+"""
+    base, expected = marked_hints(marked)
+    first = """void first(u8!* w) {
+    statementMatch<0>(w); statementIf<0>(w); valueMatch<0>(w); valueIf<0>(w);
+    payload<No>(w); arrowMatch<0>(w); arrowIf<0>(w);
+}
+"""
+    second = first.replace("first", "second").replace("<0>", "<1>").replace("<No>", "<Yes(2)>")
+    path.write_text(base, encoding="utf-8")
+    program = {"name": "pending branch hints", "arguments": ["--no-std", path.name]}
+    with server(compiler, root, [program]) as client:
+        for version, use in enumerate(("", first, second, first + second), 1):
+            code = base + use
+            if version == 1:
+                client.open(path, code)
+            else:
+                client.edit(path, version, code)
+            issues = client.diagnostics(path, version)
+            check(not any(issue["severity"] == 1 for issue in issues), repr(issues))
+            actual = hints(client, path, code, span(base, 0, base))
+            check(actual == expected, f"version {version}: expected {expected!r}, got {actual!r}")
+
+
 def invariant_generic_hints(compiler: Path, root: Path) -> None:
     path = root / "invariant_hints.aoo"
     prelude = """type In { dup = auto; public u8 value; }

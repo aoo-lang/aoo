@@ -1,10 +1,48 @@
 from pathlib import Path
 import re
+from typing import cast
 
+from stage_schema import records
 from test_frontend import check, diagnostic_messages, diagnostics, run
+from type_checks.completeness import expect_messages
+from type_checks.dump import Dump
 
 
 BRACE_HELP = "A branch with braces is never compile-time known. Write its value as an expression without braces."
+
+
+def check_nested_break_values(executable: Path) -> None:
+    prefix = "u8 f(bool c, bool d) { auto k = 'q: if (c) "
+    operand = "(if (d) { break 'q true; } else 3u8)"
+    for arm, marker in ((operand, operand), ("{ break " + operand + "; }", "break (if")):
+        source = prefix + arm + " else 4u8; return 0; }"
+        expect_messages(executable, source, "types", False, (marker, "error", "type.branch-value"))
+
+    match = "match 1u8 { 1 { break (match 1u8 { 1 { break 'q 2; } else => 3; }); } else => 4; }"
+    expect_messages(executable, "u8 f() { u8 k = 'q: " + match + "; return k; }", "mir", False)
+    both_exit = "{ break (if (d) { break 'q 1; } else { break 'q 2; }); }"
+    expect_messages(executable, prefix + both_exit + " else " + both_exit + "; return k; }", "mir", False)
+    known_if = prefix.replace("if (c)", "if (true)") + both_exit + " else 4u8; return k; }"
+    expect_messages(executable, known_if, "mir", False, ("4u8", "warning", "flow.unreachable"))
+
+    for value, definitions in (("if (d) { return 1; } else { return 2; }", ""),
+                               ("stop()", "^ stop() { for {} } ")):
+        for arm in ("=> " + value + ";", "{ break (" + value + "); }"):
+            selected = "match 1u8 { 1 " + arm + " else => 4u8; }"
+            source = definitions + "u8 f(bool d) { auto k = " + selected + "; return 0; }"
+            result = run(executable, "--emit", "types", "--literal-code", source)
+            expected = [(source.index("return 0;") + 1, "warning", "flow.unreachable")]
+            if definitions:
+                expected.append((source.index("u8 f(") + 1, "warning", "flow.never-returns"))
+            actual = [(int(item[3]), item[6], item[7]) for item, _ in diagnostic_messages(result)]
+            check(result.returncode == 0 and actual == expected, result.stderr.decode())
+            row, = records("types", result.stdout)
+            file = cast(Dump, row)
+            types = {item["id"]: item["spelling"] for item in file["types"]}
+            begin = source.index(selected)
+            branch_types = [types[item["type"]] for item in file["expressions"]
+                            if (item["begin"], item["end"]) == (begin, begin + len(selected))]
+            check(branch_types == ["^"], f"{source}: expected a non-returning match, got {branch_types}")
 
 
 def check_selected_compiler_errors(executable: Path) -> None:

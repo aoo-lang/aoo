@@ -631,7 +631,8 @@ namespace AOO::Frontend {
         }
 
         inline std::optional<SourceRange> nonconstantBranch(FileID file, ExprID id) {
-            return constantBranch(ast(file), id, [&](ExprID test) { return knownBranchTest(file, test); });
+            return constantBranch(ast(file), id, [&](ExprID test) { return knownBranchTest(file, test); },
+                [&](ExprID match) { return readRecord(file, match).selectedMatch; });
         }
 
         inline ID failConstant(FileID file, ExprID id, Diagnostic diagnostic) {

@@ -704,6 +704,11 @@ namespace AOO::Frontend {
         SemanticTypeID payload{};
     };
 
+    struct SelectedMatch {
+        std::size_t arm;
+        std::optional<PatternID> pattern{};
+    };
+
     struct ControlTarget {
         std::variant<StmtID, ExprID> node;
     };
@@ -754,6 +759,8 @@ namespace AOO::Frontend {
         std::optional<std::size_t> instance{};
         std::optional<std::uint64_t> stringSliceLength{};
         std::optional<ExprID> selectedBranch{};
+        std::optional<SelectedMatch> selectedMatch{};
+        bool evaluatesConsumingMatch = false;
         ValueCategory category = ValueCategory::Unknown;
         std::vector<ImplicitConversion> conversions{};
         std::optional<DeclarationRef> target{};

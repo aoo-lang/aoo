@@ -628,7 +628,7 @@ namespace AOO::LSP {
                     }
                     const auto& shape = session.types.table[session.types.table.valueType(expr.type)];
                     if (!entry && shape.declaration) entry = member(*shape.declaration, *use.name);
-                    if (auto it = constructors.find(id->index); !entry && it != constructors.end()) entry = declaredMember(ast.file, it->second, *use.name);
+                    if (!entry) if (const auto* field = contextualMember(*id, *use.name); field && field->kind == Kind::Property) entry = field;
                 }
                 else if (declarations.primary(ast.file, *id) == &use) {
                     type = expr.type;
@@ -666,6 +666,10 @@ namespace AOO::LSP {
                         entry = expressionTarget(*expr.target.ref);
                         if (access && use.name && entry && !details.instances[id->index].empty() && receiverMember(details.origin(access->operand), *use.name) != entry)
                             details.instanceMembers.insert(id->index);
+                    }
+                    if (!entry && target.status == Frontend::NameStatus::None && use.name && !expr.target.ambiguous
+                        && !expr.definitionTarget.ambiguous && std::holds_alternative<Frontend::NameExpr>(syntax)) {
+                        if (const auto* variant = contextualMember(*id, *use.name); variant && variant->kind == Kind::EnumMember) entry = variant;
                     }
                     if (!entry && (expr.builtin == "fromBits" || expr.builtin == "toBits" || expr.builtin == "inf" || expr.builtin == "nan")) {
                         if (narrowed) return;
