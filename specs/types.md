@@ -577,6 +577,8 @@ The `dup` mode ([`dup`](ownership.md#dup)) of a closure type or a function type 
 
 `dup` of a function value whose block pointer isn't null increments the count. Destroying such a function value decrements the count, and when the count reaches 0, calls the destroy function if it isn't null and frees the block. Only `dup` and destruction change the count. Moving a function value, passing it to a view parameter and calling it don't.
 
+So a call doesn't keep the block alive. Destroying the last copy of a function value while a call of it is running, for example by assigning to it through a pointer in its own body, isn't checked ([Pointer safety](ownership.md#pointer-safety)). It destroys the captures and frees the block at once, and using a capture later in that call is undefined behavior. A body that can cause this makes a copy first, as in `void() running = dup *p;`, and keeps it until it has finished using the captures.
+
 The count isn't atomic. Duplicating or destroying copies of the same function value on different threads at the same time is a data race, and so is calling them at the same time if a call changes a mutable capture. Preventing such races is up to the program, for example by duplicating on only one thread and handing other threads pointers to the function value, by using locks, or by giving each thread its own closure value.
 
 Sharing a value that has a destructor between several closure values or function values is written explicitly, for example with `std:memory:SharedPtr` and its `share` member function.
