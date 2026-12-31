@@ -169,6 +169,7 @@ void sinks(Printer printer, Tee<u16, bool> tee) {
     (Sink<u8, u16> in printer).put(small := 1, large := 2); // Error: `Sink` doesn't declare these names.
     printer.put(1); // Error: `Printer` implements several `Sink` traits with a `put`.
     tee.put(1, 2, true); // OK
-    Sink<u8, u16>* pointer = &printer as Sink<u8, u16>*;
+    Printer local = {};
+    Sink<u8, u16>* pointer = &local as Sink<u8, u16>*;
     pointer->put(1, 2); // OK
 }
