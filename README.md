@@ -16,7 +16,7 @@ AOO is NOT memory safe. Thanks for asking.
 ## Example
 
 ```aoo
-import std:io:println;
+import std:io:println; // Proper module support.
 
 type Cat {
     // A C++-style `public:` section works too.
@@ -49,9 +49,9 @@ void adopt(~Cat cat) {}
 
 i32 main() {
     Cat! cat = {name = "Mochi", naps = 0}; // `!` means mutable.
-    show(cat);   // `show` can only read `cat`. Same as `show<Cat>(cat)`.
-    nap(cat!);   // `nap` can change it.
-    adopt(~cat); // `adopt` takes it away.
+    show(cat);   // `cat` is read-only in `show`. Same as `show<Cat>(cat)`.
+    nap(cat!);   // `nap` can change `cat`.
+    adopt(~cat); // `adopt` takes `cat` away.
     // show(cat);   // Error: `cat` is gone.
     return 0;
 }
@@ -60,11 +60,11 @@ i32 main() {
 ## Philosophy
 
 - **Check what's free, trust the programmer with the rest.** AOO is C with ownership checks, not Rust without lifetimes. The compiler checks moves, destruction and mutable access wherever that costs no expressiveness. Pointers are plain, unchecked addresses, and what you do through them is your business.
-- **No references.** C++ references are like the wiring in your walls: touch one and you'll probably get a shock you never saw coming. Rust lifetimes cost a human brain too much. In AOO, data is held by values and pointers, nothing else. Parameters are views of their arguments, but they can't be returned or stored, so they never dangle.
+- **No references.** C++ references and Rust lifetimes cost a human brain too much. In AOO, data is held only by values and pointers. Parameters are still views of their arguments, but they can't be returned or stored, so they never dangle.
 - **Visible at the call site.** `x!` grants mutable access, and `~x` hands `x` over to be moved away or destroyed. Nothing is mutated or moved behind your back.
 - **The last developer holds all the power.** Privacy guards against accidents, not against a developer who deliberately reaches in. There is always a way around hiding, but it is too verbose to use by accident.
-- **Few rules, few symbols.** There is one way to do each thing: no overloading, no exceptions, no templates. Assignment and `++` produce `void`, so bizarre things like `c++ + ++c` and `if (x = y)` simply don't exist.
-- **A clear line between the language and the library.** Whatever the compiler does has syntax of its own, and no library name pretends to be a language feature. The standard library is ordinary code that you can rewrite or replace.
+- **Few rules, few symbols.** There is one way to do each thing and one symbol for each concept. No overloading, no exceptions, no templates. Assignment and `++` produce `void`, so bizarre things like `c++ + ++c` and `if (x = y)` simply don't exist.
+- **A clear line between the language and the library.** Whatever the compiler does has syntax of its own, and no library name pretends to be a language feature. [The standard library](std/) is ordinary code that you can rewrite or replace, or just read as an example of how to write AOO code.
 - **No surprises from the compiler.** Whether a program compiles depends on fixed rules, not on how clever the optimizer is. Globals have no initialization order to get wrong. Even the build script is plain AOO code.
 
 ## Status
@@ -72,7 +72,6 @@ i32 main() {
 AOO is in early development. The compiler, `aoo`, turns `.aoo` files into native programs on Windows x64, but it does not implement the whole language yet.
 
 The language is defined in [specs/](specs/README.md).
-The standard library lives in [std/](std/).
 
 ```powershell
 .\aoo.exe main.aoo
