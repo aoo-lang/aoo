@@ -13,7 +13,7 @@ The primitive types are built into the language, and their names are built-in na
 | `i8`, `i16`, `i32`, `i64` | 1, 2, 4, 8 | Signed integers in two's complement |
 | `usize`, `isize` | The size of an address | Unsigned and signed integers in two's complement |
 | `f32`, `f64` | 4, 8 | IEEE 754 binary32 and binary64 floating-point numbers |
-| `void` | 0 | None |
+| `void` | 0 | A single value that holds nothing |
 
 The integer types are the unsigned and signed types above, from `u8` to `isize`. The integer types, `f32` and `f64` are the primitive numeric types. `bool` isn't a numeric type ([`as`](expressions.md#as)). Every primitive type is a type of its own, also when two of them have the same size and the same values: `usize == u64` is `false` on every target, a `u64` isn't converted to a `usize` implicitly, except as an offset in [pointer arithmetic](#pointer-arithmetic), and a trait can be implemented separately for both ([Type identity](#type-identity), [Implicit conversions](expressions.md#implicit-conversions)).
 
