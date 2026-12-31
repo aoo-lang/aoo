@@ -55,19 +55,24 @@ def panics(compiler: Path, cwd: Path, *flags: str) -> int:
     return len(cases)
 
 
-def invalid(compiler: Path, cwd: Path) -> None:
-    cases = (
-        ("enum Choice { Empty, Number(u8) } i32 main() { json:from(Choice:Empty); return 0; }",
+def rejection_cases() -> list[tuple[str, str, str]]:
+    cases = [
+        ("from payload enum",
+         "enum Choice { Empty, Number(u8) } i32 main() { json:from(Choice:Empty); return 0; }",
          "Cannot write Choice with payload variants. Implement ToJson."),
-        ("enum Choice { Empty, Number(u8) } i32 main() { json:format(Choice:Empty); return 0; }",
+        ("format payload enum",
+         "enum Choice { Empty, Number(u8) } i32 main() { json:format(Choice:Empty); return 0; }",
          "Cannot write Choice with payload variants. Implement ToJson."),
-        ('type Hidden { u8 secret; } i32 main() { json:parse<Hidden>("{}"); return 0; }',
+        ("parse Hidden without default",
+         'type Hidden { u8 secret; } i32 main() { json:parse<Hidden>("{}"); return 0; }',
          "Cannot read Hidden from JSON. Implement FromJson for a custom representation."),
-        ('type Mixed { u8 hidden; public: u8 shown; } i32 main() { json:parse<Mixed>("{}"); return 0; }',
+        ("parse required private field",
+         'type Mixed { u8 hidden; public: u8 shown; } i32 main() { json:parse<Mixed>("{}"); return 0; }',
          "Cannot construct a private or unnamed field of Mixed without a default. Implement FromJson."),
-        ('i32 main() { json:parse<u8[]>("\\\"text\\\""); return 0; }',
+        ("parse byte slice",
+         'i32 main() { json:parse<u8[]>("\\\"text\\\""); return 0; }',
          "Cannot read u8[] from JSON. Implement FromJson for a custom representation."),
-    )
+    ]
     hidden = (
         ("Hidden", "Hidden {}", "type Hidden { u8 secret = 0; }"),
         ("Unnamed<u8>", "Unnamed<u8> [1u8]", "type Unnamed<type... Ts> [ public Ts... values; ]"),
@@ -77,25 +82,28 @@ def invalid(compiler: Path, cwd: Path) -> None:
         ("HashMap<u8, u8>", "HashMap<u8, u8>:new()", ""),
         ("SortedMap<u8, u8>", "SortedMap<u8, u8>:new()", ""),
     )
-    rejection_cases = list(cases)
     for target, value, decl in hidden:
-        rejection_cases.append((
+        cases.append((
+            f"parse {target}",
             f'{decl} i32 main() {{ json:parse<{target}>("{{}}"); return 0; }}',
             "from JSON. Implement FromJson for a custom representation.",
         ))
-        rejection_cases.append((
+        cases.append((
+            f"from {target}",
             f"{decl} i32 main() {{ json:from({value}); return 0; }}",
             "to JSON. Implement ToJson for a custom representation.",
         ))
-    for code, message in rejection_cases:
-        source = ("import module std:json; import std:{container:{Map, HashMap, SortedMap}, "
-                  f"memory:{{Box, SharedPtr}}}}; {code}")
-        result = invoke(compiler, "--literal-code", source, "--emit", f"mir={cwd / 'invalid.jsonl'}", cwd=cwd, timeout=240)
-        diagnostics = list(diagnostic_messages(result))
-        check(result.returncode == 1 and len(diagnostics) == 1 and diagnostics[0][0][6] == "error"
-              and diagnostics[0][0][7] == "type.compiler-error"
-              and message.encode() in result.stderr, result.stderr.decode(errors="replace"))
-    print(f"Passed {len(rejection_cases)} JSON compile-time rejections", flush=True)
+    return cases
+
+
+def invalid(compiler: Path, cwd: Path, code: str, message: str) -> None:
+    source = ("import module std:json; import std:{container:{Map, HashMap, SortedMap}, "
+              f"memory:{{Box, SharedPtr}}}}; {code}")
+    result = invoke(compiler, "--literal-code", source, "--emit", f"mir={cwd / 'invalid.jsonl'}", cwd=cwd, timeout=240)
+    diagnostics = list(diagnostic_messages(result))
+    check(result.returncode == 1 and len(diagnostics) == 1 and diagnostics[0][0][6] == "error"
+          and diagnostics[0][0][7] == "type.compiler-error"
+          and message.encode() in result.stderr, result.stderr.decode(errors="replace"))
 
 
 def main() -> None:
@@ -106,14 +114,17 @@ def main() -> None:
     compiler = options.executable.resolve()
     check(which("cl") is not None, "run from an x64 Visual Studio developer environment")
     runner = CheckRunner(options.jobs)
+    rejections = rejection_cases()
     counts = runner.run([
         *(isolated(native, compiler, name, *flags, label=f"{name} {flags}")
           for name in ("json_core", "json_conversion", "json_grouped", "json_construction") for flags in MODES),
         *(isolated(panics, compiler, *flags, label=f"JSON panic paths {flags}") for flags in MODES),
+        *(isolated(invalid, compiler, code, message, label=f"JSON rejection {name}")
+          for name, code, message in rejections),
     ])
-    runner.run([isolated(invalid, compiler)])
     runner.finish()
-    print(f"Passed {sum(counts)} JSON native checks")
+    print(f"Passed {len(rejections)} JSON compile-time rejections", flush=True)
+    print(f"Passed {sum(count for count in counts if count is not None)} JSON native checks")
 
 
 if __name__ == "__main__":

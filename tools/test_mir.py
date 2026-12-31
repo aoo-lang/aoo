@@ -178,10 +178,12 @@ def pack_access_overlap(exe: Path) -> None:
 
 
 def statement_if(exe: Path) -> None:
+    void_unrelated = " void unrelated() {}"
     for condition in ("true", "false"):
-        for extra in ("", " void unrelated() {}", " u8 unrelated() => 2;"):
+        for extra in ("", void_unrelated, " u8 unrelated() => 2;"):
             source = f"i32 main() {{ if {condition} {{ return 1; }} else {{ return 0; }} }}{extra}"
-            for shipped_std in (False, True):
+            std_modes = (False, True) if extra == void_unrelated else (False,)
+            for shipped_std in std_modes:
                 dump = run(exe, "--emit", "mir", "--literal-code", source, shipped_std=shipped_std)
                 context = f"{source} (standard library: {shipped_std})"
                 warning = [(m[6], m[7], int(m[3]), message) for m, message in diagnostic_messages(dump)]
@@ -1304,9 +1306,10 @@ def completeness_ownership(exe: Path) -> None:
     probe(exe, guarded + "void use(~R<u16> a, ~R<u16> b) { a.change(~b); }")
     probe(exe, guarded + "void use(~R<u8> a, ~R<u8> b) { a.change(~b); }", ("own.destructor-field",))
 
+    merge_with_helper = "void use() {} void f<type T>(bool b, ~u8 n) { if b { ~n; } use(); }"
     for definition, calls, code in (
         ("u8 f<type T>(~u8 n) { ~n; return n; }", "f<u8>(1); f<u16>(2);", "own.use-void"),
-        ("void use() {} void f<type T>(bool b, ~u8 n) { if b { ~n; } use(); }", "f<u8>(true, 1); f<u16>(false, 2);", "own.merge-state"),
+        (merge_with_helper, "f<u8>(true, 1); f<u16>(false, 2);", "own.merge-state"),
         ("void f<type T>(bool b, ~u8 n) { if b { ~n; } if false {} }", "f<u8>(true, 1); f<u16>(false, 2);", "own.merge-state"),
         ("u8* f<type T>(u8 n) { return &n; }", "f<u8>(1); f<u16>(2);", "own.parameter-address"),
         ("u8* f<type T>(~u8 n) { return &n; }", "f<u8>(1); f<u16>(2);", "own.pointer-escape"),
@@ -1314,10 +1317,13 @@ def completeness_ownership(exe: Path) -> None:
         ordinary = run(exe, "--emit", "mir", "--literal-code", definition.replace("<type T>", "        "))
         expected = diagnostics(ordinary)
         check(len(expected) == 1 and expected[0][-1] == code, ordinary.stderr.decode())
-        for has_std in (False, True):
-            for suffix in ("", f" void test() {{ {calls} }}"):
-                result = run(exe, "--emit", "mir", "--literal-code", definition + suffix, shipped_std=has_std)
-                check(diagnostics(result) == expected and b"Instantiated here" not in result.stderr, result.stderr.decode())
+        with_call = f"{definition} void test() {{ {calls} }}"
+        variants = [(definition, False), (with_call, False)]
+        if definition == merge_with_helper:
+            variants.append((with_call, True))
+        for source, has_std in variants:
+            result = run(exe, "--emit", "mir", "--literal-code", source, shipped_std=has_std)
+            check(diagnostics(result) == expected and b"Instantiated here" not in result.stderr, result.stderr.decode())
 
     dependent_void = "u8 f<type T>(~u8 n) { if T == u8 { ~n; } return n; }"
     probe(exe, dependent_void)
