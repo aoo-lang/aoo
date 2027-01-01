@@ -66,7 +66,7 @@ function createClient(output = {}, level = "off", runtime = {}) {
             exports, performance, setTimeout, clearTimeout, ...runtime,
             require(name) {
                 if (name === "vscode") return { DiagnosticSeverity, DiagnosticTag, CancellationTokenSource, CancellationError,
-                    FoldingRange, Position, InlayHint, workspace };
+                    FoldingRange, Position, InlayHint, workspace, extensions: runtime.extensions ?? { getExtension() {} } };
                 if (name === "vscode-languageclient/node") return { LanguageClient };
                 if (name === "./editRequests") return load("editRequests");
                 if (name === "./inlayCache") return load("inlayCache");
@@ -129,6 +129,25 @@ test("quick fixes are only returned for the document version that requested them
     const cancelled = request();
     token.isCancellationRequested = true;
     assert.equal(await cancelled, undefined);
+});
+
+test("clangd owns raw header diagnostics while AOO keeps import errors", () => {
+    const header = { scheme: "file", fsPath: "E:/test/api.h" };
+    const source = { scheme: "file", fsPath: "E:/test/main.aoo" };
+    const fromClang = { source: "clang", code: "pp_hash_error" };
+    const raw = { source: "aoo", code: { value: "c.1353" } };
+    const imported = { source: "aoo", code: "resolve.c-declaration" };
+    const original = [raw, imported, fromClang];
+    const collect = (client, uri) => {
+        let result;
+        client.middleware.handleDiagnostics(uri, original, (_, diagnostics) => { result = diagnostics; });
+        return Array.from(result);
+    };
+    const clangd = createClient({}, "off", { extensions: { getExtension: name =>
+        name === "llvm-vs-code-extensions.vscode-clangd" ? {} : undefined } });
+    assert.deepEqual(collect(clangd, header), [imported, fromClang]);
+    assert.deepEqual(collect(clangd, source), original);
+    assert.deepEqual(collect(createClient(), header), original);
 });
 
 test("verbose document highlights log the caret and outcome without changing results", async () => {

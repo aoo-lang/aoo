@@ -113,6 +113,13 @@ export class AooLanguageClient extends LanguageClient {
                     return result;
                 },
                 handleDiagnostics(uri, diagnostics, next) {
+                    if (uri.scheme === "file" && uri.fsPath.toLowerCase().endsWith(".h")
+                        && vscode.extensions.getExtension("llvm-vs-code-extensions.vscode-clangd")) {
+                        diagnostics = diagnostics.filter(diagnostic => {
+                            const code = typeof diagnostic.code === "object" ? diagnostic.code.value : diagnostic.code;
+                            return diagnostic.source !== "aoo" || typeof code !== "string" || !code.startsWith("c.");
+                        });
+                    }
                     for (const diagnostic of diagnostics) {
                         if (diagnostic.source === "aoo" && diagnostic.tags?.includes(vscode.DiagnosticTag.Unnecessary)
                             && diagnostic.severity === vscode.DiagnosticSeverity.Warning) {
