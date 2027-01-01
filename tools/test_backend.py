@@ -1327,6 +1327,41 @@ def aggregate_storage(compiler: Path, cwd: Path) -> int:
     return 2
 
 
+def enum_storage(compiler: Path, cwd: Path) -> int:
+    source = CASES / "enum_storage.aoo"
+    image, ir_path = cwd / "enum_storage.exe", cwd / "enum_storage.ll"
+    for flags in ((), ("-O2",)):
+        compile_ok(compiler, cwd, source, "--no-std", *flags, "--emit", f"ir={ir_path}", "--emit", f"exe={image}")
+        program = invoke(image, cwd=cwd)
+        check(program.returncode == 42 and not program.stdout and not program.stderr, f"{flags}: {program!r}")
+        if flags:
+            continue
+        ir = ir_path.read_text(encoding="utf-8")
+        functions = dict(re.findall(r"^define [^\n]* @aoo\.\d+\.\d+\.([\w.]+)\([^\n]*\{\n(.*?)^}", ir, re.MULTILINE | re.DOTALL))
+        clear = r"call void @llvm\.memset\.[^(]+\(ptr align 1 ([^,]+), i8 0, i64 33, i1 false\)"
+        check(re.search(r"store %aoo\.\d+\.Boundary zeroinitializer,", functions["boundary"]) is not None,
+              "32-byte enum must keep its ordinary zero store")
+        for name in ("boundary", "zero"):
+            check("@llvm.memset." not in functions[name], f"{name}: unexpected memset")
+        for name, tag, payload in (("bigPayload", 2, r"\[32 x i8\]"), ("smallPayload", 1, "i8"), ("noPayload", 0, None)):
+            body = functions[name]
+            cleared = re.search(clear, body)
+            check(cleared is not None, f"{name}: missing complete enum zeroing")
+            storage = re.escape(cleared[1])
+            pattern = rf"store i8 {tag}, ptr {storage}, align 1"
+            if payload is not None:
+                pattern += (rf"[\s\S]*?([^\s]+) = getelementptr i8, ptr {storage}, i64 1"
+                            rf"[\s\S]*?store {payload} [^,]+, ptr \1, align 1")
+            check(re.search(pattern, body[cleared.end():]) is not None, f"{name}: tag or payload out of order")
+        body = functions["untagged"]
+        cleared = re.search(clear, body)
+        check(cleared is not None, "untagged: missing complete enum zeroing")
+        stores = re.findall(rf"store i8 ([^,]+), ptr {re.escape(cleared[1])}, align 1", body[cleared.end():])
+        check(len(stores) == 1, "untagged: expected only the payload at offset zero")
+        check(len(re.findall(clear, functions["stream.resume"])) == 3, "generator variant zeroing")
+    return 2
+
+
 def function_trait_closures(compiler: Path, cwd: Path, allocator: tuple[Path, Path]) -> int:
     source = CASES / "function_trait_closures.aoo"
     for flags in ((), ("-O2",)):
@@ -2157,6 +2192,7 @@ def main() -> int:
         yield isolated(c_exports_and_std, compiler)
         yield isolated(allocator_runs, compiler)
         yield isolated(aggregate_storage, compiler)
+        yield isolated(enum_storage, compiler)
         yield isolated(container_panics, compiler)
         yield isolated(pack_and_format_errors, compiler)
         for link_mode, subsystem, flags in product(("static", "dynamic"), ("console", "windows"), ((), ("-O2",))):

@@ -476,10 +476,12 @@ namespace AOO::Backend {
             else if (op == "variant" || (op.starts_with("symbol.") && t.form == Frontend::TypeForm::Nominal && ins.target)) {
                 auto& member = variant(id, *ins.target);
                 const auto& rec = mir.records.at(types.valueType(id));
+                const auto& storage = layout.get(id);
                 auto ptr = address(dst);
-                write(llvm::Constant::getNullValue(T), ptr);
+                if (storage.size > 32) ir.CreateMemSet(ptr, ir.getInt8(0), storage.size, llvm::Align(1));
+                else write(llvm::Constant::getNullValue(T), ptr);
                 if (!unit(*rec.tag)) write(bits(type(*rec.tag), member.tag), ptr);
-                if (!args.empty() && !unit(args[0].place.type)) write(load(args[0].place), offset(ptr, layout.get(id).offsets[1]));
+                if (!args.empty() && !unit(args[0].place.type)) write(load(args[0].place), offset(ptr, storage.offsets[1]));
                 return;
             }
             else if (op == "payload-binding" || op == "iteration-binding") {

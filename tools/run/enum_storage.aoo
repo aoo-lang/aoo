@@ -1,0 +1,75 @@
+enum Boundary as u8 { None, Bytes(u8[31]) }
+enum Large as u8 { None, Tiny(u8), Bytes(u8[32]) }
+enum Overlay as void { Byte(u8), Bytes(u8[33]) }
+enum Zero as void { Value(u8[0]) }
+
+#error_if(Boundary:type:size != 32);
+#error_if(Large:type:size != 33);
+#error_if(Overlay:type:size != 33);
+#error_if(Zero:type:size != 0);
+
+Boundary boundary() => Bytes([7; 31]);
+Large bigPayload() => Bytes([21; 32]);
+Large smallPayload() => Tiny(42);
+Large noPayload() => None;
+Overlay untagged() => Byte(42);
+Zero zero() => Value([]);
+
+i32 value(Large input) => match input {
+    None => 0;
+    Tiny(byte) => byte as i32;
+    Bytes(bytes) => (bytes[0] as i32) + (bytes[31] as i32);
+};
+
+Large~>void stream() {
+    yield Bytes([21; 32]);
+    yield None;
+    yield Tiny(42);
+}
+
+i32! drops = 0;
+type Tracked {
+public:
+    u8[32] bytes;
+    ~self { drops += self.bytes[31] as i32; }
+}
+enum Owned as u8 { Nothing, Item(Tracked) }
+
+void moveOwned() {
+    Owned original = Item(Tracked {bytes = [7; 32]});
+    Owned moved = original;
+    ~moved;
+}
+
+i32 main() {
+    Boundary b = boundary();
+    match b {
+        None { return 1; }
+        Bytes(bytes) { if (bytes[0] != 7 || bytes[30] != 7) return 1; }
+    };
+
+    Large! entry = bigPayload();
+    if (value(entry) != 42) return 2;
+    entry = smallPayload();
+    if (value(entry) != 42) return 3;
+    entry = noPayload();
+    if (value(entry) != 0) return 4;
+    entry = bigPayload();
+    if (value(entry) != 42) return 5;
+
+    Overlay! overlay = Bytes([99; 33]);
+    overlay.Byte = 42;
+    if (overlay.Bytes[0] != 42 || overlay.Bytes[32] != 99) return 6;
+    overlay = untagged();
+    if (overlay.Bytes[0] != 42) return 7;
+    for usize offset in 1..33 {
+        if (overlay.Bytes[offset] != 0) return 8;
+    }
+
+    zero();
+    moveOwned();
+    if (drops != 7) return 9;
+    i32! sum = 0;
+    for (auto item in stream()) sum += value(item);
+    return if (sum == 84) 42 else 10;
+}
