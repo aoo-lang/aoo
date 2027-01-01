@@ -14,6 +14,7 @@
 
 #include <llvm/ADT/STLFunctionalExtras.h>
 #include <clang/AST/PrettyPrinter.h>
+#include <clang/AST/RawCommentList.h>
 
 #include "boot/SourceInputs.hpp"
 #include "boot/cHeaders.hpp"
@@ -36,6 +37,7 @@ namespace AOO::Boot {
             std::string prototype;
             std::optional<std::vector<std::string>> parameters;
             bool variadic = false;
+            std::string documentation;
         };
         // The AST output numbers symbols separately in each file. Name
         // resolution uses a shared interner for the entire program.
@@ -456,6 +458,9 @@ namespace AOO::Boot {
                 policy.SuppressDeclAttributes = fn != nullptr;
                 llvm::raw_string_ostream output(display.prototype);
                 declaration->print(output, policy);
+                auto& context = declaration->getASTContext();
+                if (const auto* comment = context.getRawCommentForAnyRedecl(declaration))
+                    display.documentation = comment->getFormattedText(context.getSourceManager(), context.getDiagnostics());
                 if (!fn) continue;
                 display.variadic = fn->isVariadic();
                 auto& parameters = display.parameters.emplace();

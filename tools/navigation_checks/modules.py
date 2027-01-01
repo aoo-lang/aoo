@@ -129,7 +129,8 @@ def headers(compiler: Path, root: Path) -> None:
             for snippet in ("answer;", "answer(42)"):
                 actual = definition(client, path.as_uri(), code, code.index(snippet))
                 check(actual == expected, f"{actual} != {expected}")
-                exact(client, path, code, snippet, "answer", "import i32 answer(~i32 value)", plaintext=True, prototype="(C) int answer(int value)")
+                exact(client, path, code, snippet, "answer", "import i32 answer(~i32 value)",
+                      documentation="See [`not_aoo`]." if text == updated else "", plaintext=True, prototype="(C) int answer(int value)")
             if text == updated:
                 check(client.request("textDocument/semanticTokens/full", textDocument={"uri": header.as_uri()}) is None, "header claimed")
                 client.close(header)

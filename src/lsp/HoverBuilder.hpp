@@ -734,6 +734,7 @@ namespace AOO::LSP {
                 }
             }
             auto docs = documentation(entry.documentation.value_or(entry.name));
+            if (docs.empty()) docs = entry.nativeDocumentation;
             if (!entry.exportDetails.empty()) {
                 if (!docs.empty()) docs += "\n\n";
                 docs += entry.exportDetails;

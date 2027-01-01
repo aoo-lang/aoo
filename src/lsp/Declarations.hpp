@@ -49,6 +49,7 @@ namespace AOO::LSP {
             bool implementationParameter = false;
             bool fieldPack = false;
             std::optional<Frontend::TypeID> variantPayload;
+            std::string nativeDocumentation;
         };
 
         struct ImportBinding {
@@ -377,13 +378,14 @@ namespace AOO::LSP {
                     return value;
                 };
                 auto declare = [&](Frontend::SourceRange name, Kind kind, std::string description, std::size_t slot = 0, std::optional<Frontend::TypeID> type = {}, std::optional<std::size_t> nameOffset = {}) {
-                    std::string prototype;
+                    std::string prototype, nativeDocumentation;
                     bool nativeOnly = false;
                     if (!nameOffset && top.contains(i) && name.begin >= node.source.begin)
                         nameOffset = name.begin - node.source.begin;
                     if (auto it = session.cDisplay.find({ast.file, i}); it != session.cDisplay.end()) {
                         const auto& native = it->second;
                         prototype = native.prototype;
+                        nativeDocumentation = native.documentation;
                         if (native.parameters) {
                             // Keep the translated types, but discard synthetic parameter names.
                             const auto& fn = std::get<Frontend::FunctionDecl>(node.syntax);
@@ -407,6 +409,7 @@ namespace AOO::LSP {
                     auto* entry = add(name, kind, std::move(description), type);
                     if (entry) {
                         entry->prototype = std::move(prototype);
+                        entry->nativeDocumentation = std::move(nativeDocumentation);
                         entry->nativeOnly = nativeOnly;
                         entry->topLevel = top.contains(i);
                         entry->signatureName = nameOffset;
