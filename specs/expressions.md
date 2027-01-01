@@ -259,7 +259,7 @@ The comparison operators `==`, `<` and `>` take `self` first, even when the rece
 | (condition) | `bool op if(self)` | `bool op if(self) => self.x != 0 \|\| self.y != 0;` |
 | (explicit conversion) | `op T(~self)` | `op TypeB(~self) => ...;` |
 
-The index and slice operators are defined in [Indexing and slicing](#indexing-and-slicing), the iteration operators `op in` and `op in!` in [Iteration](statements.md#iteration), and the condition operator `op if`, which makes a value usable as a condition, in [Condition operator](#condition-operator).
+The index and slice operators and the end operator `op..` are defined in [Indexing and slicing](#indexing-and-slicing), the iteration operators `op in` and `op in!` in [Iteration](statements.md#iteration), and the condition operator `op if`, which makes a value usable as a condition, in [Condition operator](#condition-operator).
 
 1. `op++` and `op--` must return `void` and take a mutable `self!` receiver, so that their result can't be used for chaining or other purposes.
 2. The comparisons `!=`, `<=` and `>=` can't be overloaded directly. They use the [comparison operators](#comparison-operators) below.
@@ -267,7 +267,7 @@ The index and slice operators are defined in [Indexing and slicing](#indexing-an
 4. An explicit conversion operator `op T(~self)` is called only by `as` ([Conversions](#conversions)), so a path such as `Number:op i32` is a compile error.
 5. Apart from the `self!` receiver of `op++` and `op--` and the `~self` receiver of an explicit conversion operator, the receiver and the other parameter of an operator function in the table above are immutable view parameters ([View parameters](functions.md#view-parameters)), so writing them with `!` or `~`, as in `T op+(~self, U other)` or `T op+(self, ~U other)`, is a compile error. An operand of an operator is never a position that consumes a place ([Moving and voiding](ownership.md#moving-and-voiding)), so `a + b` can't void `a` without a visible marker, and `~a + b` stays a void expression. An operation that consumes or modifies an operand is declared as a member function, as in `String concat(~self, String* tail)`. The type of the parameter can still be a pointer with a mutable pointee, as in `T op+(self, u8!* out)`, because that's a type rather than a parameter marker.
 6. An operator function other than a conversion operator can have comptime parameters, as in `T op+<type V>(self, V other)`. An operator in an expression has no place to write their arguments, so they're deduced from the operands like in a call of a member function ([Comptime argument deduction](compile-time.md#comptime-argument-deduction)). They can be written when the operator function is called through a path, as in `Vec2:op+<u8>(a, 1)` ([The `<` token](#the--token-1)).
-7. The index operators `op[]` and `op[]!`, the slice operators and the iteration operators aren't in the table and take the receivers and parameters that their own sections define.
+7. The index operators `op[]` and `op[]!`, the slice operators, the end operator and the iteration operators aren't in the table and take the receivers and parameters that their own sections define.
 
 The forms of one operator, which are the left form, the right form and for `-` also the unary form, are separate declarations, although they share one name, as in `Vec2:op-`. A type or a trait can declare each form once. A call through the path, such as `Vec2:op-(a, b)`, passes the arguments in the order of the declaration, and chooses the form like this: with one argument, it calls the unary form, and with two, it calls the left form if the arguments can be passed to it, and the right form otherwise. The path can only be used as a value, as in `auto negate = Vec2:op-;`, if there's a single form. Otherwise it's a compile error, and a lambda calls the form that is meant, as in `[] Vec2 (Vec2 v) => -v`.
 
@@ -395,14 +395,14 @@ The result of slicing is a prvalue, not a place, so the operator is chosen by th
 
 ### Range bounds
 
-A bound of a range written directly as the index of a slicing can be left out, and the value being sliced supplies it. A left bound is `0`, the first index of every value that can be sliced. A right bound is the length of the value, so it can only be left out when the value has a length, and `..` without either bound needs the same. This gives each kind of value that can be sliced these forms:
+A bound of a range written directly as the index of a slicing can be left out, and the value being sliced supplies it. A left bound is `0`, the first index of every value that can be sliced. A right bound is the end of the value, which is the length of an array or a slice and the result of the end operator of another type ([End operator](#end-operator)). It can only be left out when the value has an end, and `..` without either bound needs the same. This gives each kind of value that can be sliced these forms:
 
 | Sliced value | `x[a..b]`, `x[a..=b]` | `x[..b]`, `x[..=b]` | `x[a..]`, `x[..]` |
 |---|---|---|---|
-| An array `T[N]` | Valid | Valid | Valid: the length is `N` |
-| A slice | Valid | Valid | Valid: the length is `x.len()` |
-| A value of a type that declares slice operators | Valid | Valid | Valid only if the type has a length, as defined below |
-| A pointer | Valid | Valid | A compile error, because a pointer has no length ([Pointer arithmetic](types.md#pointer-arithmetic)) |
+| An array `T[N]` | Valid | Valid | Valid: the end is `N` |
+| A slice | Valid | Valid | Valid: the end is `x.len()` |
+| A value of a type that declares slice operators | Valid | Valid | Valid only if the type has the end operator |
+| A pointer | Valid | Valid | A compile error, because a pointer has no end ([Pointer arithmetic](types.md#pointer-arithmetic)) |
 
 Before an array, a slice or a value of a type that declares slice operators is sliced, the range is converted to a `usize..usize` from `start` to `end`:
 
@@ -412,14 +412,42 @@ Before an array, a slice or a value of a type that declares slice operators is s
 | `a..=b` | `a` | `b + 1` |
 | `..b` | `0` | `b` |
 | `..=b` | `0` | `b + 1` |
-| `a..` | `a` | the length of `x` |
-| `..` | `0` | the length of `x` |
+| `a..` | `a` | the end of `x` |
+| `..` | `0` | the end of `x` |
 
 A range with a bound left out can only be written as the whole index of a slicing, as in `x[2..]` or `x[..]`, which slices all of `x`. It isn't a value and has no range type ([Ranges](#ranges)), so `auto r = ..;`, `auto r = 2..;` and `for i in .. {}` are compile errors.
 
-The bounds of the range must be implicitly convertible to `usize` ([Conversions](#conversions)). In a range written directly in a slicing, `usize` is the expected type of each bound ([Expected type](#expected-type)), so `x[0..2]` is valid. The index of an array or a slice has the expected type `usize` in the same way, so `x[0]` is valid. `b + 1` is a checked addition ([Built-in operators](#built-in-operators)), so it fails if `b` is the maximum value of `usize`. For `a..` and `..`, the length of an array is its element count, the length of a slice is `x.len()`, and the length of a value of another type is `x.len()`, which must be a member function with a `self` receiver that returns `usize`, and which is called after the range is evaluated. If there's no such member function, `a..` and `..` are compile errors.
+The bounds of the range must be implicitly convertible to `usize` ([Conversions](#conversions)). In a range written directly in a slicing, `usize` is the expected type of each bound ([Expected type](#expected-type)), so `x[0..2]` is valid. The index of an array or a slice has the expected type `usize` in the same way, so `x[0]` is valid. `b + 1` is a checked addition ([Built-in operators](#built-in-operators)), so it fails if `b` is the maximum value of `usize`.
 
-Pointers aren't sliced through this conversion, because a pointer has no length ([Pointer arithmetic](types.md#pointer-arithmetic)).
+Pointers aren't sliced through this conversion, because a pointer has no end ([Pointer arithmetic](types.md#pointer-arithmetic)).
+
+### End operator
+
+A type that declares slice operators gives the right bound that a slicing leaves out with the end operator:
+
+```aoo
+usize op..(self)
+```
+
+It has exactly this form: it returns `usize`, and its only parameter is the receiver `self`. `x[a..]` slices `x` with `a..x.op..()`, and `x[..]` slices it with `0..x.op..()`, whether the slicing calls `op[..]` or `op[..]!`. The end operator is called once, after `a` is evaluated and before the slice operator is called. A slicing that writes its right bound, as in `x[a..b]` or `x[..b]`, doesn't call it. If there's no end operator for the type of `x`, `x[a..]` and `x[..]` are compile errors.
+
+The end operator counts in the unit of the slice operators, and no other member takes its place: a member function such as `len()` has no special meaning for slicing. In this example the two differ:
+
+```aoo
+type Text {
+    String bytes;
+
+    u8[] op[..](self, usize..usize range) => self.bytes[range];
+    usize op..(self) => self.bytes.len(); // In bytes, like the range of `op[..]`.
+    public usize len(self) {...} // The number of characters.
+}
+
+void show(Text text) {
+    u8[] rest = text[3..]; // OK: The end is the number of bytes.
+}
+```
+
+Arrays and slices always end at their length, and an end operator that a trait declares for them never changes that.
 
 ## Conversions
 
@@ -661,7 +689,7 @@ A range is a value of a range type ([Range types](types.md#range-types)). It's c
 | `start..end` | `T..T` | From `start` up to but not including `end` |
 | `start..=end` | `T..=T` | From `start` to `end`, including `end` |
 
-The forms `start..`, `..end`, `..=end` and `..` leave out a bound. They can only be written as the whole index of a slicing, where the value being sliced supplies the missing bound: `0` for the start and its length for the end ([Range bounds](#range-bounds)). Everywhere else, such as in a loop, a pattern or an initial value, nothing supplies it: the maximum value of a type isn't the end of anything that's counted, and `0` isn't the natural start of a signed type. So a range there has both bounds, and `for u8 i in 250u8.. {}` and `auto r = ..10;` are compile errors that suggest writing the bound, as in `250u8..=255` or `0..10`. A count without an end is written as a C-style loop ([Loops](statements.md#loops)). There's no `start..=` form, because a range without an end has nothing to include; writing it is a compile error suggesting `start..`.
+The forms `start..`, `..end`, `..=end` and `..` leave out a bound. They can only be written as the whole index of a slicing, where the value being sliced supplies the missing bound: a missing `start` is `0`, and a missing `end` is the end of the value ([Range bounds](#range-bounds)). Everywhere else, such as in a loop, a pattern or an initial value, nothing supplies it: the maximum value of a type isn't the end of anything that's counted, and `0` isn't the natural start of a signed type. So a range there has both bounds, and `for u8 i in 250u8.. {}` and `auto r = ..10;` are compile errors that suggest writing the bound, as in `250u8..=255` or `0..10`. A count without an end is written as a C-style loop ([Loops](statements.md#loops)). There's no `start..=` form, because a range without an end has nothing to include; writing it is a compile error suggesting `start..`.
 
 The bounds must be primitive integers. If both bounds are present, they must have a common type, as for a binary built-in operator ([Built-in operators](#built-in-operators)). If `start` is greater than `end`, the range is empty.
 

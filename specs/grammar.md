@@ -235,6 +235,7 @@ OperatorName    = "+" | "-" | "*" | "/" | "%" | "++" | "--" | "<<" | ">>"
                 | "|" | "&" | "^" | "!" | "==" | "<" | ">"
                 | "[" "]" "!"?
                 | "[" ".." "]" "!"?
+                | ".."
                 | "in" "!"?
                 | "if"
                 | Type ;                                (* a conversion operator, which has no ComptimeParams *)

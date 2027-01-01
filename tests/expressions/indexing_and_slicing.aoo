@@ -6,7 +6,7 @@ type Buffer {
     u8!* op[]!(self!, usize index) => self.data + index; // OK
     u8[] op[..](self, usize..usize range) {...} // OK
     u8![] op[..]!(self!, usize..usize range) {...} // OK
-    public usize len(self) => self.count; // OK
+    usize op..(self) => self.count; // OK
 }
 
 type ReadOnly {
@@ -40,10 +40,10 @@ void indexing(Buffer! buffer, Buffer frozen, ReadOnly table) {
 void slicing(Buffer! buffer, Buffer frozen) {
     u8[] head = buffer[..2]; // OK: Calls `op[..]` with `0..2`.
     u8![] part = buffer[1..3]; // OK: Calls `op[..]!`, because the expected type has mutable elements.
-    u8[] tail = buffer[2..]; // OK: Calls `op[..]` with `2..buffer.len()`.
+    u8[] tail = buffer[2..]; // OK: Calls `op[..]` with `2..buffer.op..()`.
     u8[] closed = buffer[1..=2]; // OK: Calls `op[..]` with `1..3`.
     auto deduced = buffer[0..2]; // OK: Calls `op[..]`, so it's a `u8[]`.
-    u8[] all = buffer[..]; // OK: Calls `op[..]` with `0..buffer.len()`.
+    u8[] all = buffer[..]; // OK: Calls `op[..]` with `0..buffer.op..()`.
     auto whole = ..; // Error: `..` without either bound can only be the whole index of a slicing.
 
     u8[] view = frozen[0..2]; // OK: Calls `op[..]`.
@@ -67,16 +67,16 @@ void builtInBounds(usize i) {
     u8[] part = a[window]; // OK: A range value has both bounds.
 }
 
-type NoLength {
+type NoEnd {
     u8* data;
 
     u8[] op[..](self, usize..usize range) {...} // OK
 }
 
-void noLength(NoLength values) {
+void noEnd(NoEnd values) {
     u8[] some = values[1..3]; // OK
-    u8[] rest = values[1..]; // Error: `NoLength` has no `len()` member function to end the range.
-    u8[] every = values[..]; // Error: `NoLength` has no `len()` member function to end the range.
+    u8[] rest = values[1..]; // Error: `NoEnd` doesn't declare `op..` to end the range.
+    u8[] every = values[..]; // Error: `NoEnd` doesn't declare `op..` to end the range.
 }
 
 type BadIndexReturn {
@@ -131,4 +131,48 @@ type BadSliceParameter {
 
 type OldSliceOperator {
     u8[] op[](self, usize..usize range) {...} // Error: The index parameter of `op[]` can't have a range type. Slicing is declared with `op[..]`.
+}
+
+type Characters {
+    u8!* data;
+    usize count;
+
+    u8[] op[..](self, usize..usize range) {...} // OK
+    u8![] op[..]!(self!, usize..usize range) {...} // OK
+    usize op..(self) => self.count; // OK: In bytes, like the range of `op[..]`.
+    public usize len(self) {...} // OK: The number of characters, which has nothing to do with slicing.
+}
+
+void ends(Characters! text, usize..usize window) {
+    u8[] head = text[..1]; // OK: Calls `op[..]` with `0..1`. The right bound is written, so `op..` isn't called.
+    u8[] rest = text[1..]; // OK: Calls `op[..]` with `1..text.op..()`.
+    u8![] part = text[1..]; // OK: Calls `op[..]!` with `1..text.op..()`.
+    u8[] chosen = text[window]; // OK: A range value has both bounds, so `op..` isn't called.
+    usize end = Characters:op..(text); // OK: An operator function can be called through its path.
+}
+
+trait Bytes {
+    u8[] op[..](self, usize..usize range);
+    usize op..(self); // OK: A trait can declare the end operator.
+}
+
+u8[] skipFirst<type T>(T value) if Bytes in T => value[1..]; // OK: Calls `op[..]` and `op..` of `Bytes`.
+
+type OnlyLength {
+    u8[] op[..](self, usize..usize range) {...} // OK
+    public usize len(self) {...} // OK: An ordinary member function, which slicing never calls.
+}
+
+u8[] sliceAll(OnlyLength values) => values[..]; // Error: `OnlyLength` doesn't declare `op..` to end the range.
+
+type BadEndReturn {
+    i32 op..(self) => 0; // Error: `op..` must return `usize`.
+}
+
+type BadEndReceiver {
+    usize op..(self!) => 0; // Error: `op..` takes the receiver `self`.
+}
+
+type BadEndParameter {
+    usize op..(self, usize start) => start; // Error: The only parameter of `op..` is the receiver `self`.
 }
