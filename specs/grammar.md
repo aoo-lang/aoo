@@ -148,11 +148,11 @@ ImportTail      = IDENT ( "as" IDENT )?
                 | "*"
                 | "{" List(ImportBranch) "}" ;
 ImportBranch    = IDENT ( "as" ( IDENT | "void" ) )?
-                | "*"                                   (* only last, after names with `as` *)
+                | "*"                                   (* only last, and names before it need `as` *)
                 | IDENT · ":" · ( IDENT · ":" · )* ImportTail ;
 ```
 
-See [Imports](program.md#imports) and [Re-exports](program.md#re-exports). With `module`, every name that an import binds is a module, and without it every name is an item. Braces around a single item, a re-export whose full path leads into the current module, an alias that repeats the name it re-exports, a final `*` in braces unless it follows distinct single names with `as`, `as void` outside such braces and `import module` with a `"C"` path are compile errors. A re-export and an exported global variable whose type is a path can start alike, as `export module:Point;` and `export module:Point origin = {};`: the token after the path tells them apart.
+See [Imports](program.md#imports) and [Re-exports](program.md#re-exports). With `module`, every name that an import binds is a module, and without it every name is an item. A re-export whose full path leads into the current module, an alias that repeats the name it re-exports, an item `*` in braces unless it's the last one and every item before it is a different single name with `as`, `as void` outside such braces and `import module` with a `"C"` path are compile errors. A re-export and an exported global variable whose type is a path can start alike, as `export module:Point;` and `export module:Point origin = {};`: the token after the path tells them apart.
 
 ## Declarations
 
