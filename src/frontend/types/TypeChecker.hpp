@@ -80,7 +80,9 @@ namespace AOO::Frontend {
             }
         }
 
-        inline ProgramTypes check(GenericDefinitions* definitions = nullptr, bool editorActions = false) try {
+        inline ProgramTypes check(GenericDefinitions* definitions = nullptr, bool editorActions = false,
+            const CursorBody* cursor = nullptr) try {
+            cursorBody = cursor;
             recordEditorActions = editorActions;
             recordingAliasApplications = definitions != nullptr;
             auto displayNames = std::make_shared<ConstantDisplayNames>();
@@ -445,6 +447,24 @@ namespace AOO::Frontend {
                 result.expandedFields.emplace(type, members.fields);
             finishRequiredChecks();
             completeReflectionFacts();
+            if (cursorBody) {
+                recordCursorMethods();
+                if (definitions && cursorBody->declaration) {
+                    TypeChecker evaluation = *this;
+                    std::vector<Diagnostic> ignored;
+                    std::optional<std::pair<ID, ID>> implementation;
+                    const auto member = *cursorBody->declaration;
+                    for (const auto& pattern : implementationPatterns) {
+                        if (pattern.declaration.file != member.file || result.table[pattern.trait].form != TypeForm::Trait) continue;
+                        const auto& impl = std::get<TraitImplementationDecl>(syntaxOf(pattern.declaration));
+                        if (std::ranges::find(impl.body.members, member.declaration) == impl.body.members.end()) continue;
+                        implementation = {pattern.target.signature, pattern.trait};
+                        break;
+                    }
+                    evaluation.checkDefinitions(definitions, {}, ignored, implementation);
+                }
+                return std::move(result);
+            }
             std::erase_if(result.diagnostics, [&](const Diagnostic& diagnostic) {
                 return result.discarded(diagnostic.originalRange.value_or(diagnostic.range));
             });
@@ -676,6 +696,135 @@ namespace AOO::Frontend {
             for (const auto& [file, input] : index.files)
                 stopped.files[file].expressions.resize(input->ast.exprs.size());
             return stopped;
+        }
+
+        inline void recordCursorMethods() {
+            if (!cursorBody || (!cursorBody->member && !cursorBody->path)) return;
+            auto owner = deferred;
+            SourceRange at{};
+            if (cursorBody->member) {
+                const auto [file, expr] = *cursorBody->member;
+                const auto& member = std::get<MemberExpr>(ast(file).exprs[expr.index].syntax);
+                const TypedExpression* checked = &result.files.at(file).expressions[member.operand.index];
+                for (const auto& instance : result.instances)
+                    if (instance.source.file == file)
+                        if (const auto it = instance.expressions.find(member.operand.index); it != instance.expressions.end())
+                            if (it->second.type > inferred) checked = &it->second;
+                owner = result.table.valueType(checked->type);
+                if (member.dereference) {
+                    if (result.table[owner].form != TypeForm::Pointer) return;
+                    owner = result.table.valueType(result.table[owner].parts.front());
+                }
+                at = member.member.name->at.source;
+            } else {
+                const auto& path = *cursorBody->path;
+                at = path.name;
+                result.cursorPack = false;
+                result.cursorHandle.reset();
+                const auto* base = operandName(at.file, path.base);
+                if (base && !base->expansion) {
+                    if (base->target.kind == "pack") {
+                        result.cursorPack = true;
+                        return;
+                    }
+                    if (const auto pack = reflectionPack(at.file, path.base); pack && pack->owner != error) {
+                        result.cursorPack = true;
+                        return;
+                    }
+                }
+                if (const auto handle = readReflectionHandle(at.file, path.base, true); handle && handle->owner != error) {
+                    result.cursorHandle = handle->kind;
+                    return;
+                }
+                owner = result.table.valueType(typeArgument(at.file, path.base));
+            }
+            if (owner <= inferred) return;
+            struct CursorConditions {
+                bool& active;
+                ~CursorConditions() { active = false; }
+            } conditions{checkingCursorMethodCondition};
+            checkingCursorMethodCondition = true;
+            result.cursorMethods.clear();
+            result.cursorNominalMethods.clear();
+            const auto enabled = [&](DeclarationRef ref, ID trait) {
+                const auto& method = std::get<FunctionDecl>(syntaxOf(ref));
+                if (!method.condition) return true;
+                const auto& params = method.comptimeParameters;
+                if (!params) return methodEnabled(ref, owner, trait) == true;
+                const auto pattern = methodPattern(ref);
+                if (!pattern) return false;
+                const auto answer = methodEnabled(ref, owner, trait, pattern->parameters);
+                if (answer) return *answer;
+                const auto condition = ast(ref.file).exprs[method.condition->expression.index].source;
+                bool own = false, outer = false;
+                for (const auto& use : names.at(ref.file).uses) {
+                    if (!use.target.binding || use.range.begin < condition.begin || use.range.end > condition.end) continue;
+                    const auto binding = *use.target.binding;
+                    if (std::ranges::any_of(params->items, [&](const auto& p) { return p.name && p.name->at.source == binding; }))
+                        own = true;
+                    else if (auto value = global.bindings.find({binding.file, binding.begin}); value != global.bindings.end())
+                        outer |= !concreteType(specializeMember(value->second, owner, trait));
+                }
+                return own && !outer;
+            };
+            if (const auto* members = membersOf(owner))
+                for (const auto& [name, entry] : members->names)
+                    if (const auto* ref = identityOf(entry); ref && entry.kind == "method" && enabled(*ref, deferred))
+                        result.cursorNominalMethods.push_back(*ref);
+            if (!cursorBody->member) return;
+            const auto add = [&](const ImplementedTrait& impl) {
+                const auto& members = traits.at(*result.table[impl.identity].declaration);
+                for (const auto& [name, candidate] : members.names) {
+                    const auto* ref = identityOf(candidate);
+                    if (!ref || candidate.kind != "method" || !members.fieldVisible(name, at, interner)) continue;
+                    const auto& method = std::get<FunctionDecl>(syntaxOf(*ref));
+                    if (method.parameters.items.empty() || !method.parameters.items.front().receiver) continue;
+                    if (!method.body && !impl.forwarded && !impl.methods.contains(name)) continue;
+                    if (!enabled(*ref, impl.identity)) continue;
+                    const auto item = std::pair{impl.trait, *ref};
+                    if (std::ranges::find(result.cursorMethods, item) == result.cursorMethods.end()) result.cursorMethods.push_back(item);
+                }
+            };
+            if (concreteType(owner)) {
+                if (const auto* entries = implementationsFor(owner)) {
+                    // Evaluating a declaration condition can index other specializations.
+                    const auto applicable = *entries;
+                    for (const auto& impl : applicable)
+                        if (!impl.invalidForwardingForm && (impl.forwarded || implementationEnabled(impl.implementation, owner)))
+                            add(impl);
+                }
+                return;
+            }
+            for (const auto& impl : genericImplementationPatterns()) {
+                if (result.table[impl.trait].form != TypeForm::Trait
+                    || rejectedImplementationDefinitions.contains({impl.declaration.file, impl.declaration.declaration.index})) continue;
+                const auto& pattern = impl.target;
+                std::vector<ID> args(pattern.parameters.size(), deferred);
+                if (pattern.match(result.table, pattern.signature, owner, args, std::vector<bool>(args.size())) != GenericFunction::Match::Success
+                    || std::ranges::find(args, deferred) != args.end() || substitute(pattern, pattern.signature, args) != owner) continue;
+                if (impl.parameters) {
+                    bool allowed = true;
+                    for (std::size_t i = 0; i < args.size(); ++i) {
+                        const auto& parameter = impl.parameters->items[i];
+                        if (!parameter.constraint || concreteType(args[i])) continue;
+                        const auto constraint = substitute(pattern, type(impl.declaration.file, *parameter.constraint), args);
+                        const auto form = result.table[constraint].form;
+                        if ((form == TypeForm::Trait || form == TypeForm::TraitCombination) && !cursorHasConstraint(args[i], constraint))
+                            allowed = false;
+                    }
+                    ArgumentFailure ignored;
+                    if (!allowed || !requirements(*impl.parameters, args, at, {}, {}, &ignored)) continue;
+                }
+                const auto& declaration = std::get<TraitImplementationDecl>(syntaxOf(impl.declaration));
+                if (declaration.forwarding) continue;
+                auto arguments = implementationArguments[owner];
+                for (std::size_t i = 0; i < args.size(); ++i) implementationArguments[owner].insert_or_assign(pattern.parameters[i], args[i]);
+                const auto trait = specializeType(owner, substitute(pattern, impl.trait, args));
+                if (result.table[trait].form == TypeForm::Trait && (!declaration.condition
+                    || evaluateCondition(impl.declaration, declaration.condition->expression, owner, {}, {}).value == true))
+                    add(describeImplementation(impl.declaration, trait));
+                implementationArguments[owner] = std::move(arguments);
+            }
         }
 
     private:

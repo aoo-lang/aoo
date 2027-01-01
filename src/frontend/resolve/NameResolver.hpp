@@ -18,13 +18,14 @@
 
 namespace AOO::Frontend {
     struct NameResolver {
-        inline NameResolver(const ProgramFile& input, const NameIndex& declarations, const Interner& names, bool recordAliasScopes, bool recordBindings = false) :
+        inline NameResolver(const ProgramFile& input, const NameIndex& declarations, const Interner& names, bool recordAliasScopes,
+            bool recordBindings = false, std::optional<std::size_t> cursor = {}) :
             file(input),
             index(declarations),
             interner(names),
             scope(index.graph.files.at(file.ast.file)),
             recordAliasScopes(recordAliasScopes || recordBindings),
-            recordBindings(recordBindings)
+            recordBindings(recordBindings), cursor(cursor)
         {}
 
         inline FileNames resolve() && {
@@ -48,6 +49,7 @@ namespace AOO::Frontend {
         const FileScope& scope;
         bool recordAliasScopes;
         bool recordBindings;
+        std::optional<std::size_t> cursor;
         FileNames result;
         std::vector<SymbolTable<NameTarget>> locals;
         std::size_t lambdaBoundary = 0;
@@ -128,6 +130,7 @@ namespace AOO::Frontend {
 
         inline void bind(const std::optional<SpelledName>& name, std::string_view kind, std::optional<ModuleBinding> identity = {},
             bool reflectionHandle = false, bool ownsValue = true, std::string_view warningKind = {}) {
+            if (name && cursor == name->at.source.begin) result.cursorIntroducesName = true;
             if (!name || file.hasError(name->at.source)) return;
             const auto previous = lookup(name->symbol);
             if (previous.status != NameStatus::None && previous.status != NameStatus::Error
@@ -144,6 +147,12 @@ namespace AOO::Frontend {
         }
 
         inline std::size_t record(const SpelledName& name, NameTarget target) {
+            if (cursor == name.at.source.begin)
+                for (auto frame = locals.rbegin(); frame != locals.rend(); ++frame)
+                    for (const auto& [symbol, binding] : *frame) {
+                        const auto visible = lookup(symbol);
+                        if (visible.status == NameStatus::Local) result.cursorBindings.try_emplace(symbol, visible);
+                    }
             const auto entry = result.uses.size();
             result.uses.push_back({name.symbol, name.at.source, owner, target, declarator});
             return entry;

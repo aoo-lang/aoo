@@ -673,6 +673,7 @@ namespace AOO::Frontend {
             if (checker().checkpoint) checker().checkpoint();
             if (result.forwarding.contains(instanceID) || result.pointerForwarding.contains(instanceID)) return;
             auto& instance = result.instances[instanceID];
+            if (!checksBody({instance.source.file, instance.declaration})) return;
             const auto& declaration = ast(instance.source.file).decls[instance.declaration.index].syntax;
             if (std::holds_alternative<VariableDecl>(declaration) || std::holds_alternative<FieldDecl>(declaration)) return;
             if (const auto use = instanceUses.find(instanceID); use != instanceUses.end()) instance.callSite = use->second;
@@ -980,7 +981,7 @@ namespace AOO::Frontend {
         // Check definitions with symbolic parameters in a private copy.
         // Only proved independent diagnostics are returned to compilation.
         inline void checkDefinitions(GenericDefinitions* definitions, const DefinitionDependencies& dependencies,
-            std::vector<Diagnostic>& independent) try {
+            std::vector<Diagnostic>& independent, std::optional<std::pair<ID, ID>> implementation = {}) try {
             checkingDefinitions = true;
             recordingDefinitionBranches = definitions && !definitions->ownershipOnly;
             definitionPendingMatches = dependencies.pendingMatches;
@@ -990,6 +991,7 @@ namespace AOO::Frontend {
             for (const auto& [file, input] : index.files) {
                 for (std::size_t i = 0; i < input->ast.decls.size(); ++i) {
                     if (checker().checkpoint && i % 64 == 0) checker().checkpoint();
+                    if (!checksBody({file, DeclID{i}})) continue;
                     const auto& node = input->ast.decls[i];
                     if (const auto* vars = std::get_if<VariableDecl>(&node.syntax)) {
                         checkConstantDefinitions(file, DeclID{i}, *vars, dependencies, independent);
@@ -997,7 +999,8 @@ namespace AOO::Frontend {
                     }
                     const auto* fn = std::get_if<FunctionDecl>(&node.syntax);
                     const auto* op = std::get_if<OperatorDecl>(&node.syntax);
-                    if (fn && definitions && !definitions->ownershipOnly && !input->compilerProvided) {
+                    const auto* destructor = cursorBody ? std::get_if<DestructorDecl>(&node.syntax) : nullptr;
+                    if (!cursorBody && fn && definitions && !definitions->ownershipOnly && !input->compilerProvided) {
                         // An uninstantiated body may bind the pack with zero elements.
                         // Keep its written element type for the unused-name check.
                         for (const auto& parameter : fn->parameters.items) {
@@ -1008,15 +1011,17 @@ namespace AOO::Frontend {
                             definitions->ownedPackElements.emplace(parameter.name->at.source, element);
                         }
                     }
-                    if ((!fn || !fn->name || !fn->body) && (!op || !op->result || !op->body)) continue;
+                    if ((!fn || !fn->name || !fn->body) && (!op || !op->result || !op->body) && !destructor) continue;
                     const bool publish = dependencies.bodies.contains({file, i});
                     if ((!definitions || definitions->ownershipOnly) && !publish) continue;
-                    const auto& params = fn ? fn->comptimeParameters : op->comptimeParameters;
+                    const auto* params = fn && fn->comptimeParameters ? &*fn->comptimeParameters
+                        : op && op->comptimeParameters ? &*op->comptimeParameters : nullptr;
                     const auto enclosing = owners.find({file, i});
                     const auto defaultTrait = checker().defaultTraits.find({file, i});
                     const bool isDefault = defaultTrait != checker().defaultTraits.end();
                     std::optional<ID> owner;
                     if (isDefault) owner = checker().traitSelf(defaultTrait->second);
+                    else if (implementation) owner = implementation->first;
                     else if (enclosing != owners.end()) {
                         const auto site = enclosing->second;
                         const auto args = typeParameters.find(site);
@@ -1029,10 +1034,10 @@ namespace AOO::Frontend {
                             pattern.parts = args->second.parameters;
                             owner = result.table.intern(std::move(pattern));
                         }
-                        else if (params) owner = checker().ownerType(file, DeclID{i});
+                        else if (params || (cursorBody && fn && runtimePacks(fn->parameters))) owner = checker().ownerType(file, DeclID{i});
                         else continue;
                     }
-                    else if (!params) continue;
+                    else if (!params && !(cursorBody && fn && runtimePacks(fn->parameters))) continue;
 
                     auto arguments = isDefault ? std::vector<ID>{*owner, defaultTrait->second}
                         : owner ? result.table[*owner].parts : std::vector<ID>{};
@@ -1053,12 +1058,16 @@ namespace AOO::Frontend {
                         frame.trait = defaultTrait->second;
                         frame.defaultMethod = true;
                     }
+                    else if (implementation) frame.trait = implementation->second;
 
                     try {
                         current = &frame;
                         currentID = slot;
-                        frame.signature = isDefault ? checker().traitSignature({file, DeclID{i}}, *owner, frame.trait,
+                        frame.signature = destructor ? result.table.primitive("void") :
+                            isDefault ? checker().traitSignature({file, DeclID{i}}, *owner, frame.trait,
                             std::vector<ID>(frame.arguments.begin() + 2, frame.arguments.end()))
+                            : implementation ? checker().traitSignature({file, DeclID{i}}, *owner, frame.trait,
+                                params ? std::vector<ID>(frame.arguments.end() - params->items.size(), frame.arguments.end()) : std::vector<ID>{})
                             : checker().signature(file, fn ? fn->result : *op->result, fn ? fn->parameters : op->parameters,
                                 TypeForm::Closure, owner.value_or(deferred));
                         if (frame.signature.index > inferred.index) {
@@ -1086,6 +1095,11 @@ namespace AOO::Frontend {
                 }
             }
             if (!definitions) return;
+            if (cursorBody) {
+                checker().recordCursorMethods();
+                definitions->types = std::move(result);
+                return;
+            }
             // A field can name another specialization without needing its layout.
             // Inspect checked types, leaving field discovery to the recursive duplication query.
             const auto checkedTypes = result.table.size();

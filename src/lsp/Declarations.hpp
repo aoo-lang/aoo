@@ -12,9 +12,6 @@
 #include <variant>
 #include <vector>
 
-#include <clang/AST/PrettyPrinter.h>
-#include <llvm/Support/raw_ostream.h>
-
 #include "AnalysisSession.hpp"
 #include "Navigation.hpp"
 
@@ -51,6 +48,7 @@ namespace AOO::LSP {
             std::optional<std::pair<std::size_t, std::size_t>> implementedReceiver;
             bool implementationParameter = false;
             bool fieldPack = false;
+            std::optional<Frontend::TypeID> variantPayload;
         };
 
         struct ImportBinding {
@@ -383,28 +381,22 @@ namespace AOO::LSP {
                     bool nativeOnly = false;
                     if (!nameOffset && top.contains(i) && name.begin >= node.source.begin)
                         nameOffset = name.begin - node.source.begin;
-                    if (auto it = session.cNative.declarations.find({ast.file, i}); it != session.cNative.declarations.end()) {
-                        auto policy = it->second->getASTContext().getPrintingPolicy();
-                        policy.TerseOutput = true;
-                        policy.SuppressInitializers = true;
-                        const auto* native = llvm::dyn_cast<clang::FunctionDecl>(it->second);
-                        policy.SuppressDeclAttributes = native != nullptr;
-                        llvm::raw_string_ostream output(prototype);
-                        it->second->print(output, policy);
-                        if (native) {
+                    if (auto it = session.cDisplay.find({ast.file, i}); it != session.cDisplay.end()) {
+                        const auto& native = it->second;
+                        prototype = native.prototype;
+                        if (native.parameters) {
                             // Keep the translated types, but discard synthetic parameter names.
                             const auto& fn = std::get<Frontend::FunctionDecl>(node.syntax);
                             description = text(ast.types[fn.result.index].source) + " ";
                             nameOffset = description.size();
                             description += text(name) + "(";
-                            for (const auto* param : native->parameters()) {
-                                const auto index = param->getFunctionScopeIndex();
+                            for (std::size_t index = 0; index < native.parameters->size(); ++index) {
                                 if (index) description += ", ";
                                 const auto& translated = fn.parameters.items.at(index);
                                 if (translated.type) description += "~" + text(ast.types[translated.type->index].source);
-                                if (!param->getName().empty()) description += " " + param->getNameAsString();
+                                if (!(*native.parameters)[index].empty()) description += " " + (*native.parameters)[index];
                             }
-                            if (native->isVariadic()) description += native->getNumParams() ? ", ..." : "...";
+                            if (native.variadic) description += native.parameters->empty() ? "..." : ", ...";
                             description += ")";
                         }
                         else {
@@ -480,7 +472,11 @@ namespace AOO::LSP {
                     const auto& items = enumeration->body.variants;
                     for (std::size_t slot = 0; slot < items.size(); ++slot) {
                         const auto* item = std::get_if<Frontend::Variant>(&items[slot]);
-                        if (item && item->name) variants[{ast.file, i, slot}] = add(item->name->at.source, Kind::EnumMember, "(variant) " + ownerName(*enumeration) + ":" + text(item->at.source));
+                        if (item && item->name) {
+                            auto* entry = add(item->name->at.source, Kind::EnumMember, "(variant) " + ownerName(*enumeration) + ":" + text(item->at.source));
+                            if (entry) entry->variantPayload = item->payload;
+                            variants[{ast.file, i, slot}] = entry;
+                        }
                     }
                 }
                 else if (const auto* vars = std::get_if<Frontend::VariableDecl>(&node.syntax)) {

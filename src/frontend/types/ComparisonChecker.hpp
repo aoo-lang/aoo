@@ -471,6 +471,17 @@ namespace AOO::Frontend {
                 if (b == error) return error;
                 if (concreteType(a) && concreteType(b))
                     checked.constantBits = (a == b) == (interner.text(test.operation) == "==");
+                else if (checkingCursorMethodCondition && (a == b || cursorBranchProves([&](FileID file, const ExprSyntax& syntax) {
+                    const auto* comparison = std::get_if<ComparisonExpr>(&syntax);
+                    if (!comparison || interner.text(comparison->operation) != "==") return false;
+                    const auto isType = [&](TypeOrExpr operand) {
+                        const auto* expr = std::get_if<ExprID>(&operand);
+                        return !expr || namesType(file, *expr);
+                    };
+                    if (!isType(comparison->left) && !isType(comparison->right)) return false;
+                    const auto left = typeArgument(file, comparison->left), right = typeArgument(file, comparison->right);
+                    return (a == left && b == right) || (a == right && b == left);
+                }))) checked.constantBits = interner.text(test.operation) == "==";
                 return boolean;
             };
             if (!left || !right) return typeComparison();

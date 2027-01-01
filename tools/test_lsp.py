@@ -12,6 +12,9 @@ from check_runner import CheckRunner, add_jobs, isolated, task
 from test_frontend import RunnerOptions, check
 
 from lsp_checks.client import Message, server
+from lsp_checks.completion import (
+    completion, completion_contexts, completion_reflection_and_types, cursor_lifecycle, signature_help, standard_completion_conditions,
+)
 from navigation_checks.support import Token, definition, hover_text, point, span, token_map
 from lsp_checks.diagnostics import (
     unreachable, generic_bodies, structured_diagnostics, type_alias_recovery, trait_query_recovery, dependent_type_recovery,
@@ -371,6 +374,12 @@ def main() -> None:
     checks = CheckRunner(options.jobs)
     tasks = [
         isolated(subcommand, compiler),
+        isolated(completion, compiler),
+        isolated(completion_contexts, compiler),
+        isolated(completion_reflection_and_types, compiler),
+        isolated(standard_completion_conditions, compiler),
+        isolated(signature_help, compiler),
+        isolated(cursor_lifecycle, compiler),
         isolated(staged_results, compiler),
         isolated(performance_logs, compiler),
         isolated(scheduled_programs, compiler),

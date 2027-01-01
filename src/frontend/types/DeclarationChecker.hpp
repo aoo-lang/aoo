@@ -533,7 +533,7 @@ namespace AOO::Frontend {
                     for (auto child : enumeration->body.members) declaration(file, child, body);
                 }
             }
-            else if (const auto* d = std::get_if<DestructorDecl>(&syntax); d && body) {
+            else if (const auto* d = std::get_if<DestructorDecl>(&syntax); d && body && checksBody(ref)) {
                 auto owner = ownerType(file, id);
                 bind(d->receiver, bindingType({owner, ownerPattern(owner)}, d->mutableReceiver));
                 const auto saved = std::exchange(returnType, result.table.primitive("void"));
@@ -586,7 +586,7 @@ namespace AOO::Frontend {
                             result.diagnostics.push_back({"type.unused-right-operator", "The left form is always chosen for these operand types.", at, {}, DiagnosticSeverity::Warning});
                     }
                 }
-                if (op->body) checker().callableBody(file, *op, parts);
+                if (op->body && checksBody(ref)) checker().callableBody(file, *op, parts);
             }
             else if (const auto* fn = std::get_if<FunctionDecl>(&syntax)) {
                 const auto callable = declarationType(ref);
@@ -621,7 +621,7 @@ namespace AOO::Frontend {
                     if (fn->body) markBranch(ast(file).stmts[fn->body->index].source, false);
                     return;
                 }
-                checker().functionBody(file, *fn, callable, entryPoint);
+                if (checksBody(ref)) checker().functionBody(file, *fn, callable, entryPoint);
             }
             else if (const auto* vars = std::get_if<VariableDecl>(&syntax)) {
                 for (std::size_t i = 0; i < vars->declarators.size(); ++i) {

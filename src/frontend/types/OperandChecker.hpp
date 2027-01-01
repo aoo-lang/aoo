@@ -120,7 +120,9 @@ namespace AOO::Frontend {
                 const bool parent = std::exchange(active, false);
                 ~EvaluationEffects() { active |= parent; }
             } effects{evaluatesConsumingMatch};
-            auto actual = expected == error || syntaxError ? error : checker().infer(file, id, context, use);
+            const bool atCursor = cursorBody && cursorBody->placeholder && cursorBody->placeholder->file == file
+                && at.begin <= cursorBody->placeholder->begin && cursorBody->placeholder->begin < at.end;
+            auto actual = expected == error || (syntaxError && !atCursor) ? error : checker().infer(file, id, context, use);
             checked.evaluatesConsumingMatch = evaluatesConsumingMatch && !shortCircuited && !unevaluated;
             evaluatesConsumingMatch = checked.evaluatesConsumingMatch;
             if (actual != error && childDiverges(file, node.syntax)) actual = result.table.primitive("^");

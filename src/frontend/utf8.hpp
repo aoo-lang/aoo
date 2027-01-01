@@ -8,6 +8,7 @@
 #ifdef _WIN32
     #include <icu.h>
 #else
+    #include <unicode/uchar.h>
     #include <unicode/utf8.h>
 #endif
 
@@ -30,6 +31,18 @@ namespace AOO::Frontend {
     [[nodiscard]] inline std::size_t utf8ScalarLength(std::string_view bytes, std::size_t offset) noexcept {
         const auto scalar = decodeUTF8(bytes, offset);
         return scalar.value < 0 ? 0 : scalar.width;
+    }
+
+    [[nodiscard]] inline bool startsWithIgnoringCase(std::string_view text, std::string_view prefix) noexcept {
+        for (std::size_t i = 0, j = 0; j < prefix.size();) {
+            if (i == text.size()) return false;
+            const auto a = decodeUTF8(text, i), b = decodeUTF8(prefix, j);
+            if (a.value < 0 || b.value < 0 || u_foldCase(a.value, U_FOLD_CASE_DEFAULT) != u_foldCase(b.value, U_FOLD_CASE_DEFAULT))
+                return false;
+            i += a.width;
+            j += b.width;
+        }
+        return true;
     }
 
     [[nodiscard]] inline std::size_t lineBreakWidth(std::string_view text, std::size_t offset) noexcept {

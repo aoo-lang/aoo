@@ -168,6 +168,18 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand("aoo.showLanguageServerLog", () => output.show()),
         vscode.commands.registerCommand("aoo.restartLanguageServer", start),
         vscode.window.onDidChangeActiveTextEditor(refresh),
+        vscode.window.onDidChangeTextEditorSelection(event => {
+            const { document } = event.textEditor;
+            const position = event.selections[0]?.active;
+            const server = client;
+            if (!position || document.languageId !== "aoo" || server?.state !== State.Running) return;
+            void server.sendNotification("aoo/cursorMoved", {
+                uri: document.uri.toString(),
+                position: { line: position.line, character: position.character },
+            }).catch(error => {
+                if (client === server) output.appendLine(String(error));
+            });
+        }),
         structure.onDidCreate(refreshActiveFile),
         structure.onDidDelete(refreshActiveFile),
         command("aoo.selectProgram", async (server, doc) => {

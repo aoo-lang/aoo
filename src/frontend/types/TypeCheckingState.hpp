@@ -21,6 +21,18 @@
 #include "semanticTypes.hpp"
 
 namespace AOO::Frontend {
+    struct CursorBody {
+        struct Path {
+            TypeOrExpr base;
+            SourceRange name;
+        };
+        std::optional<DeclarationRef> declaration;
+        std::optional<std::pair<FileID, ExprID>> member;
+        std::optional<Path> path;
+        std::optional<SourceRange> extent;
+        std::optional<SourceRange> placeholder;
+    };
+
     struct TypeCheckingState {
         const NameIndex& index;
         const std::map<FileID, FileNames>& names;
@@ -43,6 +55,9 @@ namespace AOO::Frontend {
         static inline constexpr auto inferred = TypeTable::inferred;
 
         ProgramTypes result;
+        const CursorBody* cursorBody = nullptr;
+        bool checkingCursorMethodCondition = false;
+        inline bool checksBody(DeclarationRef ref) const { return !cursorBody || cursorBody->declaration == ref; }
         std::map<Site, Site> owners;
         struct ImplementedTrait {
             DeclarationRef trait;

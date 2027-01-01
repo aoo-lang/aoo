@@ -68,5 +68,7 @@ namespace AOO::Frontend {
         std::set<SourceRange> possiblyUsedBindings;
         std::map<SourceRange, std::vector<SourceRange>> equivalentBindings;
         bool unknownNames = false;
+        SymbolTable<NameTarget> cursorBindings;
+        bool cursorIntroducesName = false;
     };
 } // namespace AOO::Frontend

@@ -30,14 +30,14 @@ namespace AOO::Frontend {
         return ModuleResolver(inputs, interner, headers).resolve();
     }
     [[nodiscard]] inline FileNames resolveNames(const ProgramFile& file, const NameIndex& index, const Interner& interner,
-        bool recordAliasScopes = false, bool recordBindings = false) {
-        return NameResolver(file, index, interner, recordAliasScopes, recordBindings).resolve();
+        bool recordAliasScopes = false, bool recordBindings = false, std::optional<std::size_t> cursor = {}) {
+        return NameResolver(file, index, interner, recordAliasScopes, recordBindings, cursor).resolve();
     }
     [[nodiscard]] inline ProgramTypes checkTypes(const NameIndex& index, const std::map<FileID, FileNames>& names, const Interner& interner,
         std::size_t depth = InstantiationLimits::defaultDepth, GenericDefinitions* definitions = nullptr,
-        llvm::function_ref<void()> checkpoint = {}, bool editorActions = false
+        llvm::function_ref<void()> checkpoint = {}, bool editorActions = false, const CursorBody* cursor = nullptr
     ) {
-        return TypeChecker(index, names, interner, depth, checkpoint).check(definitions, editorActions);
+        return TypeChecker(index, names, interner, depth, checkpoint).check(definitions, editorActions, cursor);
     }
     [[nodiscard]] inline MIR::Program lowerMIR(
         const NameIndex& index,

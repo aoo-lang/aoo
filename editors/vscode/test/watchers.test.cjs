@@ -13,6 +13,7 @@ async function activate() {
     const watches = [];
     const clients = [];
     const commands = new Map();
+    const selections = [];
     const State = { Running: 2, Stopped: 1 };
     const FoldingRangeRequest = { method: "textDocument/foldingRange" };
     const disposable = () => ({ dispose() {} });
@@ -22,7 +23,11 @@ async function activate() {
             visibleTextEditors: [],
             createStatusBarItem: () => ({ hide() {}, ...disposable() }),
             createOutputChannel: disposable,
-            onDidChangeActiveTextEditor: disposable
+            onDidChangeActiveTextEditor: disposable,
+            onDidChangeTextEditorSelection: listener => {
+                selections.push(listener);
+                return disposable();
+            }
         },
         workspace: {
             isTrusted: true,
@@ -65,7 +70,7 @@ async function activate() {
     runInNewContext(outputText, runtime);
     const subscriptions = [];
     await runtime.exports.activate({ subscriptions });
-    return { watches, clients, commands, window: vscode.window, subscriptions, deactivate: runtime.exports.deactivate };
+    return { watches, clients, commands, selections, window: vscode.window, subscriptions, deactivate: runtime.exports.deactivate };
 }
 
 test("the language client receives directory create/delete events and only AOO and header content events", async () => {
@@ -129,5 +134,22 @@ test("a replaced client cannot refresh folding when its startup finishes", async
     await previous.ready;
     assert.equal(clients.length, 2);
     assert.equal(requested, false);
+    await deactivate();
+});
+
+test("cursor moves notify the running AOO server with the active position only", async () => {
+    const { clients: [server], selections: [changed], deactivate } = await activate();
+    const calls = [];
+    server.sendNotification = async (method, params) => calls.push([method, JSON.parse(JSON.stringify(params))]);
+    const document = { languageId: "aoo", uri: { toString: () => "file:///test.aoo" } };
+    const event = { textEditor: { document }, selections: [{ active: { line: 2, character: 8 } }] };
+    changed(event);
+    assert.deepEqual(calls, []);
+    server.running();
+    server.finish();
+    await server.ready;
+    changed(event);
+    changed({ ...event, textEditor: { document: { ...document, languageId: "plaintext" } } });
+    assert.deepEqual(calls, [["aoo/cursorMoved", { uri: "file:///test.aoo", position: { line: 2, character: 8 } }]]);
     await deactivate();
 });

@@ -607,6 +607,64 @@ namespace AOO::Frontend {
             });
         }
 
+        inline bool cursorHasConstraint(ID subject, ID constraint) {
+            const auto implies = [&](this const auto& implies, ID written) -> bool {
+                if (written == constraint) return true;
+                const auto& type = result.table[written];
+                if (type.form != TypeForm::TraitCombination || type.parts.empty()) return false;
+                const auto matches = [&](ID part) { return implies(part); };
+                return type.name == "|" ? std::ranges::all_of(type.parts, matches) : std::ranges::any_of(type.parts, matches);
+            };
+            const auto site = result.table[subject].declaration;
+            if (site && result.table[subject].form == TypeForm::Parameter) {
+                const auto& syntax = ast(site->first).decls[site->second].syntax;
+                const auto* params = std::visit([](const auto& decl) -> const std::optional<ComptimeParameterList>* {
+                    if constexpr (requires { decl.comptimeParameters; }) return &decl.comptimeParameters;
+                    else if constexpr (requires { decl.parameters; }) {
+                        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(decl.parameters)>, std::optional<ComptimeParameterList>>)
+                            return &decl.parameters;
+                    }
+                    return nullptr;
+                }, syntax);
+                if (params && *params) for (const auto& param : (**params).items) {
+                    if (!param.name || !param.constraint) continue;
+                    const auto binding = global.bindings.find({site->first, param.name->at.source.begin});
+                    if (binding != global.bindings.end() && binding->second == subject && implies(type(site->first, *param.constraint)))
+                        return true;
+                }
+            }
+            return cursorBranchProves([&](FileID file, const ExprSyntax& syntax) {
+                const auto* query = std::get_if<TraitQueryExpr>(&syntax);
+                return query && typeArgument(file, query->subject) == subject && implies(traitOperand(file, query->trait));
+            });
+        }
+
+        inline bool cursorBranchProves(llvm::function_ref<bool(FileID, const ExprSyntax&)> predicate) {
+            if (!cursorBody || !cursorBody->placeholder) return false;
+            const auto file = cursorBody->placeholder->file, offset = cursorBody->placeholder->begin;
+            const auto& tree = ast(file);
+            const auto condition = [&](this const auto& condition, ExprID expression) -> bool {
+                const auto& syntax = tree.exprs[expression.index].syntax;
+                if (const auto* group = std::get_if<GroupExpr>(&syntax)) return condition(group->expression);
+                if (const auto* binary = std::get_if<BinaryExpr>(&syntax); binary && interner.text(binary->operation) == "&&")
+                    return condition(binary->left) || condition(binary->right);
+                return predicate(file, syntax);
+            };
+            const auto inside = [&](const auto& at) { return at.begin <= offset && offset < at.end; };
+            for (const auto& node : tree.stmts)
+                if (const auto* branch = std::get_if<IfStmt>(&node.syntax); branch
+                    && inside(tree.stmts[branch->thenBranch.index].source) && condition(branch->head.condition)) return true;
+            for (const auto& node : tree.exprs)
+                if (const auto* branch = std::get_if<IfExpr>(&node.syntax); branch) {
+                    const auto range = std::visit([&](const auto& id) {
+                        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(id)>, StmtID>) return tree.stmts[id.index].source;
+                        else return tree.exprs[id.index].source;
+                    }, branch->thenBranch);
+                    if (inside(range) && condition(branch->head.condition)) return true;
+                }
+            return false;
+        }
+
         inline ID traitQuery(FileID file, ExprID id, const TraitQueryExpr& query, ExpressionUse context) {
             const auto constraint = queryRequirement(file, query.trait);
             auto& info = record(file, id);
@@ -632,6 +690,11 @@ namespace AOO::Frontend {
                 return result.table.intern({TypeForm::TraitImplementation, "trait query"});
             };
             if (!concreteType(owner) || !everyLeaf(constraint, [&](const auto& leaf) { return leaf.open || concreteType(leaf.type); })) {
+                if (checkingCursorMethodCondition && !constraint.operation && !constraint.open
+                    && result.table[constraint.type].form == TypeForm::Trait && cursorHasConstraint(owner, constraint.type)) {
+                    info.constantBits = true;
+                    return queryTypeID();
+                }
                 if (checkingDefinitions && ((hasMembers && owner.index > inferred.index)
                     || constraint.operation || constraint.open || form == TypeForm::Trait || form == TypeForm::TraitCombination
                     || traitKindParameters.contains(owner))) return queryTypeID();
@@ -732,6 +795,7 @@ namespace AOO::Frontend {
             DeclarationRef declaration;
             GenericFunction target;
             ID trait = deferred;
+            const ComptimeParameterList* parameters = nullptr;
         };
 
         inline bool validImplementationModule(DeclarationRef ref, ID owner, ID trait) {
@@ -765,9 +829,9 @@ namespace AOO::Frontend {
                     for (auto ref : external->second) patterns.push_back({ref, target});
             }
             for (const auto& [form, entries] : constructedImplementations)
-                for (const auto& entry : entries) patterns.push_back({entry.implementation, entry.pattern});
+                for (const auto& entry : entries) patterns.push_back({entry.implementation, entry.pattern, deferred, &entry.parameters});
             for (const auto& [site, entries] : aliasedImplementations)
-                for (const auto& entry : entries) patterns.push_back({entry.implementation, entry.pattern});
+                for (const auto& entry : entries) patterns.push_back({entry.implementation, entry.pattern, deferred, entry.parameters});
             std::ranges::sort(patterns, {}, [&](const GenericImplementation& entry) {
                 const auto ref = entry.declaration;
                 return std::tuple{index.files.at(ref.file)->path, ast(ref.file).decls[ref.declaration.index].source.begin, ref.file};
@@ -1108,6 +1172,7 @@ namespace AOO::Frontend {
         }
 
         inline void defaultBody(DeclarationRef method, const std::vector<ID>& arguments) {
+            if (!checksBody(method)) return;
             const auto trait = *current->trait;
             auto sig = traitSignature(method, traitSelf(trait), trait, arguments);
             if (const auto* fn = std::get_if<FunctionDecl>(&syntaxOf(method)); fn && runtimePacks(fn->parameters)) {

@@ -1140,6 +1140,10 @@ namespace AOO::Frontend {
     };
 
     struct ProgramTypes {
+        std::vector<std::pair<DeclarationRef, DeclarationRef>> cursorMethods;
+        std::vector<DeclarationRef> cursorNominalMethods;
+        bool cursorPack = false;
+        std::optional<HandleKind> cursorHandle;
         struct RequiredMethod {
             DeclarationRef declaration;
             SemanticTypeID signature;

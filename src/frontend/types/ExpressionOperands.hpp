@@ -264,6 +264,8 @@ namespace AOO::Frontend {
                 pattern = result.table.intern(std::move(symbolic));
             }
             if (current) local.expressionPatterns[patternSite(file, id.index)] = pattern;
+            const bool selected = !cursorBody || (cursorBody->extent && cursorBody->extent->file == file &&
+                cursorBody->extent->begin <= node.source.begin && node.source.end <= cursorBody->extent->end);
             const auto& parts = result.table[callable].parts;
             const auto& patterns = result.table[pattern].parts;
             for (std::size_t i = 0; i < lambda.parameters.items.size(); ++i) {
@@ -284,12 +286,12 @@ namespace AOO::Frontend {
             auto* savedDefault = std::exchange(evaluatingDefault, nullptr);
             const auto outerReturn = std::exchange(mayReturn, false);
             const auto outerReachable = std::exchange(reachable, true);
-            if (block) {
+            if (selected && block) {
                 const auto at = ast(file).stmts[block->index].source;
                 const auto fallsThrough = checker().statement(file, *block, returnType);
                 if (fallsThrough && returnType.index > inferred.index && result.table[returnType].name != "void" && !index.files.at(file)->hasError(at))
                     fail(closing(at), "type.return-path", "The end of this function is reachable without a return value.");
-            } else expression(file, std::get<ExprID>(lambda.body), {returnType, returnPattern});
+            } else if (selected) expression(file, std::get<ExprID>(lambda.body), {returnType, returnPattern});
             yielding = savedYield;
             operandExits.resize(outerOperandExits);
             mayReturn = outerReturn;

@@ -114,6 +114,27 @@ namespace AOO::LSP {
             return lookup(std::move(result), types, name, at, Access::Path);
         }
 
+        inline const Entry* completion(Frontend::ExprID base, bool arrow, Frontend::Symbol name, Frontend::SourceRange at,
+            Bindings bindings) {
+            Match result;
+            const auto types = receiver(base, at, bindings, result);
+            const auto wanted = arrow ? Access::Arrow : Access::Dot;
+            if (result.narrowed) return lookup(std::move(result), types, name, at, wanted).entry;
+            if (types.size() != 1) return nullptr;
+            const auto& owner = types.front();
+            if (owner.qualifiers != (arrow ? "*" : "")) return nullptr;
+            if (owner.ref) return findMember(*owner.ref, name, at, wanted);
+            if (!owner.subject) return nullptr;
+            const auto constrained = constraint(owner, name, at);
+            if (constrained.constrained) return constrained.entry;
+            const auto [file, begin] = *owner.subject;
+            const auto* parameter = declarations.find(Frontend::SourceRange{file, begin, begin});
+            if (!parameter || parameter->kind != Kind::TypeParameter || !parameter->type) return nullptr;
+            std::map<const Entry*, bool> entries;
+            traitMembers({file, *parameter->type}, name, entries);
+            return entries.size() == 1 ? entries.begin()->first : nullptr;
+        }
+
         inline Match pattern(Frontend::ExprID subject, Frontend::Symbol name, Frontend::SourceRange at, Bindings bindings) {
             if (!inBranch(at)) return {};
             Match result;

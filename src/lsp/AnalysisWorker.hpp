@@ -13,6 +13,7 @@
 #endif
 
 #include "Diagnostics.hpp"
+#include "CursorQuery.hpp"
 
 namespace AOO::LSP {
     struct AnalysisJob {
@@ -58,6 +59,17 @@ namespace AOO::LSP {
         std::vector<std::string> errors;
     };
 
+    struct CursorJob {
+        std::shared_ptr<const Program> program;
+        std::shared_ptr<const WorkspaceInputs> inputs;
+        std::string uri;
+        json::Object position;
+        CursorQueryKind kind;
+        bool snippets, markdown;
+        std::atomic<bool> wanted{true};
+        CursorResult result;
+    };
+
     class AnalysisWorker {
         using Job = std::shared_ptr<AnalysisJob>;
         using Collection = std::shared_ptr<CollectInputsJob>;
@@ -65,9 +77,17 @@ namespace AOO::LSP {
 
     public:
         inline AnalysisWorker(const std::filesystem::path& executable, const PerformanceLog& log,
-            std::function<void(AnalysisCompletion)> completed, std::function<void(Collection)> collected, std::function<std::size_t()> pending)
+            std::function<void(AnalysisCompletion)> completed, std::function<void(Collection)> collected,
+            std::function<void(std::shared_ptr<CursorJob>)> cursorCompleted, std::function<std::size_t()> pending)
             : executable(executable), log(log), completed(std::move(completed)), collected(std::move(collected)), pending(std::move(pending)),
-              thread(std::optional<unsigned>{Frontend::InstantiationLimits::stackSize}, [this] { run(); }) {}
+              cursorCompleted(std::move(cursorCompleted)), headers([&log](const Boot::HeaderCache::Metric& metric) {
+                  if (log.enabled(PerformanceLog::Verbose))
+                      log.write("verbose", std::format("C headers cache={} entries={} estimatedBytes={} evictions={} discovery={} ms validation={} ms parse={} ms",
+                          metric.result, metric.entries, metric.bytes, metric.evictions, log.milliseconds(metric.discovery),
+                          log.milliseconds(metric.validation), log.milliseconds(metric.parse)));
+              }),
+              thread(std::optional<unsigned>{Frontend::InstantiationLimits::stackSize}, [this] { run(); }),
+              cursorThread(std::optional<unsigned>{Frontend::InstantiationLimits::stackSize}, [this] { runCursor(); }) {}
 
         inline ~AnalysisWorker() {
             {
@@ -75,7 +95,9 @@ namespace AOO::LSP {
                 stopping = true;
             }
             changed.notify_one();
+            cursorChanged.notify_one();
             thread.join();
+            cursorThread.join();
         }
 
         inline void submit(const Job& job, int priority) {
@@ -101,19 +123,62 @@ namespace AOO::LSP {
             changed.notify_one();
         }
 
+        inline void submit(std::shared_ptr<CursorJob> job) {
+            {
+                std::lock_guard lock(mutex);
+                cursor = std::move(job);
+            }
+            cursorChanged.notify_one();
+        }
+
     private:
         const std::filesystem::path& executable;
         const PerformanceLog& log;
         const std::function<void(AnalysisCompletion)> completed;
         const std::function<void(Collection)> collected;
         const std::function<std::size_t()> pending;
+        const std::function<void(std::shared_ptr<CursorJob>)> cursorCompleted;
+        Boot::HeaderCache headers;
         std::mutex mutex;
         std::condition_variable changed;
+        std::condition_variable cursorChanged;
         std::deque<Job> jobs;
         Collection collection;
+        std::shared_ptr<CursorJob> cursor;
         bool stopping = false;
         std::size_t nextAnalysis = 0;
         llvm::thread thread;
+        llvm::thread cursorThread;
+
+        inline void runCursor() {
+            const char marker = 0;
+            Frontend::InstantiationLimits::stackStart = reinterpret_cast<std::uintptr_t>(&marker);
+#ifdef _WIN32
+            llvm::sys::InitializeCOMRAII com(llvm::sys::COMThreadingMode::SingleThreaded);
+#endif
+            for (;;) {
+                std::shared_ptr<CursorJob> job;
+                {
+                    std::unique_lock lock(mutex);
+                    cursorChanged.wait(lock, [&] { return stopping || cursor; });
+                    if (stopping) return;
+                    job = std::exchange(cursor, {});
+                }
+                try {
+                    const auto check = [&] { if (!job->wanted.load(std::memory_order_relaxed)) throw AnalysisObsolete{}; };
+                    check();
+                    job->result = analyzeCursor(*job->program, *job->inputs, job->uri, &job->position,
+                        job->kind, job->snippets, job->markdown, executable, headers, check);
+                    check();
+                } catch (const AnalysisObsolete&) {
+                    continue;
+                } catch (const std::exception& issue) {
+                    if (log.enabled(PerformanceLog::Error))
+                        log.write("error", std::format("Cursor analysis failed: {}", issue.what()));
+                }
+                cursorCompleted(std::move(job));
+            }
+        }
 
         inline void collect(Collection job) {
             auto check = [&] { if (!job->wanted) throw AnalysisObsolete{}; };
@@ -146,12 +211,6 @@ namespace AOO::LSP {
 #ifdef _WIN32
             llvm::sys::InitializeCOMRAII com(llvm::sys::COMThreadingMode::SingleThreaded);
 #endif
-            Boot::HeaderCache headers([&](const Boot::HeaderCache::Metric& metric) {
-                if (log.enabled(PerformanceLog::Verbose))
-                    log.write("verbose", std::format("C headers cache={} entries={} estimatedBytes={} evictions={} discovery={} ms validation={} ms parse={} ms",
-                        metric.result, metric.entries, metric.bytes, metric.evictions, log.milliseconds(metric.discovery),
-                        log.milliseconds(metric.validation), log.milliseconds(metric.parse)));
-            });
             for (;;) {
                 Job job;
                 {

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <llvm/ADT/STLFunctionalExtras.h>
+#include <clang/AST/PrettyPrinter.h>
 
 #include "boot/SourceInputs.hpp"
 #include "boot/cHeaders.hpp"
@@ -25,6 +26,17 @@ namespace AOO::Boot {
     // One snapshot owns all the storage referenced by its syntax, name index
     // and Clang declarations. Edits replace inputs before the next snapshot.
     struct AnalysisSession {
+        struct Cursor {
+            Frontend::FileID file;
+            std::size_t offset;
+            std::optional<std::string_view> cPrefix;
+            bool rewritten = false;
+        };
+        struct CDisplay {
+            std::string prototype;
+            std::optional<std::vector<std::string>> parameters;
+            bool variadic = false;
+        };
         // The AST output numbers symbols separately in each file. Name
         // resolution uses a shared interner for the entire program.
         struct LocalAST {
@@ -51,6 +63,7 @@ namespace AOO::Boot {
         std::vector<std::shared_ptr<const HeaderDependencies>> headerDependencies;
         Frontend::CImports imports;
         Backend::CNativeDeclarations cNative;
+        std::map<Backend::CNativeDeclarations::Site, CDisplay> cDisplay;
         Frontend::ModuleGraph graph;
         std::optional<Frontend::NameIndex> index;
         std::map<Frontend::FileID, Frontend::FileNames> resolved;
@@ -119,9 +132,9 @@ namespace AOO::Boot {
 
         inline void analyze(Stage last, bool localAST = false, bool editorHints = false, llvm::function_ref<void(const char*)> phase = {},
             llvm::function_ref<void(Stage)> ready = {}, llvm::function_ref<void()> checkpoint = {}, bool singleEditorFile = false,
-            const std::set<Frontend::FileID>* openFiles = nullptr) {
+            const std::set<Frontend::FileID>* openFiles = nullptr, const Cursor* cursor = nullptr) {
             promoteWarnings = !editorHints && options.warnings.asErrors;
-            const bool checkUnused = last >= Stage::Types && std::ranges::any_of(Frontend::warningCodes, [&](const auto& warning) {
+            const bool checkUnused = !cursor && last >= Stage::Types && std::ranges::any_of(Frontend::warningCodes, [&](const auto& warning) {
                 return warning.code.starts_with("unused.") && options.warnings.enabled(warning.code);
             });
             const auto crt = effectiveCRuntime(options.crt, last == Stage::Executable ? LinkOutput::Executable : LinkOutput::None);
@@ -158,7 +171,7 @@ namespace AOO::Boot {
             if (last > Stage::AST && !program.empty()) {
                 if (!paths.headers.empty() || !paths.standardHeaders.empty()) {
                     if (phase) phase("C headers");
-                    importHeaders(crt);
+                    importHeaders(crt, editorHints || cursor, cursor ? cursor->cPrefix : std::nullopt);
                 }
                 if (usesTarget) program.push_back(target.module(sources.add("<#target>", target.declarations()), names));
                 if (phase) phase("modules and names");
@@ -167,7 +180,8 @@ namespace AOO::Boot {
                 index.emplace(graph, program, imports);
                 for (const auto& file : program) {
                     if (checkpoint) checkpoint();
-                    resolved.emplace(file.ast.file, Frontend::resolveNames(file, *index, names, editorHints, checkUnused));
+                    const auto position = cursor && file.ast.file == cursor->file ? std::optional{cursor->offset} : std::nullopt;
+                    resolved.emplace(file.ast.file, Frontend::resolveNames(file, *index, names, editorHints || cursor, checkUnused, position));
                 }
                 std::optional<Frontend::DocumentationResolver> docs;
                 for (const auto& file : syntax) {
@@ -179,9 +193,45 @@ namespace AOO::Boot {
                 if (ready) ready(Stage::Names);
                 if (last >= Stage::Types) {
                     if (phase) phase("types");
-                    auto* definitions = editorHints || checkUnused || last >= Stage::MIR ? &genericDefinitions.emplace() : nullptr;
+                    auto* definitions = cursor || editorHints || checkUnused || last >= Stage::MIR ? &genericDefinitions.emplace() : nullptr;
                     if (definitions) definitions->ownershipOnly = !editorHints && !checkUnused;
-                    types = Frontend::checkTypes(*index, resolved, names, options.instantiationDepth, definitions, checkpoint, editorHints);
+                    Frontend::CursorBody body;
+                    if (cursor) {
+                        if (cursor->rewritten) body.placeholder = Frontend::SourceRange{cursor->file, cursor->offset, cursor->offset};
+                        definitions->ownershipOnly = false;
+                        if (const auto found = index->files.find(cursor->file); found != index->files.end()) {
+                            const auto& ast = found->second->ast;
+                            for (std::size_t i = 0; i < ast.exprs.size(); ++i) {
+                                const auto* member = std::get_if<Frontend::MemberExpr>(&ast.exprs[i].syntax);
+                                if (member && member->member.name && member->member.name->at.source.begin == cursor->offset)
+                                    body.member = std::pair{ast.file, Frontend::ExprID{i}};
+                                const auto* path = std::get_if<Frontend::PathExpr>(&ast.exprs[i].syntax);
+                                if (path && path->segment.name && path->segment.name->at.source.begin == cursor->offset)
+                                    body.path = Frontend::CursorBody::Path{path->base, path->segment.name->at.source};
+                            }
+                            for (const auto& node : ast.types)
+                                if (const auto* path = std::get_if<Frontend::PathType>(&node.syntax); path && path->segment.name
+                                    && path->segment.name->at.source.begin == cursor->offset)
+                                    body.path = Frontend::CursorBody::Path{path->base, path->segment.name->at.source};
+                            for (std::size_t i = 0; i < ast.decls.size(); ++i) {
+                                const auto statement = std::visit([](const auto& decl) -> std::optional<Frontend::StmtID> {
+                                    using D = std::decay_t<decltype(decl)>;
+                                    if constexpr (std::is_same_v<D, Frontend::FunctionDecl> || std::is_same_v<D, Frontend::OperatorDecl>
+                                        || std::is_same_v<D, Frontend::DestructorDecl>) return decl.body;
+                                    else return {};
+                                }, ast.decls[i].syntax);
+                                if (statement) {
+                                    const auto at = ast.stmts[statement->index].source;
+                                    if (at.begin <= cursor->offset && cursor->offset < at.end) {
+                                        body.declaration = Frontend::DeclarationRef{cursor->file, Frontend::DeclID{i}};
+                                        body.extent = at;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    types = Frontend::checkTypes(*index, resolved, names, options.instantiationDepth, definitions, checkpoint,
+                        editorHints && !cursor, cursor ? &body : nullptr);
                     for (auto& [file, result] : resolved) {
                         if (checkpoint) checkpoint();
                         std::erase_if(result.diagnostics, [&](const Frontend::Diagnostic& d) { return types.discarded(d.range); });
@@ -363,7 +413,7 @@ namespace AOO::Boot {
             return parsed;
         }
 
-        inline void importHeaders(CRuntime crt) {
+        inline void importHeaders(CRuntime crt, bool editor, std::optional<std::string_view> cPrefix) {
             const auto preliminary = Frontend::resolveModules(program, names, nullptr);
             std::set<std::size_t> standardModules;
             for (auto file : standardFiles) standardModules.insert(preliminary.files.at(file).module.index);
@@ -375,7 +425,8 @@ namespace AOO::Boot {
                     if (use.target && std::holds_alternative<Frontend::CDeclaration>(*use.target))
                         (ownHeaders ? standardNames : commonNames).insert(std::string(names.text(use.name.symbol)));
             }
-            auto load = [&](const auto& files, const auto& requested, Frontend::CNamespace& table) {
+            auto lock = headerCache ? headerCache->lock() : std::unique_lock<std::mutex>{};
+            auto load = [&](const auto& files, auto requested, Frontend::CNamespace& table) {
                 if (files.empty()) return;
                 auto parsed = loadHeaders(files, options.includePaths, options.definitions, crt);
                 if (!parsed->unit) {
@@ -383,7 +434,9 @@ namespace AOO::Boot {
                     return;
                 }
                 auto& unit = *parsed->unit;
-                HeaderTranslator(unit.getASTContext()).append(requested, table, imports, cNative, unit, sources, names, program);
+                HeaderTranslator translator(unit.getASTContext());
+                if (cPrefix) translator.completeNames(*cPrefix, requested);
+                translator.append(requested, table, imports, cNative, unit, sources, names, program);
                 headers.push_back(std::move(parsed));
             };
             load(paths.headers, commonNames, imports.common);
@@ -391,6 +444,22 @@ namespace AOO::Boot {
                 auto files = paths.headers;
                 files.insert(files.end(), paths.standardHeaders.begin(), paths.standardHeaders.end());
                 load(files, standardNames, imports.standard);
+            }
+            if (!editor) return;
+            // The rest of the LSP reads these strings without touching the cached Clang AST.
+            for (const auto& [site, declaration] : cNative.declarations) {
+                auto& display = cDisplay[site];
+                auto policy = declaration->getASTContext().getPrintingPolicy();
+                policy.TerseOutput = true;
+                policy.SuppressInitializers = true;
+                const auto* fn = llvm::dyn_cast<clang::FunctionDecl>(declaration);
+                policy.SuppressDeclAttributes = fn != nullptr;
+                llvm::raw_string_ostream output(display.prototype);
+                declaration->print(output, policy);
+                if (!fn) continue;
+                display.variadic = fn->isVariadic();
+                auto& parameters = display.parameters.emplace();
+                for (const auto* parameter : fn->parameters()) parameters.push_back(parameter->getNameAsString());
             }
         }
 

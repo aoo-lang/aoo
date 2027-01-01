@@ -10,6 +10,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -303,6 +304,7 @@ namespace AOO::Boot {
         using Report = std::function<void(const Metric&)>;
 
         inline explicit HeaderCache(Report report) : report(std::move(report)) {}
+        inline std::unique_lock<std::mutex> lock() { return std::unique_lock(mutex); }
 
         inline std::shared_ptr<HeaderParse> load(Configuration configuration,
             llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> fs, Clock::duration discovery) {
@@ -349,6 +351,7 @@ namespace AOO::Boot {
         }
 
     private:
+        std::mutex mutex;
         Report report;
         const std::uint64_t virtualDevice = llvm::vfs::getNextVirtualUniqueID().getDevice();
         std::list<Entry> entries;
@@ -700,6 +703,11 @@ namespace AOO::Boot {
             }
             for (const auto* decl : renamed) items.emplace(unique(decl->getNameAsString(), reserved), decl);
             for (const auto& keyword : Frontend::cKeywordTypes) keywords.emplace(unique(std::string(keyword.name), reserved), keyword);
+        }
+
+        inline void completeNames(std::string_view prefix, std::set<std::string>& names) const {
+            for (const auto& [name, declaration] : items) if (Frontend::startsWithIgnoringCase(name, prefix)) names.insert(name);
+            for (const auto& [name, keyword] : keywords) if (Frontend::startsWithIgnoringCase(name, prefix)) names.insert(name);
         }
 
         inline void append(
