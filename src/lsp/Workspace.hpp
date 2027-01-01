@@ -140,11 +140,27 @@ namespace AOO::LSP {
 
     struct Workspace {
         std::filesystem::path root = std::filesystem::current_path();
+        std::vector<std::filesystem::path> folders;
         std::map<std::string, Document> documents;
         std::vector<std::shared_ptr<const Program>> programs;
         std::vector<std::string> configurationErrors;
         std::shared_ptr<const WorkspaceInputs> frozen;
         std::size_t nextProgram = 0;
+
+        inline void changeFolders(const json::Array* added, const json::Array* removed = nullptr) {
+            const Boot::PathLess less;
+            const auto visit = [&](const json::Array* entries, auto act) {
+                if (entries) for (const auto& entry : *entries)
+                    if (const auto* folder = entry.getAsObject())
+                        if (const auto uri = folder->getString("uri"))
+                            if (const auto path = filePath(*uri)) act(Boot::PathIdentity(*path).canonical);
+            };
+            const auto equal = [&](const auto& a, const auto& b) { return !less(a, b) && !less(b, a); };
+            visit(removed, [&](const auto& path) { std::erase_if(folders, [&](const auto& entry) { return equal(entry, path); }); });
+            visit(added, [&](const auto& path) {
+                if (std::ranges::none_of(folders, [&](const auto& entry) { return equal(entry, path); })) folders.push_back(path);
+            });
+        }
 
         inline void configure(const json::Object* settings) {
             auto previous = std::move(programs);

@@ -23,6 +23,14 @@ from lsp_checks.diagnostics import (
 from lsp_checks.fixes import named_argument_fixes, label_separator_fixes, formatted_brace_fixes, redundant_dup_fixes
 from lsp_checks.headers import c_headers, cached_header_dependencies, shared_header_cache, header_case, crt_header_configuration
 from lsp_checks.limits import type_depth, instantiation_limits, nesting_recovery
+from lsp_checks.project_queries import (
+    header_references_and_docs, project_lifecycle, project_symbols_and_jumps, rename_modules_and_traits, rename_project, rename_refusals_and_folders,
+    rename_spellings, rename_uncertain,
+)
+from lsp_checks.rename_review import (
+    rename_current_module, rename_discarded_names, rename_generic_destructure_and_outline, rename_handles,
+    rename_parameters_and_requirements, rename_std_and_builtins,
+)
 from lsp_checks.sessions import subcommand, single_file, standard_library, multiple_files
 from lsp_checks.symbols import document_structure, symbol_highlights, highlight_roles
 from lsp_checks.workspace import (
@@ -414,6 +422,20 @@ def main() -> None:
         isolated(dependent_type_recovery, compiler),
         isolated(header_case, compiler),
         isolated(document_structure, compiler),
+        isolated(rename_project, compiler),
+        isolated(rename_spellings, compiler),
+        isolated(rename_refusals_and_folders, compiler),
+        isolated(rename_uncertain, compiler),
+        isolated(rename_modules_and_traits, compiler),
+        isolated(project_lifecycle, compiler),
+        isolated(rename_std_and_builtins, compiler),
+        isolated(rename_current_module, compiler),
+        isolated(rename_handles, compiler),
+        isolated(rename_discarded_names, compiler),
+        isolated(rename_parameters_and_requirements, compiler),
+        isolated(rename_generic_destructure_and_outline, compiler),
+        isolated(project_symbols_and_jumps, compiler),
+        isolated(header_references_and_docs, compiler),
         isolated(symbol_highlights, compiler),
         isolated(highlight_roles, compiler),
         isolated(top_level_branch_edits, compiler),
@@ -423,7 +445,8 @@ def main() -> None:
     if options.jobs == 1:
         checks.run(tasks)
     else:
-        serial = {"staged_results", "performance_logs", "scheduled_programs", "concurrent_collection", "watched_inputs", "instantiation_limits"}
+        serial = {"staged_results", "performance_logs", "scheduled_programs", "concurrent_collection", "watched_inputs",
+                  "instantiation_limits", "rename_std_and_builtins", "rename_current_module"}
         checks.run(check for check in tasks if check[0] not in serial)
         checks.run((check for check in tasks if check[0] in serial), sequential=True)
     checks.finish()

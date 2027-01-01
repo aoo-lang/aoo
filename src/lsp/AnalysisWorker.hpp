@@ -14,6 +14,7 @@
 
 #include "Diagnostics.hpp"
 #include "CursorQuery.hpp"
+#include "ProjectQueries.hpp"
 
 namespace AOO::LSP {
     struct AnalysisJob {
@@ -68,6 +69,8 @@ namespace AOO::LSP {
         bool snippets, markdown;
         std::atomic<bool> wanted{true};
         CursorResult result;
+        std::optional<ProjectRequest> project;
+        std::string projectError;
     };
 
     class AnalysisWorker {
@@ -126,7 +129,10 @@ namespace AOO::LSP {
         inline void submit(std::shared_ptr<CursorJob> job) {
             {
                 std::lock_guard lock(mutex);
-                cursor = std::move(job);
+                if (job->project) {
+                    std::erase_if(projects, [](const auto& entry) { return !entry->wanted.load(std::memory_order_relaxed); });
+                    projects.push_back(std::move(job));
+                } else cursor = std::move(job);
             }
             cursorChanged.notify_one();
         }
@@ -145,6 +151,7 @@ namespace AOO::LSP {
         std::deque<Job> jobs;
         Collection collection;
         std::shared_ptr<CursorJob> cursor;
+        std::deque<std::shared_ptr<CursorJob>> projects;
         bool stopping = false;
         std::size_t nextAnalysis = 0;
         llvm::thread thread;
@@ -160,19 +167,30 @@ namespace AOO::LSP {
                 std::shared_ptr<CursorJob> job;
                 {
                     std::unique_lock lock(mutex);
-                    cursorChanged.wait(lock, [&] { return stopping || cursor; });
+                    cursorChanged.wait(lock, [&] { return stopping || cursor || !projects.empty(); });
                     if (stopping) return;
-                    job = std::exchange(cursor, {});
+                    if (cursor) job = std::exchange(cursor, {});
+                    else {
+                        job = std::move(projects.front());
+                        projects.pop_front();
+                    }
                 }
                 try {
                     const auto check = [&] { if (!job->wanted.load(std::memory_order_relaxed)) throw AnalysisObsolete{}; };
                     check();
-                    job->result = analyzeCursor(*job->program, *job->inputs, job->uri, &job->position,
-                        job->kind, job->snippets, job->markdown, executable, headers, check);
+                    if (job->project) {
+                        auto reply = projectQuery(*job->project, *job->inputs, job->uri, executable, headers, check);
+                        job->result.value = std::move(reply.value);
+                        job->projectError = std::move(reply.error);
+                    } else {
+                        job->result = analyzeCursor(*job->program, *job->inputs, job->uri, &job->position,
+                            job->kind, job->snippets, job->markdown, executable, headers, check);
+                    }
                     check();
                 } catch (const AnalysisObsolete&) {
                     continue;
                 } catch (const std::exception& issue) {
+                    if (job->project) job->projectError = "The project could not be analyzed safely.";
                     if (log.enabled(PerformanceLog::Error))
                         log.write("error", std::format("Cursor analysis failed: {}", issue.what()));
                 }

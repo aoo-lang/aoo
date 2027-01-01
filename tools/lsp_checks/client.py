@@ -113,7 +113,8 @@ class Client:
 @contextmanager
 def server(compiler: Path, root: Path, programs: list[Message] | None = None, *,
            capabilities: Message | None = None, stdio: bool = False,
-           log: Path | None = None, unused: bool = False) -> Generator[Client, None, None]:
+           log: Path | None = None, unused: bool = False,
+           folders: list[Path] | None = None) -> Generator[Client, None, None]:
     command = [compiler, "lsp", "--stdio"] if stdio else [compiler, "lsp"]
     with (log.open("wb") if log else nullcontext(subprocess.PIPE)) as stderr, check_process.popen(
         command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr
@@ -124,7 +125,8 @@ def server(compiler: Path, root: Path, programs: list[Message] | None = None, *,
             if not unused:
                 configured = [{**program, "arguments": [*DISABLE_UNUSED, *program.get("arguments", [])]}
                               if isinstance(program.get("arguments"), list) else program for program in configured]
-            response = client.request("initialize", rootUri=root.as_uri(), capabilities=capabilities or {},
+            workspace = {} if folders is None else {"workspaceFolders": [{"uri": item.as_uri(), "name": item.name} for item in folders]}
+            response = client.request("initialize", rootUri=root.as_uri(), capabilities=capabilities or {}, **workspace,
                                       initializationOptions={"programs": configured, "logLevel": "verbose" if log else "off"})
             client.capabilities = response["capabilities"]
             check(client.capabilities["positionEncoding"] == "utf-16", repr(response))

@@ -15,6 +15,7 @@ function createClient(output = {}, level = "off", runtime = {}) {
         return { dispose() { listeners.delete(callback); } };
     };
     const workspace = {
+        textDocuments: runtime.documents ?? [],
         onDidChangeTextDocument: callback => subscribe(changes, callback),
         onDidCloseTextDocument: callback => subscribe(closes, callback)
     };
@@ -148,6 +149,23 @@ test("clangd owns raw header diagnostics while AOO keeps import errors", () => {
     assert.deepEqual(collect(clangd, header), [imported, fromClang]);
     assert.deepEqual(collect(clangd, source), original);
     assert.deepEqual(collect(createClient(), header), original);
+});
+
+test("rename discards edits when another affected document changes or reopens", async () => {
+    const main = { uri: "file:///main.aoo", version: 2 };
+    const lib = { uri: "file:///lib.aoo", version: 1 };
+    const documents = [main, lib];
+    const client = createClient({}, "off", { documents });
+    const edit = { entries: () => [[main.uri, []], [lib.uri, []]] };
+    const token = { isCancellationRequested: false };
+    const request = () => client.middleware.provideRenameEdits(main, {}, "name", token, async () => edit);
+    assert.equal(await request(), edit);
+    const changed = request();
+    lib.version++;
+    await assert.rejects(changed, client.CancellationError);
+    const reopened = request();
+    documents[1] = { ...lib };
+    await assert.rejects(reopened, client.CancellationError);
 });
 
 test("verbose document highlights log the caret and outcome without changing results", async () => {

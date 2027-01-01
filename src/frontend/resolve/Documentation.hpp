@@ -33,6 +33,8 @@ namespace AOO::Frontend {
         std::map<Site, std::vector<Text>> paragraphs;
         std::vector<Diagnostic> diagnostics;
         std::map<FileID, std::set<Symbol, SymbolOrder>> importedNames;
+        std::map<SourceRange, SourceRange> referenceSites;
+        std::map<SourceRange, SourceRange> referenceImports;
 
         inline Site key(SourceRange name) const {
             Site site{name.file, name.begin};
@@ -274,8 +276,10 @@ namespace AOO::Frontend {
         }
 
         inline std::optional<SourceRange> resolve(const Declaration& declaration, SourceRange at, std::string_view path,
-            std::optional<Symbol>& imported) const {
+            std::optional<Symbol>& imported, std::vector<std::pair<SourceRange, SourceRange>>& references,
+            std::optional<std::pair<SourceRange, SourceRange>>& import) const {
             const auto& scope = index.graph.files.at(at.file);
+            const auto original = path;
             std::optional<ModuleBinding> target;
             bool declarationOnly = false;
             if (path.starts_with("module:")) {
@@ -287,8 +291,14 @@ namespace AOO::Frontend {
                 const auto colon = path.find(':');
                 const auto word = path.substr(0, colon);
                 const bool last = colon == path.npos;
+                const auto begin = at.begin + static_cast<std::size_t>(path.data() - original.data());
+                const SourceRange site{at.file, begin, begin + word.size()};
+                const auto record = [&](std::optional<SourceRange> found) {
+                    if (found && word != "self") references.emplace_back(site, *found);
+                    return found;
+                };
                 if (last && target) {
-                    if (const auto* ref = std::get_if<DeclarationRef>(&*target)) return member(*ref, word, declaration);
+                    if (const auto* ref = std::get_if<DeclarationRef>(&*target)) return record(member(*ref, word, declaration));
                 }
                 auto symbol = names.find(word);
                 if (!symbol) return {};
@@ -296,16 +306,21 @@ namespace AOO::Frontend {
                 if (!target) {
                     if (word == "self" && declaration.owner && !last) target = *declaration.owner;
                     else if (auto it = declaration.parameters.find(name); it != declaration.parameters.end()) {
-                        if (last) return it->second;
+                        if (last) return record(it->second);
                         auto type = declaration.parameterTypes.find(name);
                         if (type == declaration.parameterTypes.end()) return {};
                         auto ref = typeDeclaration(at.file, type->second);
                         if (!ref) return {};
                         target = *ref;
+                        references.emplace_back(site, it->second);
+                        path.remove_prefix(colon + 1);
+                        continue;
                     }
                     else if (auto it = scope.imports.find(name); it != scope.imports.end()) {
                         target = it->second;
                         imported = name;
+                        if (const auto found = scope.importSites.find(name); found != scope.importSites.end())
+                            import.emplace(site, found->second);
                     }
                     else if (auto it = scope.names.find(name); it != scope.names.end()) target = it->second;
                     else if (!scope.invalidImports.contains(name)) {
@@ -322,7 +337,8 @@ namespace AOO::Frontend {
                 }
                 else return {};
                 if (!target) return {};
-                if (last) return location(*target);
+                auto found = record(location(*target));
+                if (last) return found;
                 path.remove_prefix(colon + 1);
             }
             return {};
@@ -479,7 +495,13 @@ namespace AOO::Frontend {
                                 const auto offset = at.end - line.size();
                                 const SourceRange range{at.file, offset + i + 2, offset + end};
                                 std::optional<Symbol> imported;
-                                auto target = resolve(declaration, range, path, imported);
+                                std::vector<std::pair<SourceRange, SourceRange>> references;
+                                std::optional<std::pair<SourceRange, SourceRange>> import;
+                                auto target = resolve(declaration, range, path, imported, references, import);
+                                if (target) {
+                                    docs.referenceSites.insert(references.begin(), references.end());
+                                    if (import) docs.referenceImports.insert(*import);
+                                }
                                 if (target && imported) docs.importedNames[range.file].insert(*imported);
                                 if (!target) warn(range, "doc.unknown-path", "No declaration found for " + diagnosticCode(path) + ".");
                                 text.links.push_back({base + i, base + end + 2, target});

@@ -77,6 +77,19 @@ export class AooLanguageClient extends LanguageClient {
                     const actions = await next(document, range, context, token);
                     return token.isCancellationRequested || document.isClosed || document.version !== version ? undefined : actions;
                 },
+                provideRenameEdits: async (document, position, newName, token, next) => {
+                    const opened = new Map(vscode.workspace.textDocuments.map(doc => [doc.uri.toString(), { doc, version: doc.version }]));
+                    const edit = await next(document, position, newName, token);
+                    if (!edit || token.isCancellationRequested) return undefined;
+                    const current = new Map(vscode.workspace.textDocuments.map(doc => [doc.uri.toString(), doc]));
+                    for (const [uri] of edit.entries()) {
+                        const key = uri.toString();
+                        const before = opened.get(key);
+                        const after = current.get(key);
+                        if (before?.doc !== after || before?.version !== after?.version) throw new vscode.CancellationError();
+                    }
+                    return edit;
+                },
                 provideInlayHints: (document, range, token, next) => {
                     const key = `hints:${range.start.line}:${range.start.character}:${range.end.line}:${range.end.character}`;
                     return this.hints.request(document, range, token, () =>

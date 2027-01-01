@@ -14,6 +14,138 @@ namespace AOO::LSP {
             ImplicitHints{details}.build(output);
         }
 
+        struct RefactorSite {
+            Frontend::SourceRange at;
+            std::set<Frontend::SourceRange> targets;
+            std::optional<Frontend::SourceRange> left;
+            bool capture = false;
+        };
+
+        inline const Entry* writtenPackMember(const Frontend::NameUse& use) const {
+            const auto* id = std::get_if<Frontend::ExprID>(&use.node);
+            if (!id || !use.name) return nullptr;
+            const auto* access = std::get_if<Frontend::MemberExpr>(&ast.exprs[id->index].syntax);
+            if (!access || access->dereference) return nullptr;
+            const auto* index = std::get_if<Frontend::IndexExpr>(&ast.exprs[access->operand.index].syntax);
+            if (!index || index->slice) return nullptr;
+            const auto* base = declarations.primary(ast.file, index->operand);
+            if (!base || base->target.kind != "pack") return nullptr;
+            const auto* entry = declarations.find(base->target);
+            if (!entry || !entry->type) return nullptr;
+            const auto* field = declaredMember(entry->name.file, *entry->type, *use.name, {}, true);
+            return field && field->kind == Kind::Property ? field : nullptr;
+        }
+
+        inline std::vector<RefactorSite> refactorSites() {
+            std::vector<RefactorSite> sites;
+            for (std::size_t i = 0; i < ast.exprs.size(); ++i) {
+                const auto& syntax = ast.exprs[i].syntax;
+                if (const auto* initializer = std::get_if<Frontend::InitializerExpr>(&syntax)) {
+                    const Frontend::ExprID id{i};
+                    const auto& table = session.types.table;
+                    const auto& type = table[table.valueType(expressions[i].type)];
+                    for (const auto& item : initializer->items) {
+                        if (!item.field) continue;
+                        const auto* entry = type.declaration ? member(*type.declaration, item.field->symbol) : nullptr;
+                        if (!entry) entry = contextualMember(id, item.field->symbol);
+                        if (!entry || entry->kind != Kind::Property) continue;
+                        const auto at = item.field->at.source;
+                        std::optional<Frontend::SourceRange> value;
+                        if (const auto use = names.shorthandFields.find(at.begin); use != names.shorthandFields.end())
+                            if (const auto* binding = declarations.find(names.uses[use->second].target)) value = binding->name;
+                        if (value) sites.push_back({at, {*value}, entry->name});
+                        else sites.push_back({at, {entry->name}});
+                    }
+                }
+                if (const auto* lambda = std::get_if<Frontend::LambdaExpr>(&syntax))
+                    for (const auto& capture : lambda->captures.items) {
+                        if (!capture.name || capture.initializer) continue;
+                        const auto at = capture.name->at.source;
+                        if (auto use = std::ranges::find(names.uses, at, &Frontend::NameUse::range); use != names.uses.end())
+                            if (const auto* binding = declarations.find(use->target); binding && binding->name != at)
+                                sites.push_back({at, {binding->name}, at, true});
+                    }
+            }
+            for (const auto& node : ast.stmts) {
+                const auto* unpack = std::get_if<Frontend::DestructuringStmt>(&node.syntax);
+                if (!unpack || unpack->positional) continue;
+                const auto value = unpack->initializer;
+                for (const auto& slot : unpack->bindings) {
+                    const auto [local, field] = unpack->names(slot);
+                    if (!field) continue;
+                    const auto at = field->at.source;
+                    std::set<Frontend::SourceRange> targets;
+                    const auto add = [&](const Entry* entry) {
+                        if (entry && entry->kind == Kind::Property) targets.insert(entry->name);
+                    };
+                    const auto collect = [&](const Frontend::TypeTable& table, Frontend::SemanticTypeID id) {
+                        const auto& type = table[table.valueType(id)];
+                        if (type.declaration) add(member(*type.declaration, field->symbol));
+                    };
+                    collect(session.types.table, expressions[value.index].type);
+                    for (const auto& [instance, expression] : details.instances[value.index])
+                        collect(session.types.table, expression->type);
+                    if (const auto* definition = details.definitionFacts[value.index])
+                        collect(session.genericDefinitions->types.table, definition->type);
+                    if (targets.empty()) add(receiverMember(value, field->symbol));
+                    if (!targets.empty()) sites.push_back({at, std::move(targets), local == field ? std::optional{at} : std::nullopt});
+                }
+            }
+            return sites;
+        }
+
+        inline std::vector<Frontend::SourceRange> typeDefinitions(std::size_t offset, const Navigation& navigation) const {
+            std::vector<Frontend::SourceRange> sites;
+            const auto add = [&](const Frontend::TypeTable& table, Frontend::SemanticTypeID id) {
+                while (id > Frontend::TypeTable::inferred) {
+                    const auto& type = table[id];
+                    if (type.form == Frontend::TypeForm::Nominal && type.declaration) {
+                        const auto owner = session.graph.blockOwner({type.declaration->first, Frontend::DeclID{type.declaration->second}});
+                        if (const auto* entry = declarations.find(owner); entry && std::ranges::none_of(sites, [&](auto site) { return site == entry->name; }))
+                            sites.push_back(entry->name);
+                        break;
+                    }
+                    if (type.parts.empty() || (type.form != Frontend::TypeForm::Mutable && type.form != Frontend::TypeForm::Pointer
+                        && type.form != Frontend::TypeForm::Nullable && type.form != Frontend::TypeForm::Slice
+                        && type.form != Frontend::TypeForm::Array)) break;
+                    id = type.parts.front();
+                }
+            };
+            const auto binding = [&](Frontend::SourceRange site) {
+                if (const auto file = session.types.files.find(site.file); file != session.types.files.end())
+                    for (const auto& declared : file->second.declarations)
+                        if (declared.site == site) add(session.types.table, declared.type);
+                if (site.file == ast.file) {
+                    if (const auto found = bindings.find(site.begin); found != bindings.end()) add(session.types.table, found->second);
+                    if (session.genericDefinitions)
+                        for (auto instance : session.genericDefinitions->bodies)
+                            for (const auto& declared : session.genericDefinitions->types.instances[instance].declarations)
+                                if (declared.site == site) add(session.genericDefinitions->types.table, declared.type);
+                }
+            };
+            for (const auto* groups : {&navigation.referenceSites, &navigation.referenceBindings}) {
+                const auto at = groups->upper_bound(offset);
+                if (at != groups->begin()) {
+                    const auto& site = std::prev(at)->second;
+                    if (offset <= site.range.end) for (const auto target : site.targets) binding(target);
+                }
+            }
+            if (!sites.empty()) return sites;
+            // Prefer the innermost expression at the caret with a known type.
+            for (std::size_t length = 0, i = 0; i < ast.exprs.size(); ++i) {
+                const auto& span = ast.exprs[i].source;
+                if (offset < span.begin || offset >= span.end || (length && span.end - span.begin >= length)) continue;
+                std::vector<Frontend::SourceRange> outer;
+                outer.swap(sites);
+                add(session.types.table, expressions[i].type);
+                if (const auto* definition = details.definitionFacts[i]) add(session.genericDefinitions->types.table, definition->type);
+                for (const auto& [instance, expression] : details.instances[i]) add(session.types.table, expression->type);
+                if (sites.empty()) sites.swap(outer);
+                else length = span.end - span.begin;
+            }
+            return sites;
+        }
+
         // Unopened inputs contribute references without building editor hovers.
         template<class Interested, class Record>
         static inline void patternReferences(const Declarations& declarations, SourceLocations& locations,
