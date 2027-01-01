@@ -98,3 +98,41 @@ void partialAliases<type T>() {
     bool mixed = T == Tuple; // Error: `Tuple` still needs its comptime arguments. Write `Tuple in T`.
     Again<u16> item {first = 1, second = 2}; // OK
 }
+
+type Nothing = void;
+type Always<type T> = void;
+
+void finish() {}
+
+type VoidMembers {
+    public Nothing field; // Error: `Nothing` is always `void`, so the field would hold nothing.
+    public Identity<void> other; // Error: `Identity<void>` is always `void`.
+}
+
+enum VoidPayload {
+    Some(Nothing), // Error: The payload type is always `void`. Write `Some`.
+    None,
+}
+
+void voidParameter(Nothing value) {} // Error: The parameter type is always `void`.
+
+void voidAliases() {
+    Nothing direct = finish(); // Error: `Nothing` is always `void`.
+    Identity<void> given = finish(); // Error: The parameter of an alias gets its argument here, so the type is always `void`.
+    type(finish()) evaluated = finish(); // Error: The type of `finish()` is always `void`.
+    Nothing[2] elements = [finish(), finish()]; // Error: The element type is always `void`.
+}
+
+void genericVoidAliases<type T>(T value) {
+    type Local = T;
+    T first = dup value; // OK: `T` isn't always `void`.
+    Identity<T> second = dup value; // OK: The same type as `T`.
+    Local third = dup value; // OK: The same type as `T`.
+    type(value) fourth = dup value; // OK: The type of `value` is `T`.
+    Identity<void> fifth = finish(); // Error: `Identity<void>` is always `void`.
+    Always<T> sixth = finish(); // Error: `Always<T>` is `void` whatever `T` is.
+}
+
+void useGenericVoidAliases() {
+    genericVoidAliases<void>(finish()); // OK: `T` becomes `void` through a comptime parameter.
+}

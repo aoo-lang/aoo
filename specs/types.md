@@ -54,7 +54,23 @@ Using `void` as a value anywhere else is a compile error, as in `auto x = void;`
 
 ### `void` through comptime parameters
 
-Writing `void` as the type of a variable, a field, a parameter or an array element is a compile error, because such a declaration would hold nothing, like a payload written `Variant(void)` ([Payloads](#payloads)). A type that becomes `void` through a comptime parameter is allowed instead, as `T` in `Slot<void>` for a type `Slot<type T>` with a field `T value`, so that generic code works for `void` without a specialization:
+Writing a type that is always `void` as the type of a variable, a field, a parameter, an array element or a payload ([Payloads](#payloads)) is a compile error, because such a declaration would hold nothing. A type is always `void` if it's `void` whatever the comptime parameters of the enclosing declarations are, after each type alias in it is replaced with its original type ([Type aliases](#type-aliases)) and each `type(expr)` with the type of `expr` ([Type expressions](#type-expressions)). The parameters of an alias aren't parameters of an enclosing declaration, because each use of the alias gives their arguments:
+
+```aoo
+type Same<type T> = T;
+type Always<type T> = void;
+
+void finish() {}
+
+void store<type T>(~T value) {
+    T a = value; // OK: `T` isn't always `void`.
+    Same<T> b = a; // OK: The same type as `T`.
+    Same<void> c = finish(); // Error: `Same<void>` is always `void`.
+    Always<T> d = finish(); // Error: `Always<T>` is `void` whatever `T` is.
+}
+```
+
+A type that isn't always `void` can become `void` through a comptime parameter of an enclosing declaration, as `T` in `Slot<void>` for a type `Slot<type T>` with a field `T value`. This is allowed, so that generic code works for `void` without a specialization:
 
 1. A variable, field, parameter or array element of type `void` has size `0` and holds nothing, and so does an array of them, such as `T[4]` for a `void` `T`.
 2. It's initialized or assigned with a `void` expression, such as a call of a function returning `void` or `void` itself ([The value of `void`](#the-value-of-void)), and reading it is a `void` expression, so `T v = make();` and `use(v)` work whatever `T` is. A field of type `void` can be left out of a value construction, as if it had a default value ([Value construction](expressions.md#value-construction)).
@@ -433,9 +449,9 @@ If two variants in the same enum have the same discriminant value, regardless of
 
 ### Payloads
 
-Variants in an enum can have an optional payload of the form `Variant(Type)`. The payload can be of any type but not `void`: writing `Variant(void)` is a compile error, and a variant without a payload is written without the parentheses.
+Variants in an enum can have an optional payload of the form `Variant(Type)`. The payload can be of any type that isn't always `void` ([`void` through comptime parameters](#void-through-comptime-parameters)): writing `Variant(void)` is a compile error, and a variant without a payload is written without the parentheses.
 
-A payload type that becomes `void` through a comptime parameter, as `T` in `Ok(T)` of `Result<void, E>`, is allowed, and the payload holds nothing ([`void` through comptime parameters](#void-through-comptime-parameters)). The variant can be constructed, matched and unwrapped like a variant written without parentheses, as in `Ok`, and also with its payload like any other variant, as in `Ok(finish())` or `Ok(void)` with a `void` expression and the pattern `Ok(v)`, so that generic code works for it ([Payload bindings](statements.md#payload-bindings)).
+A payload type that becomes `void` through a comptime parameter, as `T` in `Ok(T)` of `Result<void, E>`, is allowed, and the payload holds nothing. The variant can be constructed, matched and unwrapped like a variant written without parentheses, as in `Ok`, and also with its payload like any other variant, as in `Ok(finish())` or `Ok(void)` with a `void` expression and the pattern `Ok(v)`, so that generic code works for it ([Payload bindings](statements.md#payload-bindings)).
 
 ### Failure variants
 
