@@ -1,8 +1,8 @@
 module std:json;
 
-import std:{Option, Result, Tuple, container:{Array, Entry, HashMap, HashSet, Map, Set, SortedMap, SortedSet}, text:String, memory:{allocRaw, free}, panic};
+import std:{Option, Result, Tuple, container:{Array, HashMap, HashSet, Map, Set, SortedMap, SortedSet}, text:String, memory:{allocRaw, free}, panic};
 import std:primitive:{Float, Integer, SignedInteger, UnsignedInteger};
-import std:json:{Json, JsonError, JsonMismatch};
+import std:json:{Json, JsonError};
 
 type TextMap<type V> = Map<String, V>;
 type TextHashMap<type V> = HashMap<String, V>;
@@ -58,7 +58,7 @@ public:
                     JsonError! failure = error;
                     match failure! {
                         Mismatch(details) { if (details.path.len() == 0) details.path = self.path.clone(); }
-                        Syntax(details) {}
+                        Syntax {}
                     };
                     return Err(~failure);
                 }
@@ -358,13 +358,13 @@ bool fieldIdentifier(u8[] key) {
 
 u8[] description(Json value) => match value {
     Null => "null";
-    Boolean(flag) => "a boolean";
-    Integer(number) => "an integer";
-    Unsigned(number) => "an integer";
-    Float(number) => "a floating-point number";
-    Text(text) => "text";
-    List(items) => "an array";
-    Object(fields) => "an object";
+    Boolean => "a boolean";
+    Integer => "an integer";
+    Unsigned => "an integer";
+    Float => "a floating-point number";
+    Text => "text";
+    List => "an array";
+    Object => "an object";
 };
 
 void destroyAt<type E>(u8!* data, usize offset) {

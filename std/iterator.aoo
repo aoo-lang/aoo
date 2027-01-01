@@ -159,7 +159,7 @@ trait Iterator<Y, R> in type Y~>type R {
     Tuple<Y, ...'i(I'i:type:YieldType)>~>void zip<type... I>(~self, ~I... others) {
         for {
             Y first = self() else return;
-            yield [first, ...(match others() { Yielded(item) => item; Returned(last) { return; } })];
+            yield [first, ...(match others() { Yielded(item) => item; Returned(_last) { return; } })];
         }
     }
 

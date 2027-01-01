@@ -106,7 +106,7 @@ public:
     /// Consumes and returns the next byte.
     ReadResult<u8> readByte(self!) {
         ReadResult<u8> byte = self.peekByte();
-        if (u8 value = dup byte) self.start++;
+        if (u8 _value = dup byte) self.start++;
         return byte;
     }
 

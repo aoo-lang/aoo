@@ -36,7 +36,7 @@ public:
     void append(self!, u8[] bytes) {
         usize! start = 0;
         for start < bytes.len() {
-            if (IoError ignored = dup self.first) return;
+            if (IoError _ignored = dup self.first) return;
             usize remaining = bytes.len() - start, room = writerCapacity - self.used;
             usize count = if (remaining < room) remaining else room;
             for (usize offset in 0..count) self.buffer[self.used + offset]! = bytes[start + offset];
