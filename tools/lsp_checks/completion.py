@@ -217,6 +217,7 @@ void consume(u8... bytes, u8 last) { }
             ("void _f() { generic<u8, ¦>(1); }", "generic", 1),
             ("void _f() { generic<¦\n}", "generic", 0),
             ("void _f() { generic<u8, ¦\n}", "generic", 1),
+            ("void _f() { generic<u8, 3¦\n}", "generic", 1),
             ("void _f() { generic<Generic<u8>, ¦}", "generic", 1),
             ("void _f() { generic<¦(1); }", "generic", 0),
             ("type _Alias = Generic<¦", "Generic", 0),
@@ -445,6 +446,7 @@ enum R { Good(u8), else: No, Bad }
 R rr() => No;
 u8 choose(u8 a, u8 b) => a;
 type Box<type T> { public T value; }
+type Row<type... Ts> [public Ts... items;]
 type Callback = [u8] u8(u8);
 """
     pack = {"len"}
@@ -457,6 +459,7 @@ type Callback = [u8] u8(u8);
         for source, wanted, insert, tail in (
             ("usize f(u8... xs) => xs:¦;", pack, "len", ""),
             ("usize f<type... Ts>() => Ts:¦;", pack, "len", ""),
+            ("usize f(Row<u8, u16> row) => row.items:¦;", pack, "len", ""),
             ("usize f() => Point:type:fields:¦;", pack, "len", ""),
             ("usize f() => E:enum:variants:¦;", pack, "len", ""),
             ("usize f() => Point:type:fields[0]:¦;", field, "offset", ""),
@@ -499,6 +502,8 @@ type Callback = [u8] u8(u8);
                     want.add("auto")
                 editor.completion(preamble + source.replace("¦", start + "¦"), want, rejected)
         editor.completion(preamble + "type Q { u8 initial;\nu1¦\n}", {"u16"}, {"auto", "choose", "rr"})
+        for prefix in ("", "T"):
+            editor.completion(preamble + f"type Q<type T> {{\n{prefix}¦\n}}", {"T"}, {"choose", "rr"})
         editor.completion(preamble + "voi¦", {"void"}, {"choose", "rr"})
         editor.completion(preamble + "void f() { for (u1¦) {} }", {"u16"}, {"return"})
         editor.completion(preamble + "void f() { if (u1¦) {} }", {"u16"}, {"return"})

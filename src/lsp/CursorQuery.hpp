@@ -42,6 +42,11 @@ namespace AOO::LSP {
                 const auto [file, first, last] = token.range;
                 if (first > offset || token.kind == Token::End) break;
                 if (offset <= last) {
+                    if (signatures && offset == last && (token.kind == Token::Integer || token.kind == Token::Float)) {
+                        begin = first;
+                        end = last;
+                        break;
+                    }
                     const bool literal = token.kind == Token::String || token.kind == Token::Character
                         || token.kind == Token::Integer || token.kind == Token::Float || token.kind == Token::FormatText;
                     if (literal && (offset < last || token.kind == Token::Integer || token.kind == Token::Float)) valid = false;
@@ -852,7 +857,7 @@ namespace AOO::LSP {
             const auto value = fact(subject);
             const auto* table = members(value.types->table, value.type());
             if (!table || !table->enumeration) {
-                namesInScope(false, false);
+                namesInScope(false, false, {});
                 simple("true", 14);
                 simple("false", 14);
                 return true;
@@ -925,6 +930,7 @@ namespace AOO::LSP {
         struct CompletionContext {
             ScopePosition scope = ScopePosition::Top;
             bool statement = false, loop = false, valueBreak = false, generator = false, otherwise = false;
+            const Frontend::ComptimeParameterList* parameters = nullptr;
         };
 
         inline CompletionContext context() const {
@@ -937,10 +943,12 @@ namespace AOO::LSP {
                 const auto choose = [&](SourceRange range, ScopePosition scope) {
                     if (!containsCursor(range) || range.begin < inner) return false;
                     context.scope = scope;
+                    context.parameters = nullptr;
                     inner = range.begin;
                     return true;
                 };
-                if (const auto* type = std::get_if<Frontend::TypeDecl>(&node.syntax)) choose(type->body.at.source, ScopePosition::Type);
+                if (const auto* type = std::get_if<Frontend::TypeDecl>(&node.syntax); type && choose(type->body.at.source, ScopePosition::Type))
+                    if (type->parameters) context.parameters = &*type->parameters;
                 if (const auto* en = std::get_if<Frontend::EnumDecl>(&node.syntax); en && choose(en->body.at.source, ScopePosition::Enum))
                     context.otherwise = cursor.previous == "," &&
                         (en->body.members.empty() || cursor.begin < ast.decls[en->body.members.front().index].source.begin)
@@ -1064,7 +1072,7 @@ namespace AOO::LSP {
             }
         }
 
-        inline void namesInScope(bool takes, bool grants) {
+        inline void namesInScope(bool takes, bool grants, const CompletionContext& at) {
             std::set<Symbol, Frontend::SymbolOrder> localNames;
             for (const auto& [symbol, target] : names.cursorBindings) {
                 const auto* entry = declarations.find(target);
@@ -1081,6 +1089,10 @@ namespace AOO::LSP {
                     if (takes) candidates.back().detail += " (parameter takes ownership)";
                 }
                 localNames.insert(symbol);
+            }
+            if (declarationStart && at.parameters) for (const auto& param : at.parameters->items) {
+                if (!param.name || !localNames.insert(param.name->symbol).second) continue;
+                add(word(param.name->symbol), declarations.find(param.name->at.source), 0);
             }
             for (const auto* entries : {&scope().names, &scope().imports})
                 for (const auto& [symbol, binding] : *entries) {
@@ -1399,7 +1411,7 @@ namespace AOO::LSP {
                         add(declarations.text(entry->name), entry, 0);
             }
             namesInScope(state.active < args.size() && args[state.active].takes,
-                state.active < args.size() && args[state.active].grants);
+                state.active < args.size() && args[state.active].grants, at);
             builtinTypes(at);
             keywords(at);
             if (ast.module && !constraintPosition) simple("module", 9, cursor.followedBy(":") ? "module" : "module:");

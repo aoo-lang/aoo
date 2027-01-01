@@ -727,6 +727,13 @@ namespace AOO::Frontend {
                         result.cursorPack = true;
                         return;
                     }
+                    if (possibleFieldPack(base)) if (const auto* expr = std::get_if<ExprID>(&path.base)) {
+                        const auto pack = memberPack(at.file, ungroup(at.file, *expr));
+                        if (result.table[pack].form == TypeForm::Pack) {
+                            result.cursorPack = true;
+                            return;
+                        }
+                    }
                     if (const auto pack = reflectionPack(at.file, path.base); pack && pack->owner != error) {
                         result.cursorPack = true;
                         return;
