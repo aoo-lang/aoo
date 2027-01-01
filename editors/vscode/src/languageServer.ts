@@ -114,8 +114,7 @@ export class AooLanguageClient extends LanguageClient {
                 },
                 handleDiagnostics(uri, diagnostics, next) {
                     for (const diagnostic of diagnostics) {
-                        const code = typeof diagnostic.code === "object" ? diagnostic.code.value : diagnostic.code;
-                        if (diagnostic.source === "aoo" && (code === "flow.unreachable" || code === "parse.ignored-compiler-identifier")
+                        if (diagnostic.source === "aoo" && diagnostic.tags?.includes(vscode.DiagnosticTag.Unnecessary)
                             && diagnostic.severity === vscode.DiagnosticSeverity.Warning) {
                             // Hint + Unnecessary fades the range without underlining it.
                             diagnostic.severity = vscode.DiagnosticSeverity.Hint;

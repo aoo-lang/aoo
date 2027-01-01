@@ -107,6 +107,8 @@ namespace AOO::Frontend {
         SymbolTable<SourceRange> importSites;
         std::map<std::size_t, ImportUse> uses;
         std::set<Symbol, SymbolOrder> invalidImports;
+        std::map<SourceRange, std::optional<Symbol>> importBindings;
+        SymbolTable<std::vector<SourceRange>> importsForName;
     };
 
     struct ModuleGraph {

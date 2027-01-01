@@ -19,6 +19,7 @@ namespace AOO::LSP {
             std::string title;
             json::Array edits;
             bool preferred;
+            bool documentWide;
         };
         std::vector<Fix> fixes;
 
@@ -42,7 +43,7 @@ namespace AOO::LSP {
                     previousEnd = at.end;
                 }
                 if (!edits.empty() && edits.size() == fix.edits.size())
-                    fixes.push_back({item, fix.title, std::move(edits), fix.preferred});
+                    fixes.push_back({item, fix.title, std::move(edits), fix.preferred, fix.documentWide});
             }
         }
 
@@ -69,9 +70,10 @@ namespace AOO::LSP {
             for (const auto& fix : fixes) {
                 const auto& d = fix.diagnostic;
                 if (d.getObject("data")->getInteger("version") != version) continue;
-                const auto& at = *d.getObject("range");
-                const auto first = *endpoint(at, "start"), last = *endpoint(at, "end");
-                if (*start == *end ? *start < first || *start > last : *start >= last || *end <= first) continue;
+                const auto selected = [&](const json::Object& at) {
+                    const auto first = *endpoint(at, "start"), last = *endpoint(at, "end");
+                    return *start == *end ? *start >= first && *start <= last : *start < last && *end > first;
+                };
                 // The client may omit diagnostic data. Never take edits from
                 // the request, even when it echoes a diagnostic verbatim.
                 if (std::ranges::none_of(*diagnostics, [&](const auto& value) {
@@ -79,7 +81,13 @@ namespace AOO::LSP {
                     if (!sent || sent->getString("source") != "aoo" || sent->getString("code") != d.getString("code")) return false;
                     const auto* range = sent->getObject("range");
                     const auto* data = sent->getObject("data");
-                    return range && *range == at && (!data || data->getInteger("version") == version);
+                    if (!range || (data && data->getInteger("version") != version)) return false;
+                    if (!fix.documentWide) return *range == *d.getObject("range") && selected(*range);
+                    return std::ranges::any_of(items, [&](const auto& value) {
+                        const auto* published = value.getAsObject();
+                        return published && published->getString("code") == d.getString("code")
+                            && *published->getObject("range") == *range && selected(*range);
+                    });
                 })) continue;
                 json::Object change{
                     {"textDocument", json::Object{{"uri", uri}, {"version", version}}},

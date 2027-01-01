@@ -600,7 +600,10 @@ namespace AOO::LSP {
             if (const auto file = analysis.navigation->find(uri); file != analysis.navigation->end()) {
                 if (method == "textDocument/inlayHint")
                     return file->second.inlayHints(params.getObject("range"), analysis.hints.at(uri));
-                if (method != "textDocument/references") return file->second.query(method, params, definitionLinks);
+                if (method != "textDocument/references") {
+                    const auto cleanup = analysis.cleanupHovers.find(uri);
+                    return file->second.query(method, params, definitionLinks, cleanup == analysis.cleanupHovers.end() ? nullptr : &cleanup->second);
+                }
                 const auto* site = file->second.referenceSite(params.getObject("position"));
                 if (!site) return json::Array{};
                 const auto* context = params.getObject("context");
@@ -688,7 +691,7 @@ namespace AOO::LSP {
                 if (names) job.partialTokens = true;
             } else if (method == "textDocument/definition" || method == "textDocument/documentHighlight") {
                 if (names && !nav.ordinary(params)) return false;
-            } else if (method != "textDocument/foldingRange" && !(method == "textDocument/hover" && !names)) return false;
+            } else if (method != "textDocument/foldingRange" && !(method == "textDocument/hover" && !names && !nav.cleanupQuery(params))) return false;
             reply(id, nav.query(method, params, definitionLinks));
             if (log.enabled(PerformanceLog::Info))
                 log.write("info", std::format("Delivered id={} stage={} analysis={}", describeID(id), names ? "names" : "types", job.analysisID));

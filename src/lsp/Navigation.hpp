@@ -164,7 +164,19 @@ namespace AOO::LSP {
             return it != items.begin() && *offset < std::prev(it)->second.range.end;
         }
 
-        inline json::Value query(llvm::StringRef method, const json::Object& params, bool definitionLinks) const {
+        inline bool cleanupQuery(const json::Object& params) const {
+            const auto offset = byteOffset(source, params.getObject("position"));
+            if (!offset) return false;
+            const auto token = std::ranges::upper_bound(tokens, *offset, {}, &Lexeme::begin);
+            if (token == tokens.begin()) return false;
+            const auto& at = *std::prev(token);
+            if (*offset >= at.end) return false;
+            const auto word = source.bytes().substr(at.begin, at.end - at.begin);
+            return word == "}" || word == ";" || word == "=>" || word == "return" || word == "break" || word == "continue" || word == "else";
+        }
+
+        inline json::Value query(llvm::StringRef method, const json::Object& params, bool definitionLinks,
+            const std::map<std::size_t, Hover>* destruction = nullptr) const {
             if (method == "textDocument/semanticTokens/full") return semanticTokens();
             if (method == "textDocument/foldingRange") {
                 json::Array result;
@@ -222,6 +234,11 @@ namespace AOO::LSP {
                 return json::Array{};
             }
             if (method == "textDocument/hover") {
+                if (destruction) {
+                    const auto after = destruction->upper_bound(*offset);
+                    if (after != destruction->begin() && *offset < std::prev(after)->second.range.end)
+                        return hover(std::prev(after)->second);
+                }
                 if (const auto prefix = prefixHovers.find(*offset); prefix != prefixHovers.end()) return hover(prefix->second);
                 auto it = hovers.upper_bound(*offset);
                 if (it != hovers.begin()) {

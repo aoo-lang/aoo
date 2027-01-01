@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <map>
 #include <memory>
 #include <optional>
@@ -20,6 +21,7 @@
 #include <llvm/Support/StringSaver.h>
 
 #include "TargetOptions.hpp"
+#include "WarningCodes.hpp"
 
 namespace AOO::Backend::detail {
     enum struct CRTRequirement { Static, Dynamic, StaticDebug, DynamicDebug };
@@ -111,7 +113,15 @@ namespace AOO::Backend::detail {
         }
     };
 
-    inline std::string reportLinkDiagnostics(llvm::StringRef log, CRuntime crt, std::ostream& errors) {
+    inline std::string reportLinkDiagnostics(llvm::StringRef log, CRuntime crt, std::ostream& errors,
+        const Frontend::WarningOptions& warnings, bool& promoted) {
+        const auto warning = [&](std::string_view code) {
+            assert(Frontend::findWarning(code) && "Unregistered warning code");
+            if (!warnings.enabled(code)) return false;
+            promoted |= warnings.asErrors;
+            errors << (warnings.asErrors ? "error[" : "warning[") << code << "]: ";
+            return true;
+        };
         struct Input {
             std::string name;
             std::set<CRTRequirement> runtimes;
@@ -144,7 +154,9 @@ namespace AOO::Backend::detail {
                     if (last.symbol.empty() && line.consume_front(last.source) && line.consume_front(" for "))
                         last.symbol = line;
                 }
-            } else if (!line.starts_with("lld-link: ") || line.starts_with("lld-link: error: ") || line.starts_with("lld-link: warning: ")) {
+            } else if (line.consume_front("lld-link: warning: ")) {
+                if (warning("link.lld")) errors << line.str() << '\n';
+            } else if (!line.starts_with("lld-link: ") || line.starts_with("lld-link: error: ")) {
                 if (!line.empty() || !messages.empty()) {
                     messages.append(line.data(), line.size());
                     messages += '\n';
@@ -207,7 +219,8 @@ namespace AOO::Backend::detail {
         for (const auto& [key, input] : inputs) {
             const auto differs = [&](auto requirement) { return debugCRT(requirement) || dynamicCRT(requirement) != dynamic; };
             if (!mixed && std::ranges::none_of(input.runtimes, differs)) continue;
-            errors << "warning[link.crt-mismatch]: '" << input.name << "' needs the ";
+            if (!warning("link.crt-mismatch")) continue;
+            errors << "'" << input.name << "' needs the ";
             bool first = true;
             bool needsDebug = false;
             for (auto requirement : input.runtimes) {

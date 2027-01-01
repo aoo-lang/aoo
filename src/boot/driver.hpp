@@ -87,7 +87,7 @@ namespace AOO::Boot {
                 nativeOutputs,
                 {options.optimization, options.preference == "size", session.paths.objects, options.libraryPaths, options.libraries,
                     effectiveCRuntime(options.crt, nativeOutputs.executable ? LinkOutput::Executable : LinkOutput::None),
-                    options.windowsSubsystem.value_or(WindowsSubsystem::Console)},
+                    options.windowsSubsystem.value_or(WindowsSubsystem::Console), options.warnings},
                 std::cout,
                 std::cerr
             );

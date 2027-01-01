@@ -60,6 +60,14 @@ namespace AOO::Frontend::MIR {
             }
         }
 
+        inline CleanupSite bodyEnd(BodySyntax body, CleanupKind kind = CleanupKind::ScopeEnd) const {
+            if (const auto* stmt = std::get_if<StmtID>(&body)) {
+                const auto& node = ast.stmts[stmt->index];
+                return {node.source, std::holds_alternative<ExpressionBodyStmt>(node.syntax) ? CleanupKind::Arrow : kind};
+            }
+            return {ast.exprs[std::get<ExprID>(body).index].source, CleanupKind::Arrow};
+        }
+
         inline void bindUnwrapped(const ConditionHead& head, Place tagged) {
             auto binding = declare(*head.name, scopes.size() - 1, true);
             const auto at = head.at.source;
@@ -89,7 +97,7 @@ namespace AOO::Frontend::MIR {
                 scopes.emplace_back();
                 if (*chosen) body(yesBody, result, scopes.size() - 2);
                 else if (noBody) body(*noBody, result, scopes.size() - 2);
-                pop(at);
+                pop(at, *chosen ? std::optional{bodyEnd(yesBody)} : noBody ? std::optional{bodyEnd(*noBody)} : std::nullopt);
                 jump(done, at);
                 controls.pop_back();
                 current = done;
@@ -115,13 +123,13 @@ namespace AOO::Frontend::MIR {
                 cleanupLocals(unwrapped->temporaries, head.at.source);
             }
             body(yesBody, result, scopes.size() - 2);
-            pop(at);
+            pop(at, bodyEnd(yesBody));
             jump(done, at);
             current = no;
             scopes.emplace_back();
             if (unwrapped) cleanupLocals(unwrapped->temporaries, head.at.source);
             if (noBody) body(*noBody, result, scopes.size() - 2);
-            pop(at);
+            pop(at, noBody ? std::optional{bodyEnd(*noBody)} : std::nullopt);
             jump(done, at);
             controls.pop_back();
             current = done;
@@ -195,7 +203,7 @@ namespace AOO::Frontend::MIR {
                     }
                 }
                 body(arm.body, result, scopes.size() - 2);
-                pop(arm.at.source);
+                pop(arm.at.source, bodyEnd(arm.body));
                 jump(done, arm.at.source);
             }
             controls.pop_back();
@@ -212,7 +220,7 @@ namespace AOO::Frontend::MIR {
             return types.table[fn.bodyResult()].name == "void" ? expression(id) : consumed(id);
         }
 
-        inline void finishReturn(std::optional<Place> p, SourceRange at) {
+        inline void finishReturn(std::optional<Place> p, SourceRange at, std::optional<CleanupSite> site = {}) {
             // An illegal ordinary return in a ^ body has already been diagnosed.
             // Never manufacture an assignment to a result slot with no values.
             if (types.table[fn.bodyResult()].name == "^") {
@@ -220,16 +228,21 @@ namespace AOO::Frontend::MIR {
                 return;
             }
             if (p && types.table[fn.bodyResult()].name != "void") assign(resultSlot, "copy", at, {take(*p)});
-            cleanup(0, at);
+            cleanup(0, at, site);
             Exit exit{ExitKind::Return, at};
             if (p && types.table[fn.bodyResult()].name != "void") exit.inputs.push_back({resultSlot, Access::Move});
             end(std::move(exit));
         }
 
-        inline void leave(std::optional<ControlTarget> target, bool continuing, std::optional<Place> value, SourceRange at) {
+        inline void leave(std::optional<ControlTarget> target, bool continuing, std::optional<Place> value, SourceRange at,
+            std::optional<CleanupSite> site = {}) {
             for (const auto& c : std::views::reverse(controls)) if (target && c.target.node == target->node) {
                 if (c.result && value) assign(*c.result, "copy", at, {take(*value)});
-                cleanup(c.depth, at);
+                cleanup(c.depth, at, site);
+                if (recordCleanupSites && site && !continuing && c.step && open())
+                    if (const auto* id = std::get_if<StmtID>(&c.target.node))
+                        if (const auto* loop = std::get_if<ForStmt>(&ast.stmts[id->index].syntax))
+                            fn.cleanupEdges.emplace_back(current, std::pair{*site, bodyEnd(loop->body, CleanupKind::LoopEnd)});
                 jump(continuing ? c.step.value_or(c.done) : c.done, at);
                 return;
             }
@@ -239,7 +252,7 @@ namespace AOO::Frontend::MIR {
 
         inline void forwardUnwrap(Place subject, const TypedExpression& checked, SourceRange at) {
             if (types.table[subject.type].form == TypeForm::Nullable) {
-                finishReturn(value(fn.bodyResult(), "void", at), at);
+                finishReturn(value(fn.bodyResult(), "void", at), at, CleanupSite{at, CleanupKind::Handler});
                 return;
             }
             const auto entry = current;
@@ -255,7 +268,7 @@ namespace AOO::Frontend::MIR {
                     auto payload = project(subject, {ProjectionKind::Payload, failure.payload});
                     args.push_back(take(convert(payload, at, failure.conversions)));
                 }
-                finishReturn(value(fn.bodyResult(), "variant", at, std::move(args), failure.variant), at);
+                finishReturn(value(fn.bodyResult(), "variant", at, std::move(args), failure.variant), at, CleanupSite{at, CleanupKind::Handler});
                 scopes.pop_back();
                 expressionScope = saved;
             }
@@ -294,10 +307,11 @@ namespace AOO::Frontend::MIR {
                     const auto op = names.text(*u.handler.action);
                     if (op == "return") {
                         if (u.handler.forwardFailure) forwardUnwrap(src, t, u.handler.at.source);
-                        else finishReturn(u.handler.value ? std::optional{expression(*u.handler.value)} : std::nullopt, at);
+                        else finishReturn(u.handler.value ? std::optional{expression(*u.handler.value)} : std::nullopt, at,
+                            CleanupSite{u.handler.at.source, CleanupKind::Handler});
                     } else if (op == "break" || op == "continue") {
                         const auto v = u.handler.value ? std::optional{expression(*u.handler.value)} : std::nullopt;
-                        leave(t.exit, op == "continue", v, at);
+                        leave(t.exit, op == "continue", v, at, CleanupSite{u.handler.at.source, CleanupKind::Handler});
                     }
                 }
                 else if (u.handler.value) assign(result, "copy", at, {take(consumed(*u.handler.value))});
@@ -386,7 +400,7 @@ namespace AOO::Frontend::MIR {
                     else fn.complete = false;
                 }
                 statement(loop.body);
-                pop(at);
+                pop(at, bodyEnd(loop.body, CleanupKind::Iteration));
                 controls.pop_back();
                 jump(next, at);
                 current = next;
@@ -514,7 +528,7 @@ namespace AOO::Frontend::MIR {
                     }
                 }
                 statement(f.body);
-                pop(at);
+                pop(at, bodyEnd(f.body, CleanupKind::Iteration));
                 const auto bodyEnd = ast.stmts[f.body.index].source;
                 jump(step, {bodyEnd.file, bodyEnd.end - 1, bodyEnd.end});
             } else end({ExitKind::Unreachable, at});
@@ -527,7 +541,7 @@ namespace AOO::Frontend::MIR {
             }
             controls.pop_back();
             current = done;
-            pop(at);
+            pop(at, bodyEnd(f.body, CleanupKind::LoopEnd));
         }
 
         inline bool statement(StmtID id) {
@@ -601,14 +615,16 @@ namespace AOO::Frontend::MIR {
                 auto remaining = lowerSequence(b->statements, exit, leftExpression);
                 if (!remaining.empty() && !definition) checkUnreachable(remaining, exit, leftExpression);
                 if (b->hole) { fn.complete = false; end({ExitKind::Unreachable, at}); }
-                pop(at);
+                pop(at, CleanupSite{at, CleanupKind::ScopeEnd});
                 return;
             }
             const auto scope = scopes.size() - 1;
             scopes.emplace_back();
             const auto& s = node.syntax;
-            if (const auto* r = std::get_if<ReturnStmt>(&s)) finishReturn(r->value ? std::optional{returnValue(*r->value)} : std::nullopt, at);
-            else if (const auto* b = std::get_if<ExpressionBodyStmt>(&s)) finishReturn(returnValue(b->expression), at);
+            if (const auto* r = std::get_if<ReturnStmt>(&s))
+                finishReturn(r->value ? std::optional{returnValue(*r->value)} : std::nullopt, at, CleanupSite{at, CleanupKind::Return});
+            else if (const auto* b = std::get_if<ExpressionBodyStmt>(&s))
+                finishReturn(returnValue(b->expression), at, CleanupSite{at, CleanupKind::Arrow});
             else if (const auto* e = std::get_if<ExpressionStmt>(&s)) {
                 auto p = expression(e->expression);
                 emit({InstructionKind::Observe, p, at});
@@ -635,7 +651,9 @@ namespace AOO::Frontend::MIR {
                 std::optional<Place> p;
                 if (const auto* brk = std::get_if<BreakStmt>(&s); brk && brk->value) p = consumed(*brk->value);
                 const auto* stmt = statementInfo(id);
-                leave(stmt ? stmt->target : std::nullopt, std::holds_alternative<ContinueStmt>(s), p, at);
+                const bool continuing = std::holds_alternative<ContinueStmt>(s);
+                leave(stmt ? stmt->target : std::nullopt, continuing, p, at,
+                    CleanupSite{at, continuing ? CleanupKind::Continue : CleanupKind::Break});
             } else if (const auto* y = std::get_if<YieldStmt>(&s)) {
                 if (!fn.generatorReturn) {
                     if (y->value) expression(*y->value);
@@ -870,9 +888,9 @@ namespace AOO::Frontend::MIR {
                 resultSlot = local(fn.bodyResult(), "$return", node.source, true, true, scopes.size());
             }
             if (const auto* s = std::get_if<StmtID>(&b)) statement(*s);
-            else onPath([&] { finishReturn(returnValue(std::get<ExprID>(b)), ast.exprs[std::get<ExprID>(b).index].source); });
+            else onPath([&] { finishReturn(returnValue(std::get<ExprID>(b)), ast.exprs[std::get<ExprID>(b).index].source, bodyEnd(b)); });
             if (open()) {
-                if (types.table[fn.bodyResult()].name == "void") finishReturn({}, node.source);
+                if (types.table[fn.bodyResult()].name == "void") finishReturn({}, node.source, bodyEnd(b));
                 else end({ExitKind::Unreachable, node.source});
             }
             return std::move(fn);

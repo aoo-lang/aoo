@@ -51,6 +51,7 @@ namespace AOO::Boot {
         unsigned id;
         std::string message;
         std::optional<Frontend::CLocation> location;
+        std::size_t textBegin;
     };
 
     struct HeaderDiagnostics {
@@ -69,6 +70,7 @@ namespace AOO::Boot {
             output(output) {}
 
         inline void HandleDiagnostic(clang::DiagnosticsEngine::Level level, const clang::Diagnostic& info) override {
+            const auto textBegin = output.text.size();
             clang::TextDiagnosticPrinter::HandleDiagnostic(level, info);
             llvm::SmallString<128> message;
             info.FormatDiagnostic(message);
@@ -78,7 +80,7 @@ namespace AOO::Boot {
                 const auto where = manager.getPresumedLoc(manager.getExpansionLoc(info.getLocation()));
                 if (where.isValid()) location = Frontend::CLocation{where.getFilename(), where.getLine(), where.getColumn()};
             }
-            output.items.push_back({level, info.getID(), message.str().str(), std::move(location)});
+            output.items.push_back({level, info.getID(), message.str().str(), std::move(location), textBegin});
         }
     };
 

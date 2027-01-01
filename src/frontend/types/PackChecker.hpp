@@ -997,6 +997,17 @@ namespace AOO::Frontend {
                     }
                     const auto* fn = std::get_if<FunctionDecl>(&node.syntax);
                     const auto* op = std::get_if<OperatorDecl>(&node.syntax);
+                    if (fn && definitions && !definitions->ownershipOnly && !input->compilerProvided) {
+                        // An uninstantiated body may bind the pack with zero elements.
+                        // Keep its written element type for the unused-name check.
+                        for (const auto& parameter : fn->parameters.items) {
+                            if (!parameter.pack || parameter.expansion || !parameter.transfer || !parameter.name || !parameter.type) continue;
+                            const auto first = result.diagnostics.size();
+                            const auto element = checker().runtimeParameterType(file, parameter);
+                            result.diagnostics.resize(first);
+                            definitions->ownedPackElements.emplace(parameter.name->at.source, element);
+                        }
+                    }
                     if ((!fn || !fn->name || !fn->body) && (!op || !op->result || !op->body)) continue;
                     const bool publish = dependencies.bodies.contains({file, i});
                     if ((!definitions || definitions->ownershipOnly) && !publish) continue;
@@ -1093,6 +1104,7 @@ namespace AOO::Frontend {
                 definitions->bodies.clear();
                 definitions->ownershipBodies.clear();
                 definitions->ownershipScopes.clear();
+                definitions->ownedPackElements.clear();
             }
         }
     };

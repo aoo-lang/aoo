@@ -4,6 +4,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "types/semanticTypes.hpp"
@@ -110,6 +111,17 @@ namespace AOO::Frontend::MIR {
         LocalID subject;
         std::optional<LocalID> peer{};
     };
+    enum struct CleanupKind { ScopeEnd, Return, Break, Continue, Handler, Arrow, Iteration, LoopEnd };
+    struct CleanupSite {
+        SourceRange range;
+        CleanupKind kind;
+    };
+    struct Cleanup {
+        CleanupSite site;
+        Place place;
+        std::vector<std::pair<std::vector<std::string>, bool>> parts;
+        bool root;
+    };
     struct Function {
         DeclarationRef source;
         std::string name;
@@ -127,8 +139,13 @@ namespace AOO::Frontend::MIR {
         ExpansionPath lambdaExpansion{};
         std::vector<OwnershipIssue> definitionIssues{};
         std::vector<std::pair<SourceRange, LocalID>> definitionDups{};
+        std::vector<std::pair<std::pair<BlockID, std::size_t>, CleanupSite>> cleanupSites;
+        std::vector<Cleanup> cleanups;
+        std::vector<std::pair<BlockID, std::pair<CleanupSite, CleanupSite>>> cleanupEdges;
+        std::vector<std::pair<CleanupSite, CleanupSite>> cleanupPaths;
         inline SemanticTypeID bodyResult() const { return generatorReturn.value_or(result); }
     };
+    static_assert(std::is_nothrow_move_constructible_v<Function>);
     struct Field {
         std::string name;
         SemanticTypeID type;
@@ -181,5 +198,6 @@ namespace AOO::Frontend::MIR {
         bool checkWrappable = true;
         bool recordImplicitCopies = false;
         bool checkDefinitionOwnership = false;
+        const std::set<FileID>* cleanupFiles = nullptr;
     };
 } // namespace AOO::Frontend::MIR

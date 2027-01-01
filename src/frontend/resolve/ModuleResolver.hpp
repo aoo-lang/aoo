@@ -572,6 +572,7 @@ namespace AOO::Frontend {
             const auto& target = graph.modules[rule.target.index];
             const bool sameModule = scope.module == rule.target;
             const bool wildcard = rule.selection == Selection::Items || rule.selection == Selection::Modules;
+            if (wildcard && !rule.reexport) scope.importBindings.try_emplace(rule.at, std::nullopt);
             const auto insert = [&](Symbol name, ModuleBinding binding) {
                 if (rule.excluded.contains(name) || (rule.alias && interner.text(*rule.alias) == "void")) return;
                 const Symbol key = rule.alias.value_or(name);
@@ -608,6 +609,10 @@ namespace AOO::Frontend {
                 if (added) scope.importSites.emplace(key, rule.at);
                 else if (it->second != binding)
                     error(rule.at, "resolve.import-conflict", "Two different bindings for " + diagnosticCode(spelling(key)) + ".");
+                if (it->second == binding) {
+                    if (!wildcard) scope.importBindings.try_emplace(rule.at, key);
+                    scope.importsForName[key].push_back(rule.at);
+                }
             };
             const auto item = [&](Symbol name, const ModuleBinding& binding) {
                 if (rule.itemSite) scope.uses.at(*rule.itemSite).target = binding;

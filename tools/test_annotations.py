@@ -9,7 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from check_runner import CheckRunner, add_jobs, isolated
-from test_frontend import diagnostics, run
+from test_frontend import diagnostic_messages, diagnostics, run
 from test_resolve import ROOT, module_fixtures, standard_fixtures
 
 TESTS = ROOT / "tests"
@@ -280,8 +280,19 @@ def inputs_for(file: Path) -> list[Path]:
     return [file]
 
 
-def line_codes(executable: Path, file: Path, fixtures: Path) -> dict[int, set[str]]:
-    result = run(executable, "--emit", "mir", *inputs_for(file), "--no-std", *standard_fixtures(file), fixtures)
+def line_codes(executable: Path, file: Path, fixtures: Path, failures: list[str] | None = None) -> dict[int, set[str]]:
+    unused = failures is not None and file.name in {"unused_names-1.aoo", "unused_names-2.aoo"}
+    # These examples depend on the real String destructor. The standard
+    # library stubs intentionally omit its runtime implementation.
+    standard: list[str | Path] = [] if unused else ["--no-std", *standard_fixtures(file)]
+    result = run(executable, "--emit", "mir", *inputs_for(file), *standard, fixtures, unused=unused, shipped_std=unused)
+    if unused and failures is not None:
+        expected = [line for line, source in enumerate(file.read_text(encoding="utf-8").splitlines(), 1)
+                    if "// OK: The compiler emits a warning" in source]
+        actual = sorted(int(match[2]) for match, _ in diagnostic_messages(result)
+                        if Path(match[1]) == file and match[6] == "warning" and match[7].startswith("unused."))
+        if actual != expected:
+            failures.append(f"{file.name}: expected one unused-name warning each on {expected}, got {actual}")
     codes: dict[int, set[str]] = defaultdict(set)
     for path, first, _, last, _, code in diagnostics(result):
         if Path(path) == file:
@@ -300,7 +311,7 @@ def check_annotations(executable: Path, root: Path, file: Path) -> tuple[list[st
     failures: list[str] = []
     checked = deferred = waiting = misplaced = conflicts = supplemented = typed_calls = 0
     key = file.relative_to(TESTS).as_posix()
-    codes = line_codes(executable, file, fixtures)
+    codes = line_codes(executable, file, fixtures, failures)
     if key == "statements/unwrapping_with_else.aoo":
         for number in (68, 69):
             if codes[number]:

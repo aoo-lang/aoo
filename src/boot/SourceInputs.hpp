@@ -20,6 +20,7 @@
 #include <llvm/Support/FileSystem.h>
 
 #include "TargetOptions.hpp"
+#include "WarningCodes.hpp"
 #include "types/InstantiationLimits.hpp"
 
 namespace AOO::Boot {
@@ -45,6 +46,7 @@ namespace AOO::Boot {
         std::size_t instantiationDepth = Frontend::InstantiationLimits::defaultDepth;
         bool noStd = false;
         bool unchecked = false;
+        Frontend::WarningOptions warnings;
     };
 
     struct PathLess {

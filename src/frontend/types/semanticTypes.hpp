@@ -834,6 +834,9 @@ namespace AOO::Frontend {
         bool explainedError = false;
         std::optional<IndexExpr> recoveredIndex{};
         bool writableVoidPointee = false;
+        std::optional<SemanticTypeID> iterationTrait{};
+        std::optional<SemanticTypeID> comparisonTrait{};
+        std::optional<SemanticTypeID> equalityTrait{};
 
         inline void markMutableVoidParameter(std::size_t slot) {
             if (mutableVoidParameters.size() <= slot) mutableVoidParameters.resize(slot + 1);
@@ -1137,6 +1140,18 @@ namespace AOO::Frontend {
     };
 
     struct ProgramTypes {
+        struct RequiredMethod {
+            DeclarationRef declaration;
+            SemanticTypeID signature;
+            std::vector<SemanticTypeID> parameters;
+            inline bool operator==(const RequiredMethod&) const = default;
+        };
+        struct RequiredMethods {
+            DeclarationRef implementation;
+            std::vector<RequiredMethod> methods;
+            bool consistent = true;
+        };
+        std::map<SourceRange, RequiredMethods> requiredMethods;
         struct RuntimeDefault {
             const Parameter* parameter;
             ExprID callee;
@@ -1229,6 +1244,7 @@ namespace AOO::Frontend {
         std::vector<std::size_t> bodies;
         std::vector<std::size_t> ownershipBodies;
         std::map<std::size_t, OwnershipScope> ownershipScopes;
+        std::map<SourceRange, SemanticTypeID> ownedPackElements;
         bool ownershipOnly = false;
     };
 } // namespace AOO::Frontend

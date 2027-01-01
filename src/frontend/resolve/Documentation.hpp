@@ -32,6 +32,7 @@ namespace AOO::Frontend {
         std::map<Site, Site> canonical;
         std::map<Site, std::vector<Text>> paragraphs;
         std::vector<Diagnostic> diagnostics;
+        std::map<FileID, std::set<Symbol, SymbolOrder>> importedNames;
 
         inline Site key(SourceRange name) const {
             Site site{name.file, name.begin};
@@ -272,7 +273,8 @@ namespace AOO::Frontend {
             return {};
         }
 
-        inline std::optional<SourceRange> resolve(const Declaration& declaration, SourceRange at, std::string_view path) const {
+        inline std::optional<SourceRange> resolve(const Declaration& declaration, SourceRange at, std::string_view path,
+            std::optional<Symbol>& imported) const {
             const auto& scope = index.graph.files.at(at.file);
             std::optional<ModuleBinding> target;
             bool declarationOnly = false;
@@ -301,7 +303,10 @@ namespace AOO::Frontend {
                         if (!ref) return {};
                         target = *ref;
                     }
-                    else if (auto it = scope.imports.find(name); it != scope.imports.end()) target = it->second;
+                    else if (auto it = scope.imports.find(name); it != scope.imports.end()) {
+                        target = it->second;
+                        imported = name;
+                    }
                     else if (auto it = scope.names.find(name); it != scope.names.end()) target = it->second;
                     else if (!scope.invalidImports.contains(name)) {
                         const auto& roots = index.graph.modules.front().children;
@@ -473,7 +478,9 @@ namespace AOO::Frontend {
                             if (isPath(path)) {
                                 const auto offset = at.end - line.size();
                                 const SourceRange range{at.file, offset + i + 2, offset + end};
-                                auto target = resolve(declaration, range, path);
+                                std::optional<Symbol> imported;
+                                auto target = resolve(declaration, range, path, imported);
+                                if (target && imported) docs.importedNames[range.file].insert(*imported);
                                 if (!target) warn(range, "doc.unknown-path", "No declaration found for " + diagnosticCode(path) + ".");
                                 text.links.push_back({base + i, base + end + 2, target});
                                 i = end + 2;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -17,6 +18,8 @@
 #include "boot/cHeaders.hpp"
 #include "frontend.hpp"
 #include "resolve/Documentation.hpp"
+#include "WarningCodes.hpp"
+#include "types/UnusedNames.hpp"
 
 namespace AOO::Boot {
     // One snapshot owns all the storage referenced by its syntax, name index
@@ -57,6 +60,7 @@ namespace AOO::Boot {
         std::optional<Frontend::GenericDefinitions> genericDefinitions;
         Frontend::MIR::Program definitionMIR;
         bool failed = false;
+        bool promoteWarnings = false;
 
         inline AnalysisSession(
             const AnalysisOptions& options,
@@ -114,7 +118,12 @@ namespace AOO::Boot {
         }
 
         inline void analyze(Stage last, bool localAST = false, bool editorHints = false, llvm::function_ref<void(const char*)> phase = {},
-            llvm::function_ref<void(Stage)> ready = {}, llvm::function_ref<void()> checkpoint = {}) {
+            llvm::function_ref<void(Stage)> ready = {}, llvm::function_ref<void()> checkpoint = {}, bool singleEditorFile = false,
+            const std::set<Frontend::FileID>* openFiles = nullptr) {
+            promoteWarnings = !editorHints && options.warnings.asErrors;
+            const bool checkUnused = last >= Stage::Types && std::ranges::any_of(Frontend::warningCodes, [&](const auto& warning) {
+                return warning.code.starts_with("unused.") && options.warnings.enabled(warning.code);
+            });
             const auto crt = effectiveCRuntime(options.crt, last == Stage::Executable ? LinkOutput::Executable : LinkOutput::None);
             if (phase) phase("parse and lower AST");
             const Frontend::CompilationTarget target{options.target, options.buildFlags, options.buildOptions};
@@ -158,7 +167,7 @@ namespace AOO::Boot {
                 index.emplace(graph, program, imports);
                 for (const auto& file : program) {
                     if (checkpoint) checkpoint();
-                    resolved.emplace(file.ast.file, Frontend::resolveNames(file, *index, names, editorHints));
+                    resolved.emplace(file.ast.file, Frontend::resolveNames(file, *index, names, editorHints, checkUnused));
                 }
                 std::optional<Frontend::DocumentationResolver> docs;
                 for (const auto& file : syntax) {
@@ -170,24 +179,43 @@ namespace AOO::Boot {
                 if (ready) ready(Stage::Names);
                 if (last >= Stage::Types) {
                     if (phase) phase("types");
-                    auto* definitions = editorHints || last >= Stage::MIR ? &genericDefinitions.emplace() : nullptr;
-                    if (definitions) definitions->ownershipOnly = !editorHints;
-                    types = Frontend::checkTypes(*index, resolved, names, options.instantiationDepth, definitions, checkpoint);
+                    auto* definitions = editorHints || checkUnused || last >= Stage::MIR ? &genericDefinitions.emplace() : nullptr;
+                    if (definitions) definitions->ownershipOnly = !editorHints && !checkUnused;
+                    types = Frontend::checkTypes(*index, resolved, names, options.instantiationDepth, definitions, checkpoint, editorHints);
                     for (auto& [file, result] : resolved) {
                         if (checkpoint) checkpoint();
                         std::erase_if(result.diagnostics, [&](const Frontend::Diagnostic& d) { return types.discarded(d.range); });
                         addModulePathHelp(result);
                     }
                     if (ready) ready(Stage::Types);
+                    if (checkUnused && !types.stopped) {
+                        if (phase) phase("unused names");
+                        Frontend::UnusedNames(*index, resolved, types, definitions, documentation, names)
+                            .check(editorHints, singleEditorFile, types.diagnostics, syntax, checkpoint);
+                    }
                     if (last >= Stage::MIR && !types.stopped) {
                         if (phase) phase("MIR");
-                        const Frontend::MIR::Options options{.checkWrappable = !this->options.unchecked, .recordImplicitCopies = editorHints};
+                        const Frontend::MIR::Options options{.checkWrappable = !this->options.unchecked, .recordImplicitCopies = editorHints,
+                            .cleanupFiles = openFiles};
                         mir = Frontend::lowerMIR(*index, resolved, names, types, options, checkpoint);
-                        if (definitions && !definitions->bodies.empty())
-                            definitionMIR = Frontend::MIR::lower(*index, resolved, names, definitions->types, options, definitions->bodies, checkpoint);
+                        if (editorHints && definitions && openFiles && !openFiles->empty()) {
+                            // Both the symbolic hints and the cleanup hovers are requested per open file.
+                            std::vector<std::size_t> openDefinitions;
+                            for (const auto body : definitions->bodies)
+                                if (openFiles->contains(definitions->types.instances[body].source.file)) openDefinitions.push_back(body);
+                            if (!openDefinitions.empty())
+                                definitionMIR = Frontend::MIR::lower(*index, resolved, names, definitions->types, options, openDefinitions, checkpoint);
+                        }
+                        if (definitions) for (auto& fn : definitionMIR.functions) {
+                            if (checkpoint) checkpoint();
+                            const auto& table = definitions->types.table;
+                            if (!fn.cleanupSites.empty() && !Frontend::MIR::validate(fn, table))
+                                Frontend::MIR::InitializationAnalysis(fn, definitionMIR, table, {}, checkpoint).run();
+                        }
                         if (definitions && !definitions->ownershipBodies.empty()) {
                             auto proof = options;
                             proof.recordImplicitCopies = false;
+                            proof.cleanupFiles = nullptr;
                             proof.checkDefinitionOwnership = true;
                             auto symbolic = Frontend::MIR::lower(*index, resolved, names, definitions->types, proof, definitions->ownershipBodies, checkpoint);
                             Frontend::GenericBodyChecks::publishIndependent(
@@ -201,7 +229,9 @@ namespace AOO::Boot {
             }
             if (phase) phase("compiler diagnostics");
             auto check = [&](const Frontend::Diagnostic& item) { failed |= item.severity == Frontend::DiagnosticSeverity::Error; };
-            forEachDiagnostic(check, [] {});
+            forEachDiagnostic(check, [&](const HeaderDiagnostic&, const std::string_view, Frontend::DiagnosticSeverity severity) {
+                failed |= severity == Frontend::DiagnosticSeverity::Error;
+            });
             if (!failed && last >= Stage::IR && cNative.units.empty() && !mir.cClosures.empty()) {
                 auto parsed = loadHeaders({}, {}, {}, crt);
                 if (!parsed->unit) failed = true;
@@ -253,14 +283,36 @@ namespace AOO::Boot {
         }
 
         template <typename Report, typename ReportHeaders>
-        inline void forEachDiagnostic(Report report, ReportHeaders reportHeaders) const {
+        inline void forEachDiagnostic(Report output, ReportHeaders reportHeaders) const {
+            const auto report = [&](const Frontend::Diagnostic& diagnostic) {
+                using Severity = Frontend::DiagnosticSeverity;
+                if (diagnostic.severity != Severity::Warning) return output(diagnostic);
+                assert(Frontend::findWarning(diagnostic.code) && "Unregistered warning code");
+                if (!options.warnings.enabled(diagnostic.code)) return;
+                if (!promoteWarnings) return output(diagnostic);
+                auto promoted = diagnostic;
+                promoted.severity = Severity::Error;
+                output(promoted);
+            };
             for (const auto& file : syntax) {
                 for (const auto& d : file.lexed.diagnostics) report(d);
                 for (const auto& d : file.parsed.diagnostics) report(d);
                 for (const auto& item : file.parsed.guardedDiagnostics)
                     if (!item.branch || (types.selected(*item.branch) && !types.discarded(item.diagnostic.range))) report(item.diagnostic);
             }
-            reportHeaders();
+            bool omitNote = false;
+            for (std::size_t i = 0; i != headerDiagnostics.items.size(); ++i) {
+                using Level = clang::DiagnosticsEngine;
+                using Severity = Frontend::DiagnosticSeverity;
+                const auto& header = headerDiagnostics.items[i];
+                if (header.level != Level::Note)
+                    omitNote = header.level == Level::Warning && !options.warnings.enabledByDefault;
+                if (omitNote) continue;
+                const auto end = i + 1 == headerDiagnostics.items.size() ? headerDiagnostics.text.size() : headerDiagnostics.items[i + 1].textBegin;
+                const auto formatted = std::string_view(headerDiagnostics.text).substr(header.textBegin, end - header.textBegin);
+                const auto error = header.level >= Level::Error || (header.level == Level::Warning && promoteWarnings);
+                reportHeaders(header, formatted, error ? Severity::Error : Severity::Warning);
+            }
             for (const auto& d : graph.diagnostics) report(d);
             for (const auto& file : program) {
                 if (auto it = resolved.find(file.ast.file); it != resolved.end())
@@ -302,7 +354,10 @@ namespace AOO::Boot {
         inline std::shared_ptr<HeaderParse> loadHeaders(const std::vector<std::filesystem::path>& files,
             const std::vector<std::string>& includePaths, const std::vector<std::string>& definitions, CRuntime crt) {
             auto parsed = parseHeaders(files, includePaths, definitions, "x86_64-pc-windows-msvc", crt, executable, edits, headerCache);
-            headerDiagnostics.items.insert(headerDiagnostics.items.end(), parsed->diagnostics.items.begin(), parsed->diagnostics.items.end());
+            for (auto item : parsed->diagnostics.items) {
+                item.textBegin += headerDiagnostics.text.size();
+                headerDiagnostics.items.push_back(std::move(item));
+            }
             headerDiagnostics.text += parsed->diagnostics.text;
             if (parsed->dependencies) headerDependencies.push_back(parsed->dependencies);
             return parsed;

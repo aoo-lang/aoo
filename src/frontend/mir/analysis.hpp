@@ -419,6 +419,9 @@ namespace AOO::Frontend::MIR {
             }
             // Once the fixed point is known, report uses once and specialize destruction points.
             diagnosing = true;
+            const auto position = [](const auto& entry) { return entry.first; };
+            std::ranges::sort(fn.cleanupSites, {}, position);
+            std::ranges::stable_sort(fn.cleanupEdges, {}, position);
             for (std::size_t i = 0; i < fn.blocks.size(); ++i) {
                 if (panicSinks[i]) continue;
                 if (!inputs[i]) {
@@ -430,6 +433,11 @@ namespace AOO::Frontend::MIR {
                 }
                 auto state = std::move(*inputs[i]);
                 auto& b = fn.blocks[i];
+                if (const auto edge = std::ranges::lower_bound(fn.cleanupEdges, i, {}, position);
+                    edge != fn.cleanupEdges.end() && edge->first == i)
+                    fn.cleanupPaths.push_back(edge->second);
+                std::size_t instruction = 0;
+                auto cleanup = std::ranges::lower_bound(fn.cleanupSites, std::pair{i, instruction}, {}, position);
                 for (auto& op : b.instructions) {
                     if (op.kind == InstructionKind::Destroy) {
                         const auto& local = state[op.place.local];
@@ -452,6 +460,12 @@ namespace AOO::Frontend::MIR {
                                 op.destructionParts.emplace_back(std::move(relative), status == initialized);
                             }
                     }
+                    if (cleanup != fn.cleanupSites.end() && cleanup->first == std::pair{i, instruction}) {
+                        if (op.destroyRoot || !op.destructionParts.empty())
+                            fn.cleanups.push_back({cleanup->second, op.place, op.destructionParts, op.destroyRoot});
+                        ++cleanup;
+                    }
+                    ++instruction;
                     apply(state, op);
                 }
                 std::erase_if(
@@ -462,6 +476,8 @@ namespace AOO::Frontend::MIR {
                 );
                 for (const auto& arg : b.exit->inputs) use(state, arg, b.exit->at);
             }
+            fn.cleanupSites.clear();
+            fn.cleanupEdges.clear();
         }
     };
 

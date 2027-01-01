@@ -10,6 +10,7 @@ from threading import Thread
 from typing import Any, BinaryIO
 
 import check_process
+from check_runner import DISABLE_UNUSED, UNUSED_CODES
 from test_frontend import check, diagnostic_messages
 
 
@@ -31,7 +32,7 @@ def frames(stream: BinaryIO, inbox: Queue[Message | Exception]) -> None:
 
 
 class Client:
-    def __init__(self, process: subprocess.Popen[bytes]):
+    def __init__(self, process: subprocess.Popen[bytes], *, unused: bool = False):
         assert process.stdin and process.stdout
         self.channel = process.stdin
         self.inbox: Queue[Message | Exception] = Queue()
@@ -39,6 +40,7 @@ class Client:
         self.next_id = 0
         self.pending: list[Message] = []
         self.capabilities: Message = {}
+        self.unused = unused
         Thread(target=frames, args=(process.stdout, self.inbox), daemon=True).start()
 
     def send(self, method: str, params: Message, request_id: str | None = None) -> None:
@@ -62,6 +64,11 @@ class Client:
             raise message
         check(message.get("jsonrpc") == "2.0" and "error" not in message, repr(message))
         check(message.get("method") in (None, "textDocument/publishDiagnostics", "workspace/inlayHint/refresh"), repr(message))
+        # Standalone documents have no program arguments. Keep the fixture
+        # diagnostics comparable with configured programs in legacy checks.
+        if not self.unused and message.get("method") == "textDocument/publishDiagnostics":
+            params = message["params"]
+            params["diagnostics"] = [issue for issue in params["diagnostics"] if issue["code"] not in UNUSED_CODES]
         return message
 
     def request(self, method: str, **params: Any) -> Any:
@@ -106,15 +113,19 @@ class Client:
 @contextmanager
 def server(compiler: Path, root: Path, programs: list[Message] | None = None, *,
            capabilities: Message | None = None, stdio: bool = False,
-           log: Path | None = None) -> Generator[Client, None, None]:
+           log: Path | None = None, unused: bool = False) -> Generator[Client, None, None]:
     command = [compiler, "lsp", "--stdio"] if stdio else [compiler, "lsp"]
     with (log.open("wb") if log else nullcontext(subprocess.PIPE)) as stderr, check_process.popen(
         command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr
     ) as process:
         try:
-            client = Client(process)
+            client = Client(process, unused=unused)
+            configured = programs or []
+            if not unused:
+                configured = [{**program, "arguments": [*DISABLE_UNUSED, *program.get("arguments", [])]}
+                              if isinstance(program.get("arguments"), list) else program for program in configured]
             response = client.request("initialize", rootUri=root.as_uri(), capabilities=capabilities or {},
-                                      initializationOptions={"programs": programs or [], "logLevel": "verbose" if log else "off"})
+                                      initializationOptions={"programs": configured, "logLevel": "verbose" if log else "off"})
             client.capabilities = response["capabilities"]
             check(client.capabilities["positionEncoding"] == "utf-16", repr(response))
             client.send("initialized", {})
@@ -137,7 +148,7 @@ def units(text: str) -> int:
 
 
 def compare(compiler: Path, path: Path, actual: list[Message], *args: str, allow_other_files: bool = False) -> None:
-    result = check_process.run([compiler, "--emit", "mir", path, *args], capture_output=True, timeout=20, check=False)
+    result = check_process.run([compiler, *DISABLE_UNUSED, "--emit", "mir", path, *args], capture_output=True, timeout=20, check=False)
     lines = path.read_text("utf-8-sig").split("\n")
     expected: list[tuple[object, ...]] = []
     issues = diagnostic_messages(result)

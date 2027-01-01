@@ -12,6 +12,7 @@
 
 #include "StageOutputs.hpp"
 #include "splashes.hpp"
+#include "WarningCodes.hpp"
 
 namespace AOO::Boot {
     struct HelpFormatter : CLI::Formatter {
@@ -149,6 +150,17 @@ namespace AOO::Boot {
             )->type_name("N")->take_last()->default_str(std::to_string(instantiationDepth))->group("COMPILATION");
             toggle("--no-wrappable-checks", unchecked, true, "Use wrapping arithmetic for runtime wrappable operations.", "COMPILATION");
             toggle("--wrappable-checks", unchecked, false, "Check runtime wrappable operations.", "COMPILATION");
+            const auto warning = [&](const char* flag, bool enabled, const char* description) {
+                each(flag, [this, flag, enabled](const std::string& code) {
+                    if (code != "all" && !Frontend::findWarning(code))
+                        throw CLI::ValidationError(flag, "Unknown warning code " + Frontend::diagnosticCode(code) + ".");
+                    warnings.set(code, enabled);
+                }, description, "CODE", "COMPILATION");
+            };
+            warning("--no-warning", false, "Disable the given warning code, or all warnings with 'all'.");
+            warning("--warning", true, "Enable the given warning code, or all warnings with 'all'.");
+            toggle("--warnings-as-errors", warnings.asErrors, true, "Treat enabled warnings as errors.", "COMPILATION");
+            toggle("--no-warnings-as-errors", warnings.asErrors, false, "Keep enabled warnings at warning severity.", "COMPILATION");
 
             repeated("-L", libraryPaths, "Add a library search directory.", "DIR", "LINKING");
             repeated("-l", libraries, "Link a named library.", "NAME", "LINKING");
@@ -195,6 +207,10 @@ namespace AOO::Boot {
             args.insert(args.end(), {"--instantiation-depth", std::to_string(instantiationDepth)});
             if (noStd) args.emplace_back("--no-std");
             if (unchecked) args.emplace_back("--no-wrappable-checks");
+            if (!warnings.enabledByDefault) args.insert(args.end(), {"--no-warning", "all"});
+            for (const auto& [code, enabled] : warnings.overrides)
+                args.insert(args.end(), {enabled ? "--warning" : "--no-warning", code});
+            if (warnings.asErrors) args.emplace_back("--warnings-as-errors");
             args.emplace_back("--");
             args.insert(args.end(), inputFiles.begin(), inputFiles.end());
             return args;

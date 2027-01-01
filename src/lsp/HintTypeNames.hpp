@@ -4,6 +4,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -123,6 +124,32 @@ namespace AOO::LSP {
                 return {};
             };
             return table.spelling(id, false, nullptr, &names);
+        }
+
+        inline std::string spellForEdit(ID id, const Frontend::ProgramTypes& types, std::span<const ID> parameters) const {
+            const auto& table = types.table;
+            if (id <= Frontend::TypeTable::inferred || table.abbreviated(id)) return {};
+            std::set<ID> visited;
+            const auto visible = [&](const auto& self, ID type) -> bool {
+                if (type <= Frontend::TypeTable::inferred) return false;
+                if (!visited.insert(type).second) return true;
+                const auto& shape = table[type];
+                using Form = Frontend::TypeForm;
+                if (shape.form == Form::Parameter) return std::ranges::find(parameters, type) != parameters.end();
+                switch (shape.form) {
+                    case Form::Nominal: case Form::Trait:
+                        if (!shape.declaration || !declarations.contains(*shape.declaration)) return false;
+                        break;
+                    case Form::TraitSelf: case Form::DependentType:
+                    case Form::ValueParameter: case Form::ValueExpression: case Form::Pack: case Form::PackElement:
+                    case Form::AliasDeclaration: case Form::TraitImplementation: case Form::Closure: return false;
+                    default: break;
+                }
+                const auto check = [&](ID part) { return self(self, part); };
+                return std::ranges::all_of(shape.parts, check) && (!shape.lengthParameter || check(*shape.lengthParameter));
+            };
+            if (!visible(visible, id)) return {};
+            return spell(id, types, Frontend::ExprID{types.files.at(file).expressions.size()}, nullptr);
         }
 
     private:

@@ -29,14 +29,15 @@ namespace AOO::Frontend {
     [[nodiscard]] inline ModuleGraph resolveModules(std::span<const ProgramFile> inputs, const Interner& interner, const CImports* headers = &CImports::empty()) {
         return ModuleResolver(inputs, interner, headers).resolve();
     }
-    [[nodiscard]] inline FileNames resolveNames(const ProgramFile& file, const NameIndex& index, const Interner& interner, bool recordAliasScopes = false) {
-        return NameResolver(file, index, interner, recordAliasScopes).resolve();
+    [[nodiscard]] inline FileNames resolveNames(const ProgramFile& file, const NameIndex& index, const Interner& interner,
+        bool recordAliasScopes = false, bool recordBindings = false) {
+        return NameResolver(file, index, interner, recordAliasScopes, recordBindings).resolve();
     }
     [[nodiscard]] inline ProgramTypes checkTypes(const NameIndex& index, const std::map<FileID, FileNames>& names, const Interner& interner,
         std::size_t depth = InstantiationLimits::defaultDepth, GenericDefinitions* definitions = nullptr,
-        llvm::function_ref<void()> checkpoint = {}
+        llvm::function_ref<void()> checkpoint = {}, bool editorActions = false
     ) {
-        return TypeChecker(index, names, interner, depth, checkpoint).check(definitions);
+        return TypeChecker(index, names, interner, depth, checkpoint).check(definitions, editorActions);
     }
     [[nodiscard]] inline MIR::Program lowerMIR(
         const NameIndex& index,

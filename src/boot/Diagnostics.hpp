@@ -25,8 +25,17 @@ namespace AOO::Boot {
         inline void write() {
             // Two diagnostics may link to each other (e.g. a generic body and its use).
             // Keep both links, but show each primary excerpt only under its own message.
-            session.forEachDiagnostic([&](const Frontend::Diagnostic& d) { primaryRanges.insert(d.range); }, [] {});
-            session.forEachDiagnostic([&](const Frontend::Diagnostic& d) { writeDiagnostic(d); }, [&] { output << session.headerDiagnostics.text; });
+            session.forEachDiagnostic([&](const Frontend::Diagnostic& d) { primaryRanges.insert(d.range); }, [](auto&&...) {});
+            session.forEachDiagnostic([&](const Frontend::Diagnostic& d) { writeDiagnostic(d); },
+                [&](const HeaderDiagnostic& header, std::string_view formatted, Frontend::DiagnosticSeverity severity) {
+                    if (header.level == clang::DiagnosticsEngine::Warning && severity == Frontend::DiagnosticSeverity::Error) {
+                        if (const auto prefix = formatted.find("warning: "); prefix != formatted.npos) {
+                            output << formatted.substr(0, prefix) << "error[c." << header.id << "]: " << formatted.substr(prefix + 9);
+                            return;
+                        }
+                    }
+                    output << formatted;
+                });
         }
 
     private:

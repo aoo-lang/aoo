@@ -247,6 +247,7 @@ namespace AOO::Frontend {
         bool checkingDefinitions = false;
         bool recordingDefinitionBranches = false;
         bool recordingAliasApplications = false;
+        bool recordEditorActions = false;
         std::size_t currentID = 0;
         std::map<Site, GenericFunction> generics, typeParameters;
         std::set<Site> visitedParameterLists;

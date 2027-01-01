@@ -20,6 +20,8 @@ from check_process import stop_children
 
 
 T = TypeVar("T")
+UNUSED_CODES = ("unused.variable", "unused.parameter", "unused.import", "unused.declaration")
+DISABLE_UNUSED = tuple(argument for code in UNUSED_CODES for argument in ("--no-warning", code))
 
 
 def add_jobs(parser: argparse.ArgumentParser) -> None:

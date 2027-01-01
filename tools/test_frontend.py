@@ -13,7 +13,7 @@ import tempfile
 from typing import TYPE_CHECKING, TypedDict
 
 import check_process
-from check_runner import CheckRunner, add_jobs, task
+from check_runner import DISABLE_UNUSED, CheckRunner, add_jobs, task
 from stage_schema import records
 
 if TYPE_CHECKING:
@@ -141,8 +141,11 @@ def check(condition: object, message: object) -> None:
         raise ValueError(message)
 
 
-def run(executable: Path, *arguments: str | Path, shipped_std: bool = False) -> subprocess.CompletedProcess[bytes]:
+def run(executable: Path, *arguments: str | Path, shipped_std: bool = False,
+        unused: bool = False) -> subprocess.CompletedProcess[bytes]:
     flags = [] if shipped_std or "--no-std" in arguments else ["--no-std"]
+    if not unused:
+        flags.extend(DISABLE_UNUSED)
     stages = {str(value).split("=", 1)[0] for option, value in zip(arguments, arguments[1:]) if option == "--emit"}
     stages.update(str(option).split("=", 2)[1] for option in arguments if str(option).startswith("--emit="))
     timeout = 120 if shipped_std and "--no-std" not in arguments and stages & {"types", "mir"} else 20

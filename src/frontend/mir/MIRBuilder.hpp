@@ -26,6 +26,7 @@ namespace AOO::Frontend::MIR {
         Function fn;
         bool checkedArithmetic;
         bool recordImplicitCopies;
+        bool recordCleanupSites;
         bool definition;
         llvm::function_ref<void()> checkpoint;
 
@@ -197,19 +198,28 @@ namespace AOO::Frontend::MIR {
             return p;
         }
 
-        inline void cleanupLocals(const std::vector<LocalID>& scope, SourceRange at) {
+        inline void cleanupLocals(const std::vector<LocalID>& scope, SourceRange at, std::optional<CleanupSite> site = {}) {
+            const auto destroy = [&](Place place) {
+                const auto& local = fn.locals[place.local];
+                if (recordCleanupSites && site && open() && !local.temporary && !local.name.empty())
+                    fn.cleanupSites.emplace_back(std::pair{current, fn.blocks[current].instructions.size()}, *site);
+                emit({InstructionKind::Destroy, std::move(place), at, "remaining"});
+            };
             for (auto id : std::views::reverse(scope)) {
-                if (fn.locals[id].owned) emit({InstructionKind::Destroy, root(id), at, "remaining"});
-                for (const auto& p : std::views::reverse(fn.locals[id].contract)) emit({InstructionKind::Destroy, p, at, "remaining"});
+                if (fn.locals[id].owned) destroy(root(id));
+                for (const auto& p : std::views::reverse(fn.locals[id].contract)) destroy(p);
                 emit({InstructionKind::Dead, root(id), at});
             }
         }
 
-        inline void cleanup(std::size_t depth, SourceRange at) {
-            for (auto i = scopes.size(); i > depth; --i) cleanupLocals(scopes[i - 1], at);
+        inline void cleanup(std::size_t depth, SourceRange at, std::optional<CleanupSite> site = {}) {
+            for (auto i = scopes.size(); i > depth; --i) cleanupLocals(scopes[i - 1], at, site);
         }
 
-        inline void pop(SourceRange at) { cleanup(scopes.size() - 1, at); scopes.pop_back(); }
+        inline void pop(SourceRange at, std::optional<CleanupSite> site = {}) {
+            cleanup(scopes.size() - 1, at, site);
+            scopes.pop_back();
+        }
 
         inline void suspend(Exit exit) {
             for (const auto& scope : scopes)
@@ -455,6 +465,7 @@ namespace AOO::Frontend::MIR {
             fn{ref, {}, specialization, {}},
             checkedArithmetic(options.checkWrappable),
             recordImplicitCopies(options.recordImplicitCopies),
+            recordCleanupSites(options.cleanupFiles && options.cleanupFiles->contains(ref.file)),
             definition(definition),
             checkpoint(checkpoint)
         {}

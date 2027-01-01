@@ -43,6 +43,7 @@ namespace AOO::Backend {
         std::vector<std::string> libraryPaths, libraries;
         CRuntime crt = CRuntime::Static;
         WindowsSubsystem subsystem = WindowsSubsystem::Console;
+        Frontend::WarningOptions warnings;
     };
 
     namespace detail {
@@ -137,8 +138,10 @@ namespace AOO::Backend {
             std::string diagnostics;
             llvm::raw_string_ostream log(diagnostics);
             auto result = lld::lldMain(args, log, log, {{lld::WinLink, &lld::coff::link}});
-            auto messages = reportLinkDiagnostics(diagnostics, options.crt, errors);
+            bool promoted = false;
+            auto messages = reportLinkDiagnostics(diagnostics, options.crt, errors, options.warnings, promoted);
             if (result.retCode) throw std::runtime_error("COFF link failed (requires MSVC and Windows SDK libraries):\n" + messages);
+            if (promoted) throw std::runtime_error("COFF link failed because warnings are treated as errors.");
             auto image = llvm::MemoryBuffer::getFile(utf8(exe), false);
             if (!image) throw std::system_error(image.getError());
             publish((*image)->getBuffer(), destination);

@@ -6,6 +6,7 @@ const { runInNewContext } = require("node:vm");
 const ts = require("typescript");
 
 const DiagnosticSeverity = { Error: 0, Warning: 1, Hint: 3 };
+const DiagnosticTag = { Unnecessary: 1 };
 
 function createClient(output = {}, level = "off", runtime = {}) {
     const changes = new Set(), closes = new Set();
@@ -64,7 +65,7 @@ function createClient(output = {}, level = "off", runtime = {}) {
         runInNewContext(outputText, {
             exports, performance, setTimeout, clearTimeout, ...runtime,
             require(name) {
-                if (name === "vscode") return { DiagnosticSeverity, CancellationTokenSource, CancellationError,
+                if (name === "vscode") return { DiagnosticSeverity, DiagnosticTag, CancellationTokenSource, CancellationError,
                     FoldingRange, Position, InlayHint, workspace };
                 if (name === "vscode-languageclient/node") return { LanguageClient };
                 if (name === "./editRequests") return load("editRequests");
@@ -88,7 +89,7 @@ function createClient(output = {}, level = "off", runtime = {}) {
     });
 }
 
-test("unreachable and ignored-modifier AOO warnings are shown as hints", () => {
+test("AOO warnings tagged unnecessary are shown as hints", () => {
     const client = createClient();
     const warning = {
         source: "aoo", code: "flow.unreachable", severity: DiagnosticSeverity.Warning, tags: [1],
@@ -96,14 +97,15 @@ test("unreachable and ignored-modifier AOO warnings are shown as hints", () => {
     };
     const linked = { ...warning, code: { value: warning.code, target: "file:///docs" } };
     const modifier = { ...warning, code: "parse.ignored-compiler-identifier", message: "Ignored modifier.", range: { start: 5, end: 16 } };
+    const unused = { ...warning, code: "unused.variable", message: "The variable is never used." };
     const unchanged = [
         { ...warning, source: "other" },
         { ...warning, severity: DiagnosticSeverity.Error },
         { ...warning, code: "flow.never-returns", tags: [] },
         { ...warning, code: "own.self-assignment", tags: [] }
     ];
-    const expected = [warning, linked, modifier].map(item => ({ ...item, severity: DiagnosticSeverity.Hint }));
-    const input = structuredClone([warning, linked, modifier, ...unchanged]);
+    const expected = [warning, linked, modifier, unused].map(item => ({ ...item, severity: DiagnosticSeverity.Hint }));
+    const input = structuredClone([warning, linked, modifier, unused, ...unchanged]);
     const forwarded = [];
     client.middleware.handleDiagnostics("file:///a.aoo", input, (uri, items) => forwarded.push([uri, items]));
     assert.deepEqual(forwarded, [["file:///a.aoo", [...expected, ...unchanged]]]);

@@ -80,7 +80,8 @@ namespace AOO::Frontend {
             }
         }
 
-        inline ProgramTypes check(GenericDefinitions* definitions = nullptr) try {
+        inline ProgramTypes check(GenericDefinitions* definitions = nullptr, bool editorActions = false) try {
+            recordEditorActions = editorActions;
             recordingAliasApplications = definitions != nullptr;
             auto displayNames = std::make_shared<ConstantDisplayNames>();
             for (const auto& [site, members] : index.members) {
@@ -631,6 +632,25 @@ namespace AOO::Frontend {
                     checker.result.diagnostics.resize(before);
                     return iterations;
                 }, [&](SourceRange binding) { return typePackBinding(binding); }, result, definitionDependencies, checkpoint);
+            if (recordEditorActions && !result.requiredMethods.empty()) {
+                std::multimap<Site, const GenericImplementation*> patterns;
+                for (const auto& pattern : implementationPatterns)
+                    patterns.emplace(Site{pattern.declaration.file, pattern.declaration.declaration.index}, &pattern);
+                bool limited = false;
+                for (auto& [at, missing] : result.requiredMethods) {
+                    if (!missing.consistent || missing.methods.empty()) continue;
+                    const auto [first, last] = patterns.equal_range({missing.implementation.file, missing.implementation.declaration.index});
+                    for (auto it = first; it != last && missing.consistent; ++it) {
+                        if (checkpoint) checkpoint();
+                        try {
+                            missing.consistent = !limited && reflectionEvaluation().independentRequiredSignatures(missing, *it->second);
+                        } catch (const InstantiationLimit&) {
+                            limited = true;
+                            missing.consistent = false;
+                        }
+                    }
+                }
+            }
             if (definitions || !definitionDependencies.bodies.empty() || !parametricBindings.empty()) {
                 TypeChecker evaluation = *this;
                 std::vector<Diagnostic> independent;

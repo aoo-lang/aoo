@@ -12,7 +12,7 @@ import struct
 import subprocess
 
 import check_process
-from check_runner import CheckRunner, add_jobs, isolated, task
+from check_runner import DISABLE_UNUSED, CheckRunner, add_jobs, isolated, task
 from stage_schema import Validator, is_array, is_object, records
 from test_frontend import RunnerOptions, check, diagnostic_messages
 from test_mir import functions as mir_functions
@@ -66,6 +66,10 @@ def invoke(exe: Path, *args: str | Path, cwd: Path, env: dict[str, str] | None =
     return check_process.run([exe, *args], capture_output=True, cwd=cwd, env=env, timeout=timeout, check=False)
 
 
+def compile_command(compiler: Path, *args: str | Path, cwd: Path, timeout: float = 60) -> subprocess.CompletedProcess[bytes]:
+    return invoke(compiler, *DISABLE_UNUSED, *args, cwd=cwd, timeout=timeout)
+
+
 # Some run cases intentionally test compile-time assertions and discarded code.
 # List the exact source lines, keeping every other warning a test failure.
 UNREACHABLE = {
@@ -95,7 +99,7 @@ UNREACHABLE = {
 
 
 def compile_ok(compiler: Path, cwd: Path, *args: str | Path, unreachable: tuple[int, ...] = (), timeout: float = 60) -> bytes:
-    result = invoke(compiler, *args, cwd=cwd, timeout=timeout)
+    result = compile_command(compiler, *args, cwd=cwd, timeout=timeout)
     source = str(args[0]) if isinstance(args[0], Path) else "<literal-code>"
     expected = [(source, line, "warning", "flow.unreachable") for line in unreachable]
     actual = [(m[1], int(m[2]), m[6], m[7]) for m, _ in diagnostic_messages(result)]
@@ -140,11 +144,11 @@ def outputs(compiler: Path, cwd: Path) -> None:
     image = cwd / "existing.exe"
     image.write_bytes(b"original")
     for code in ("module library;", "i32 main() { ... }", "i32 main() => 2147483647 + 1;"):
-        result = invoke(compiler, "--literal-code", code, "--no-wrappable-checks", "--output", image, cwd=cwd)
+        result = compile_command(compiler, "--literal-code", code, "--no-wrappable-checks", "--output", image, cwd=cwd)
         check(result.returncode and result.stderr and image.read_bytes() == b"original", f"failed output replaced for {code}")
     copied = cwd / "input.aoo"
     copied.write_bytes(sample.read_bytes())
-    result = invoke(compiler, copied, "-o", copied, cwd=cwd)
+    result = compile_command(compiler, copied, "-o", copied, cwd=cwd)
     check(result.returncode and copied.read_bytes() == sample.read_bytes(), "output overwrote its source")
     help_text = compile_ok(compiler, cwd, "--help").decode()
     lines = help_text.splitlines()
@@ -160,7 +164,8 @@ def outputs(compiler: Path, cwd: Path) -> None:
         "C HEADERS": ["-I DIR", "-D NAME[=VALUE]"],
         "COMPILATION": ["--flag NAME", "--no-flag NAME", "--option NAME=VALUE",
                         "--target TARGET:{x86_64-windows-msvc}", "-O LEVEL", "--optimize-for GOAL:{speed, size}",
-                        "--instantiation-depth N", "--no-wrappable-checks", "--wrappable-checks"],
+                        "--instantiation-depth N", "--no-wrappable-checks", "--wrappable-checks",
+                        "--no-warning CODE", "--warning CODE", "--warnings-as-errors", "--no-warnings-as-errors"],
         "LINKING": ["-L DIR", "-l NAME", "--crt MODE:{static, dynamic}"],
         "WINDOWS": ["--windows-subsystem SUBSYSTEM:{console, windows}"],
         "OUTPUT": ["--emit KIND:{token, cst, ast, names, types, mir, ir, asm, obj, exe}[=PATH]", "-c", "-o, --output FILE"],
@@ -184,7 +189,7 @@ def outputs(compiler: Path, cwd: Path) -> None:
     check(bare_lines[-6] in splashes, bare.stdout.decode())
     bare_lines[-6] = lines[-6]
     check(not bare.returncode and not bare.stderr and bare_lines == lines, "no arguments did not print the help")
-    result = invoke(compiler, "-O", "2", cwd=cwd)
+    result = compile_command(compiler, "-O", "2", cwd=cwd)
     check(result.returncode == 1 and b"no input file" in result.stderr, "options without input succeeded")
 
 
@@ -245,18 +250,18 @@ def stage_outputs(compiler: Path, cwd: Path) -> None:
         (["--dump", "ast"], b"--dump"),
         (["--dump-to", "old"], b"--dump-to"),
     ):
-        result = invoke(compiler, *code, *flags, cwd=cwd)
+        result = compile_command(compiler, *code, *flags, cwd=cwd)
         check(result.returncode and error in result.stderr and not result.stdout, f"unexpected result for {flags}: {result.stderr!r}")
     check(not (cwd / "collision").exists(), "output path conflict created a file")
 
     broken = ("--literal-code", "i32 bad() => missing(); i32 main() => 0;")
     check(bool(records("ast", compile_ok(compiler, cwd, *broken, "--emit", "ast"))), "AST ran name resolution")
-    bad = invoke(compiler, *broken, "--emit", "ast", "--emit", "ir=bad.ll", cwd=cwd)
+    bad = compile_command(compiler, *broken, "--emit", "ast", "--emit", "ir=bad.ll", cwd=cwd)
     check(bad.returncode and b"type.unknown-name" in bad.stderr and records("ast", bad.stdout)
           and not (cwd / "bad.ll").exists(), "diagnostic lost the AST or published native output")
     check(b"`missing`" in bad.stderr and b"1 | " + broken[1].encode() in bad.stderr and b"^~~~~~~" in bad.stderr,
           f"missing source range in the CLI error: {bad.stderr!r}")
-    warned = invoke(compiler, "--literal-code", "i32 main() { u16 a = 1; u16 b = a as u16; return 3; }",
+    warned = compile_command(compiler, "--literal-code", "i32 main() { u16 a = 1; u16 b = a as u16; return 3; }",
                     "--emit", "types", "--emit", "ir=warn.ll", "--emit", "exe=warn.exe", cwd=cwd)
     check(warned.returncode == 0 and b"warning[type.redundant-cast]" in warned.stderr and records("types", warned.stdout)
           and (cwd / "warn.ll").stat().st_size > 0 and (cwd / "warn.exe").is_file(), f"warning suppressed output: {warned.stderr!r}")
@@ -264,11 +269,11 @@ def stage_outputs(compiler: Path, cwd: Path) -> None:
     check(invoke(cwd / "warn.exe", cwd=cwd).returncode == 3, "wrong exit code after an AOO warning")
     header = cwd / "warning.h"
     header.write_text("#warning diagnostic from C header", encoding="utf-8")
-    warned = invoke(compiler, header, "--literal-code", "i32 main() => 42;", "-o", "header-warning.exe", cwd=cwd)
+    warned = compile_command(compiler, header, "--literal-code", "i32 main() => 42;", "-o", "header-warning.exe", cwd=cwd)
     check(warned.returncode == 0 and b"diagnostic from C header" in warned.stderr and (cwd / "header-warning.exe").is_file(),
           f"C warning suppressed output: {warned.stderr!r}")
     check(invoke(cwd / "header-warning.exe", cwd=cwd).returncode == 42, "wrong exit code after a C header warning")
-    bad = invoke(compiler, "--literal-code", "u8 unused() => 300; i32 main() => 42;", "--emit", "ir", cwd=cwd)
+    bad = compile_command(compiler, "--literal-code", "u8 unused() => 300; i32 main() => 42;", "--emit", "ir", cwd=cwd)
     check(bad.returncode and b"type.literal-range" in bad.stderr and not bad.stdout, "unreachable type error was pruned")
 
 
@@ -312,7 +317,7 @@ def c_interop(compiler: Path, cwd: Path) -> int:
     for flags in ((), ("-O2",)):
         for source, inputs, expected in cases:
             image = cwd / "c-program.exe"
-            linked = invoke(compiler, CASES / f"{source}.aoo", *inputs, *flags, "-o", image, cwd=cwd)
+            linked = compile_command(compiler, CASES / f"{source}.aoo", *inputs, *flags, "-o", image, cwd=cwd)
             check(linked.returncode == 0 and not linked.stderr, linked.stderr.decode(errors="replace"))
             env = {**os.environ, "AOO_C_INTEROP_TEXT": "runtime"} if source == "c_strlen" else None
             result = invoke(image, cwd=cwd, env=env)
@@ -347,7 +352,7 @@ def empty_c_parentheses(compiler: Path, cwd: Path) -> int:
         ('void f([]i32(~i32) value) { auto x = value as u8*; }', "type.cast", "value as u8*"),
     )
     for source, code, site in invalid:
-        result = invoke(compiler, "--no-std", fixtures / "empty_parentheses.h", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, "--no-std", fixtures / "empty_parentheses.h", "--literal-code", source, "--emit", "mir", cwd=cwd)
         found = [(int(row[2]), int(row[3]), row[7]) for row, _ in diagnostic_messages(result) if row[6] == "error"]
         check(result.returncode == 1 and found == [(1, source.index(site) + 1, code)], result.stderr.decode())
     return 2
@@ -396,7 +401,7 @@ i32 main() {
         ("static", ("--crt", "dynamic", "--crt", "static")),
         ("dynamic", ("--crt", "static", "--crt", "dynamic")),
     ):
-        linked = invoke(compiler, "--literal-code", library_source, header, allocators[expected], *flags, "-o", image, cwd=cwd)
+        linked = compile_command(compiler, "--literal-code", library_source, header, allocators[expected], *flags, "-o", image, cwd=cwd)
         check(linked.returncode == 0 and not linked.stderr, linked.stderr.decode(errors="replace"))
         program = invoke(image, cwd=cwd)
         check(program.returncode == 0 and program.stdout.replace(b"\r\n", b"\n") == b"aoo\nlibrary\n"
@@ -440,7 +445,7 @@ i32 main() {
     both_calls = 'import "C":{probe, probe_other}; i32 main() { probe(17); probe_other(23); return 0; }'
 
     def link(source: str, *inputs: Path | str, names: tuple[str, ...], help: bytes = b"", fail: bool = False) -> bytes:
-        result = invoke(compiler, "--literal-code", source, header, *inputs, "-o", image, cwd=cwd)
+        result = compile_command(compiler, "--literal-code", source, header, *inputs, "-o", image, cwd=cwd)
         stderr = result.stderr
         check((result.returncode != 0) == fail, stderr.decode(errors="replace"))
         warnings = [line for line in stderr.splitlines() if line.startswith(b"warning[link.crt-mismatch]:")]
@@ -492,7 +497,7 @@ i32 main() {
         else:
             check(outcome == default_panic, repr(result))
     for option, value in (("--crt", "manual"), ("--windows-subsystem", "gui")):
-        output = invoke(compiler, option, value, "--literal-code", "i32 main() => 0;", cwd=cwd)
+        output = compile_command(compiler, option, value, "--literal-code", "i32 main() => 0;", cwd=cwd)
         check(output.returncode and option.encode() in output.stderr, output.stderr.decode(errors="replace"))
     return 28
 
@@ -515,7 +520,7 @@ def completeness_c(compiler: Path, cwd: Path) -> int:
         ('import "C":inspect_varargs; trait T {} void f(T* p) { inspect_varargs(1, p); }', "type.c-variadic-argument"),
         ('import "C":inspect_varargs; void f(u32[2] a) { inspect_varargs(1, a); }', "type.c-variadic-argument"),
     ):
-        result = invoke(compiler, header, "--no-std", "--literal-code", code, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, header, "--no-std", "--literal-code", code, "--emit", "mir", cwd=cwd)
         actual = [m[7] for m, _ in diagnostic_messages(result)]
         check(result.returncode == 1 and actual == [expected], f"{code}: {result.stderr.decode(errors='replace')}")
     origin = 'import "C":{NestedBlue, NestedRed, runtime_limit}; '
@@ -527,7 +532,7 @@ def completeness_c(compiler: Path, cwd: Path) -> int:
         ("void f(u32 n) { match n { runtime_limit {} else {} }; }", "runtime_limit {}", "type.constant-pattern"),
     ):
         source = origin + code
-        result = invoke(compiler, header, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, header, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
         issues = [(m[3], m[7]) for m, _ in diagnostic_messages(result)]
         want = [(str(source.index(marker) + 1), expected)] if marker else []
         check(result.returncode == bool(want) and issues == want, f"{code}: {result.stderr.decode(errors='replace')}")
@@ -652,7 +657,7 @@ def diverging_expressions(compiler: Path, cwd: Path) -> int:
         path.write_text(common + "".join(defs) + "i32 main() {\n" + "".join(checks) + "return 42; }", encoding="utf-8")
         for opt in ((), ("-O2",)):
             image = cwd / "exit.exe"
-            result = invoke(compiler, path, "--no-std", *opt, "-o", image, cwd=cwd)
+            result = compile_command(compiler, path, "--no-std", *opt, "-o", image, cwd=cwd)
             notes = [(int(m[2]), m[6], m[7]) for m, _ in diagnostic_messages(result)]
             check(result.returncode == 0 and notes and all(2 <= line <= len(cases) + 1 and severity == "warning" and code == "flow.unreachable"
                   for line, severity, code in notes), f"{mode}: {result.stderr.decode()}")
@@ -769,7 +774,7 @@ def c_exports_and_std(compiler: Path, cwd: Path) -> None:
 
     other = cwd / "other.aoo"
     other.write_text('module other; export "C" i32 answer() => 1;', encoding="utf-8")
-    duplicate = invoke(compiler, other, "--no-std", "--emit", "types", "--literal-code",
+    duplicate = compile_command(compiler, other, "--no-std", "--emit", "types", "--literal-code",
                        'module first; export "C" i32 answer() => 2;', cwd=cwd)
     check(duplicate.returncode == 1 and b"type.c-export-duplicate" in duplicate.stderr, "duplicate C export accepted")
 
@@ -1065,14 +1070,14 @@ def pack_and_format_errors(compiler: Path, cwd: Path) -> None:
          "void exercise() { Item item = {}; take(item); }"),
     )
     for diagnostic, source in cases:
-        result = invoke(compiler, "--no-std", "--emit", "mir", "--literal-code", source, cwd=cwd)
+        result = compile_command(compiler, "--no-std", "--emit", "mir", "--literal-code", source, cwd=cwd)
         check(result.returncode == 1 and diagnostic.encode() in result.stderr, f"{source}: {result.stderr!r}")
 
     printing = "import std:io:print; void exercise() { "
     unprintable = 'import std:io:print; type Item {} void exercise() { print(Item {}); }'
     for source, expected in ((unprintable, (b"type.constraint", b"Printable")),
                              (printing + 'print<"prefix">(1u8); }', (b"type.declaration-condition",))):
-        result = invoke(compiler, "--emit", "mir", "--literal-code", source, cwd=cwd)
+        result = compile_command(compiler, "--emit", "mir", "--literal-code", source, cwd=cwd)
         check(result.returncode == 1 and all(part in result.stderr for part in expected), f"{source}: {result.stderr!r}")
 
 
@@ -1374,14 +1379,14 @@ def function_trait_closures(compiler: Path, cwd: Path, allocator: tuple[Path, Pa
     function.write_text("module polydispatch; public trait Overlap {}\ntrait Overlap in u8() {}", encoding="utf-8")
     closure.write_text("module polydispatch; trait module:Overlap in []u8() {}", encoding="utf-8")
     for sources in ((function, closure), (closure, function)):
-        result = invoke(compiler, "--no-std", *sources, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, "--no-std", *sources, "--emit", "mir", cwd=cwd)
         diagnostics = [(row[1], int(row[2]), int(row[3]), row[7]) for row, _ in diagnostic_messages(result) if row[6] == "error"]
         check(result.returncode == 1 and diagnostics == [(str(closure), 1, 35, "type.duplicate-implementation")], result.stderr.decode())
 
     conditioned = "trait Overlap {} trait Overlap in u8() if true {} trait Overlap in []u8() if false {}\n"
     call = "bool probe() => Overlap in []u8();"
     compile_ok(compiler, cwd, "--no-std", "--literal-code", conditioned + call, "--emit", "mir")
-    result = invoke(compiler, "--no-std", "--literal-code", conditioned.replace("if false", "if true") + call, "--emit", "mir", cwd=cwd)
+    result = compile_command(compiler, "--no-std", "--literal-code", conditioned.replace("if false", "if true") + call, "--emit", "mir", cwd=cwd)
     diagnostics = [(int(row[2]), row[7]) for row, _ in diagnostic_messages(result) if row[6] == "error"]
     check(result.returncode == 1 and diagnostics == [(2, "type.duplicate-implementation")], result.stderr.decode())
     return 2
@@ -1420,7 +1425,7 @@ def reflection_runs(compiler: Path, cwd: Path) -> int:
         for flags in ((), ("-O2",)):
             image = cwd / "reflection.exe"
             mir = cwd / "reflection.jsonl"
-            compiled = invoke(compiler, *inputs, *flags, "--emit", f"mir={mir}", "--emit", f"exe={image}", cwd=cwd)
+            compiled = compile_command(compiler, *inputs, *flags, "--emit", f"mir={mir}", "--emit", f"exe={image}", cwd=cwd)
             warnings = {
                 runtime: (("factory():type:size", "type.unevaluated-path"), ("result = match input", "flow.unreachable")),
                 fixes: (("point():x:name", "type.unevaluated-path"), ("return false;", "flow.unreachable"),
@@ -1537,7 +1542,7 @@ i32 main() { check(Digit {n = 1}, Digit {n = 2}); return 0; }
 
     )
     for source, expected in cases:
-        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
         issues = tuple((int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result))
         check(result.returncode == 1 and issues == expected, result.stderr.decode())
 
@@ -1545,7 +1550,7 @@ i32 main() { check(Digit {n = 1}, Digit {n = 2}); return 0; }
     step.write_text("""module std:iterator;
 export enum Step<type Y, type R> { Yielded(Y), Returned(R) }""", encoding="utf-8")
     for source, line, column in ((step_source, 2, 42), (endless_source, 5, 5)):
-        result = invoke(compiler, "--no-std", "--literal-code", source, step, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, "--no-std", "--literal-code", source, step, "--emit", "mir", cwd=cwd)
         issues = tuple((int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result))
         check(result.returncode == 1 and issues == ((line, column, "type.iterator-step-shape"),), result.stderr.decode())
 
@@ -1554,7 +1559,7 @@ void read() {
     auto it = items();
     u32 n = it();
 }"""
-    result = invoke(compiler, "--literal-code", direct, "--emit", "mir", cwd=cwd)
+    result = compile_command(compiler, "--literal-code", direct, "--emit", "mir", cwd=cwd)
     issues = tuple((int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result))
     check(result.returncode == 1 and issues == ((4, 13, "type.mismatch"),), result.stderr.decode())
 
@@ -1608,7 +1613,7 @@ def statement_and_option_runs(compiler: Path, cwd: Path) -> int:
         ("--no-flag", "", "name"),
         ("--option", "=value", "name"),
     ):
-        result = invoke(compiler, flag, value, "--literal-code", "void main() {}", cwd=cwd)
+        result = compile_command(compiler, flag, value, "--literal-code", "void main() {}", cwd=cwd)
         check(result.returncode and expected in result.stderr.decode(), result.stderr.decode())
     source = 'import std:io:print; void f() { print("loaded"); }'
     switches = (
@@ -1619,7 +1624,7 @@ def statement_and_option_runs(compiler: Path, cwd: Path) -> int:
         (("--no-std", "--std-module", "std:io"), False),
     )
     for flags, available in switches:
-        result = invoke(compiler, *flags, "--literal-code", source, "--emit", "types", cwd=cwd)
+        result = compile_command(compiler, *flags, "--literal-code", source, "--emit", "types", cwd=cwd)
         check((result.returncode == 0) == available, (flags, result.stderr.decode()))
     run_case(compiler, cwd, "wrapping", 1, "--wrappable-checks", "--no-wrappable-checks")
     run_case(compiler, cwd, "wrapping", PANICS["wrapping"], "--no-wrappable-checks", "--wrappable-checks")
@@ -1636,7 +1641,7 @@ def syntax_comparison_diagnostics(compiler: Path, cwd: Path) -> int:
         (" /* gap */", "c.g /* gap */ ();"), (" (", "f<u8> (a);"),
     ):
         code = prefix + pattern + " }"
-        output = invoke(compiler, "--no-std", "--literal-code", code, "--emit", "types", cwd=cwd)
+        output = compile_command(compiler, "--no-std", "--literal-code", code, "--emit", "types", cwd=cwd)
         error, = diagnostic_messages(output)
         column = len(prefix) + pattern.index(marker) + 1
         check(output.returncode == 1 and error[0][7] == "parse.postfix-adjacency"
@@ -1654,21 +1659,21 @@ def syntax_comparison_diagnostics(compiler: Path, cwd: Path) -> int:
         "u32 f(u32 x, bool c) { return x + if (c) 1 else 2; }",
         "u32 f(u32 x) { return (x + ) (x); }",
     ):
-        output = invoke(compiler, "--no-std", "--literal-code", code, "--emit", "types", cwd=cwd)
+        output = compile_command(compiler, "--no-std", "--literal-code", code, "--emit", "types", cwd=cwd)
         check(b"parse.postfix-adjacency" not in output.stderr, output.stderr.decode())
     original = 'import std:io:println; void f(u8 a) { println<"dwa", "4t"> (a); }'
-    output = invoke(compiler, "--literal-code", original, "--emit", "types", cwd=cwd)
+    output = compile_command(compiler, "--literal-code", original, "--emit", "types", cwd=cwd)
     issue, = diagnostic_messages(output)
     check(issue[0][7] == "parse.postfix-adjacency" and int(issue[0][3]) == original.index(" (a)") + 1,
           output.stderr.decode())
     code = "u8 f<type T>(T s) => s [0]; void g(u8[1] a, u8[2] b) { f(a); f(b); }"
-    output = invoke(compiler, "--no-std", "--literal-code", code, "--emit", "types", cwd=cwd)
+    output = compile_command(compiler, "--no-std", "--literal-code", code, "--emit", "types", cwd=cwd)
     check([match[7] for match, _ in diagnostic_messages(output)] == ["parse.postfix-adjacency"], output.stderr.decode())
     code = "type A { public u8 x; } u8 f(A[1] s) => s [0].nope;"
-    output = invoke(compiler, "--no-std", "--literal-code", code, "--emit", "types", cwd=cwd)
+    output = compile_command(compiler, "--no-std", "--literal-code", code, "--emit", "types", cwd=cwd)
     check([match[7] for match, _ in diagnostic_messages(output)] == ["parse.postfix-adjacency", "type.unknown-member"],
           output.stderr.decode())
-    output = invoke(compiler, "--no-std", "--literal-code", "void f() {} void g() { ...f(); }",
+    output = compile_command(compiler, "--no-std", "--literal-code", "void f() {} void g() { ...f(); }",
                     "--emit", "mir", cwd=cwd)
     check([match[7] for match, _ in diagnostic_messages(output)] == ["resolve.pack-expansion"], output.stderr.decode())
     prefix = "u8 g() => 7; ^ die() { for {} } void f(i32 a, u8 b, f64 c, bool flag) { "
@@ -1679,7 +1684,7 @@ def syntax_comparison_diagnostics(compiler: Path, cwd: Path) -> int:
         "(if (if (flag) { return; } else { return; }) g() else 5) == 3",
         "3 == (if (die()) g() else 5)", "(if (die()) g() else 5) == b",
     ):
-        output = invoke(compiler, "--no-std", "--literal-code", prefix + f"bool case = {expression}; }}",
+        output = compile_command(compiler, "--no-std", "--literal-code", prefix + f"bool case = {expression}; }}",
                         "--emit", "types", cwd=cwd)
         check(output.returncode == 0 and all(match[6] == "warning" for match, _ in diagnostic_messages(output)),
               output.stderr.decode())
@@ -1688,7 +1693,7 @@ def syntax_comparison_diagnostics(compiler: Path, cwd: Path) -> int:
                "bool test<type T>(T x) => x < ((3)); bool f(u8 x) => test(x);", "--emit", "types")
     for expression, expected in (("b < (300)", "type.literal-range"), ("b < 300", "type.literal-range"),
                                  ("(if (die()) g() else 1 / 0) == 3", "type.literal-zero")):
-        output = invoke(compiler, "--no-std", "--literal-code", prefix + f"bool case = {expression}; }}",
+        output = compile_command(compiler, "--no-std", "--literal-code", prefix + f"bool case = {expression}; }}",
                         "--emit", "types", cwd=cwd)
         issue, = diagnostic_messages(output)
         check(issue[0][7] == expected, output.stderr.decode())
@@ -1779,7 +1784,7 @@ type A6<type T> { public T v; dup = MODE if T:type:dup_auto && T:type:size == 1;
         ("type Text { ~self {} } type A<type T> { public T v; dup = auto if T:type:dup_auto && Text:type:dup_auto; } "
          "void eat<type T>(~T t) {} void f<type T>(A<T> a) { eat(a); }", ["own.missing-void-marker"]),
     ):
-        output = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        output = compile_command(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
         check([match[7] for match, _ in diagnostic_messages(output) if match[6] == "error"] == expected,
               output.stderr.decode())
         count += 1
@@ -1790,13 +1795,13 @@ def constraint_and_forwarding_diagnostics(compiler: Path, cwd: Path) -> int:
     prefix = "import std:io:println; void test(u32~>^ input) { "
     for call in ('println(f"x{input}y");', "println(input);"):
         code = prefix + call + " }"
-        result = invoke(compiler, "--literal-code", code, "--emit", "types", cwd=cwd)
+        result = compile_command(compiler, "--literal-code", code, "--emit", "types", cwd=cwd)
         issue, = diagnostic_messages(result)
         check(issue[0][7] == "type.constraint" and int(issue[0][3]) == code.index("input", len(prefix)) + 1
               and "`Printable`" in issue[1] and b"Parameter declared here" in result.stderr, result.stderr.decode())
     nested = ("import std:format:Printable; void show<Printable T>(T[] values) {} "
               "void test((u32~>^)[] values) { show(values); }")
-    result = invoke(compiler, "--literal-code", nested, "--emit", "types", cwd=cwd)
+    result = compile_command(compiler, "--literal-code", nested, "--emit", "types", cwd=cwd)
     issue, = diagnostic_messages(result)
     check(issue[0][7] == "type.constraint" and int(issue[0][3]) == nested.rindex("values") + 1, result.stderr.decode())
     path = "\n".join((
@@ -1807,13 +1812,13 @@ def constraint_and_forwarding_diagnostics(compiler: Path, cwd: Path) -> int:
         "void fourth<type T>(T x) { third(x); }",
         "void caller(u32~>^ bad) { fourth(bad); }",
     ))
-    result = invoke(compiler, "--literal-code", path, "--emit", "mir", cwd=cwd)
+    result = compile_command(compiler, "--literal-code", path, "--emit", "mir", cwd=cwd)
     notes = re.findall(r"^note: Instantiated here at <literal-code>:(\d+):", result.stderr.decode(), re.MULTILINE)
     check(notes == ["3", "4", "5", "6"], result.stderr.decode())
     for clause, expected in (("type(self):type:size > 1", []), ("N:type:size > 1", ["type.trait-required"])):
         source = ("trait S { u32 a(self); u32 b<type N>(self, N n) if " + clause + "; } "
                   "trait S in u8 { u32 a(self) => 1; }")
-        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "types", cwd=cwd)
+        result = compile_command(compiler, "--no-std", "--literal-code", source, "--emit", "types", cwd=cwd)
         check([issue[7] for issue, _ in diagnostic_messages(result)] == expected, result.stderr.decode())
     trait, override = cwd / "trait.aoo", cwd / "override.aoo"
     trait.write_text("module shapes; export trait Shape { u32 n<type T>(self, T x) => 1; } trait Shape in Shape*;",
@@ -1822,7 +1827,7 @@ def constraint_and_forwarding_diagnostics(compiler: Path, cwd: Path) -> int:
                         encoding="utf8")
     messages: list[bytes] = []
     for inputs in ((trait, override), (override, trait)):
-        result = invoke(compiler, "--no-std", *inputs, "--emit", "types", cwd=cwd)
+        result = compile_command(compiler, "--no-std", *inputs, "--emit", "types", cwd=cwd)
         issue, = diagnostic_messages(result)
         check(Path(issue[0][1]) == override and issue[0][7] == "type.trait-pointer-default"
               and b"note: Forwarding implementation" in result.stderr, result.stderr.decode())
@@ -1832,7 +1837,7 @@ def constraint_and_forwarding_diagnostics(compiler: Path, cwd: Path) -> int:
         ("trait S {} trait S in S*; trait S in S*;", "type.duplicate-implementation"),
         ("trait S { void g<type T>(self!, T value) {} } trait S in S*;", "type.trait-pointer-forwarding"),
     ):
-        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "types", cwd=cwd)
+        result = compile_command(compiler, "--no-std", "--literal-code", source, "--emit", "types", cwd=cwd)
         check([issue[7] for issue, _ in diagnostic_messages(result)] == [expected], result.stderr.decode())
     return 10
 
@@ -1861,7 +1866,7 @@ i32 main() => offset(sum(1i32) + sum(1u8) + sum(1u16));"""
     image, mir = cwd / "foreign-modifier.exe", cwd / "foreign-modifier.jsonl"
     lowerings: list[object] = []
     for code, expected in ((source, [(4, "parse.ignored-compiler-identifier"), (9, "parse.ignored-compiler-identifier")]), (plain, [])):
-        compiled = invoke(compiler, "--no-std", "--literal-code", code, "--emit", f"mir={mir}", "--emit", f"exe={image}", cwd=cwd)
+        compiled = compile_command(compiler, "--no-std", "--literal-code", code, "--emit", f"mir={mir}", "--emit", f"exe={image}", cwd=cwd)
         messages = [(int(match[2]), match[7]) for match, _ in diagnostic_messages(compiled) if match[7] != "flow.unreachable"]
         check(compiled.returncode == 0 and messages == expected, compiled.stderr.decode())
         lowerings.append(without_locations(records("mir", mir.read_bytes())))
@@ -1900,14 +1905,14 @@ def spec_rule_diagnostics(compiler: Path, cwd: Path) -> int:
         for first, second in ((query, "A:type:dup_auto"), ("A:type:dup_auto", query)):
             cases.append((f"{declarations} bool first = {first}; bool second = {second};", ["own.dup-cycle"]))
     for source, expected in cases:
-        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
         actual = [match[7] for match, _ in diagnostic_messages(result) if match[6] == "error"]
         check(result.returncode == bool(expected) and actual == expected, result.stderr.decode())
     alpha, omega = cwd / "alpha.aoo", cwd / "omega.aoo"
     alpha.write_text("module m; export type X { public u8 item; }", encoding="utf-8")
     omega.write_text("module m; export type X { public u16 item(self) => 2; } u8 g(X a) => a.item;", encoding="utf-8")
     for first, second in ((alpha, omega), (omega, alpha)):
-        result = invoke(compiler, "--no-std", first, second, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, "--no-std", first, second, "--emit", "mir", cwd=cwd)
         text = result.stderr.decode()
         issues = [match for match, _ in diagnostic_messages(result) if match[6] == "error"]
         check(result.returncode == 1 and len(issues) == 1 and issues[0][1].endswith("omega.aoo")
@@ -1936,7 +1941,7 @@ def second_round_spec_diagnostics(compiler: Path, cwd: Path) -> int:
     match_uses = ("", " u8 u() => f<8>(3);", " u8 u() => f<8>(3); u8 v() => f<20>(3);")
     cases.extend((match + use, [(1, 54, "type.unreachable-pattern")]) for use in match_uses)
     for source, expected in cases:
-        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
         actual = [(int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result) if issue[6] == "error"]
         check(result.returncode == bool(expected) and actual == expected, result.stderr.decode())
     return len(cases)
@@ -1982,7 +1987,7 @@ def third_round_spec_diagnostics(compiler: Path, cwd: Path) -> int:
                                 (1, independent.index("unknown") + 1, "type.unknown-name"),
                                 (1, independent.index("another") + 1, "type.unknown-name")]))
     for source, expected in cases:
-        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
         actual = [(int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result) if issue[6] == "error"]
         check(result.returncode == bool(expected) and actual == expected, result.stderr.decode())
     return len(cases)
@@ -2001,7 +2006,7 @@ def fourth_round_spec_diagnostics(compiler: Path, cwd: Path) -> int:
     pack = "trait S { void a<type... Ts>(self, Ts... args); } void f<type T>(T x) { S:a(x, zork := 1u8); }"
     cases.append((pack, [(1, pack.index("zork") + 1, "type.argument-name")]))
     for source, expected in cases:
-        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
         actual = [(int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result) if issue[6] == "error"]
         check(result.returncode == 1 and actual == expected, result.stderr.decode())
     return len(cases)
@@ -2038,7 +2043,7 @@ def remaining_spec_diagnostics(compiler: Path, cwd: Path) -> int:
          [(1, 108, "type.unknown-name"), (1, 135, "type.unknown-name")]),
     ))
     for source, expected in cases:
-        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
         actual = [(int(issue[2]), int(issue[3]), issue[7]) for issue, _ in diagnostic_messages(result) if issue[6] == "error"]
         check(result.returncode == bool(expected) and actual == expected, result.stderr.decode())
     return len(cases)
@@ -2046,7 +2051,7 @@ def remaining_spec_diagnostics(compiler: Path, cwd: Path) -> int:
 
 def requirement_and_void_diagnostics(compiler: Path, cwd: Path) -> None:
     def diagnostics(source: str) -> list[tuple[int, int, str]]:
-        result = invoke(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, "--no-std", "--literal-code", source, "--emit", "mir", cwd=cwd)
         return [(int(row[2]), int(row[3]), row[7]) for row, _ in diagnostic_messages(result) if row[6] == "error"]
 
     for value, suffix in (("Even in T", ""), ("Even in T", "\nvoid call() { probe<u8>(); }"),
@@ -2100,7 +2105,7 @@ def alias_member_instances(compiler: Path, cwd: Path) -> None:
 type NumRes<type T> = Res<T, u16>;
 void f(Res<u8, u8> r) { match r { NumRes:Good(v) {} Bad(e) {} }; }
 """
-    result = invoke(compiler, "--no-std", "--literal-code", invalid, "--emit", "mir", cwd=cwd)
+    result = compile_command(compiler, "--no-std", "--literal-code", invalid, "--emit", "mir", cwd=cwd)
     codes = [row[7] for row, _ in diagnostic_messages(result) if row[6] == "error"]
     check(result.returncode == 1 and codes == ["type.variant-pattern"], result.stderr.decode())
 
@@ -2145,7 +2150,7 @@ void f<type A, Holder<A> T>(A a, T holder) {
     for kind, value in (("", ""), ("E", "E:One"), ("u8", "1u8")):
         use = (f"type X {{ trait Holder<{kind}> {{ u8 put(self, {kind} value) => 1; }} }}\n"
                f"void useIt(X x) {{ f({value}, x); keep({value}); }}") if kind else ""
-        result = invoke(compiler, "--no-std", "--literal-code", source + use, "--emit", "mir", cwd=cwd)
+        result = compile_command(compiler, "--no-std", "--literal-code", source + use, "--emit", "mir", cwd=cwd)
         actual = sorted((int(row[2]), int(row[3]), row[7]) for row, _ in diagnostic_messages(result) if row[6] == "error")
         check(result.returncode == 1 and actual == expected and "  In `f<" not in result.stderr.decode(), result.stderr.decode())
 

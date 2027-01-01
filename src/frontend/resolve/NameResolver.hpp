@@ -18,12 +18,13 @@
 
 namespace AOO::Frontend {
     struct NameResolver {
-        inline NameResolver(const ProgramFile& input, const NameIndex& declarations, const Interner& names, bool recordAliasScopes) :
+        inline NameResolver(const ProgramFile& input, const NameIndex& declarations, const Interner& names, bool recordAliasScopes, bool recordBindings = false) :
             file(input),
             index(declarations),
             interner(names),
             scope(index.graph.files.at(file.ast.file)),
-            recordAliasScopes(recordAliasScopes)
+            recordAliasScopes(recordAliasScopes || recordBindings),
+            recordBindings(recordBindings)
         {}
 
         inline FileNames resolve() && {
@@ -46,6 +47,7 @@ namespace AOO::Frontend {
         const Interner& interner;
         const FileScope& scope;
         bool recordAliasScopes;
+        bool recordBindings;
         FileNames result;
         std::vector<SymbolTable<NameTarget>> locals;
         std::size_t lambdaBoundary = 0;
@@ -125,7 +127,7 @@ namespace AOO::Frontend {
         }
 
         inline void bind(const std::optional<SpelledName>& name, std::string_view kind, std::optional<ModuleBinding> identity = {},
-            bool reflectionHandle = false) {
+            bool reflectionHandle = false, bool ownsValue = true, std::string_view warningKind = {}) {
             if (!name || file.hasError(name->at.source)) return;
             const auto previous = lookup(name->symbol);
             if (previous.status != NameStatus::None && previous.status != NameStatus::Error
@@ -134,6 +136,7 @@ namespace AOO::Frontend {
                 return;
             }
             locals.back().emplace(name->symbol, NameTarget{NameStatus::Local, kind, identity, name->at.source});
+            if (recordBindings) result.bindings.push_back({*name, warningKind.empty() ? kind : warningKind, owner, ownsValue});
             if (recordAliasScopes && kind == "alias" && identity) {
                 result.localAliases.push_back({name->symbol, std::get<DeclarationRef>(*identity), aliasScope});
                 aliasScope = result.localAliases.size() - 1;
@@ -182,12 +185,22 @@ namespace AOO::Frontend {
         inline void walk(const T& value) {
             if constexpr (requires { value.visitFields([](auto, const auto&) {}); }) {
                 value.visitFields([&](std::string_view field, const auto& child) {
-                    if (field != "errors") walk(child);
+                    if (field != "errors" || recordBindings) walk(child);
                 });
             }
         }
 
-        inline void walk(const ErrorSyntax&) {}
+        inline void unknownNames() {
+            if (!recordBindings) return;
+            result.unknownNames = true;
+            for (std::size_t i = locals.size(); i > 0; --i)
+                for (const auto& [name, target] : locals[i - 1])
+                    if (target.binding && (i > lambdaBoundary || lookup(name).binding == target.binding))
+                        result.possiblyUsedBindings.insert(*target.binding);
+        }
+
+        inline void walk(const ErrorSyntax&) { unknownNames(); }
+        inline void walk(const Hole&) { unknownNames(); }
         inline void walk(const SpelledName&) {}
         inline void walk(const ImportDecl&) {}
 
@@ -210,6 +223,7 @@ namespace AOO::Frontend {
             if constexpr (std::is_same_v<ID, ExprID>)
                 if (aliasScope) result.expressionAliasScopes.insert_or_assign(id.index, *aliasScope);
             walk(node.syntax);
+            if (recordBindings) walk(node.errors);
             if constexpr (std::is_same_v<ID, ExprID> || std::is_same_v<ID, TypeID>) {
                 if (const auto name = entry(id); name && result.uses[*name].node == ASTRef{id})
                     bindSelection(*name, node.selection, whole);
@@ -610,7 +624,7 @@ namespace AOO::Frontend {
                 }
             }
         }
-        inline void walk(const Parameter& param) {
+        inline void parameter(const Parameter& param, bool callable) {
             if (param.expansion) expanding(param.at.source, param.expansionLabel, [&] { walk(param.type); });
             else if (param.pack && param.type && !bareRuntimePackName(file.ast, interner, *param.type)) {
                 expansions.push_back({param.at.source, {}});
@@ -618,8 +632,10 @@ namespace AOO::Frontend {
                 expansions.pop_back();
             } else walk(param.type);
             walk(param.defaults);
-            bind(param.name, param.receiver ? "receiver" : param.pack ? "pack" : "parameter");
+            bind(param.name, param.receiver ? "receiver" : param.pack ? "pack" : "parameter", {}, false,
+                param.transfer, callable ? "runtime-parameter" : "signature-parameter");
         }
+        inline void walk(const Parameter& param) { parameter(param, false); }
 
         inline void checkOwnedContracts(const FunctionDecl& fn) {
             if (!fn.contracts) return;
@@ -650,7 +666,7 @@ namespace AOO::Frontend {
                     walk(fn.condition);
                 });
                 for (const auto& param : fn.parameters.items)
-                    if (!param.receiver) walk(param);
+                    if (!param.receiver) parameter(param, true);
                 if constexpr (requires { fn.contracts; }) {
                     checkOwnedContracts(fn);
                     walk(fn.contracts);
@@ -777,7 +793,7 @@ namespace AOO::Frontend {
             }
         }
         inline void walk(const DeclarationStmt& stmt) { localDeclaration(stmt.declaration); }
-        inline void walk(const BlockStmt& block) { nested([&] { walk(block.statements); }); }
+        inline void walk(const BlockStmt& block) { nested([&] { walk(block.hole); walk(block.statements); }); }
 
         inline void walk(const DestructuringStmt& stmt) {
             walk(stmt.initializer);
@@ -903,6 +919,7 @@ namespace AOO::Frontend {
         }
         inline void walk(const MatchArm& arm) {
             std::optional<SpelledName> binding;
+            std::vector<SourceRange> alternatives;
             bool first = true;
             for (const auto id : arm.patterns) {
                 const auto* pattern = std::get_if<OperandPattern>(&file.ast.patterns[id.index].syntax);
@@ -912,9 +929,11 @@ namespace AOO::Frontend {
                 if (first && name) binding = *name;
                 if (!first && ((name != nullptr) != binding.has_value() || (name && name->symbol != binding->symbol)))
                     error(file.ast.patterns[id.index].source, "resolve.pattern-bindings", "Every alternative of an arm must bind the same names.");
+                else if (recordBindings && !first && name) alternatives.push_back(name->at.source);
                 first = false;
             }
             nested([&] { bind(binding, "match-payload"); walk(arm.body); });
+            if (binding && !alternatives.empty()) result.equivalentBindings.try_emplace(binding->at.source, std::move(alternatives));
         }
 
         inline void walk(const LambdaExpr& expr) {

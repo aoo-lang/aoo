@@ -42,6 +42,12 @@ namespace AOO::Frontend {
     };
 
     struct FileNames {
+        struct Binding {
+            SpelledName name;
+            std::string_view kind;
+            ASTRef owner;
+            bool ownsValue;
+        };
         struct LocalAlias {
             Symbol name;
             DeclarationRef declaration;
@@ -58,5 +64,9 @@ namespace AOO::Frontend {
         std::map<std::size_t, std::vector<Diagnostic>> compilerMessageDiagnostics;
         std::vector<LocalAlias> localAliases;
         std::map<std::size_t, std::size_t> expressionAliasScopes;
+        std::vector<Binding> bindings;
+        std::set<SourceRange> possiblyUsedBindings;
+        std::map<SourceRange, std::vector<SourceRange>> equivalentBindings;
+        bool unknownNames = false;
     };
 } // namespace AOO::Frontend

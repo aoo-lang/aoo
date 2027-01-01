@@ -363,11 +363,13 @@ namespace AOO::Frontend {
                 if (equalityPart) {
                     checked.equalityOperator = candidate.match.ref;
                     checked.equalityInstance = candidate.match.instance;
+                    checked.equalityTrait = candidate.match.trait;
                     checked.equalityReversed = candidate.right;
                 }
                 else {
                     checked.target = candidate.match.ref;
                     checked.instance = candidate.match.instance;
+                    checked.comparisonTrait = candidate.match.trait;
                     checked.comparisonReversed = candidate.right;
                 }
                 return result.table.primitive("bool");
@@ -437,6 +439,8 @@ namespace AOO::Frontend {
             checked.equalityOperator.reset();
             checked.elementEquality.clear();
             checked.equalityInstance.reset();
+            checked.comparisonTrait.reset();
+            checked.equalityTrait.reset();
             checked.equalityConversion.reset();
             checked.comparisonReversed = false;
             checked.equalityReversed = false;
@@ -821,6 +825,7 @@ namespace AOO::Frontend {
                     auto& checked = record(file, operand);
                     checked.iterationOperator = match.ref;
                     checked.iterationInstance = match.instance;
+                    checked.iterationTrait = match.trait;
                     if (signature.index <= inferred.index) return signature;
                     return result.table[signature].parts.front();
                 }

@@ -2,6 +2,7 @@
 
 #include "ExpressionOperands.hpp"
 #include "IntegerCoverage.hpp"
+#include "syntax/BodyEdits.hpp"
 
 namespace AOO::Frontend {
     template<typename Derived>
@@ -1023,7 +1024,22 @@ namespace AOO::Frontend {
             if (exhaustiveError) {
                 const auto at = closing(body.at.source);
                 const auto before = result.diagnostics.size();
-                fail(at, "type.match-exhaustive", "The match must cover every possible value.");
+                Diagnostic diagnostic{"type.match-exhaustive", "The match must cover every possible value.", at};
+                if (recordEditorActions && !speculative && !checkingDefinitions && enumeration && !remaining.empty()
+                    && (!current || (!dependentSelection && scrutinee.pattern == source))) {
+                    std::vector<std::string> arms;
+                    for (auto ref : members->variants) {
+                        const auto& variant = variantItem(ref);
+                        if (variant.name && remaining.contains(variant.name->symbol.index))
+                            arms.push_back(std::string(interner.text(variant.name->symbol)) + " {...}");
+                    }
+                    const auto source = index.files.at(file)->sourceBytes;
+                    if (!arms.empty() && at.begin < source.size() && source[at.begin] == '}') {
+                        const auto example = body.arms.empty() ? std::nullopt : std::optional{body.arms.front().at.source.begin};
+                        diagnostic.fixes.push_back({"Add missing match branches", {appendBodyItems(source, body.at.source, example, arms)}, true});
+                    }
+                }
+                fail(std::move(diagnostic));
                 markDefinitionOperation(before, at);
             }
             for (std::size_t i = 0; i < body.arms.size(); ++i)

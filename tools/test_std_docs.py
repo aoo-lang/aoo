@@ -174,7 +174,7 @@ def verify_compiler(result: subprocess.CompletedProcess[bytes], location: str, g
 def extract(executable: Path, temporary: Path) -> list[Example]:
     """Use lexer trivia to avoid interpreting comments in literals or block comments."""
     result = check_process.run([executable, "--literal-code", "i32 main() => 0;", "--emit", "token",
-                                "--emit", f"names={temporary / 'std.names'}"],
+                                "--emit", f"names={temporary / 'std.names'}", "--emit", f"types={temporary / 'std.types'}"],
                                cwd=temporary, capture_output=True, timeout=120)
     verify_compiler(result, "std/ documentation and links")
     print("Standard library documentation and links: no compiler warnings")

@@ -143,7 +143,7 @@ namespace AOO::LSP {
         inline void build(std::vector<Navigation::InlayHint>& output) {
             session.forEachDiagnostic([&](const auto& d) {
                 if (d.range.file == ast.file && d.severity == Frontend::DiagnosticSeverity::Error) errors.push_back(d.range);
-            }, [] {});
+            }, [](auto&&...) {});
             collectDefinitions();
             contextualize();
             typeNames.collect();

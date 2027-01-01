@@ -17,6 +17,9 @@
 #include "NavigationBuilder.hpp"
 #include "PerformanceLog.hpp"
 #include "SourceLocations.hpp"
+#include "HintTypeNames.hpp"
+#include "DestructionHovers.hpp"
+#include "syntax/BodyEdits.hpp"
 #include "WatchedInputs.hpp"
 #include "Workspace.hpp"
 #include "locations.hpp"
@@ -27,6 +30,90 @@ namespace AOO::LSP {
     struct DiagnosticWriter {
         SourceLocations& locations;
         Diagnostics results{};
+        std::map<Frontend::SourceRange, std::optional<Frontend::DiagnosticFix>> missingMethods;
+
+        inline std::optional<Frontend::DiagnosticFix> addMethods(Frontend::SourceRange at) {
+            const auto& session = locations.session;
+            const auto info = session.types.requiredMethods.find(at);
+            if (info == session.types.requiredMethods.end() || !info->second.consistent) return {};
+            const auto& missing = info->second;
+            const auto& implementation = missing.implementation;
+            const auto& unit = *session.index->files.at(implementation.file);
+            const auto& syntax = unit.ast.decls[implementation.declaration.index].syntax;
+            const auto* impl = std::get_if<Frontend::TraitImplementationDecl>(&syntax);
+            if (!impl || impl->forwarding || impl->body.hole) return {};
+            const auto body = impl->body.at.source;
+            if (body.file != at.file || body.end <= body.begin || body.end > unit.sourceBytes.size()
+                || unit.sourceBytes[body.end - 1] != '}') return {};
+            HintTypeNames names{session, at.file};
+            names.collect();
+            const auto& scope = session.graph.files.at(at.file);
+            const auto global = [&](Frontend::Symbol name) { return scope.names.contains(name) || scope.imports.contains(name); };
+            std::vector<std::string> stubs;
+            for (const auto& [method, type, generic] : missing.methods) {
+                if (type <= Frontend::TypeTable::inferred) return {};
+                const auto& declaration = session.index->files.at(method.file)->ast.decls[method.declaration.index].syntax;
+                const auto* fn = std::get_if<Frontend::FunctionDecl>(&declaration);
+                const auto* op = std::get_if<Frontend::OperatorDecl>(&declaration);
+                if (fn ? !fn->name || fn->condition || fn->contracts : !op || !op->operation.spelling || op->condition) return {};
+                const auto& parameters = fn ? fn->parameters : op->parameters;
+                const auto& comptime = fn ? fn->comptimeParameters : op->comptimeParameters;
+                const auto& parts = session.types.table[type].parts;
+                if (parts.size() != 1 + parameters.items.size()) return {};
+                auto signature = names.spellForEdit(parts.front(), session.types, generic);
+                if (signature.empty()) return {};
+                signature += " ";
+                if (fn) signature += session.names.text(fn->name->symbol);
+                else signature += Frontend::FunctionInstance::operatorSpelling(session.names.text(*op->operation.spelling));
+                if (comptime) {
+                    if (generic.size() != comptime->items.size()) return {};
+                    signature += "<";
+                    bool first = true;
+                    for (const auto& parameter : comptime->items) {
+                        if (!parameter.name || !parameter.category || session.names.text(*parameter.category) != "type"
+                            || parameter.constraint || parameter.pack || !parameter.defaults.empty()
+                            || global(parameter.name->symbol)) return {};
+                        if (!std::exchange(first, false)) signature += ", ";
+                        signature += "type " + std::string(session.names.text(parameter.name->symbol));
+                    }
+                    signature += ">";
+                }
+                signature += "(";
+                std::set<std::string, std::less<>> bindings;
+                for (const auto& parameter : parameters.items) if (parameter.name)
+                    bindings.emplace(session.names.text(parameter.name->symbol));
+                if (comptime) for (const auto& parameter : comptime->items)
+                    bindings.emplace(session.names.text(parameter.name->symbol));
+                const auto shadows = [&](std::string_view spelling) {
+                    const auto symbol = session.names.find(spelling);
+                    return symbol && global(*symbol);
+                };
+                for (std::size_t i = 0; i != parameters.items.size(); ++i) {
+                    const auto& parameter = parameters.items[i];
+                    if (i) signature += ", ";
+                    if (parameter.transfer) signature += "~";
+                    if (parameter.receiver) {
+                        signature += parameter.mutableReceiver ? "self!" : "self";
+                    } else {
+                        const auto spelling = names.spellForEdit(parts[i + 1], session.types, generic);
+                        if (spelling.empty() || parameter.expansion || parameter.pack || !parameter.name) return {};
+                        auto binding = std::string(session.names.text(parameter.name->symbol));
+                        if (shadows(binding)) {
+                            do binding.insert(binding.begin(), '_');
+                            while (bindings.contains(binding) || shadows(binding));
+                            bindings.insert(binding);
+                        }
+                        signature += spelling + " " + binding;
+                    }
+                }
+                stubs.push_back(signature + ") {...}");
+            }
+            if (stubs.empty()) return {};
+            const auto example = impl->body.members.empty() ? std::nullopt
+                : std::optional{unit.ast.decls[impl->body.members.front().index].source.begin};
+            return Frontend::DiagnosticFix{"Implement missing trait methods",
+                {Frontend::appendBodyItems(unit.sourceBytes, body, example, stubs)}, true};
+        }
 
         inline void add(SourceLocations::Location at, int severity, const std::string& code, std::string message, const Frontend::Diagnostic* diagnostic = nullptr) {
             json::Object item{
@@ -36,7 +123,8 @@ namespace AOO::LSP {
                 {"code", code}
             };
             if (diagnostic) {
-                if (code == "flow.unreachable" || code == Frontend::ignoredCompilerIdentifier) item["tags"] = json::Array{1}; // DiagnosticTag.Unnecessary
+                if (const auto* warning = Frontend::findWarning(code); warning && warning->unnecessary)
+                    item["tags"] = json::Array{1}; // DiagnosticTag.Unnecessary
                 if (!diagnostic->context.empty()) message += "\n" + diagnostic->context;
                 if (!diagnostic->help.empty()) message += "\nhelp: " + diagnostic->help;
                 json::Array related;
@@ -52,7 +140,15 @@ namespace AOO::LSP {
             }
             item["message"] = json::fixUTF8(message);
             auto& document = results[at.uri];
-            if (diagnostic && !diagnostic->fixes.empty()) document.addFixes(locations, at.uri, item, *diagnostic);
+            if (diagnostic && diagnostic->code == "type.trait-required") {
+                auto [fix, fresh] = missingMethods.try_emplace(diagnostic->range);
+                if (fresh) fix->second = addMethods(diagnostic->range);
+                if (fresh && fix->second) {
+                    auto withFix = *diagnostic;
+                    withFix.fixes.push_back(*fix->second);
+                    document.addFixes(locations, at.uri, item, withFix);
+                }
+            } else if (diagnostic && !diagnostic->fixes.empty()) document.addFixes(locations, at.uri, item, *diagnostic);
             document.items.push_back(std::move(item));
         }
 
@@ -74,14 +170,9 @@ namespace AOO::LSP {
                         add(locations.location(*d.outerInstantiation), 1, d.code, d.message, &linked);
                     }
                 },
-                [&] {
-                    for (const auto& d : session.headerDiagnostics.items) {
-                        using Level = clang::DiagnosticsEngine;
-                        int severity = 3;
-                        if (d.level >= Level::Error) severity = 1;
-                        else if (d.level == Level::Warning) severity = 2;
-                        add(d.location ? locations.header(*d.location) : SourceLocations::Location{primary, point()}, severity, "c." + std::to_string(d.id), d.message);
-                    }
+                [&](const Boot::HeaderDiagnostic& d, std::string_view, Frontend::DiagnosticSeverity level) {
+                    const int severity = level == Frontend::DiagnosticSeverity::Error ? 1 : d.level == clang::DiagnosticsEngine::Warning ? 2 : 3;
+                    add(d.location ? locations.header(*d.location) : SourceLocations::Location{primary, point()}, severity, "c." + std::to_string(d.id), d.message);
                 }
             );
             return std::move(results);
@@ -96,6 +187,7 @@ namespace AOO::LSP {
         WatchedInputs inputs;
         Diagnostics diagnostics;
         std::shared_ptr<const NavigationMap> navigation = std::make_shared<NavigationMap>();
+        std::map<std::string, CleanupHovers> cleanupHovers;
         std::map<std::string, std::vector<Navigation::InlayHint>> hints;
         std::map<Frontend::SourceRange, std::map<Frontend::SourceRange, SourceLocations::Location>> references;
         std::vector<std::string> runFiles;
@@ -139,6 +231,7 @@ namespace AOO::LSP {
             result.files = session.inputs.size();
             result.directoryScans = session.paths.directoryScans - program.input->paths.directoryScans;
             SourceLocations locations{workspace, session, primary, identities, std::move(openSources)};
+            std::set<Frontend::FileID> openFiles;
             std::optional<Declarations> index;
             std::map<std::string, std::unique_ptr<NavigationBuilder>> builders;
             std::shared_ptr<const NavigationMap> names;
@@ -164,6 +257,7 @@ namespace AOO::LSP {
                         if (stage == Boot::Stage::Names) {
                             snapshot->emplace(target, ResolvedNavigation(*index, locations, syntax, markdown).ordinaryNames());
                         } else {
+                            openFiles.insert(syntax.source.id());
                             auto& builder = builders[target];
                             builder = std::make_unique<NavigationBuilder>(*index, locations, syntax, markdown, pointerBits);
                             snapshot->emplace(target, builder->build(names->at(target)));
@@ -178,7 +272,7 @@ namespace AOO::LSP {
                 check();
                 if (!snapshot->empty()) publish(stage, std::move(snapshot));
             };
-            session.analyze(Boot::Stage::MIR, false, true, phase, ready, check);
+            session.analyze(Boot::Stage::MIR, false, true, phase, ready, check, program.id == 0, &openFiles);
             phase("editor diagnostics");
             result.inputs.add(session, identities);
             Boot::PathIndex<bool> runInputs;
@@ -194,6 +288,13 @@ namespace AOO::LSP {
                 for (auto& [uri, builder] : builders) {
                     check();
                     builder->hints(result.hints[uri]);
+                }
+                phase("destruction hovers");
+                for (const auto& syntax : session.syntax) for (const auto& [uri, nav] : *result.navigation) {
+                    if (nav.source.id() != syntax.source.id()) continue;
+                    check();
+                    auto hovers = DestructionHovers(session, syntax).collect(nav, check);
+                    if (!hovers.empty()) result.cleanupHovers.emplace(uri, std::move(hovers));
                 }
                 builders.clear();
                 phase("editor references");

@@ -101,13 +101,62 @@ namespace AOO::Frontend {
                     for (auto op : members.operators)
                         if (mentionsSelf(op)) fail(impl.at, "type.trait-forward", "Cannot forward an operator that uses `type(self)` outside its receiver.");
                 }
-                validateTraitMethods(owner, impl, members);
-                if (!impl.forwarded) validateTraitOperators(owner, impl, members);
+                std::vector<ProgramTypes::RequiredMethod> missing;
+                auto* actions = recordEditorActions && !speculative && !checkingDefinitions && !impl.forwarded ? &missing : nullptr;
+                validateTraitMethods(owner, impl, members, nullptr, actions);
+                if (!impl.forwarded) validateTraitOperators(owner, impl, members, nullptr, actions);
+                if (actions) {
+                    std::ranges::sort(missing, {}, [&](const auto& method) {
+                        return ast(method.declaration.file).decls[method.declaration.declaration.index].source;
+                    });
+                    auto [entry, fresh] = result.requiredMethods.try_emplace(impl.at, ProgramTypes::RequiredMethods{impl.implementation, missing});
+                    if (!fresh && (entry->second.implementation != impl.implementation
+                        || !std::ranges::equal(entry->second.methods, missing, [&](const auto& left, const auto& right) {
+                            return left.declaration == right.declaration && left.parameters == right.parameters
+                                && sameRequiredSignature(left.declaration, left.signature, right.signature);
+                        })))
+                        entry->second.consistent = false;
+                }
             }
         }
 
+        inline bool sameRequiredSignature(DeclarationRef ref, ID left, ID right) const {
+            if (left == right) return true;
+            if (left <= inferred || right <= inferred) return false;
+            const auto& syntax = syntaxOf(ref);
+            const auto* fn = std::get_if<FunctionDecl>(&syntax);
+            const auto& params = fn ? fn->parameters : std::get<OperatorDecl>(syntax).parameters;
+            const auto& a = result.table[left];
+            const auto& b = result.table[right];
+            if (a.parts.size() != 1 + params.items.size() || a.parts.size() != b.parts.size()
+                || a.parts.front() != b.parts.front() || a.transfers != b.transfers) return false;
+            // The edit spells the receiver as `self`, regardless of its type.
+            for (std::size_t i = 0; i < params.items.size(); ++i)
+                if (!params.items[i].receiver && a.parts[i + 1] != b.parts[i + 1]) return false;
+            return true;
+        }
+
+        inline bool independentRequiredSignatures(const ProgramTypes::RequiredMethods& missing, const GenericImplementation& pattern) {
+            if (result.table[pattern.trait].form != TypeForm::Trait) return false;
+            checkingDefinitions = true;
+            return std::ranges::all_of(missing.methods, [&](const auto& method) {
+                if (method.signature <= inferred) return false;
+                const auto before = result.diagnostics.size();
+                const auto symbolic = traitSignature(method.declaration, pattern.target.signature, pattern.trait, method.parameters);
+                return result.diagnostics.size() == before && sameRequiredSignature(method.declaration, method.signature, symbolic);
+            });
+        }
+
+        inline void recordRequiredMethod(DeclarationRef requirement, ID owner, ID trait, const Parameters& parameters,
+            std::vector<ProgramTypes::RequiredMethod>& missing) {
+            const auto pattern = checker().methodPattern(requirement);
+            const auto signature = !pattern || runtimePacks(parameters) ? deferred
+                : traitSignature(requirement, owner, trait, pattern->parameters);
+            missing.push_back({requirement, signature, pattern ? pattern->parameters : std::vector<ID>{}});
+        }
+
         inline void validateTraitMethods(ID owner, const ImplementedTrait& impl, const NameIndex::TypeMembers& members,
-            std::vector<DeclID>* definitionMethods = nullptr) {
+            std::vector<DeclID>* definitionMethods = nullptr, std::vector<ProgramTypes::RequiredMethod>* missing = nullptr) {
             for (const auto& [name, method] : impl.methods) {
                 const auto declared = members.names.find(name);
                 const auto& fn = std::get<FunctionDecl>(syntaxOf(method));
@@ -140,6 +189,7 @@ namespace AOO::Frontend {
                 }
                 if (def == impl.methods.end() && !fn.body) {
                     fail(impl.at, "type.trait-required", "The required method " + diagnosticCode(word) + " is missing.");
+                    if (missing) recordRequiredMethod(requirement, owner, impl.identity, fn.parameters, *missing);
                     continue;
                 }
                 if (def != impl.methods.end()) {
@@ -155,7 +205,7 @@ namespace AOO::Frontend {
         }
 
         inline void validateTraitOperators(ID owner, const ImplementedTrait& impl, const NameIndex::TypeMembers& members,
-            std::vector<DeclID>* definitionMethods = nullptr) {
+            std::vector<DeclID>* definitionMethods = nullptr, std::vector<ProgramTypes::RequiredMethod>* missing = nullptr) {
             checkMemberOperators(impl.operators, owner, impl.identity);
             const auto matching = [&](DeclarationRef ref, const std::vector<DeclarationRef>& list) -> std::optional<DeclarationRef> {
                 const auto& op = operatorDecl(ref);
@@ -176,9 +226,13 @@ namespace AOO::Frontend {
             const auto active = [&](DeclarationRef ref) {
                 return definitionMethods ? definitionMethodEnabled(ref, owner, impl.identity) : methodEnabled(ref, owner, impl.identity) != false;
             };
-            for (auto ref : members.operators)
-                if (!operatorDecl(ref).body && active(ref) && !matching(ref, impl.operators))
+            for (auto ref : members.operators) {
+                const auto& op = operatorDecl(ref);
+                if (!op.body && active(ref) && !matching(ref, impl.operators)) {
                     fail(impl.at, "type.trait-required", "A required operator is missing.");
+                    if (missing) recordRequiredMethod(ref, owner, impl.identity, op.parameters, *missing);
+                }
+            }
             for (auto ref : impl.operators) {
                 const auto declared = matching(ref, members.operators);
                 const auto at = operatorDecl(ref).operation.at.source;

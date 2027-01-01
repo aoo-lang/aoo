@@ -171,6 +171,7 @@ namespace AOO::Frontend {
         std::string title;
         std::vector<DiagnosticEdit> edits;
         bool preferred = false;
+        bool documentWide = false;
     };
 
     struct Diagnostic {

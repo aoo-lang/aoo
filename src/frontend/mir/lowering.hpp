@@ -109,7 +109,7 @@ namespace AOO::Frontend::MIR {
                 const auto& body = types.instances[i];
                 add({body.source.file, body.declaration}, i);
             }
-            if (!options.checkDefinitionOwnership) program.functions.clear();
+            if (!options.checkDefinitionOwnership && !options.cleanupFiles) program.functions.clear();
             return program;
         }
         for (auto [file, tree] : index.files)
