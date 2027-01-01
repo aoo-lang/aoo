@@ -33,6 +33,7 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # first round that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
     "expressions/indexing_and_slicing.aoo": {16: {9, 43, 46, 142, 151, 156, 166, 169}},
+    "types/type_aliases.aoo": {16: {108, 109, 113, 117, 120, 121, 122, 123, 132, 133}},
 }
 # Generator/iteration diagnostics are checked as exact sets to catch errors on nearby positive cases
 # and extra errors after recovering from a malformed loop head. Holes are filtered below.
