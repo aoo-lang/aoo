@@ -50,6 +50,7 @@ namespace AOO::LSP {
             bool fieldPack = false;
             std::optional<Frontend::TypeID> variantPayload;
             std::string nativeDocumentation;
+            std::optional<Frontend::TypeID> receiverType;
         };
 
         struct ImportBinding {
@@ -216,7 +217,8 @@ namespace AOO::LSP {
             for (const auto& param : list->items) comptimeParameter(param);
         }
 
-        inline void parameters(const Frontend::Parameters& list, Entry* owner = nullptr, const std::string& receiver = {}) {
+        inline void parameters(const Frontend::Parameters& list, Entry* owner = nullptr, const std::string& receiver = {},
+            std::optional<Frontend::TypeID> receiverType = {}) {
             if (owner) owner->runtime = &list;
             for (const auto& param : list.items) {
                 const auto at = param.at.source;
@@ -231,8 +233,10 @@ namespace AOO::LSP {
                     description = (param.transfer ? "~" : "") + receiver + (param.mutableReceiver ? "! self" : " self");
                 const auto kind = param.receiver ? Kind::Self : binding(param.at.source.file, param.type);
                 const auto label = param.transfer ? "(local) " : "(view) ";
-                if (auto* entry = add(param.name->at.source, kind, label + description, param.type))
+                if (auto* entry = add(param.name->at.source, kind, label + description, param.type)) {
                     entry->view = !param.receiver && !param.transfer;
+                    if (param.receiver) entry->receiverType = receiverType;
+                }
             }
         }
 
@@ -253,6 +257,7 @@ namespace AOO::LSP {
             std::string name;
             const Frontend::ComptimeParameterList* parameters = nullptr;
             bool outOfLineImplementation = false;
+            std::optional<Frontend::TypeID> receiverType;
         };
 
         inline void members(const Frontend::AST& ast, const std::vector<Frontend::DeclID>& body, const Owner& owner, std::map<std::size_t, Owner>& owners) {
@@ -360,7 +365,7 @@ namespace AOO::LSP {
                 if (auto* enumeration = std::get_if<Frontend::EnumDecl>(&syntax)) collectBody(*enumeration);
                 if (auto* trait = std::get_if<Frontend::TraitDecl>(&syntax)) collectBody(*trait);
                 if (auto* impl = std::get_if<Frontend::TraitImplementationDecl>(&syntax); impl && impl->target)
-                    members(ast, impl->body.members, {text(ast.types[impl->target->index].source), nullptr, true}, owners);
+                    members(ast, impl->body.members, {text(ast.types[impl->target->index].source), nullptr, true, impl->target}, owners);
             }
             for (std::size_t i = 0; i < ast.decls.size(); ++i) {
                 const auto& node = ast.decls[i];
@@ -370,6 +375,7 @@ namespace AOO::LSP {
                 }
                 const auto found = owners.find(i);
                 const auto owner = found == owners.end() ? std::string{} : found->second.name;
+                const auto receiverType = found == owners.end() ? std::nullopt : found->second.receiverType;
                 const auto prefix = owner.empty() ? std::string{} : owner + ":";
                 auto signature = [&](std::size_t end, std::optional<Frontend::SourceRange> name = {}) {
                     auto value = llvm::StringRef(text({ast.file, node.source.begin, std::max(node.source.begin, end)})).rtrim(" \t\r\n;").str();
@@ -443,7 +449,7 @@ namespace AOO::LSP {
                         if (found != owners.end() && found->second.outOfLineImplementation)
                             entry->implementedReceiver = std::pair{fn->name->at.source.begin - node.source.begin, owner.size()};
                     }
-                    parameters(fn->parameters, entry, owner);
+                    parameters(fn->parameters, entry, owner, receiverType);
                     parameters(fn->comptimeParameters, entry);
                 }
                 else if (const auto* op = std::get_if<Frontend::OperatorDecl>(&node.syntax)) {
@@ -455,7 +461,7 @@ namespace AOO::LSP {
                         entry->result = op->result;
                     }
                     parameters(op->comptimeParameters, entry);
-                    parameters(op->parameters, entry, owner);
+                    parameters(op->parameters, entry, owner, receiverType);
                 }
                 else if (const auto* type = std::get_if<Frontend::TypeDecl>(&node.syntax)) named(*type, Kind::Struct, type->body.at.source.begin);
                 else if (const auto* trait = std::get_if<Frontend::TraitDecl>(&node.syntax)) {

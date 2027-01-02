@@ -714,6 +714,60 @@ namespace AOO::LSP {
             return type == "auto" ? "" : type;
         }
 
+        inline bool independentType(Frontend::TypeID id) const {
+            const auto& syntax = ast.types[id.index].syntax;
+            if (const auto* builtin = std::get_if<Frontend::BuiltinType>(&syntax))
+                return session.names.text(builtin->spelling) != "auto";
+            if (const auto* group = std::get_if<Frontend::GroupType>(&syntax)) return independentType(group->type);
+            const auto nested = [&](const Frontend::TypeOrExpr& value) {
+                const auto* type = std::get_if<Frontend::TypeID>(&value);
+                return type && independentType(*type);
+            };
+            if (const auto* qualifier = std::get_if<Frontend::QualifierType>(&syntax)) return nested(qualifier->type);
+            if (const auto* slice = std::get_if<Frontend::SliceType>(&syntax)) return nested(slice->element);
+            if (const auto* named = std::get_if<Frontend::NamedType>(&syntax); named && !named->arguments) {
+                const auto* use = declarations.primary(ast.file, id);
+                if (use && use->target.status == Frontend::NameStatus::Builtin && use->target.kind == "type")
+                    return declarations.text(use->range) != "auto";
+                const auto* entry = use && use->target.identity ? declarations.find(*use->target.identity) : nullptr;
+                return entry && entry->topLevel && !entry->comptime
+                    && (entry->kind == SymbolKind::Struct || entry->kind == SymbolKind::Enum || entry->kind == SymbolKind::Type);
+            }
+            return false;
+        }
+
+        // Use definition facts or a fixed source type, never agreement between instances.
+        inline bool independentOperand(Frontend::ExprID id) const {
+            id = origin(id);
+            if (const auto* post = mutableMarker(id)) return independentOperand(post->operand);
+            const auto* entry = resolved[id.index];
+            if (entry && entry->receiverType) return independentType(*entry->receiverType);
+            if (const auto* fact = definitionFacts[id.index]; fact && fact->type > Frontend::TypeTable::inferred)
+                return independentDefinitionType(fact->type);
+            const auto& syntax = ast.exprs[id.index].syntax;
+            if (const auto* literal = std::get_if<Frontend::LiteralExpr>(&syntax))
+                return literal->tokenKind == Frontend::TokenKind::Integer || literal->tokenKind == Frontend::TokenKind::Float;
+            if (!std::holds_alternative<Frontend::NameExpr>(syntax)) return false;
+            if (entry) return entry->name.file == ast.file && entry->type && independentType(*entry->type);
+            const auto* use = declarations.primary(ast.file, id);
+            return use && use->target.status == Frontend::NameStatus::Builtin && use->target.kind == "literal";
+        }
+
+        inline bool independentDefinitionType(ID id) const {
+            const auto& types = session.genericDefinitions->types.table;
+            const auto concrete = [&](this const auto& concrete, ID type) -> bool {
+                using Form = Frontend::TypeForm;
+                if (type <= Frontend::TypeTable::inferred || types.abbreviated(type)) return false;
+                const auto& shape = types[type];
+                if (shape.form == Form::Parameter || shape.form == Form::ValueParameter || shape.form == Form::TraitSelf
+                    || shape.form == Form::DependentType || shape.form == Form::ValueExpression || shape.form == Form::PackElement
+                    || shape.lengthParameter || shape.dependentExpression || (shape.form == Form::Array && !shape.length)) return false;
+                return std::ranges::all_of(shape.parts, concrete) && std::ranges::all_of(shape.captures, concrete)
+                    && std::ranges::all_of(shape.elements.runs, [&](const auto& run) { return concrete(run.second); });
+            };
+            return concrete(id);
+        }
+
         inline std::string sourceOperandType(Frontend::ExprID id) {
             id = origin(id);
             if (sourceOperandTypes.empty()) return computeSourceOperandType(id);
@@ -727,6 +781,14 @@ namespace AOO::LSP {
 
         inline std::string computeSourceOperandType(Frontend::ExprID id) {
             const auto& syntax = ast.exprs[id.index].syntax;
+            if (const auto* post = mutableMarker(id)) return sourceOperandType(post->operand);
+            if (const auto* entry = resolved[id.index]; entry && entry->kind == SymbolKind::Self && independentOperand(id)) {
+                if (entry->receiverType) return text(*entry->receiverType);
+                if (const auto* fact = definitionFacts[id.index]) {
+                    const auto& types = session.genericDefinitions->types.table;
+                    return hover.spelling(types.valueType(fact->type), types, false);
+                }
+            }
             if (const auto* prefix = std::get_if<Frontend::PrefixExpr>(&syntax)) {
                 auto type = prefixType(*prefix, sourceOperandType(prefix->operand));
                 if (!type.empty()) return type;

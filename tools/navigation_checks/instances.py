@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from test_frontend import ROOT, check
-from lsp_checks.client import Message, server
+from lsp_checks.client import Client, Message, server
 
 from .inlays import hints
 from .support import (
@@ -387,6 +387,231 @@ bool shape<type T>() => Shape in T;
             if saved:
                 check(views == saved, repr((views, saved)))
             saved = views
+
+
+def condition_keywords(compiler: Path, root: Path) -> None:
+    path = root / "condition_keywords.aoo"
+    base = """type Gate { bool op if(self) => true; }
+void exercise<type T, usize N>(T value) {
+    if (value) {}
+    i32 choice = if (value) 1 else 0;
+    for value { break; }
+    for (i32! i = 0; value; i++) { break; }
+}
+void custom<type T, usize N>(T gate) {
+    if (gate) {}
+    i32 choice = if (gate) 1 else 0;
+    for gate { break; }
+    for (i32! i = 0; gate; i++) { break; }
+}
+void declaration<usize N>() if N > 0 {}
+void plain<type T>(T x) { if x {} }
+void same<type T, usize N>(T other) { if other {} }
+"""
+    first = """void first(bool b, Gate g) {
+    exercise<bool, 1>(b);
+    custom<Gate, 1>(g);
+    declaration<1>();
+    plain<bool>(b);
+    same<bool, 1>(b);
+}
+"""
+    second = """void second(bool b, Gate g) {
+    exercise<bool, 2>(b);
+    custom<Gate, 2>(g);
+    declaration<2>();
+    same<bool, 2>(b);
+}
+"""
+    uri = path.as_uri()
+    gate = {"uri": uri, "range": span(base, base.index("op if"), "op")}
+    builtin_sites = (("if (value) {}", "if"), ("choice = if (value)", "if"), ("for value", "for"),
+                     ("for (i32! i = 0; value", "for"))
+    custom_sites = tuple((snippet.replace("value", "gate"), word) for snippet, word in builtin_sites)
+    sites = (*builtin_sites, *custom_sites, ("if N > 0", "if"), ("if x", "if"), ("if other", "if"))
+
+    def views(client: Client, code: str, has_instances: bool) -> list[tuple[str | None, Message | list[Message] | None]]:
+        tokens = token_map(client, uri, code)
+        found = []
+        for snippet, word in sites:
+            at = code.index(snippet) + snippet.index(word)
+            position = point(code, at)
+            token = tokens.get((position["line"], position["character"]))
+            check(token is None, (snippet, token))
+            answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=position)
+            target = definition(client, uri, code, at)
+            if has_instances and (snippet, word) in custom_sites:
+                check(target == gate, (snippet, target))
+            found.append((hover_sections_text(answer) if answer else None, target))
+        return found
+
+    versions = ("", first, first + second, "", first + second)
+    with server(compiler, root, capabilities=MARKDOWN) as client:
+        seen = []
+        for version, calls in enumerate(versions, 1):
+            code = base + calls
+            if version == 1:
+                client.open(path, code)
+            else:
+                client.edit(path, version, code)
+            issues = client.diagnostics(path, version)
+            check(not issues, repr(issues))
+            seen.append(views(client, code, bool(calls)))
+        check(seen[0] == seen[3] and seen[2] == seen[4], repr(seen))
+        check(seen[2][-2][0] == "bool bool:op if(self) if (T = bool)\n\nBuilt-in operator.", repr(seen[2][-2]))
+        check(seen[2][-1][0] == ("bool bool:op if(self) if (T = bool, N = 1)\n"
+                                  "bool bool:op if(self) if (T = bool, N = 2)\n\nBuilt-in operator."), repr(seen[2][-1]))
+
+    with server(compiler, root, capabilities=MARKDOWN) as client:
+        code = base + first + second
+        client.open(path, code)
+        check(not client.diagnostics(path), "reopened conditional file")
+        check(views(client, code, True) == seen[2], "reopened conditional keywords differ from the edited file")
+
+
+def fixed_receiver_operators(compiler: Path, root: Path) -> None:
+    path = root / "fixed_receiver_operators.aoo"
+    code = """trait Check { void inspect<usize N>(self); }
+type Num {
+    dup = auto;
+    bool op if(self) => true;
+    Num op+(self, Num other) => {};
+}
+trait Check in bool {
+    void inspect<usize N>(self) {
+        bool copy = self;
+        if (self) {}
+        if (copy) {}
+        for (i32! i = 0; self; i++) { break; }
+        for (i32! i = 0; copy; i++) { break; }
+        bool negSelf = !self;
+        bool negCopy = !copy;
+        bool eqSelf = self == true;
+        bool eqCopy = copy == true;
+    }
+}
+trait Check in i32 {
+    void inspect<usize N>(self) {
+        i32 copy = self;
+        i32 addSelf = self + 1;
+        i32 addCopy = copy + 1;
+        i32 negSelf = -self;
+        i32 negCopy = -copy;
+        bool lessSelf = self < 3;
+        bool lessCopy = copy < 3;
+        i64 castSelf = self as i64;
+        i64 castCopy = copy as i64;
+    }
+}
+trait Check in u8[] {
+    void inspect<usize N>(self) {
+        u8[] copy = self;
+        u8 atSelf = self[0];
+        u8 atCopy = copy[0];
+        for auto a in self { u8 total = a + 1u8; }
+        for auto b in copy {}
+    }
+}
+trait Check in Num {
+    void inspect<usize N>(self) {
+        Num copy = self;
+        if (self) {}
+        if (copy) {}
+        Num sumSelf = self + self;
+        Num sumCopy = copy + copy;
+    }
+}
+type Flag = bool;
+trait Edit { void test<usize N>(self!); }
+trait Edit in Flag {
+    void test<usize N>(self!) {
+        Flag copy = self;
+        if (self) {}
+        if (copy) {}
+    }
+}
+trait Take { void consume<usize N>(~self); }
+trait Take in i32 {
+    void consume<usize N>(~self) {
+        i32 copy = self;
+        i32 owned = -self;
+        i32 other = -copy;
+    }
+}
+void call(bool! b, i32 i, u8[] s, Num n) {
+    Check:inspect<1>(b); Check:inspect<2>(b);
+    Check:inspect<1>(i); Check:inspect<2>(i);
+    Check:inspect<1>(s); Check:inspect<2>(s);
+    Check:inspect<1>(n); Check:inspect<2>(n);
+    Edit:test<1>(b!); Edit:test<2>(b!);
+    Take:consume<1>(i); Take:consume<2>(i);
+}
+"""
+    builtin = "Built-in operator."
+    with server(compiler, root, capabilities=MARKDOWN) as client:
+        client.open(path, code)
+        issues = client.diagnostics(path)
+        check(not issues, repr(issues))
+        for square, snippet, word, signature, docs in (
+            ("bool", "if ({})", "if", "bool bool:op if(self)", builtin),
+            ("bool", "for (i32! i = 0; {}", "for", "bool bool:op if(self)", builtin),
+            ("bool", "!{};", "!", "bool bool:op!(self)", builtin),
+            ("bool", "{} == true", "==", "bool bool:op==(self, bool other)", builtin),
+            ("i32", "{} + 1", "+", "i32 i32:op+(self, i32 other)", builtin),
+            ("i32", "-{};", "-", "i32 i32:op-(self)", builtin),
+            ("i32", "{} < 3", "<", "bool i32:op<(self, i32 other)", builtin),
+            ("u8[]", "{}[0]", "[", "u8* u8[]:op[](self, usize index)", builtin),
+            ("u8[]", "in {}", "in", "u8*~>void u8[]:op in(~self)", builtin),
+            ("Num", "if ({})", "if", "bool Num:op if(self)", ""),
+            ("Num", "{} + {}", "+", "Num Num:op+(self, Num other)", ""),
+            ("Flag", "if ({})", "if", "bool bool:op if(self)", builtin),
+            ("Take", "-{};", "-", "i32 i32:op-(self)", builtin),
+        ):
+            group = f"trait Check in {square} {{" if square not in ("Flag", "Take") else (
+                "trait Edit in Flag" if square == "Flag" else "trait Take in i32")
+            start = code.index(group)
+            body = code[start:code.index("\n}", start)]
+            for name in ("self", "copy"):
+                target = snippet.replace("{}", name)
+                exact(client, path, code, body, word, signature, docs, within=body.index(target) + target.index(word))
+        for name in ("self", "copy"):
+            exact(client, path, code, f"{name} as i64", "as", "i32:op i64(~self)", builtin, expression="i32 as i64")
+
+
+def dependent_receiver_operators(compiler: Path, root: Path) -> None:
+    path = root / "dependent_receiver_operators.aoo"
+    code = """type Gate { bool op if(self) => true; }
+type Box<type T> {
+    public T value;
+    public void inspect(self) { if (self.value) {} }
+}
+trait Advance { void advance<usize N>(self); }
+trait Advance in type T* {
+    void advance<usize N>(self) { auto next = self + 1; }
+}
+trait Test {
+    i32 op+(self, i32 offset);
+    void test<usize N>(self) { i32 total = self + 2; }
+}
+type First { trait Test { i32 op+(self, i32 offset) => offset; } }
+type Second { trait Test { i32 op+(self, i32 offset) => 2 * offset; } }
+void call(Box<bool> box, Box<Gate> other, i32* a, u8* b, First x, Second y) {
+    box.inspect(); other.inspect();
+    Advance:advance<1>(a); Advance:advance<2>(b);
+    Test:test<1>(x); Test:test<2>(y);
+}
+"""
+    uri = path.as_uri()
+    with server(compiler, root, capabilities=MARKDOWN) as client:
+        client.open(path, code)
+        issues = client.diagnostics(path)
+        check(not issues, repr(issues))
+        for snippet, word in (("if (self.value)", "if"), ("self + 1", "+")):
+            at = code.index(snippet) + snippet.index(word)
+            answer = client.request("textDocument/hover", textDocument={"uri": uri}, position=point(code, at))
+            check(answer and hover_sections_text(answer).count("if (") == 2, (snippet, answer))
+        exact(client, path, code, "self + 2", "+",
+              "i32 First:op+(self, i32 offset) if (N = 1)\ni32 Second:op+(self, i32 offset) if (N = 2)")
 
 
 def instance_hover_budget(compiler: Path, root: Path) -> None:

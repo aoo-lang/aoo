@@ -1075,12 +1075,14 @@ namespace AOO::LSP {
                 };
                 if (fixed(facts.file, false) || fixed(facts.declared, true)) return;
                 ObservedHover candidates;
+                const bool independent = details.independentOperand(operand);
                 for (const auto& [instance, fact] : facts.instances) {
                     auto value = iterationHover(*token, operand, fact, loop, discard, false);
                     if (value.code.empty()) continue;
                     const auto target = fact.operand ? fact.operand->iterationOperator : std::nullopt;
-                    candidates.add(instance, std::move(value.code), std::move(value.documentation), Kind::Keyword, target);
-                    if (!value.details.empty()) candidates.rows.add({}, std::move(value.details), instance);
+                    const auto context = independent ? nullptr : instance;
+                    candidates.add(context, std::move(value.code), std::move(value.documentation), Kind::Keyword, target);
+                    if (!value.details.empty()) candidates.rows.add({}, std::move(value.details), context);
                 }
                 // Keep grammatical coloring and document highlights independent of the resolved operator.
                 operatorUse(*token, candidates.targets);
@@ -1114,19 +1116,26 @@ namespace AOO::LSP {
             const auto declared = details.sourceOperandType(operand);
             if (!details.instances[operand.index].empty() && declared != "bool" && !declared.ends_with('?')) {
                 ObservedHover candidates;
+                const bool independent = details.independentOperand(operand);
                 for (const auto& [instance, value] : details.instances[operand.index]) {
                     if (value->type.index <= Frontend::TypeTable::inferred.index) continue;
+                    const auto context = independent ? nullptr : instance;
                     if (const auto* entry = value->condition ? expressionTarget(*value->condition) : nullptr) {
-                        candidates.add(instance, entry->signature, hover.documentation(entry->documentation.value_or(entry->name)), Kind::Keyword, value->condition);
+                        candidates.add(context, entry->signature, hover.documentation(entry->documentation.value_or(entry->name)), Kind::Keyword, value->condition);
                     }
                     else {
                         const auto& shape = session.types.table[value->type];
                         if (shape.name != "bool" && shape.form != Frontend::TypeForm::Nullable && shape.form != Frontend::TypeForm::TraitImplementation) continue;
                         auto type = hover.spelling(value->type);
-                        if (!type.empty()) candidates.add(instance, "bool " + type + ":op if(self)", "Built-in operator.", Kind::Keyword);
+                        if (!type.empty()) candidates.add(context, "bool " + type + ":op if(self)", "Built-in operator.", Kind::Keyword);
                     }
                 }
-                if (observed(*token, candidates, Kind::Keyword)) return;
+                if (candidates.kind) {
+                    operatorUse(*token, candidates.targets);
+                    result.hovers.try_emplace(token->begin,
+                        Navigation::Hover{*token, hover.format(candidates.rows), candidates.docs.value_or("")});
+                    return;
+                }
             }
             operatorUse(*token, expressions[operand.index].condition);
             auto value = condition(*token, operand);
@@ -1294,16 +1303,19 @@ namespace AOO::LSP {
             if (known && !custom) return false;
             ObservedHover candidates;
             if (!custom) candidates.rows.dependencies = details.dependencies(id);
+            const bool independent = details.independentOperand(left) && (!right || details.independentOperand(*right))
+                && (!index || details.independentOperand(index->index));
             for (const auto& [instance, value] : details.instances[id.index]) {
                 if (value->type.index <= Frontend::TypeTable::inferred.index) continue;
+                const auto context = independent ? nullptr : instance;
                 const auto target = value->target ? value->target : value->equalityOperator;
                 if (const auto* entry = target ? expressionTarget(*target) : nullptr) {
                     const auto docs = entry->documentation.value_or(entry->name);
                     const bool modified = entry->runtime && !entry->runtime->items.empty() && entry->runtime->items.front().mutableReceiver;
-                    candidates.add(instance, entry->signature, hover.documentation(docs), Kind::Operator, target, modified);
+                    candidates.add(context, entry->signature, hover.documentation(docs), Kind::Operator, target, modified);
                     if (value->target && value->equalityOperator && value->target != value->equalityOperator) {
                         if (const auto* equality = expressionTarget(*value->equalityOperator))
-                            candidates.add(instance, equality->signature, hover.documentation(equality->documentation.value_or(equality->name)), Kind::Operator, value->equalityOperator);
+                            candidates.add(context, equality->signature, hover.documentation(equality->documentation.value_or(equality->name)), Kind::Operator, value->equalityOperator);
                     }
                     continue;
                 }
@@ -1325,7 +1337,7 @@ namespace AOO::LSP {
                     code = returns + " " + from + ":op" + std::string(op) + "(self, " + other + " other)";
                 }
                 else code = returns + " " + from + ":op" + std::string(op) + "(self)";
-                candidates.add(instance, std::move(code), "Built-in operator.", Kind::Operator);
+                candidates.add(context, std::move(code), "Built-in operator.", Kind::Operator);
             }
             if (!observed(at, candidates, Kind::Operator)) return false;
             if (comparison) {

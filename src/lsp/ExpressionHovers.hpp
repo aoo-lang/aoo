@@ -596,7 +596,9 @@ namespace AOO::LSP {
                 return;
             }
             auto from = written(operand);
-            if (from.empty()) from = sourceOperandType(operand);
+            if (from.empty() || from == "type(self)") {
+                if (auto source = sourceOperandType(operand); !source.empty()) from = std::move(source);
+            }
             auto to = target ? text(*target) : written(id);
             if (to == "auto") to.clear();
             Results observed;
