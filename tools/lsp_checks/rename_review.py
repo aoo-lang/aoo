@@ -1,6 +1,7 @@
 """Regressions from the review of project-wide renaming."""
 
 from pathlib import Path
+import re
 
 from lsp_checks.client import server
 from lsp_checks.project_queries import apply, at, refused, rename
@@ -10,6 +11,60 @@ from test_frontend import check
 ROOT = Path(__file__).resolve().parents[2]
 ANNOTATIONS = {"workspace": {"workspaceEdit": {"changeAnnotationSupport": {}}},
                "textDocument": {"rename": {"honorsChangeAnnotations": True}}}
+
+
+def rename_reexported_names(compiler: Path, root: Path) -> None:
+    original, facade, relay, main = (root / name for name in ("geo.aoo", "facade.aoo", "relay.aoo", "main.aoo"))
+    sources = {
+        original: "module geo; export type Point { public i32 x; } export trait Flat {}",
+        facade: ("module facade; export geo:{Point as Shape, Flat as Surface}; "
+                 "public i32 inner() => 0; export module:inner as outer;"),
+        relay: "module relay; export facade:{Shape, Surface, outer}; export facade:Shape as Figure;",
+        main: ("import relay:{Shape, Surface, outer, Figure}; import module facade;\n"
+               "/// See [`Shape`] and [`facade:Shape`].\n"
+               "i32 x(Shape* p) => p->x; i32 y(facade:Shape* p) => p->x;\n"
+               "type SurfacePointer = Surface*; type Other = Figure; i32 main() => outer();"),
+    }
+    for path, source in sources.items():
+        path.write_text(source, encoding="utf-8")
+    inputs = [{"name": "reexports", "arguments": [*map(str, sources), "--no-std"]}]
+    with server(compiler, root, inputs) as client:
+        client.open(main, sources[main])
+        client.open(facade, sources[facade])
+        check(not client.diagnostics(main) and not client.diagnostics(facade), "invalid re-export fixture")
+        for old, new, path, start in (
+            ("Shape", "Form", facade, 0), ("Shape", "Form", main, 0),
+            ("Shape", "Form", main, sources[main].index("facade:Shape*")),
+            ("Surface", "Plane", main, 0), ("outer", "published", main, 0),
+            ("Point", "Vertex", facade, 0),
+        ):
+            edit = rename(client, path, sources[path], old, new, start)
+            changed = apply(edit, sources, {main: 1, facade: 1})
+            expected = {item: re.sub(rf"\b{old}\b", new, text) for item, text in sources.items()}
+            check(changed == expected, repr(changed))
+
+
+def rename_labels(compiler: Path, root: Path) -> None:
+    path = root / "labels.aoo"
+    source = """i32 sum<i32... xs>() => ...+'a(xs'a);
+i32 main() {
+    'outer: for (i32! i = 0; i < 4; i += 1) {
+        if (i < 2) continue 'outer;
+        break 'outer;
+    }
+    return sum<1, 2>();
+}"""
+    path.write_text(source, encoding="utf-8")
+    with server(compiler, root, [{"name": "labels", "arguments": [path.name, "--no-std"]}]) as client:
+        client.open(path, source)
+        check(not client.diagnostics(path), "invalid label fixture")
+        for old, selector, start in (("outer", "outer", 0), ("outer", "outer", source.index("continue")),
+                                     ("a", "a(xs", 0), ("a", "a);", 0)):
+            prepared = client.request("textDocument/prepareRename", **at(path, source, selector, start))
+            check(prepared["placeholder"] == old, repr(prepared))
+            edit = rename(client, path, source, selector, "renamed", start)
+            changed = apply(edit, {path: source}, {path: 1})[path]
+            check(changed == source.replace("'" + old, "'renamed"), changed)
 
 
 def rename_std_and_builtins(compiler: Path, root: Path) -> None:

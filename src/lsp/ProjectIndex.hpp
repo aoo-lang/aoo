@@ -83,9 +83,15 @@ namespace AOO::LSP {
         ProjectIndex index;
         std::map<Frontend::FileID, std::string> uris;
         std::map<Range, Range> aliases;
+        std::set<Range> exportAliases;
+        std::set<Range> labels;
+        bool renaming = false;
 
         inline std::optional<ProjectSpan> span(Range at) {
-            if (const auto doc = uris.find(at.file); doc != uris.end()) return ProjectSpan{doc->second, at.begin, at.end};
+            if (const auto doc = uris.find(at.file); doc != uris.end()) {
+                if (labels.contains(at) && session.sources.file(at.file).bytes()[at.begin] == '\'') ++at.begin;
+                return ProjectSpan{doc->second, at.begin, at.end};
+            }
             if (!session.imports.origin(at)) return {};
             const auto location = locations.location(at, true);
             const auto path = filePath(location.uri);
@@ -255,6 +261,31 @@ namespace AOO::LSP {
                 }
         }
 
+        inline std::set<Range> exportedAliases(std::span<const Frontend::ImportedName> roots) const {
+            std::set<Range> result;
+            std::set<std::pair<std::size_t, std::size_t>> visited;
+            std::vector<Frontend::ImportedName> pending(roots.begin(), roots.end());
+            for (std::size_t i = 0; i < pending.size(); ++i) {
+                const auto [module, name] = pending[i];
+                if (!visited.emplace(module.index, name.index).second) continue;
+                const auto& exports = session.graph.modules[module.index].reexportOrigins;
+                if (const auto found = exports.find(name); found != exports.end())
+                    for (const auto& origin : found->second) {
+                        if (origin.alias) result.insert(*origin.alias);
+                        else if (origin.source) pending.push_back(*origin.source);
+                    }
+            }
+            return result;
+        }
+
+        inline bool exportedUse(Range at, std::span<const Frontend::ImportedName> origins) {
+            if (exportAliases.empty()) return false;
+            const auto aliases = exportedAliases(origins);
+            if (aliases.empty()) return false;
+            for (const auto target : aliases) edge(at, target, target == *aliases.begin());
+            return true;
+        }
+
         inline void syntaxErrors(const Boot::AnalysisSession::Syntax& syntax) {
             const auto file = syntax.source.id();
             const auto& uri = uris.at(file);
@@ -294,9 +325,11 @@ namespace AOO::LSP {
                 for (const auto& [name, binding] : *bindings)
                     if (const auto* entry = declarations.find(binding))
                         if (auto site = span(entry->name); site && !index.files.at(site->uri).header) visible.insert(*site);
-            for (const auto& [offset, import] : scope.uses)
-                if (!aliases.contains(import.name.at.source) && import.target)
-                    if (const auto* entry = declarations.find(*import.target)) edge(import.name.at.source, entry->name, true);
+            for (const auto& [offset, import] : scope.uses) {
+                if (aliases.contains(import.name.at.source) || !import.target) continue;
+                if (renaming && import.source && exportedUse(import.name.at.source, std::span(&*import.source, 1))) continue;
+                if (const auto* entry = declarations.find(*import.target)) edge(import.name.at.source, entry->name, true);
+            }
             for (auto it = aliases.lower_bound({ast.file, 0, 0}); it != aliases.end() && it->first.file == ast.file; ++it) {
                 const auto [at, original] = *it;
                 const auto uses = scope.uses.find(original.begin);
@@ -305,6 +338,7 @@ namespace AOO::LSP {
                 index.declarations.emplace(alias, SymbolKind::Constant);
                 visible.insert(alias);
                 edge(at, at, true);
+                if (exportAliases.contains(at)) index.qualifiedNames.insert(alias);
                 if (const auto* entry = declarations.find(*uses->second.target))
                     if (const auto target = span(entry->name)) index.importOrigins[alias].insert(*target);
             }
@@ -314,6 +348,22 @@ namespace AOO::LSP {
                 if (use.target.binding && aliases.contains(*use.target.binding)) {
                     edge(use.range, *use.target.binding, true);
                     continue;
+                }
+                if (renaming) {
+                    if (use.target.kind.ends_with("-label") && use.target.binding) {
+                        index.declarations.emplace(*span(*use.target.binding), SymbolKind::Label);
+                        edge(*use.target.binding, *use.target.binding, true);
+                        edge(use.range, *use.target.binding, true);
+                        continue;
+                    }
+                    if (use.target.qualifiedModule) {
+                        const Frontend::ImportedName origin{*use.target.qualifiedModule, *use.name};
+                        if (exportedUse(use.range, std::span(&origin, 1))) continue;
+                    }
+                    if (use.target.status == Frontend::NameStatus::Import && use.target.binding) {
+                        const auto found = scope.importOrigins.find(*use.name);
+                        if (found != scope.importOrigins.end() && exportedUse(use.range, found->second)) continue;
+                    }
                 }
                 if (nav.refinedPatternNames.contains(use.range.begin)) continue;
                 const auto at = *span(use.range);
@@ -458,6 +508,18 @@ namespace AOO::LSP {
         inline ProjectIndex build(llvm::StringRef method, const std::string& uri, const json::Object* position,
             unsigned pointerBits, llvm::function_ref<void()> check) {
             const bool symbols = method == "workspace/symbol" || method == "textDocument/documentSymbol";
+            renaming = method == "textDocument/rename" || method == "textDocument/prepareRename";
+            if (renaming) {
+                for (const auto& module : session.graph.modules)
+                    for (const auto& [name, routes] : module.reexportOrigins)
+                        for (const auto& route : routes) if (route.alias) exportAliases.insert(*route.alias);
+                for (const auto& [file, names] : session.resolved)
+                    for (const auto& use : names.uses)
+                        if (use.target.kind.ends_with("-label") && use.target.binding) {
+                            labels.insert(use.range);
+                            labels.insert(*use.target.binding);
+                        }
+            }
             for (const auto& syntax : session.syntax) {
                 const auto& source = syntax.source;
                 if (source.path().starts_with('<') && !uri.starts_with("untitled:")) continue;
@@ -536,6 +598,15 @@ namespace AOO::LSP {
                     }
             for (const auto& [at, target] : session.documentation.referenceSites) {
                 const auto import = session.documentation.referenceImports.find(at);
+                if (renaming) {
+                    if (const auto found = session.documentation.referenceQualifiedNames.find(at);
+                        found != session.documentation.referenceQualifiedNames.end() && exportedUse(at, std::span(&found->second, 1))) continue;
+                    if (import != session.documentation.referenceImports.end() && !aliases.contains(import->second))
+                        if (const auto name = session.names.find(spelling(at))) {
+                            const auto& origins = session.graph.files.at(at.file).importOrigins;
+                            if (const auto found = origins.find(*name); found != origins.end() && exportedUse(at, found->second)) continue;
+                        }
+                }
                 edge(at, import != session.documentation.referenceImports.end() && aliases.contains(import->second) ? import->second : target);
             }
             session.forEachDiagnostic([&](const Frontend::Diagnostic& d) {

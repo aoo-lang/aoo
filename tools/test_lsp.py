@@ -30,7 +30,7 @@ from lsp_checks.project_queries import (
 )
 from lsp_checks.rename_review import (
     rename_current_module, rename_discarded_names, rename_generic_destructure_and_outline, rename_handles,
-    rename_parameters_and_requirements, rename_std_and_builtins,
+    rename_labels, rename_parameters_and_requirements, rename_reexported_names, rename_std_and_builtins,
 )
 from lsp_checks.sessions import subcommand, single_file, standard_library, multiple_files
 from lsp_checks.symbols import document_structure, symbol_highlights, highlight_roles
@@ -436,6 +436,8 @@ def main() -> None:
         isolated(rename_discarded_names, compiler),
         isolated(rename_parameters_and_requirements, compiler),
         isolated(rename_generic_destructure_and_outline, compiler),
+        isolated(rename_reexported_names, compiler),
+        isolated(rename_labels, compiler),
         isolated(project_symbols_and_jumps, compiler),
         isolated(header_references_and_docs, compiler),
         isolated(symbol_highlights, compiler),

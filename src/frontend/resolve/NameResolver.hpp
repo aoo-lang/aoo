@@ -358,8 +358,10 @@ namespace AOO::Frontend {
                 const auto& module = index.graph.modules[id.index];
                 const auto step = module.lookupPathStep(name.symbol, id == scope.module, base.kind == "current-module");
                 if (const auto* binding = std::get_if<ModuleBinding>(&step)) {
-                    if (std::holds_alternative<ModuleID>(*binding)) return {NameStatus::Declaration, "module", *binding};
-                    return index.describe(*binding, module.nameSites.at(name.symbol), NameStatus::Declaration);
+                    auto target = std::holds_alternative<ModuleID>(*binding) ? NameTarget{NameStatus::Declaration, "module", *binding}
+                        : index.describe(*binding, module.nameSites.at(name.symbol), NameStatus::Declaration);
+                    if (module.reexportOrigins.contains(name.symbol)) target.qualifiedModule = id;
+                    return target;
                 }
                 const auto reason = std::get<ModulePathError>(step);
                 if (reason == ModulePathError::Ambiguous) {

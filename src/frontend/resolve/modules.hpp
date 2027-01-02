@@ -72,11 +72,22 @@ namespace AOO::Frontend {
         SymbolTable<SourceRange> nameSites;
     };
 
+    struct ImportedName {
+        ModuleID module;
+        Symbol name;
+    };
+
+    struct ExportedName {
+        std::optional<ImportedName> source;
+        std::optional<SourceRange> alias;
+    };
+
     struct Module : TopLevelNames {
         std::optional<ModuleID> parent;
         std::optional<Symbol> name;
         SymbolTable<ModuleID> children;
         SymbolTable<std::vector<ModuleBinding>> exports;
+        SymbolTable<std::vector<ExportedName>> reexportOrigins;
         SymbolTable<std::vector<SourceRange>> privateSites;
         std::set<Symbol, SymbolOrder> conflictingNames;
         std::vector<DeclarationRef> implementations;
@@ -99,6 +110,7 @@ namespace AOO::Frontend {
         DeclID declaration;
         SpelledName name;
         std::optional<ModuleBinding> target;
+        std::optional<ImportedName> source{};
     };
 
     struct FileScope : TopLevelNames {
@@ -109,6 +121,7 @@ namespace AOO::Frontend {
         std::set<Symbol, SymbolOrder> invalidImports;
         std::map<SourceRange, std::optional<Symbol>> importBindings;
         SymbolTable<std::vector<SourceRange>> importsForName;
+        SymbolTable<std::vector<ImportedName>> importOrigins;
     };
 
     struct ModuleGraph {

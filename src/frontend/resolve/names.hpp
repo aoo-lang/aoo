@@ -18,6 +18,7 @@ namespace AOO::Frontend {
         std::optional<SourceRange> binding{};
         std::optional<SourceRange> outsideLambda{};
         const ReflectionItem* reflection = nullptr;
+        std::optional<ModuleID> qualifiedModule{};
     };
 
     struct NameUse {

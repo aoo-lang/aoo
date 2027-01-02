@@ -597,6 +597,12 @@ namespace AOO::Frontend {
                     }
                     entries.push_back({binding, rule.at, true, rule.own});
                     bindName(owner, key, binding, rule.at);
+                    if (rule.aliasSite || (!rule.own && (rule.selection == Selection::Item || rule.selection == Selection::Items)))
+                        owner.reexportOrigins[key].push_back({
+                            !rule.own && (rule.selection == Selection::Item || rule.selection == Selection::Items)
+                                ? std::optional{ImportedName{rule.target, name}} : std::nullopt,
+                            rule.aliasSite ? std::optional{rule.at} : std::nullopt
+                        });
                     return;
                 }
                 if (local != scope.names.end()) {
@@ -612,10 +618,16 @@ namespace AOO::Frontend {
                 if (it->second == binding) {
                     if (!wildcard) scope.importBindings.try_emplace(rule.at, key);
                     scope.importsForName[key].push_back(rule.at);
+                    if (rule.selection == Selection::Item || rule.selection == Selection::Items)
+                        scope.importOrigins[key].push_back({rule.target, name});
                 }
             };
             const auto item = [&](Symbol name, const ModuleBinding& binding) {
-                if (rule.itemSite) scope.uses.at(*rule.itemSite).target = binding;
+                if (rule.itemSite) {
+                    auto& use = scope.uses.at(*rule.itemSite);
+                    use.target = binding;
+                    if (!rule.own) use.source = ImportedName{rule.target, name};
+                }
                 if (rule.aliasSite) scope.uses.at(*rule.aliasSite).target = binding;
                 insert(name, binding);
             };

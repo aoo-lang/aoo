@@ -35,6 +35,7 @@ namespace AOO::Frontend {
         std::map<FileID, std::set<Symbol, SymbolOrder>> importedNames;
         std::map<SourceRange, SourceRange> referenceSites;
         std::map<SourceRange, SourceRange> referenceImports;
+        std::map<SourceRange, ImportedName> referenceQualifiedNames;
 
         inline Site key(SourceRange name) const {
             Site site{name.file, name.begin};
@@ -277,7 +278,8 @@ namespace AOO::Frontend {
 
         inline std::optional<SourceRange> resolve(const Declaration& declaration, SourceRange at, std::string_view path,
             std::optional<Symbol>& imported, std::vector<std::pair<SourceRange, SourceRange>>& references,
-            std::optional<std::pair<SourceRange, SourceRange>>& import) const {
+            std::optional<std::pair<SourceRange, SourceRange>>& import,
+            std::vector<std::pair<SourceRange, ImportedName>>& qualified) const {
             const auto& scope = index.graph.files.at(at.file);
             const auto original = path;
             std::optional<ModuleBinding> target;
@@ -329,10 +331,12 @@ namespace AOO::Frontend {
                     }
                 }
                 else if (const auto* id = std::get_if<ModuleID>(&*target)) {
-                    auto step = index.graph.modules[id->index].lookupPathStep(name, *id == scope.module, declarationOnly);
+                    const auto& module = index.graph.modules[id->index];
+                    auto step = module.lookupPathStep(name, *id == scope.module, declarationOnly);
                     declarationOnly = false;
                     const auto* binding = std::get_if<ModuleBinding>(&step);
                     if (!binding) return {};
+                    if (module.reexportOrigins.contains(name)) qualified.emplace_back(site, ImportedName{*id, name});
                     target = *binding;
                 }
                 else return {};
@@ -497,10 +501,12 @@ namespace AOO::Frontend {
                                 std::optional<Symbol> imported;
                                 std::vector<std::pair<SourceRange, SourceRange>> references;
                                 std::optional<std::pair<SourceRange, SourceRange>> import;
-                                auto target = resolve(declaration, range, path, imported, references, import);
+                                std::vector<std::pair<SourceRange, ImportedName>> qualified;
+                                auto target = resolve(declaration, range, path, imported, references, import, qualified);
                                 if (target) {
                                     docs.referenceSites.insert(references.begin(), references.end());
                                     if (import) docs.referenceImports.insert(*import);
+                                    docs.referenceQualifiedNames.insert(qualified.begin(), qualified.end());
                                 }
                                 if (target && imported) docs.importedNames[range.file].insert(*imported);
                                 if (!target) warn(range, "doc.unknown-path", "No declaration found for " + diagnosticCode(path) + ".");
