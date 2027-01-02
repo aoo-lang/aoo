@@ -9,3 +9,19 @@ bool sameVoid = void == void!; // OK: `true`. The other operand is a type, so `v
 usize voidSize = void:type:size; // OK: `0`
 u8[auto] voidName = void:type:name; // OK: "void"
 bool notVoid<type T>() => void != T; // OK
+
+type Small<usize N> = type(if (N > 8) true else 0 as u8); // OK: The branch that isn't taken has no type, so no common type is needed.
+type Large<usize N> = type(if (N > 8) 0 as u16 else #error("Too small: ", N)); // Error for `Large<8>`: `Too small: 8`.
+type Ranged<usize N> = type(match N { 0..=8 => 0 as u8; else => true; }); // OK
+
+void takeSmall<usize N>(type(if (N > 8) true else 0 as u8) value) {} // OK
+
+void branchTypes() {
+    bool byte = Small<8> == u8; // OK: `true`.
+    bool flag = Small<9> == bool; // OK: `true`.
+    bool ranged = Ranged<9> == bool; // OK: `true`.
+    bool valid = Large<9> == u16; // OK: `true`.
+    bool invalid = Large<8> == u16;
+    takeSmall<8>(1); // OK
+    takeSmall<9>(true); // OK
+}

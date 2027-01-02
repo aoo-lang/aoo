@@ -32,6 +32,8 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
+    "compile-time/parameter_packs.aoo": {16: {220}},
+    "types/type_expressions.aoo": {16: {13, 15, 17}},
     "types/type_selection.aoo": {16: {
         1, 4, 5, 6, 7, 8, 25, 26, 27, 28, 29, 32, 33, 34, 35, 36, 38, 39, 40, 41, 42, 43, 47, 51, 52, 55, 56, 59, 63,
         67, 72, 73, 77, 80, 84, 87, 88, 92, 93, 96, 97, 98, 99,

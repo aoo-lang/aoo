@@ -409,6 +409,8 @@ An `if` whose condition is a compile-time known condition ([Compile-time known e
 
 Only the taken branch is type-checked and compiled. The other branches only need to be syntactically valid, so they may contain code that is invalid for the current comptime arguments. They can also contain compiler identifiers that the compiler doesn't provide ([Identifiers in discarded branches](compiler-identifiers.md#identifiers-in-discarded-branches)). For example, in `if T:type:is_array { ... obj[i] ... } else { ... obj.field ... }`, `obj[i]` isn't checked when `T` isn't an array.
 
+The branches that aren't taken have no type, so a value `if` that is resolved at compile time has the type of its taken branch, and the branches don't need a common type. So for `type Small<usize N> = type(if (N > 8) true else 0 as u8);`, `Small<9>` is `bool` and `Small<8>` is `u8`. An alias can also select a type directly, without a value of it ([Selecting the type of an alias](types.md#selecting-the-type-of-an-alias)).
+
 In an `else if` chain, this applies to each condition in order until one of them can only be known at runtime. From that condition on, the rest of the chain is an ordinary `if` and every branch is type-checked.
 
 ## Compile-time `match`

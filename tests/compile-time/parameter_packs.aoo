@@ -216,3 +216,19 @@ void requirements() {
     Shown<u8, u16> pair = [1, 2]; // OK
     usize size = Shown<u8, bool>:type:size; // Error: `bool` doesn't implement `Show`.
 }
+
+type Select<usize I, type... Ts> = Ts[I]; // OK
+type Choose<bool First, type T, type U> = Select<if (First) 0 else 1, T, U>; // OK: The index is known in each instantiation.
+
+type SelectedField<usize I> {
+    public Select<I, u8, bool> value; // OK
+}
+
+Select<I, u8, bool> selectedReturn<usize I>() => if (I == 0) 1 else true; // OK
+
+void selectedElements() {
+    bool first = Choose<true, u8, bool> == u8; // OK: `true`.
+    bool second = Choose<false, u8, bool> == bool; // OK: `true`.
+    SelectedField<1> field {value = true}; // OK
+    u8 returned = selectedReturn<0>(); // OK
+}
