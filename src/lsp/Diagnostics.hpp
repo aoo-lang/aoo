@@ -14,6 +14,7 @@
 
 #include "AnalysisSession.hpp"
 #include "CodeActions.hpp"
+#include "ImportEdits.hpp"
 #include "NavigationBuilder.hpp"
 #include "PerformanceLog.hpp"
 #include "SourceLocations.hpp"
@@ -31,6 +32,36 @@ namespace AOO::LSP {
         SourceLocations& locations;
         Diagnostics results{};
         std::map<Frontend::SourceRange, std::optional<Frontend::DiagnosticFix>> missingMethods;
+        std::map<Frontend::FileID, std::set<Frontend::Symbol, Frontend::SymbolOrder>> localNames;
+
+        inline std::vector<Frontend::DiagnosticFix> importMethods(Frontend::SourceRange at,
+            const std::set<Frontend::DeclarationSite>& traits) {
+            const auto& session = locations.session;
+            const auto& file = *session.index->files.at(at.file);
+            const ImportEdits imports{session, file.ast, file.sourceBytes};
+            auto [locals, fresh] = localNames.try_emplace(at.file);
+            if (fresh) {
+                const auto remember = [&](const Frontend::FileNames& resolved) {
+                    for (const auto& binding : resolved.bindings) locals->second.insert(binding.name.symbol);
+                };
+                const auto& resolved = session.resolved.at(at.file);
+                if (resolved.bindings.empty()) remember(Frontend::resolveNames(file, *session.index, session.names, false, true));
+                else remember(resolved);
+            }
+            std::map<std::string, Frontend::DiagnosticEdit> edits;
+            for (const auto& [origin, declaration] : traits) {
+                const auto path = imports.exportedName({origin, {declaration}},
+                    [&](Frontend::Symbol symbol) { return locals->second.contains(symbol); });
+                if (!path) continue;
+                if (auto edit = imports.addImport(path->first, path->second))
+                    edits.try_emplace(path->first + path->second, Frontend::DiagnosticEdit{
+                        {at.file, edit->begin, edit->end}, std::move(edit->text)});
+            }
+            std::vector<Frontend::DiagnosticFix> fixes;
+            for (auto& [path, edit] : edits)
+                fixes.push_back({"Import " + Frontend::diagnosticCode(path), {std::move(edit)}, edits.size() == 1});
+            return fixes;
+        }
 
         inline std::optional<Frontend::DiagnosticFix> addMethods(Frontend::SourceRange at) {
             const auto& session = locations.session;
@@ -155,13 +186,24 @@ namespace AOO::LSP {
         inline Diagnostics write() {
             const auto& session = locations.session;
             const auto& primary = locations.primary;
+            std::map<Frontend::SourceRange, std::set<Frontend::DeclarationSite>> methodTraits;
+            for (const auto& d : session.types.diagnostics)
+                if (!d.traitImportCandidates.empty())
+                    methodTraits[d.range].insert(d.traitImportCandidates.begin(), d.traitImportCandidates.end());
             for (const auto& error : session.paths.errors) {
                 const auto prefix = error.path.empty() ? std::string{} : SourceInputs::utf8(error.path) + ": ";
                 add({primary, point()}, 1, "input.file", prefix + error.message);
             }
             session.forEachDiagnostic(
                 [&](const Frontend::Diagnostic& d) {
-                    add(locations.location(d.range), d.severity == Frontend::DiagnosticSeverity::Error ? 1 : 2, d.code, d.message, &d);
+                    const int severity = d.severity == Frontend::DiagnosticSeverity::Error ? 1 : 2;
+                    std::optional<Frontend::Diagnostic> withFix;
+                    if (!d.traitImportCandidates.empty())
+                        if (auto traits = methodTraits.extract(d.range); traits) {
+                            withFix = d;
+                            withFix->fixes = importMethods(d.range, traits.mapped());
+                        }
+                    add(locations.location(d.range), severity, d.code, d.message, withFix ? &*withFix : &d);
                     if (d.severity == Frontend::DiagnosticSeverity::Error && d.outerInstantiation
                         && d.outerInstantiation->file != d.range.file) {
                         auto linked = d;

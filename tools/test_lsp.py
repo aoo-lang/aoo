@@ -14,14 +14,14 @@ from test_frontend import RunnerOptions, check
 from lsp_checks.client import Message, server
 from lsp_checks.completion import (
     completion, completion_contexts, completion_reflection_and_types, completion_rules, cursor_lifecycle, signature_help, single_import_group,
-    standard_completion_conditions,
+    standard_completion_conditions, trait_method_completion,
 )
 from navigation_checks.support import Token, definition, hover_text, point, span, token_map
 from lsp_checks.diagnostics import (
     unreachable, generic_bodies, structured_diagnostics, type_alias_recovery, trait_query_recovery, dependent_type_recovery,
     value_if_blocks, trait_variant_names,
 )
-from lsp_checks.fixes import named_argument_fixes, label_separator_fixes, formatted_brace_fixes, redundant_dup_fixes
+from lsp_checks.fixes import named_argument_fixes, label_separator_fixes, formatted_brace_fixes, redundant_dup_fixes, trait_import_fixes
 from lsp_checks.headers import c_headers, cached_header_dependencies, shared_header_cache, header_case, crt_header_configuration
 from lsp_checks.limits import type_depth, instantiation_limits, nesting_recovery
 from lsp_checks.memory_layout import memory_layout, same_spelled_layout_instances, unavailable_layouts
@@ -390,6 +390,7 @@ def main() -> None:
         isolated(completion_reflection_and_types, compiler),
         isolated(completion_rules, compiler),
         isolated(standard_completion_conditions, compiler),
+        isolated(trait_method_completion, compiler),
         isolated(signature_help, compiler),
         isolated(cursor_lifecycle, compiler),
         isolated(staged_results, compiler),
@@ -408,6 +409,7 @@ def main() -> None:
         isolated(label_separator_fixes, compiler),
         isolated(formatted_brace_fixes, compiler),
         isolated(redundant_dup_fixes, compiler),
+        isolated(trait_import_fixes, compiler),
         isolated(single_file, compiler),
         isolated(type_depth, compiler),
         isolated(instantiation_limits, compiler),

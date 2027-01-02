@@ -47,8 +47,6 @@ namespace AOO::Frontend {
         inline bool operator==(const CKeywordType&) const = default;
     };
 
-    using DeclarationSite = std::pair<FileID, std::size_t>;
-
     using ModuleBinding = std::variant<DeclarationRef, ModuleID, CDeclaration, CKeywordType>;
 
     // The current target is x86_64-windows-msvc (LLP64).

@@ -4,6 +4,7 @@
 #include <limits>
 #include <tuple>
 
+#include "ImportEdits.hpp"
 #include "NavigationIndex.hpp"
 #include "syntax/CompilerIdentifiers.hpp"
 
@@ -299,7 +300,7 @@ namespace AOO::LSP {
         using Symbol = Frontend::Symbol;
         using Binding = Frontend::ModuleBinding;
         enum Rank : unsigned { Variant, Local, Named, Own, Imported, Keyword, Builtin, TypeKeyword, TypeNamed, Unimported };
-        struct Edit { std::size_t begin, end; std::string text; };
+        using Edit = ImportEdits::Edit;
         struct Candidate {
             std::string label;
             std::string insertion, detail;
@@ -564,25 +565,6 @@ namespace AOO::LSP {
             return std::ranges::any_of(scope().names, visible) || std::ranges::any_of(scope().imports, visible);
         }
 
-        inline std::optional<std::pair<std::string, std::string>> exportedName(Frontend::DeclarationRef ref) const {
-            std::optional<std::pair<std::string, std::string>> best;
-            const auto wanted = session.graph.blockOwner(ref);
-            for (std::size_t i = 1; i < session.graph.modules.size(); ++i) {
-                const auto path = modulePath({i});
-                for (const auto& [symbol, bindings] : session.graph.modules[i].exports) {
-                    const auto selected = session.graph.modules[i].lookupPathStep(symbol, false, true);
-                    const auto* binding = std::get_if<Binding>(&selected);
-                    const auto* from = binding ? std::get_if<Frontend::DeclarationRef>(binding) : nullptr;
-                    if (!from || session.graph.blockOwner(*from) != wanted) continue;
-                    const auto name = word(symbol);
-                    if (scope().names.contains(symbol) || scope().imports.contains(symbol) || names.cursorBindings.contains(symbol)) continue;
-                    if (!best || std::tuple{path.size() + name.size(), path, name}
-                        < std::tuple{best->first.size() + best->second.size(), best->first, best->second}) best = {path, name};
-                }
-            }
-            return best;
-        }
-
         inline void traitItems(const Frontend::ProgramTypes& types) {
             std::map<std::string, std::vector<std::pair<Frontend::DeclarationRef, Frontend::DeclarationRef>>, std::less<>> methods;
             for (const auto& [trait, method] : types.cursorMethods)
@@ -590,25 +572,33 @@ namespace AOO::LSP {
                     auto name = declarations.text(entry->name);
                     if (matches(name)) methods[std::move(name)].emplace_back(trait, method);
                 }
+            const auto offset = [&](std::size_t at) { return cursor.originalOffset(at); };
+            const ImportEdits imports{session, ast, cursor.original.bytes(), offset};
+            std::map<Frontend::DeclarationSite, std::optional<ImportEdits::Path>> paths;
             for (const auto& [name, options] : methods) {
                 const auto visible = std::ranges::count_if(options, [&](const auto& option) { return visibleTrait(option.first); });
                 if (visible == 1) {
                     const auto option = std::ranges::find_if(options, [&](const auto& option) { return visibleTrait(option.first); });
                     add(name, declarations.find(option->second), Own);
                 } else if (visible == 0 && !std::ranges::any_of(candidates, [&](const auto& item) { return item.label == name; })) {
-                    if (cursor.prefix.empty()) { incomplete = true; continue; }
-                    for (const auto& [trait, method] : options)
-                        if (const auto path = exportedName(trait)) {
+                    for (const auto& [trait, method] : options) {
+                        if (check) check();
+                        auto [cached, fresh] = paths.try_emplace({trait.file, trait.declaration.index});
+                        if (fresh) cached->second = imports.exportedName(trait,
+                            [&](Symbol symbol) { return names.cursorBindings.contains(symbol); });
+                        if (const auto& path = cached->second) {
                             const auto* declaration = declarations.find(trait);
                             const auto traitName = declaration ? declarations.text(declaration->name) : path->second;
+                            const auto module = path->first.substr(0, path->first.size() - 1);
                             const auto count = candidates.size();
-                            add(name, declarations.find(method), Unimported, addImport(path->first, path->second),
-                                traitName + " from " + path->first.substr(0, path->first.size() - 1));
+                            add(name, declarations.find(method), Unimported, imports.addImport(path->first, path->second),
+                                traitName + " from " + module);
                             if (candidates.size() != count) {
                                 candidates.back().separateImport = true;
-                                candidates.back().module = path->first.substr(0, path->first.size() - 1);
+                                candidates.back().module = module;
                             }
                         }
+                    }
                 }
             }
         }
@@ -1375,120 +1365,16 @@ namespace AOO::LSP {
                 || (at.scope == ScopePosition::Body && (at.statement || cursor.declarationHead)))) simple("auto", 22, {}, {}, Builtin);
         }
 
-        inline std::string modulePath(Frontend::ModuleID id) const {
-            std::string path;
-            for (auto next = std::optional{id}; next; next = session.graph.modules[next->index].parent) {
-                const auto& part = session.graph.modules[next->index];
-                if (part.name) path.insert(0, word(*part.name) + ":");
-            }
-            return path;
-        }
-
-        inline std::optional<Edit> addImport(std::string_view prefix, std::string_view name) const {
-            std::size_t insert = 0;
-            bool hasImport = false;
-            const auto bytes = cursor.original.bytes();
-            const std::string newline = bytes.contains("\r\n") ? "\r\n" : "\n";
-            if (ast.module) {
-                const auto finish = cursor.originalOffset(ast.module->at.source.end);
-                const auto remaining = llvm::StringRef(bytes.substr(finish)).ltrim();
-                insert = remaining.starts_with(";") ? bytes.size() - remaining.size() + 1 : finish;
-            }
-            std::string path = std::string(prefix);
-            if (!path.empty() && path.back() == ':') path.pop_back();
-            const auto merge = [&](this const auto& merge, const Frontend::ImportBranch& branch, const std::string& base) -> std::optional<Edit> {
-                if (const auto* group = std::get_if<Frontend::ImportGroup>(&branch.syntax)) {
-                    if (base == path && group->errors.empty()) {
-                        if (group->branches.size() == 1) {
-                            if (const auto* leaf = std::get_if<Frontend::ImportName>(&group->branches.front().syntax)) {
-                                const auto at = cursor.originalOffset(leaf->at.source.end);
-                                return Edit{at, at, ", " + std::string(name)};
-                            }
-                        }
-                        const auto at = cursor.originalOffset(group->at.source.begin) + 1;
-                        return Edit{at, at, std::string(name) + (group->branches.empty() ? "" : ", ")};
-                    }
-                    for (const auto& child : group->branches) if (auto edit = merge(child, base)) return edit;
-                }
-                if (const auto* leaf = std::get_if<Frontend::ImportName>(&branch.syntax);
-                    leaf && !leaf->path.empty() && leaf->errors.empty()) {
-                    auto parent = base;
-                    for (std::size_t i = 0; i + 1 < leaf->path.size(); ++i)
-                        parent += ":" + word(leaf->path[i].symbol);
-                    const auto& last = leaf->path.back();
-                    if (leaf->children.empty() && parent == path) {
-                        const auto first = cursor.originalOffset(last.at.source.begin);
-                        const auto end = cursor.originalOffset(leaf->at.source.end);
-                        const auto original = cursor.original.bytes().substr(first, end - first);
-                        return Edit{first, end, "{" + std::string(original) + ", " + std::string(name) + "}"};
-                    }
-                    parent += ":" + word(last.symbol);
-                    for (const auto& child : leaf->children) if (auto edit = merge(child, parent)) return edit;
-                }
-                return {};
-            };
-            for (const auto& node : ast.decls) {
-                const auto* import = std::get_if<Frontend::ImportDecl>(&node.syntax);
-                if (!import || import->reexport) continue;
-                hasImport = true;
-                insert = std::max(insert, cursor.originalOffset(node.source.end));
-                if (!import->tail || import->alias || import->cImport || import->module || import->root.empty()) continue;
-                std::string root;
-                for (const auto& segment : import->root) {
-                    if (!root.empty()) root += ':';
-                    root += word(segment.symbol);
-                }
-                if (auto edit = merge(*import->tail, root)) return edit;
-            }
-            const auto emptyLine = [](llvm::StringRef text) { return text.ltrim(" \t").starts_with("\n") || text.ltrim(" \t").starts_with("\r\n"); };
-            const auto nextLine = [&](std::size_t offset) {
-                const auto line = bytes.find('\n', offset);
-                return line == bytes.npos ? bytes.size() : line + 1;
-            };
-            if (!insert) {
-                // Only detach a leading banner that is separated from the first declaration.
-                for (std::size_t start = 0; start < bytes.size();) {
-                    const auto text = llvm::StringRef(bytes.substr(start)).ltrim(" \t");
-                    if (text.starts_with("///") || text.starts_with("/**")) break;
-                    if (text.starts_with("//")) start = nextLine(start);
-                    else if (text.starts_with("/*")) {
-                        const auto absolute = bytes.size() - text.size();
-                        const auto close = bytes.find("*/", absolute + 2);
-                        if (close == bytes.npos) break;
-                        const auto finish = close + 2;
-                        const auto line = nextLine(finish);
-                        if (!llvm::StringRef(bytes.substr(finish, line - finish)).trim().empty()) break;
-                        start = line;
-                    } else {
-                        if (start && emptyLine(text)) insert = nextLine(start);
-                        break;
-                    }
-                }
-            }
-            std::string before;
-            if (hasImport || ast.module) {
-                const auto end = nextLine(insert);
-                auto tail = llvm::StringRef(bytes.substr(insert, end - insert)).ltrim(" \t\r\n");
-                if (end > insert && (tail.empty() || tail.starts_with("//"))) insert = end;
-                if (insert && bytes[insert - 1] != '\n') before += newline;
-                if (!hasImport) {
-                    if (emptyLine(bytes.substr(insert))) insert = nextLine(insert);
-                    else before += newline;
-                }
-            }
-            std::string text = before + "import " + std::string(prefix) + std::string(name) + ";" + newline;
-            if (insert < bytes.size() && !emptyLine(bytes.substr(insert))) text += newline;
-            return Edit{insert, insert, std::move(text)};
-        }
-
         inline void autoImports() {
             if (cursor.prefix.empty()) { incomplete = true; return; }
+            const auto offset = [&](std::size_t at) { return cursor.originalOffset(at); };
+            const ImportEdits imports{session, ast, cursor.original.bytes(), offset};
             std::map<std::string, std::pair<std::string, Binding>, std::less<>> available;
             for (std::size_t i = 0; i < session.graph.modules.size(); ++i) {
                 if (check) check();
                 const Frontend::ModuleID id{i};
                 if (id == scope().module || i == 0) continue;
-                const auto path = modulePath(id);
+                const auto path = imports.modulePath(id);
                 const auto& module = session.graph.modules[i];
                 for (const auto& [symbol, bindings] : module.exports) {
                     const auto label = word(symbol);
@@ -1503,7 +1389,7 @@ namespace AOO::LSP {
                 }
             }
             for (const auto& [label, found] : available)
-                add(label, found.second, Unimported, addImport(found.first, label), found.first.substr(0, found.first.size() - 1));
+                add(label, found.second, Unimported, imports.addImport(found.first, label), found.first.substr(0, found.first.size() - 1));
         }
 
         inline void templates(const CompletionContext& context) {

@@ -15,6 +15,7 @@
 
 namespace AOO::Frontend {
     using FileID = std::size_t;
+    using DeclarationSite = std::pair<FileID, std::size_t>;
 
     struct SourceRange {
         FileID file;
@@ -187,6 +188,7 @@ namespace AOO::Frontend {
         std::optional<std::size_t> instantiation = {};
         std::optional<SourceRange> outerInstantiation = {};
         std::optional<SourceRange> originalRange = {};
+        std::vector<DeclarationSite> traitImportCandidates = {};
     };
 
     inline Diagnostic postfixAdjacency(std::string_view source, SourceRange gap, std::string_view postfix) {

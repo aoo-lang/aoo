@@ -341,12 +341,21 @@ namespace AOO::Frontend {
             const auto* entries = implementationsFor(owner);
             const ImplementedTrait* selected = nullptr;
             const ImplementedTrait* hidden = nullptr;
+            std::vector<std::pair<ID, DeclarationRef>> hiddenMethods;
             if (entries) for (const auto& entry : *entries) {
-                const auto& members = traits.at(*result.table[entry.identity].declaration).names;
-                const auto it = members.find(name.symbol);
-                if (it == members.end() || it->second.kind != "method") continue;
+                const auto& members = traits.at(*result.table[entry.identity].declaration);
+                const auto it = members.names.find(name.symbol);
+                if (it == members.names.end() || it->second.kind != "method") continue;
                 if (!traitVisible(name.at.source, entry.identity)) {
                     hidden = &entry;
+                    if (recordEditorActions && !speculative && !checkingDefinitions && !entry.invalidForwardingForm
+                        && members.fieldVisible(name.symbol, name.at.source, interner)) {
+                        const auto method = *identityOf(it->second);
+                        const auto& fn = std::get<FunctionDecl>(syntaxOf(method));
+                        if (!fn.parameters.items.empty() && fn.parameters.items.front().receiver
+                            && (fn.body || entry.forwarded || entry.methods.contains(name.symbol)))
+                            hiddenMethods.emplace_back(entry.identity, method);
+                    }
                     continue;
                 }
                 const auto query = implementation(owner, entry.identity, name.at.source);
@@ -375,6 +384,7 @@ namespace AOO::Frontend {
             if (entries && std::ranges::any_of(*entries, [&](const ImplementedTrait& item) {
                 return traitVisible(name.at.source, item.identity) && hasTraitHole(item.identity);
             })) return unknownHoleOperation();
+            Diagnostic diagnostic{"type.unknown-member", "This type does not declare the requested member.", name.at.source};
             if (hidden) {
                 const auto trait = declarationOf(hidden->identity);
                 const auto& scope = index.graph.files.at(name.at.source.file);
@@ -385,11 +395,27 @@ namespace AOO::Frontend {
                 if (visibility != Visibility::Private && scope.module == origin)
                     help = "Import the trait or call " + diagnosticCode("module:" + traitName + ":" + std::string(interner.text(name.symbol)) + "(value)") + ".";
                 else if (visibility == Visibility::Exported) help = "Import the trait that declares this method.";
-                if (!help.empty())
-                    return fail(name.at.source, "type.unknown-member", "Trait " + diagnosticCode(traitName) + " is outside this file's scope.",
-                        std::move(help), {{typeDeclarationSite(trait), "Trait declared here"}});
+                if (!help.empty()) {
+                    diagnostic.message = "Trait " + diagnosticCode(traitName) + " is outside this file's scope.";
+                    diagnostic.help = std::move(help);
+                    diagnostic.related.push_back({typeDeclarationSite(trait), "Trait declared here"});
+                }
             }
-            return fail(name.at.source, "type.unknown-member", "This type does not declare the requested member.", privateTypeHelp(owner));
+            if (diagnostic.help.empty()) diagnostic.help = privateTypeHelp(owner);
+            if (!hiddenMethods.empty()) {
+                // Checking a hidden implementation can evaluate conditions or report errors of its own.
+                diagnostic.traitImportCandidates = checker().checkingTrial([&](Derived& trial) {
+                    std::vector<DeclarationSite> candidates;
+                    for (const auto& [trait, method] : hiddenMethods) {
+                        const auto query = trial.implementation(owner, trait, name.at.source);
+                        if (!query.value || query.failed || trial.methodEnabled(method, owner, trait) == false) continue;
+                        const auto declaration = trial.declarationOf(trait);
+                        candidates.emplace_back(declaration.file, declaration.declaration.index);
+                    }
+                    return candidates;
+                });
+            }
+            return fail(std::move(diagnostic));
         }
 
         inline bool traitVisible(SourceRange at, ID trait) {

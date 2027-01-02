@@ -562,6 +562,82 @@ def standard_completion_conditions(compiler: Path, root: Path) -> None:
         check("import std:reflection:typeName;" in apply(text, items["typeName"]), repr(items["typeName"]))
 
 
+def trait_method_completion(compiler: Path, root: Path) -> None:
+    main = root / "main.aoo"
+    lib = root / "lib.aoo"
+    relay = root / "r.aoo"
+    main.write_text("i32 main() => 0;", encoding="utf-8")
+    lib.write_text("""module lib;
+export type Item { public u8 own(self) => 1; }
+public trait Pu { u8 pubMethod(self); }
+export trait Ex { u8 expMethod(self); }
+trait Private { u8 privateMethod(self); }
+trait Pu in Item { u8 pubMethod(self) => 2; }
+trait Ex in Item { u8 expMethod(self) => 3; }
+trait Private in Item { u8 privateMethod(self) => 4; }
+""", encoding="utf-8")
+    relay.write_text("module r; export lib:Ex as E;", encoding="utf-8")
+    programs = [{"name": "traits", "arguments": [main.name, lib.name, relay.name]}]
+    with server(compiler, root, programs, capabilities=CAPABILITIES) as client:
+        editor = Editor(client, main)
+
+        def members(source: str) -> tuple[str, list[Message]]:
+            text, result = editor.at(source, "textDocument/completion")
+            check(result is not None and result["isIncomplete"] is False, repr(result))
+            return text, result["items"]
+
+        def names(items: list[Message]) -> list[str]:
+            return [item["label"] for item in items]
+
+        def added(item: Message) -> str:
+            edit, = item["additionalTextEdits"]
+            return edit["newText"]
+
+        for parameter, access in (("u8[]", "s."), ("u8[]*", "s->")):
+            text, items = members(f"u8[] _probe({parameter} s) => {access}¦;")
+            check(names(items)[:2] == ["len", "ptr"], repr(items))
+            by_name = {item["label"]: item for item in items[2:]}
+            for label, path in (("trim", "std:text:Text"), ("split", "std:text:Text"), ("hash", "std:Hash"),
+                                ("format", "std:format:Display"), ("format_dyn", "std:format:Display")):
+                check(added(by_name[label]) == f"import {path};\n\n", repr(by_name[label]))
+            fixed = apply(text, by_name["trim"])
+            result = run(compiler, "--literal-code", fixed, "--emit", "types", shipped_std=True)
+            check(result.returncode == 0, result.stderr.decode())
+
+        _, items = members("void _probe(u8 n) { n.¦; }")
+        check(set(names(items)) == {"hash", "format", "format_dyn"} and len(items) == 3, repr(items))
+        _, items = members("void _probe(u8[] s) { s.s¦; }")
+        check(set(names(items)) == {"split", "startsWith"} and len(items) == 2
+              and all(added(item) == "import std:text:Text;\n\n" for item in items), repr(items))
+        _, items = members("import std:text:Text;\nvoid _probe(u8[] s) { s.¦; }")
+        trim, = [item for item in items if item["label"] == "trim"]
+        check("additionalTextEdits" not in trim and names(items).index("trim") < names(items).index("hash"), repr(items))
+        _, items = members("import std:text:{String, Text};\nvoid _probe(String s) { s.tr¦; }")
+        trim, = [item for item in items if item["label"] == "trim"]
+        check("additionalTextEdits" not in trim, repr(items))
+        for source in ("void _probe(u8[3] local) { local.tr¦; }", 'void _probe() { "abc".tr¦; }'):
+            _, items = members(source)
+            check("trim" not in names(items), repr(items))
+
+        for source in ("void _probe() { ¦; }", "type Alias = ¦;"):
+            _, result = editor.at(source, "textDocument/completion")
+            check(result is not None and result["isIncomplete"] and not {"Text", "Hash", "Display", "Ex"}.intersection(names(result["items"]))
+                  and all("additionalTextEdits" not in item for item in result["items"]), repr(result))
+        _, items = members("trait Bound { u8 selected(self); } void _probe<Bound T>(T value) { value.¦; }")
+        check(names(items) == ["selected"] and "additionalTextEdits" not in items[0], repr(items))
+
+        for module, visible in (("lib", ["own", "expMethod", "pubMethod"]), ("app", ["own", "expMethod"])):
+            document = f"module {module};\n\nimport lib:Item;\n\nvoid _probe(Item item) {{ item.¦; }}"
+            text, items = members(document)
+            check(names(items) == visible, repr(items))
+            check("additionalTextEdits" not in items[0] and added(items[1]) == "import r:E;\n", repr(items))
+            if module == "lib":
+                check(added(items[2]) == "{Item, Pu}", repr(items[2]))
+                _, prefixed = members(document.replace("item.¦", "item.pu¦"))
+                public, = prefixed
+                check(added(public) == "{Item, Pu}" and "import lib:{Item, Pu};" in apply(text, items[2]), repr(public))
+
+
 def cursor_lifecycle(compiler: Path, root: Path) -> None:
     main = root / "main.aoo"
     shared = root / "shared.aoo"
