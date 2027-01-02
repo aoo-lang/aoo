@@ -4,6 +4,7 @@ from pathlib import Path
 
 from test_frontend import ROOT, check
 from lsp_checks.client import Message, server
+from lsp_checks.project_queries import refused
 
 from .support import Token, point, span, token_map, tokens, definition, hover_text, hover, check_use, exact, MARKDOWN, memory_without_shared_ptr, shared_ptr_program
 
@@ -292,6 +293,102 @@ def compiler_identifiers(compiler: Path, root: Path) -> None:
             ("type.compiler-error", "caught 3 errors",
              span(source, source.index('#error(f"'), '#error(f"caught {3} errors")')),
         ] and not any(d.get("relatedInformation") for d in diagnostics), repr(diagnostics))
+
+
+def target_enum_navigation(compiler: Path, root: Path) -> None:
+    path = root / "platform.aoo"
+    source = """if #target:os == Windows { u8 page() => 1; }
+#target:Os current() => #target:Os:Windows;
+bool testOs() => #target:os == Windows;
+bool testLibrary() => #target:c_library == Ucrt;
+u8 select(#target:Os o) => match o { Windows => 1; Linux => 2; };
+#target:Arch arch = #target:arch;
+#target:CLibrary library = #target:c_library;
+auto targetTag = #target:c_library:enum:tag_of(#target:c_library);
+auto targetCount = #target:Os:enum:variants:len;
+enum Ordinary { One, Two }
+Ordinary a = One;
+auto ordinaryTag = a:enum:tag_of(a);
+auto ordinaryCount = Ordinary:enum:variants:len;
+bool flag = #build:flag("trace");
+u8[] option = #build:option("trace");
+u8 wrapping(u8 x) => #arith:wrapping(x + 1);
+void dormant<type T>() { #error("message"); #error_if(false); }
+"""
+    path.write_text(source, encoding="utf-8")
+    uri = path.as_uri()
+    program = {"name": "target enums", "arguments": ["--no-std", path.name]}
+    with server(compiler, root, [program], capabilities=MARKDOWN, unused=True) as client:
+        client.open(path, source)
+        diagnostics = client.diagnostics(path)
+        hidden = {"Windows", "Linux", "Ucrt", "Glibc", "X86_64", "Aarch64", "Os", "Arch", "CLibrary", "target"}
+        check(not any(d["severity"] == 1 or (d["code"].startswith("unused.")
+                  and any(f"`{name}`" in d["message"] for name in hidden)) for d in diagnostics), repr(diagnostics))
+        marked = token_map(client, uri, source)
+
+        def offset(snippet: str, word: str) -> int:
+            return source.index(snippet) + snippet.rindex(word)
+
+        def token(at: int) -> Token | None:
+            position = point(source, at)
+            return marked.get((position["line"], position["character"]))
+
+        for snippet, word, kind in (
+            ("#target:Os current", "#target", "macro"),
+            ("#target:Os current", "Os", "enum"),
+            ("#target:Arch arch", "Arch", "enum"),
+            ("#target:CLibrary library", "CLibrary", "enum"),
+            ("#target:os == Windows", "os", "aooConstant"),
+            ("arch = #target:arch", "arch", "aooConstant"),
+            ("#target:c_library == Ucrt", "c_library", "aooConstant"),
+            ("#build:flag", "flag", "function"),
+            ("#build:option", "option", "function"),
+            ("#arith:wrapping", "wrapping", "function"),
+            ('#error("message")', "#error", "macro"),
+            ("#error_if(false)", "#error_if", "macro"),
+        ):
+            coordinate = offset(snippet, word)
+            check(token(coordinate) == Token(word, kind, False), (snippet, token(coordinate)))
+        for suffix, regular in ((":enum:tag_of", "a"), (":enum:variants:len", "Ordinary")):
+            builtin = "#target:c_library" if regular == "a" else "#target:Os"
+            for index in range(len(suffix)):
+                expected = token(source.index(regular + suffix) + len(regular) + index)
+                actual = token(source.index(builtin + suffix) + len(builtin) + index)
+                check(actual == expected, (builtin + suffix, index, actual, expected))
+
+        for snippet, name, enum in (
+            ("#target:Os:Windows", "Windows", "Os"),
+            ("if #target:os == Windows", "Windows", "Os"),
+            ("testOs() => #target:os == Windows", "Windows", "Os"),
+            ("{ Windows =>", "Windows", "Os"),
+            ("Linux =>", "Linux", "Os"),
+            ("#target:c_library == Ucrt", "Ucrt", "CLibrary"),
+        ):
+            start = offset(snippet, name)
+            hover(client, uri, source, start, name, f"(variant) #target:{enum}:{name}")
+            check(token(start) == Token(name, "enumMember", False), (snippet, token(start)))
+            check(not definition(client, uri, source, start), snippet)
+
+        document = {"textDocument": {"uri": uri}}
+        selected = {**document, "position": point(source, offset("#target:Os:Windows", "Windows"))}
+        check(not client.request("textDocument/references", **selected, context={"includeDeclaration": True}), selected)
+        check(not client.request("textDocument/typeDefinition", **selected), selected)
+        refused(client, "textDocument/prepareRename", "no renameable identifier", **selected)
+        refused(client, "textDocument/rename", "no renameable identifier", **selected, newName="Win")
+        highlights = client.request("textDocument/documentHighlight", **selected)
+        check(span(source, offset("{ Windows =>", "Windows"), "Windows") in [item["range"] for item in highlights], repr(highlights))
+        check(not client.request("workspace/symbol", query="Ucrt"), "The compiler's variant must not appear in workspace symbols")
+
+        def symbol_names(symbols: list[Message]) -> set[str]:
+            return {symbol["name"] for symbol in symbols} | set().union(*(symbol_names(symbol.get("children", [])) for symbol in symbols))
+
+        symbols = client.request("textDocument/documentSymbol", **document)
+        check("current" in symbol_names(symbols) and not hidden.intersection(symbol_names(symbols)), repr(symbols))
+        for snippet, word in (("#target:Os current", "#target"), ("#target:Os current", ":"),
+                              ("#target:Os current", "Os"), ("#target:Os:Windows", "Windows")):
+            start = offset(snippet, word)
+            layout = client.request("aoo/memoryLayout", **document, position=point(source, start))
+            check(layout["status"] == "missing", repr(layout))
 
 
 def construction_handles(compiler: Path, root: Path) -> None:

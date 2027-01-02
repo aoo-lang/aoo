@@ -364,6 +364,7 @@ namespace AOO::LSP {
         inline void addDefinitionSites(Frontend::SourceRange at, Kind kind, const std::set<Frontend::SourceRange>& sites) {
             Navigation::Item item{at, kind};
             for (auto site : sites) {
+                if (declarations.compilerProvided(site.file)) continue;
                 auto location = locations.location(site, true);
                 if (std::ranges::none_of(item.definitions, [&](const auto& existing) {
                     return existing.uri == location.uri && existing.range == location.range;
@@ -468,6 +469,12 @@ namespace AOO::LSP {
         inline void insert(Frontend::SourceRange at, const Entry& entry, Frontend::SemanticTypeID type, bool declaration = false, const std::vector<HoverBuilder::Call>& calls = {},
             std::optional<Frontend::ExprID> ref = {}, std::optional<Frontend::SourceRange> hoverAt = {}) {
             if (!addItem(at, entry, declaration)) return;
+            if (entry.compilerVariant) {
+                referenceTarget(at, entry.name);
+                result.highlights.emplace(at.begin, Navigation::Highlight{at, entry.kind});
+                result.hovers.try_emplace(at.begin, Navigation::Hover{at, entry.signature});
+                return;
+            }
             if (entry.topLevel || entry.implementationParameter || entry.kind == Kind::EnumMember)
                 referenceTarget(at, entry.name, entry.topLevel);
             else result.referenceBindings.try_emplace(at.begin, Navigation::ReferenceSite{at, {entry.name}});

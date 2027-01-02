@@ -278,6 +278,7 @@ namespace AOO::LSP {
             std::map<std::string, std::unique_ptr<NavigationBuilder>> builders;
             std::shared_ptr<const NavigationMap> names;
             const auto pointerBits = llvm::Triple(program.options.target).getArchPointerBitWidth();
+            const Frontend::CompilationTarget compilationTarget{program.options.target, program.options.buildFlags, program.options.buildOptions};
             auto ready = [&](Boot::Stage stage) {
                 check();
                 auto snapshot = std::make_shared<NavigationMap>();
@@ -302,7 +303,7 @@ namespace AOO::LSP {
                             openFiles.insert(syntax.source.id());
                             auto& builder = builders[target];
                             builder = std::make_unique<NavigationBuilder>(*index, locations, syntax, markdown, pointerBits);
-                            snapshot->emplace(target, builder->build(names->at(target)));
+                            snapshot->emplace(target, builder->build(names->at(target), &compilationTarget));
                         }
                     }
                 }
@@ -347,6 +348,7 @@ namespace AOO::LSP {
                     for (const auto* indexed : {&navigation.referenceSites, &navigation.referenceBindings})
                         for (const auto& [offset, occurrence] : *indexed)
                             for (auto target : occurrence.targets) {
+                                if (declarations.compilerProvided(target.file)) continue;
                                 auto& matches = sites[target];
                                 matches.insert(target);
                                 matches.insert(occurrence.range);

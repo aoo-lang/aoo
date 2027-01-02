@@ -102,8 +102,27 @@ test("raw fences, nested interpolations and double braces", () => {
     has("}", "string.quoted.double");
     has("y", "variable.other");
     has("return", "keyword.control");
-    has("#arith:wrapping", "support.function.builtin");
+    has("#arith", "support.function.builtin");
+    has("wrapping", "entity.name.function");
     has("1.0e-3f64", "constant.numeric");
+});
+
+test("compiler paths use the ordinary scopes after the compiler identifier", () => {
+    for (const [source, parts] of [
+        ["#target:c_library:enum:tag_of(a)", [["#target", "support.function.builtin"], ["c_library", "variable.other"],
+            ["enum", "keyword.other"], ["tag_of", "entity.name.function"]]],
+        ["#target:Arch arch", [["#target", "support.function.builtin"], ["Arch", "entity.name.type"], ["arch", "variable.other"]]],
+        ["#target:Os:enum:variants:len", [["#target", "support.function.builtin"], ["Os", "entity.name.type"],
+            ["enum", "keyword.other"], ["variants", "variable.other"], ["len", "variable.other"]]],
+        ["#vendor:Block b", [["#vendor", "support.function.builtin"], ["Block", "entity.name.type"], ["b", "variable.other"]]],
+        ["#vendor:count_bits(x)", [["#vendor", "support.function.builtin"], ["count_bits", "entity.name.function"]]],
+        ['#build:flag("x")', [["#build", "support.function.builtin"], ["flag", "entity.name.function"]]],
+    ]) {
+        const has = scan(source);
+        for (const [part, scope] of parts) has(part, scope);
+        const ordinary = source.replace(/^#[^:]+/, "path");
+        assert.deepEqual(tokenize(source).slice(1), tokenize(ordinary).slice(1), source);
+    }
 });
 
 test("only interpolation delimiters use template expression punctuation", () => {

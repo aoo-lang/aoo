@@ -59,6 +59,10 @@ namespace AOO::LSP {
             if (const auto* names = session.resolved.contains(file) ? &session.resolved.at(file) : nullptr) {
                 for (const auto& use : names->uses) {
                     if (use.range.begin > offset || offset > use.range.end) continue;
+                    if (use.name && session.names.text(*use.name) == "#target") return {};
+                    if (use.target.identity)
+                        if (const auto* ref = std::get_if<Frontend::DeclarationRef>(&*use.target.identity);
+                            ref && declarations.compilerProvided(ref->file)) return {};
                     if (use.target.status == Frontend::NameStatus::Builtin && use.target.kind == "type") {
                         const auto spelling = declarations.text(use.range);
                         if (const auto id = primitive(spelling)) return {"syntax", spelling, {*id}};

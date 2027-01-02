@@ -14,6 +14,7 @@
 
 #include "AnalysisSession.hpp"
 #include "Navigation.hpp"
+#include "TargetConditions.hpp"
 
 namespace AOO::LSP {
     // NameTarget::binding can point at an import (even a wildcard). Index the
@@ -53,6 +54,7 @@ namespace AOO::LSP {
             std::optional<Frontend::TypeID> receiverType;
             std::optional<Frontend::TypeID> implementationTarget;
             bool enumParameter = false;
+            bool compilerVariant = false;
         };
 
         struct ImportBinding {
@@ -70,7 +72,10 @@ namespace AOO::LSP {
         inline explicit Declarations(const Boot::AnalysisSession& session) : session(session) {
             for (const auto& file : session.syntax) syntaxTrees.emplace(file.source.id(), &file.parsed);
             for (const auto& input : session.program) {
-                if (input.compilerProvided) continue;
+                if (input.compilerProvided) {
+                    collectCompilerVariants(input.ast);
+                    continue;
+                }
                 collect(input.ast);
                 collectImports(input.ast);
             }
@@ -96,6 +101,11 @@ namespace AOO::LSP {
 
         inline bool traitParameter(Site site) const {
             return traitParameters.contains(site);
+        }
+
+        inline bool compilerProvided(Frontend::FileID file) const {
+            const auto input = session.index->files.find(file);
+            return input != session.index->files.end() && input->second->compilerProvided;
         }
 
         inline const Entry* find(Frontend::DeclarationRef ref, bool variant = false) const {
@@ -159,10 +169,30 @@ namespace AOO::LSP {
 
     private:
         std::map<Key, const Entry*> declarations, variants;
+        std::map<Key, Entry> compilerVariants;
         std::map<std::size_t, const Entry*> modules;
         std::map<Frontend::FileID, const Frontend::ParseResult*> syntaxTrees;
         std::set<Site> traitParameters;
         std::vector<Entry*> constrained;
+
+        // Generated variants have a display and identity, but no entry in the source-site index.
+        inline void collectCompilerVariants(const Frontend::AST& ast) {
+            for (std::size_t i = 0; i < ast.decls.size(); ++i) {
+                const auto* type = std::get_if<Frontend::EnumDecl>(&ast.decls[i].syntax);
+                if (!type || !type->name) continue;
+                const auto name = session.names.text(type->name->symbol);
+                for (std::size_t slot = 0; slot < type->body.variants.size(); ++slot) {
+                    const auto* item = std::get_if<Frontend::Variant>(&type->body.variants[slot]);
+                    if (!item || !item->name) continue;
+                    const Key key{ast.file, i, slot};
+                    const auto at = item->name->at.source;
+                    auto& entry = compilerVariants.try_emplace(key, Entry{at, Kind::EnumMember, targetVariantSignature(name, text(at))}).first->second;
+                    entry.variantPayload = item->payload;
+                    entry.compilerVariant = true;
+                    variants.emplace(key, &entry);
+                }
+            }
+        }
 
         inline bool traitConstraint(Frontend::FileID file, Frontend::TypeID id) const {
             const auto& syntax = session.index->files.at(file)->ast.types[id.index].syntax;

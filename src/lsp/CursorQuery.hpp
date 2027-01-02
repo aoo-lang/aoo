@@ -1164,6 +1164,26 @@ namespace AOO::LSP {
             return true;
         }
 
+        inline bool topLevelEnumItems(const Frontend::CompilationTarget& target) {
+            bool recognized = false;
+            TargetCondition::visit(document, target, cursor.begin, [&](const TargetCondition& condition) {
+                for (const auto& use : condition.resolved.uses) {
+                    if (use.range.begin != cursor.begin || !use.name || condition.names.text(*use.name) != cursor.marker) continue;
+                    const auto* id = std::get_if<Frontend::ExprID>(&use.node);
+                    if (!id) continue;
+                    const auto& value = condition.types.files.at(condition.ast.file).expressions[id->index];
+                    const auto* enumeration = condition.enumeration(value.expected);
+                    if (!enumeration) continue;
+                    recognized = true;
+                    for (std::size_t i = 0; i < enumeration->variants.size(); ++i)
+                        if (const auto variant = condition.variant(enumeration->variants[i]))
+                            simple(std::string(variant->second), 20, {}, targetVariantSignature(variant->first, variant->second), Variant, i, true);
+                    break;
+                }
+            });
+            return recognized;
+        }
+
         inline bool constraintItems() {
             for (const auto& node : ast.decls) {
                 const auto* params = std::visit([](const auto& decl) -> const Frontend::ComptimeParameterList* {
@@ -1409,8 +1429,9 @@ namespace AOO::LSP {
                 if (check) check();
                 const Frontend::ModuleID id{i};
                 if (id == scope().module || i == 0) continue;
-                const auto path = imports.modulePath(id);
                 const auto& module = session.graph.modules[i];
+                if (module.name && session.names.text(*module.name).starts_with('#')) continue;
+                const auto path = imports.modulePath(id);
                 for (const auto& [symbol, bindings] : module.exports) {
                     const auto label = word(symbol);
                     if (!matches(label) || scope().imports.contains(symbol) || scope().names.contains(symbol) ||
@@ -1521,7 +1542,7 @@ namespace AOO::LSP {
             return response;
         }
 
-        inline CursorResult readCursor() {
+        inline CursorResult readCursor(const Frontend::CompilationTarget& target) {
             if (!cursor.valid) return cursor.signatures ? CursorResult{} : emit();
             types();
             branches.build();
@@ -1567,6 +1588,7 @@ namespace AOO::LSP {
                 marker = use.node;
                 break;
             }
+            if (!marker && topLevelEnumItems(target)) return emit();
             if (marker) {
                 if (const auto* id = std::get_if<Frontend::ExprID>(&*marker)) {
                     const auto& node = ast.exprs[id->index].syntax;
@@ -1720,7 +1742,8 @@ namespace AOO::LSP {
         SourceLocations locations{inputs, session, uri, identities, std::move(uris)};
         const Declarations declarations(session);
         const auto bits = llvm::Triple(options.target).getArchPointerBitWidth();
-        auto result = CursorQuery(declarations, locations, *source, cursor, snippets, markdown, labelDetails, trigger, bits, check).readCursor();
+        const Frontend::CompilationTarget target{options.target, options.buildFlags, options.buildOptions};
+        auto result = CursorQuery(declarations, locations, *source, cursor, snippets, markdown, labelDetails, trigger, bits, check).readCursor(target);
         if (result.retryWithoutAngles)
             return analyzeCursor(program, frozen, uri, where, kind, snippets, markdown, labelDetails, trigger, executable, headers, check, false, recheckValuePath);
         if (recheckValuePath && result.conditionalValuePath && result.conditionalValuePath->end <= cursor.begin) {

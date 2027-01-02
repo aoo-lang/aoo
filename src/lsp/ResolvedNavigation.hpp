@@ -61,7 +61,7 @@ namespace AOO::LSP {
         inline bool addItem(Frontend::SourceRange at, const Entry& entry, bool declaration = false) {
             if (at.begin >= at.end) return false;
             Navigation::Item item{at, entry.kind};
-            if (!declaration || entry.kind != Kind::Operator) {
+            if (!entry.compilerVariant && (!declaration || entry.kind != Kind::Operator)) {
                 const auto path = session.sources.file(entry.name.file).path();
                 if (path != "<literal-code>" || locations.primary.starts_with("untitled:")) {
                     // Both stages already own the source. Serialize local ranges only on demand.

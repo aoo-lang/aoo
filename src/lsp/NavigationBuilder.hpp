@@ -174,7 +174,7 @@ namespace AOO::LSP {
             }
         }
 
-        inline Navigation build(const Navigation& resolved) {
+        inline Navigation build(const Navigation& resolved, const Frontend::CompilationTarget* target = nullptr) {
             result.folds = resolved.folds;
             types();
             branchMembers.build();
@@ -203,6 +203,21 @@ namespace AOO::LSP {
             aliases(scope.imports, scope.importSites);
             aliases(scope.names, scope.nameSites);
             for (const auto& use : names.uses) reference(use);
+            if (target) TargetCondition::visit(document, *target, {}, [&](const TargetCondition& condition) {
+                for (const auto& use : condition.resolved.uses) {
+                    compilerHover(use, condition.ast, condition.names, condition.types);
+                    std::optional<Frontend::DeclarationRef> ref;
+                    if (const auto* id = std::get_if<Frontend::ExprID>(&use.node)) {
+                        const auto& names = condition.resolved.expressions[id->index];
+                        if (!names.empty() && &condition.resolved.uses[names.back()] == &use)
+                            ref = condition.types.files.at(condition.ast.file).expressions[id->index].target;
+                    }
+                    if (!ref && use.target.kind == "variant" && use.target.identity)
+                        if (const auto* selected = std::get_if<Frontend::DeclarationRef>(&*use.target.identity)) ref = *selected;
+                    if (ref) if (const auto variant = condition.variant(*ref))
+                        builtin(use.range, Kind::EnumMember, targetVariantSignature(variant->first, variant->second));
+                }
+            });
             // A local binding normally uses spelling-based highlighting. Its
             // same-spelled variant must be excluded once the pattern wins.
             if (!shadowedPatternBindings.empty())
@@ -695,39 +710,42 @@ namespace AOO::LSP {
             }
         }
 
-        inline void compilerHover(const Frontend::NameUse& use) {
+        inline void compilerHover(const Frontend::NameUse& use, const Frontend::AST& tree,
+            const Frontend::Interner& names, const Frontend::ProgramTypes& types) {
             using namespace Frontend;
             if (!use.name) return;
-            auto root = session.names.text(*use.name);
+            auto root = names.text(*use.name);
             std::string_view member;
             const auto prefix = [&](const auto* path) -> std::string_view {
                 if (!path || !path->segment.name || path->segment.name->at.source != use.range) return {};
                 if (const auto* expr = std::get_if<ExprID>(&path->base)) {
-                    if (const auto* name = std::get_if<NameExpr>(&ast.exprs[expr->index].syntax); name && name->compiler && name->name)
-                        return session.names.text(name->name->symbol);
+                    if (const auto* name = std::get_if<NameExpr>(&tree.exprs[expr->index].syntax); name && name->compiler && name->name)
+                        return names.text(name->name->symbol);
                 } else {
                     const auto base = std::get<TypeID>(path->base);
-                    if (const auto* name = std::get_if<NamedType>(&ast.types[base.index].syntax); name && name->name)
-                        return session.names.text(name->name->symbol);
+                    if (const auto* name = std::get_if<NamedType>(&tree.types[base.index].syntax); name && name->name)
+                        return names.text(name->name->symbol);
                 }
                 return {};
             };
             if (!root.starts_with('#')) {
                 member = root;
-                if (const auto* expr = std::get_if<ExprID>(&use.node)) root = prefix(std::get_if<PathExpr>(&ast.exprs[expr->index].syntax));
-                else if (const auto* type = std::get_if<TypeID>(&use.node)) root = prefix(std::get_if<PathType>(&ast.types[type->index].syntax));
+                if (const auto* expr = std::get_if<ExprID>(&use.node)) root = prefix(std::get_if<PathExpr>(&tree.exprs[expr->index].syntax));
+                else if (const auto* type = std::get_if<TypeID>(&use.node)) root = prefix(std::get_if<PathType>(&tree.types[type->index].syntax));
                 if (!root.starts_with('#')) return;
             }
             const auto* item = compilerIdentifier(root, member);
             const bool module = member.empty() && compilerModule(root);
             if (!item && !module) return;
             auto written = std::string(root);
-            if (!member.empty()) {
-                if (const auto path = reflectionDisplay.path(use)) written = declarations.text(path->range);
-                else written += ':' + std::string(member);
-            }
             std::string code;
             using enum CompilerIdentifierForm;
+            auto kind = Kind::Macro;
+            if (!member.empty()) {
+                written += ':' + std::string(member);
+                kind = item->form == Type ? Kind::Enum : item->form == Value ? Kind::Constant : Kind::Function;
+            }
+            result.highlights.try_emplace(use.range.begin, Navigation::Highlight{use.range, kind, false, false, false, member.empty()});
             if (module) code = "module " + written;
             else if (item->form == Type) code = "enum " + written;
             else {
@@ -742,11 +760,11 @@ namespace AOO::LSP {
                 }
                 if (item->form == Value && use.target.identity) {
                     if (const auto* ref = std::get_if<DeclarationRef>(&*use.target.identity)) {
-                        const auto found = session.types.globalConstants.find({ref->file, ref->declaration.index, ref->declarator});
-                        const auto& names = session.types.table.constantNames;
-                        if (names && found != session.types.globalConstants.end()) {
-                            const auto& value = session.types.table[found->second];
-                            if (value.variant) if (const auto variant = names->variants.find(*value.variant); variant != names->variants.end())
+                        const auto found = types.globalConstants.find({ref->file, ref->declaration.index, ref->declarator});
+                        const auto& constants = types.table.constantNames;
+                        if (constants && found != types.globalConstants.end()) {
+                            const auto& value = types.table[found->second];
+                            if (value.variant) if (const auto variant = constants->variants.find(*value.variant); variant != constants->variants.end())
                                 code += "\n" + written + " = " + variant->second;
                         }
                     }
@@ -768,7 +786,7 @@ namespace AOO::LSP {
                 }
                 return;
             }
-            compilerHover(use);
+            compilerHover(use, ast, session.names, session.types);
             if (target.kind == "current-module") {
                 const auto* entry = declarations.find(target);
                 const auto label = entry ? entry->signature : "module <root>";

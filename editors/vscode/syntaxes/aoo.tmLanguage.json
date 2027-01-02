@@ -195,7 +195,7 @@
             "patterns": [
                 {
                     "name": "support.function.builtin.aoo",
-                    "match": "#[_\\p{XID_Start}][_\\p{XID_Continue}]*(?::[_\\p{XID_Start}][_\\p{XID_Continue}]*)*"
+                    "match": "#[_\\p{XID_Start}][_\\p{XID_Continue}]*"
                 },
                 {
                     "match": "\\b(type)\\s+([_\\p{XID_Start}][_\\p{XID_Continue}]*)\\s*(=)\\s*(void)(?=\\s*;)",

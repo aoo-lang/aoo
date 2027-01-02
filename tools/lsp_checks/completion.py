@@ -465,6 +465,54 @@ u8 _f() => Box:¦;
     print(f"{count} completion context combinations plus distinct trait imports")
 
 
+def target_enum_completion(editor: Editor, compiler: Path) -> None:
+    def complete(source: str, labels: list[str], *, exact: bool = True) -> tuple[str, dict[str, Message]]:
+        text, result = editor.at(source, "textDocument/completion")
+        entries = (result or {}).get("items", [])
+        actual = [item["label"] for item in entries]
+        check((actual if exact else actual[:len(labels)]) == labels, (source, actual, labels))
+        return text, {item["label"]: item for item in entries}
+
+    def compile_item(text: str, item: Message) -> str:
+        edited = apply(text, item)
+        result = run(compiler, "--literal-code", edited, "--emit", "types")
+        check(result.returncode == 0, (edited, result.stderr.decode()))
+        return edited
+
+    for name, kind, first, second in (
+        ("arch", "Arch", "X86_64", "Aarch64"),
+        ("os", "Os", "Windows", "Linux"),
+        ("c_library", "CLibrary", "Ucrt", "Glibc"),
+    ):
+        for head in (f"void f() {{ match #target:{name} {{ ", f"void f(#target:{kind} x) {{ match x {{ ",
+                     f"void f() {{ auto x = #target:{name}; match x {{ "):
+            complete(head + "¦ }; }", [first, second, "else"])
+            text, items = complete(head + f"¦ {second} {{}} }}; }}", [first, "else"])
+            compile_item(text, items[first])
+
+    for source in (
+        "bool f() => #target:os == ¦;",
+        "if #target:os == ¦ { void f() {} }",
+        "#target:Os f() => ¦;",
+        "void take(#target:Os value) {} void f() { take(¦); }",
+    ):
+        text, items = complete(source, ["Windows", "Linux"], exact=False)
+        check(items["Windows"]["kind"] == 20, repr(items["Windows"]))
+        compile_item(text, items["Windows"])
+    text, items = complete("if (#target:os == W¦) { void f() {} }", ["Windows"])
+    compile_item(text, items["Windows"])
+
+    for base in ("#target:Os", "#target:os"):
+        text, items = complete(f"#target:Os f() => {base}:¦;", ["Windows", "Linux", "enum", "type"])
+        compile_item(text, items["Windows"])
+    text, items = editor.completion("void f(#target:Os o) { ma¦; }", {"match o"})
+    edited = compile_item(text, items["match o"])
+    check("match o {\n\tWindows {}\n\tLinux {}" in edited, edited)
+
+    for prefix in ("W", "Os", "tar"):
+        editor.completion(f"void f() {{ auto os = #target:os; {prefix}¦; }}", set(), {"Windows", "Os", "target", "#target"})
+
+
 def enum_path_completion(editor: Editor, compiler: Path) -> None:
     preamble = """enum A { AA, BB A make() => AA; }
 type B = A;
@@ -643,6 +691,7 @@ type Callback = [u8] u8(u8);
             editor.completion(preamble + "void f(R r) {\nmatch r {\nGood(n) {\nPoint p = {x = 1, "
                               + start + "¦\n}\nelse {}\n};\n}", {"y"}, {"x", "r", "choose", "else"})
         enum_path_completion(editor, compiler)
+        target_enum_completion(editor, compiler)
     print("32 applied reflection and pack completions compile, plus builtin, match and initializer checks")
 
 
