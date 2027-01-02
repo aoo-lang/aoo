@@ -53,3 +53,22 @@ void inType(~#nothing:here u8 x) {} // Error: A modifier comes before `~`.
 void misspelled(#nothing u8 x) {} // Error: The compiler doesn't provide `#nothing`.
 #arith:here u8 reserved = 1; // Error: The compiler doesn't provide `#arith:here`.
 void reservedParameter(#target:here u8 x) {} // Error: The compiler doesn't provide `#target:here`.
+
+// A modifier of another compiler is also ignored if nothing follows that it could apply to.
+void emptyParameters(#nothing:here) {} // OK: The same as `void emptyParameters() {}`.
+void twoModifiers(#nothing:here #nothing:there(4)) {} // OK
+void afterParameter(u8 x, #nothing:here) {} // OK: The same as `void afterParameter(u8 x, ) {}`.
+void emptyCaptures() { auto f = [#nothing:here] void () {}; } // OK
+void lastStatement() { u8 x = 1; #nothing:here } // OK
+type LastMember { u8 field; #nothing:here } // OK
+enum LastInEnum { A, B #nothing:here } // OK
+enum FailureVariant { A, else: #nothing:here B } // OK
+
+// Other compiler identifiers can't be written in place of a parameter, a member or a type.
+void conditionAsParameter(#error_if(false, "text")) {} // Error: `#error_if` is neither a type nor a modifier.
+u8 flagAsModifier(#build:flag("text") u8 x) => x; // Error: `#build:flag` is neither a type nor a modifier.
+type ErrorInBody { #error("text"); u8 field; } // Error: `#error` is neither a type nor a modifier.
+type NotAType = #error("text"); // Error: `#error` isn't a type.
+void tagOfValue(#target:os:enum:TagType tag) {} // OK: The path names a type.
+
+#nothing:here // OK: The same as if the file ended before it.

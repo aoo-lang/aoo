@@ -52,7 +52,7 @@ An extension can have any of these forms or another one, in which case the compi
 
 ### Modifiers of other compilers
 
-An extension of another compiler that the compiler doesn't provide is ignored where a modifier can be written. The program then means the same as without the path and the argument list of the extension, and the compiler emits a warning. The arguments only need to be made of valid tokens with matching brackets. The code that is left is checked as usual, so it's a compile error if it isn't valid.
+An extension of another compiler that the compiler doesn't provide is ignored where a modifier can be written. The program then means the same as without the path and the argument list of the extension, and the compiler emits a warning. The arguments only need to be made of valid tokens with matching brackets. The code that is left is checked as usual, so it's a compile error if it isn't valid. The extension is also ignored if nothing follows that it could apply to, so `void f(#vendor:here) {}` means the same as `void f() {}`.
 
 ```aoo
 void fill(u8!* to, u8 value, usize count) {

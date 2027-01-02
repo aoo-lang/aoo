@@ -47,6 +47,9 @@ DEFERRED: dict[str, dict[int, set[int]]] = {
         82, 83, 85, 89, 90, 95, 96, 97, 98, 103, 108, 109, 110, 114, 115, 118,
     }},
     "statements/unwrapping_with_else.aoo": {16: {189}},
+    # A modifier of another compiler isn't ignored yet if nothing follows it, and a compiler identifier
+    # in place of a type or a modifier isn't reported as such.
+    "compiler-identifiers/forms_and_positions.aoo": {16: {58, 59, 60, 61, 62, 63, 64, 65, 68, 69, 70, 71, 74}},
     # `dup` can't be written before the variants yet, and a member in the wrong place isn't reported as such.
     "types/enum_body_order.aoo": {16: {2, 8, 26, 31, 37, 42, 49}},
 }
