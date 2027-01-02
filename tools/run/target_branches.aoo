@@ -13,7 +13,15 @@ if #build:flag("extended") || #build:flag("扩展") {
     i32 value = 7;
 }
 
+#target:Arch currentArch() => #target:arch;
+#target:Os currentOs() => (#target:os);
+#target:CLibrary currentLibrary() => #target:c_library;
+
 i32 main() {
+    auto arch = currentArch();
+    auto os = currentOs();
+    auto library = currentLibrary();
+    if (arch != X86_64 || os != Windows || library != Ucrt) return 1;
     writeErrno(value);
     return readErrno();
 }

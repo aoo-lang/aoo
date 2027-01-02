@@ -1,4 +1,4 @@
-"""Check contextual construction, compile-time use points and diagnostic directives."""
+"""Check contextual construction, compile-time use points and compiler identifiers."""
 
 from pathlib import Path
 
@@ -204,6 +204,56 @@ def check_comptime_use_points(executable: Path) -> None:
         reject_array_length(source)
     verify(executable, reflection, stage="mir", shipped_std=True)
     reject_array_length(label_exit, shipped_std=True)
+
+
+def check_target_values(executable: Path) -> None:
+    source = """type Platform { public #target:Os os; }
+#target:Os k = #target:os;
+#target:Os* addressOfUserGlobal() => &k;
+#target:Os current() => #target:os;
+#target:Os generic<type T>(T witness) => (#target:os);
+void take(~#target:Os value) {}
+void mutate(#target:Os! value) { value = Linux; }
+void view(#target:Os value) {}
+void probe() {
+    auto inferred = #target:os;
+    #target:Os explicit = #target:os;
+    Platform platform {os = #target:os};
+    take(#target:os);
+    mutate((#target:os));
+    view(#target:os);
+    #target:os;
+    (#target:os);
+    generic<u8>(0);
+}
+bool comparison() => #target:os == Windows;
+bool selection() => match #target:os { Windows => true; Linux => false; };
+void conditional() if #target:os == Windows {}
+usize targetSize() => #target:os:type:size;
+auto tag = #target:os:enum:tag_of(#target:os);
+type Selected<#target:Os Value> {}
+Selected<#target:os> selected {};
+if #target:os == Windows { u8 branch() => 1; }
+else { #error("unexpected target"); }
+"""
+    for stage in ("types", "mir"):
+        verify(executable, source, stage=stage)
+
+    for value in ("#target:os", "(#target:os)"):
+        verify(executable, f"void probe() {{ &{value}; }}", f"&{value}", "type.address-place")
+        verify(executable, f"auto address = &{value};", f"&{value}", "type.address-place")
+        verify(executable, f"type Address<#target:Os* P> {{}}\nAddress<&{value}> invalid {{}};",
+               f"&{value}", "type.address-place")
+        verify(executable, f"void probe() {{ {value} = Linux; }}", value, "type.assignment-place")
+        verify(executable, f"void probe() {{ ~{value}; }}", f"~{value}", "type.void-place")
+        duplicate = f"void probe() {{ dup {value}; }}"
+        expect_messages(executable, duplicate, "types", False)
+        expect_messages(executable, duplicate, "mir", False, ("dup", "warning", "own.redundant-dup"))
+
+    verify(executable, "#target:Os k = #target:os;\nvoid probe() { k; }", "k;", "type.discarded-place")
+    messages = run(executable, "--emit", "types", "--literal-code", "#error(#target:os);")
+    check([(header[7], text) for header, text in diagnostic_messages(messages)] == [("type.compiler-error", "Windows")],
+          messages.stderr.decode())
 
 
 def check_compiler_diagnostics(executable: Path) -> None:

@@ -12,3 +12,6 @@ void onlyLinux() if #target:os == Linux {} // Error where the target isn't Linux
 
 #target:CLibrary library = #target:c_library; // OK: The enums are used like enums of the program.
 bool misspelled = #target:os == Window; // Error: `#target:Os` has no variant `Window`.
+
+#target:Os currentOs() => #target:os; // OK: The value is a prvalue, so it doesn't need `dup`.
+auto address = &#target:os; // Error: A prvalue has no address.

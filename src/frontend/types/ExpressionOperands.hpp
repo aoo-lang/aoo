@@ -211,7 +211,12 @@ namespace AOO::Frontend {
                         return result.table[value].parts.front();
                     }
                 }
-                setConstant(file, id, bindingValue(*entry, context == ExpressionUse::Projection));
+                const auto value = bindingValue(*entry, context == ExpressionUse::Projection);
+                if (value != deferred) {
+                    setConstant(file, id, value);
+                    if (const auto* ref = identity(entry); ref && index.files.at(ref->file)->compilerProvided)
+                        record(file, id).builtin = "comptime-value";
+                }
             }
             if (const auto* ref = identity(use(file, id))) {
                 record(file, id).target = *ref;
