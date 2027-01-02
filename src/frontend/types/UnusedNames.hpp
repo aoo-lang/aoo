@@ -464,9 +464,11 @@ namespace AOO::Frontend {
             if (!callUsesTrait(syntax)) return;
             if (!symbolic && known(checked, expression.type)) facts.resolvedMembers.insert(i);
             mark(expression.trait);
+            mark(expression.sliceEndTrait);
             mark(expression.comparisonTrait);
             mark(expression.equalityTrait);
             selected(expression.instance);
+            selected(expression.sliceEndInstance);
             selected(expression.equalityInstance);
             for (const auto& [type, equality] : expression.elementEquality) selected(equality.instance);
             if (!symbolic || expression.trait || facts.resolvedMembers.contains(i) || expression.type > TypeTable::inferred) return;

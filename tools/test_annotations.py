@@ -32,7 +32,6 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
-    "expressions/indexing_and_slicing.aoo": {16: {9, 43, 46, 142, 151, 156, 166, 169}},
 }
 # Generator/iteration diagnostics are checked as exact sets to catch errors on nearby positive cases
 # and extra errors after recovering from a malformed loop head. Holes are filtered below.
@@ -116,7 +115,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "expressions/conditions.aoo": {"parse.": {58, 62}, "parse.condition-context": {77}, "own.": {35}},
     "expressions/conversions.aoo": {"own.": {19, 21, 95}, "own.use-void": {152}},
     "expressions/enum_variant_construction.aoo": {"own.": {24, 28}},
-    "expressions/indexing_and_slicing.aoo": {"parse.": {47, 129}, "own.immutable": {34, 50}, "type.index": {37}},
+    "expressions/indexing_and_slicing.aoo": {"parse.": {47, 129, 173}, "own.immutable": {34, 50}, "type.index": {37}},
     "expressions/operator_overloading.aoo": {
         "type.duplicate-member": {506, 507, 514, 520, 525},
         "parse.": {148, 152, 156, 160, 161, 191, 199, 207, 211, 212, 213}, "parse.operator-visibility": {218, 219, 233},

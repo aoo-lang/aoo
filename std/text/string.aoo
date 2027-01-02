@@ -104,6 +104,8 @@ public:
     u8[] op[..](self, usize..usize range) => self.bytes[range];
     /// Borrows a mutable byte slice. Panics on a range outside the byte length.
     u8![] op[..]!(self!, usize..usize range) => self.bytes[range];
+    /// Returns the number of bytes available for slicing.
+    usize op..(self) => self.bytes.len();
 
     /// Yields pointers to bytes in order.
     u8*~>void op in(self) {

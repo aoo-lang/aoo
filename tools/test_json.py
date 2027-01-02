@@ -7,7 +7,7 @@ from pathlib import Path
 from shutil import which
 
 from check_runner import CheckRunner, add_jobs, isolated
-from test_backend import allocation_shim, compile_ok, invoke
+from test_backend import allocation_shim, compile_command, compile_ok, invoke
 from test_frontend import RunnerOptions, check, diagnostic_messages
 
 
@@ -122,7 +122,7 @@ def rejection_cases() -> list[tuple[str, str, str]]:
 def invalid(compiler: Path, cwd: Path, code: str, message: str) -> None:
     source = ("import module std:json; import std:{container:{Map, HashMap, SortedMap}, "
               f"memory:{{Box, SharedPtr}}}}; {code}")
-    result = invoke(compiler, "--literal-code", source, "--emit", f"mir={cwd / 'invalid.jsonl'}", cwd=cwd, timeout=240)
+    result = compile_command(compiler, "--literal-code", source, "--emit", f"mir={cwd / 'invalid.jsonl'}", cwd=cwd, timeout=240)
     diagnostics = list(diagnostic_messages(result))
     check(result.returncode == 1 and len(diagnostics) == 1 and diagnostics[0][0][6] == "error"
           and diagnostics[0][0][7] == "type.compiler-error"

@@ -7,7 +7,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 from check_runner import CheckRunner, add_jobs, isolated
-from test_backend import compile_ok, invoke
+from test_backend import compile_command, compile_ok, invoke
 from test_frontend import RunnerOptions, check, diagnostic_messages
 from test_mir import functions
 
@@ -98,7 +98,7 @@ void use(Box<void>! box, Window<false>! window) {
     u32![] write = window[0..2];
 }
 """
-    result = invoke(compiler, "--no-std", "--literal-code", rejected, "--emit", f"mir={cwd / 'rejected.jsonl'}", cwd=cwd)
+    result = compile_command(compiler, "--no-std", "--literal-code", rejected, "--emit", f"mir={cwd / 'rejected.jsonl'}", cwd=cwd)
     issues = tuple(issue[7] for issue, _ in diagnostic_messages(result))
     check(result.returncode == 1 and issues == ("type.declaration-condition",) * 4,
           result.stderr.decode(errors="replace"))

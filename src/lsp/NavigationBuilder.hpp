@@ -1350,6 +1350,22 @@ namespace AOO::LSP {
             return true;
         }
 
+        inline void sliceEndUse(Frontend::ExprID id, const Frontend::IndexExpr& index) {
+            const auto& bounds = ast.exprs[details.ungroup(index.index).index];
+            const auto* range = std::get_if<Frontend::RangeExpr>(&bounds.syntax);
+            if (!range || range->last) return;
+            Target target;
+            if (const auto* definition = details.definitionFacts[id.index]; definition && definition->sliceEndOperator)
+                target.record(definition->sliceEndOperator);
+            else details.each(id, [&](auto, const Frontend::TypedExpression& value) { target.record(value.sliceEndOperator); });
+            if (target.definitions.empty()) return;
+            const auto at = details.token(range->first ? source(*range->first).end : bounds.source.begin, bounds.source.end, "..");
+            if (!at) return;
+            operatorUse(*at, target);
+            for (auto ref : target.definitions)
+                if (const auto* entry = expressionTarget(ref)) referenceTarget(*at, entry->name);
+        }
+
         inline void operation(std::size_t i) {
             const auto& node = ast.exprs[i];
             const auto& checked = expressions[i];
@@ -1367,6 +1383,7 @@ namespace AOO::LSP {
             const auto* assignment = std::get_if<Frontend::AssignmentExpr>(&node.syntax);
             const auto* cast = std::get_if<Frontend::ConversionExpr>(&node.syntax);
             const auto* index = std::get_if<Frontend::IndexExpr>(&node.syntax);
+            if (index) sliceEndUse(Frontend::ExprID{i}, *index);
             if (const auto* binary = std::get_if<Frontend::BinaryExpr>(&node.syntax)) {
                 left = binary->left;
                 right = binary->right;

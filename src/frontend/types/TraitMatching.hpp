@@ -1246,6 +1246,7 @@ namespace AOO::Frontend {
                 if (expr.unwrapBindingPayload) expr.unwrapBindingPayload = runtimeType(*expr.unwrapBindingPayload);
                 if (expr.traitOwner) expr.traitOwner = runtimeType(*expr.traitOwner);
                 if (expr.trait) expr.trait = runtimeType(*expr.trait);
+                if (expr.sliceEndTrait) expr.sliceEndTrait = runtimeType(*expr.sliceEndTrait);
                 if (expr.pathOwner) expr.pathOwner = runtimeType(*expr.pathOwner);
                 if (expr.constantValue) expr.constantValue = runtimeType(*expr.constantValue);
                 for (auto& part : expr.conversions) part.target = runtimeType(part.target);
@@ -1263,6 +1264,7 @@ namespace AOO::Frontend {
                     selected = target->instance;
                 };
                 bindOperator(expr.target, expr.instance);
+                bindOperator(expr.sliceEndOperator, expr.sliceEndInstance);
                 bindOperator(expr.equalityOperator, expr.equalityInstance);
                 bindOperator(expr.iterationOperator, expr.iterationInstance);
             }

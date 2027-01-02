@@ -326,6 +326,7 @@ namespace AOO::Frontend {
                 }
             }
             checkingRuntime = true;
+            checkEndOperatorDeclarations();
             for (const auto& [file, input] : index.files)
                 for (auto id : input->ast.declarations) declaration(file, id, true);
             for (const auto& [file, input] : index.files)

@@ -220,6 +220,7 @@ namespace AOO::Frontend::detail {
         }
 
         inline OperatorName operatorName(Parts& parts, std::optional<TypeID> conversion = {}) {
+            std::optional<SourceRange> endOperator;
             std::string spelling;
             while (auto token = parts.token({
                 "+",
@@ -244,11 +245,16 @@ namespace AOO::Frontend::detail {
                 "in",
                 "if"
             })) {
-                spelling += text(*token);
+                const auto part = text(*token);
+                spelling += part;
+                if (part == "..") endOperator = origin(*token).source;
             }
             std::optional<Frontend::Symbol> name;
             if (!spelling.empty()) name = symbol(spelling);
-            return {origin(parts.owner), name, conversion, {}};
+            std::optional<SourceRange> spellingRange;
+            if (spelling == ".." && endOperator)
+                if (const auto op = parts.token({"op"})) spellingRange = unite(origin(*op).source, *endOperator);
+            return {origin(parts.owner), name, conversion, {}, spellingRange};
         }
 
         inline PathSegment pathSegment(Parts& parts) {

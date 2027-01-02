@@ -2,7 +2,7 @@ usize! calls = 0;
 type Buffer {
     public u8!* data;
     public usize count;
-    public usize len(self) {
+    usize op..(self) {
         calls += 1;
         return self.count;
     }

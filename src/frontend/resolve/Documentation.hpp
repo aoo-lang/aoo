@@ -229,7 +229,7 @@ namespace AOO::Frontend {
             if (start == word.npos) return {};
             word.remove_prefix(start);
             if (start && (word == "if" || word == "in" || word == "in!")) return word;
-            constexpr std::string_view symbols[] = {"+", "-", "*", "/", "%", "++", "--", "<<", ">>", "|", "&", "^", "!", "==", "<", ">", "[]", "[]!", "[..]", "[..]!"};
+            constexpr std::string_view symbols[] = {"+", "-", "*", "/", "%", "++", "--", "<<", ">>", "|", "&", "^", "!", "==", "<", ">", "[]", "[]!", "[..]", "[..]!", ".."};
             if (std::ranges::find(symbols, word) != std::end(symbols)) return word;
             return {};
         }

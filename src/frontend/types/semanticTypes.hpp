@@ -810,8 +810,9 @@ namespace AOO::Frontend {
         std::optional<DeclarationRef> traitDeclaration{};
         std::optional<std::size_t> equalityInstance{};
         std::vector<std::pair<std::size_t, SemanticTypeID>> traitDefaults{};
-        std::optional<DeclarationRef> sliceLength{};
-        std::optional<std::size_t> lengthInstance{};
+        std::optional<DeclarationRef> sliceEndOperator{};
+        std::optional<std::size_t> sliceEndInstance{};
+        std::optional<SemanticTypeID> sliceEndTrait{};
         SemanticTypeID rangeType{};
         std::optional<std::vector<TypedArgument>> arguments{};
         std::vector<std::size_t> parameterSlots{};

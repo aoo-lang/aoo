@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import check_process
-from check_runner import CheckRunner, add_jobs
+from check_runner import DISABLE_UNUSED, CheckRunner, add_jobs
 from stage_schema import records
 from test_frontend import check, diagnostics
 from test_modules import install_compiler
@@ -28,7 +28,7 @@ def native(compiler: Path, root: Path, flags: tuple[str, ...]) -> None:
     source = CASES / "std_values.aoo"
     vectors = CASES / "std_hash_vectors.aoo"
     seed_check = CASES / "std_hash_seed.aoo"
-    build = check_process.run([compiler, source, vectors, seed_check, *flags, "--emit", f"exe={image}",
+    build = check_process.run([compiler, *DISABLE_UNUSED, source, vectors, seed_check, *flags, "--emit", f"exe={image}",
                                "--emit", f"mir={mir}"], cwd=root, capture_output=True, timeout=90)
     check(build.returncode == 0 and not build.stderr and not build.stdout,
           (build.stdout + build.stderr).decode("utf-8", errors="replace"))
@@ -43,7 +43,7 @@ def native(compiler: Path, root: Path, flags: tuple[str, ...]) -> None:
 
 def invalid_ordering(compiler: Path, root: Path) -> None:
     source = 'import std:text:String; bool invalid(String s) => s < 42u8;'
-    failed = check_process.run([compiler, "--emit", "types", "--literal-code", source],
+    failed = check_process.run([compiler, *DISABLE_UNUSED, "--emit", "types", "--literal-code", source],
                                cwd=root, capture_output=True, timeout=30)
     found = diagnostics(failed)
     check([(line, column, code) for _, line, column, _, _, code in found] ==
@@ -117,7 +117,7 @@ i32 main() {
     return 0;
 }'''
     image = isolated_root / "shared-state.exe"
-    build = check_process.run([installed, header, "--literal-code", source, "--emit", f"exe={image}"],
+    build = check_process.run([installed, *DISABLE_UNUSED, header, "--literal-code", source, "--emit", f"exe={image}"],
                                cwd=isolated_root, capture_output=True, timeout=30)
     check(build.returncode == 0 and not build.stdout and not build.stderr,
           (build.stdout + build.stderr).decode("utf-8", errors="replace"))

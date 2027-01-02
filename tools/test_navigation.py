@@ -86,6 +86,7 @@ from navigation_checks.instances import (
 )
 from navigation_checks.modules import programs, top_level_visibility, headers, c_signatures
 from navigation_checks.operators import (
+    end_operator,
     operator_paths,
     destructors,
     operators,
@@ -214,6 +215,7 @@ def main() -> None:
         isolated(standard_documentation, compiler),
         isolated(documentation_lists, compiler),
         isolated(operator_paths, compiler),
+        isolated(end_operator, compiler),
         isolated(destructors, compiler),
         isolated(declarations, compiler),
         isolated(instantiations, compiler),

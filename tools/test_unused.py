@@ -33,6 +33,9 @@ trait Read in Value { u8 read(self) => self.byte; }
 export type Iterable { public u8* data; }
 export trait Scan { u8*~>void op in(self); }
 trait Scan in Iterable { u8*~>void op in(self) { yield self.data; } }
+export type Window { u8[] op[..](self, usize..usize range) => []; }
+export trait Endpoint { usize op..(self); }
+trait Endpoint in Window { usize op..(self) => 0; }
 """, encoding="utf-8")
     source = """import module lib;
 import lib:{Value, qualified, other as _other, Read as Readable, Skip};
@@ -65,6 +68,11 @@ i32 main() {
 }
 """
     check(warnings(compiler, iteration, library) == {("unused.import", "Skip")}, "iteration uses the trait alias")
+    slicing = """import lib:{Window, Endpoint as End, Skip};
+u8[] all(Window value) => value[..];
+i32 main() => all({}).len() as i32;
+"""
+    check(warnings(compiler, slicing, library) == {("unused.import", "Skip")}, "slicing uses the end operator's trait alias")
     source = """import lib:{qualified as void, used as named, *};
 i32 main() => named() as i32;
 """

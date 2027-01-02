@@ -1,0 +1,102 @@
+import std:container:Array;
+import std:text:String;
+
+usize! trace = 0;
+
+usize start() {
+    trace = trace * 10 + 1;
+    return 1;
+}
+
+type Buffer<usize Count> {
+    public u8!* data;
+    public usize len(self) => Count - 1;
+    usize op..(self) if Count > 0 {
+        trace = trace * 10 + 2;
+        return Count;
+    }
+    u8[] op[..](self, usize..usize range) {
+        trace = trace * 10 + 3;
+        return self.data[range];
+    }
+    u8![] op[..]!(self!, usize..usize range) {
+        trace = trace * 10 + 4;
+        return self.data[range];
+    }
+}
+
+trait SliceEnd { usize op..(self); }
+trait SliceRead { u8[] op[..](self, usize..usize range); }
+trait Bytes {
+    u8[] op[..](self, usize..usize range);
+    usize op..(self);
+    u8[] tail(self) => self[1..];
+}
+
+type OwnSlice {
+    public u8* data;
+    u8[] op[..](self, usize..usize range) => self.data[range];
+    usize op..(self) if false => 0;
+}
+trait SliceEnd in OwnSlice { usize op..(self) => 2; }
+
+type OwnEnd {
+    public u8* data;
+    usize op..(self) => 3;
+}
+trait SliceRead in OwnEnd {
+    u8[] op[..](self, usize..usize range) => self.data[range];
+}
+
+u8[2] letters = [120, 121];
+enum Choice {
+    First, Second
+    usize op..(self) => 2;
+    u8[] op[..](self, usize..usize range) => letters[range];
+}
+trait Bytes in Choice {
+    u8[] op[..](self, usize..usize range) => letters[range];
+    usize op..(self) => 2;
+}
+
+trait SliceEnd in u8[] { usize op..(self) => 1; }
+
+u8[] skip<type T>(T value) if Bytes in T => value[1..];
+u8[] complete<type T>(T value) => value[..];
+
+i32 main() {
+    u8[4]! bytes = [1, 2, 3, 4];
+    Buffer<4>! buffer = {data = &bytes[0]!};
+    u8[] tail = buffer[start()..];
+    if (trace != 123 || tail.len() != 3 || buffer.len() != 3) return 1;
+    trace = 0;
+    u8![] writable = buffer[start()..];
+    if (trace != 124 || writable.len() != 3) return 2;
+    writable[2] = 8;
+    trace = 0;
+    u8[] bounded = buffer[0..2];
+    usize..usize range = 1..2;
+    u8![] selected = buffer[range];
+    if (trace != 34 || bounded.len() != 2 || selected.len() != 1 || bytes[3] != 8) return 3;
+    trace = 0;
+    usize end = Buffer<4>:op..(buffer);
+    auto endpoint = Buffer<4>:op..;
+    if (end != 4 || endpoint(buffer) != 4 || trace != 22) return 4;
+
+    OwnSlice ownSlice = {data = &bytes[0]};
+    OwnEnd ownEnd = {data = &bytes[0]};
+    if (ownSlice[..].len() != 2 || ownEnd[1..].len() != 2 || complete(ownEnd).len() != 3) return 5;
+    Choice choice = First;
+    if (choice[..].len() != 2 || skip(choice).len() != 1 || Bytes:tail(choice).len() != 1) return 6;
+    u8[] view = bytes[..];
+    if (view[..].len() != 4 || bytes[1..].len() != 3) return 7;
+
+    Array<u8>! array = Array<u8>:new();
+    String empty = String:new("");
+    if (array[..].len() != 0 || array[0..].len() != 0 || empty[..].len() != 0 || empty[0..].len() != 0) return 8;
+    array.push(7);
+    array.push(9);
+    String text = String:new("中a");
+    if (array[..].len() != 2 || array[1..][0] != 9 || text[..].len() != 4 || text[3..][0] != 'a') return 9;
+    return 42;
+}

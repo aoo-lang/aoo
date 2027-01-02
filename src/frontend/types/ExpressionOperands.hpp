@@ -18,6 +18,7 @@ namespace AOO::Frontend {
             if (const auto* path = std::get_if<PathExpr>(&syntax); path && path->segment.operation) {
                 if (path->segment.operation->conversion)
                     return fail(path->segment.operation->at.source, "type.conversion-path", "A conversion operator cannot be named in a path.", "Use `as` to call a conversion operator.");
+                if (!path->segment.operation->spelling) return error;
                 return functionValue(file, id, checker().operatorValue(file, id, *path, expected), context);
             }
             if (const auto* path = std::get_if<PathExpr>(&syntax); path && path->segment.name) {
@@ -321,6 +322,40 @@ namespace AOO::Frontend {
             return callable;
         }
 
+        inline std::vector<ID> definitionSliceTraits(FileID file, ID owner) {
+            std::vector<ID> constraints;
+            if (!checkingDefinitions || !current || current->source.file != file || result.table[owner].form != TypeForm::Parameter)
+                return constraints;
+            const auto& syntax = ast(file).decls[current->declaration.index].syntax;
+            const auto* function = std::get_if<FunctionDecl>(&syntax);
+            const auto* op = std::get_if<OperatorDecl>(&syntax);
+            if (!function && !op) return constraints;
+            const auto add = [&](this const auto& add, ID trait) -> void {
+                const auto& shape = result.table[trait];
+                if (shape.form == TypeForm::Trait && std::ranges::find(constraints, trait) == constraints.end()) constraints.push_back(trait);
+                if (shape.form == TypeForm::TraitCombination && shape.name == "&")
+                    for (auto part : shape.parts) add(part);
+            };
+            const auto& parameters = function ? function->comptimeParameters : op->comptimeParameters;
+            if (parameters) for (const auto& param : parameters->items) {
+                if (param.name && param.constraint && global.bindings.contains({file, param.name->at.source.begin})
+                    && global.bindings.at({file, param.name->at.source.begin}) == owner) add(type(file, *param.constraint));
+            }
+            const auto& clause = function ? function->condition : op->condition;
+            const auto condition = [&](this const auto& condition, ExprID id) -> void {
+                const auto& syntax = ast(file).exprs[ungroup(file, id).index].syntax;
+                if (const auto* binary = std::get_if<BinaryExpr>(&syntax); binary && interner.text(binary->operation) == "&&") {
+                    condition(binary->left);
+                    condition(binary->right);
+                } else if (const auto* query = std::get_if<TraitQueryExpr>(&syntax)) {
+                    if (const auto* expr = std::get_if<ExprID>(&query->subject); expr && !checker().namesType(file, *expr)) return;
+                    if (typeArgument(file, query->subject) == owner) add(traitOperand(file, query->trait));
+                }
+            };
+            if (clause) condition(clause->expression);
+            return constraints;
+        }
+
         inline ID inferIndex(FileID file, ExprID id, const IndexExpr& subscript, Expected targetType, ExpressionUse context) {
             const auto& node = ast(file).exprs[id.index];
             const auto expected = targetType.type;
@@ -373,7 +408,8 @@ namespace AOO::Frontend {
             if (shape.form == TypeForm::Nullable) return fail(node.source, "type.nullable-pointer", "Unwrap the nullable pointer before indexing.");
             if (shape.form != TypeForm::Array && shape.form != TypeForm::Slice && shape.form != TypeForm::Pointer) {
                 if (shape.name == "^") return container;
-                if (container == deferred || shape.form == TypeForm::Parameter) {
+                const auto constraints = subscript.slice ? definitionSliceTraits(file, container) : std::vector<ID>{};
+                if (container == deferred || (shape.form == TypeForm::Parameter && constraints.empty())) {
                     if (checkingDefinitions && shape.form == TypeForm::Parameter && !subscript.slice) {
                         auto argument = unboundOperand();
                         argument.pattern = container;
@@ -389,8 +425,20 @@ namespace AOO::Frontend {
                 if (form == TypeForm::TraitImplementation) return fail(node.source, "type.operator-operand", "A trait implementation object cannot be an index.");
                 if (checkingDefinitions && key && (*key == deferred || form == TypeForm::Parameter)) return deferred;
                 const bool slice = subscript.slice || form == TypeForm::Range || form == TypeForm::InclusiveRange;
+                const auto lookup = [&](std::string_view name, std::size_t count) -> OperatorMatch {
+                    if (constraints.empty()) return lookupOperator(node.source, container, name, count, 0);
+                    OperatorMatch match{};
+                    for (auto trait : constraints) {
+                        const auto& operators = traits.at(*result.table[trait].declaration).operators;
+                        if (auto ref = findOperator(operators, name, count, 0, deferred, container, trait)) {
+                            if (match.ref) return {{}, true};
+                            match = {ref, false, trait};
+                        }
+                    }
+                    return match;
+                };
                 if (slice && targetType.operandProbe) {
-                    const auto mutableSlice = lookupOperator(node.source, container, "[..]!", 2, 0);
+                    const auto mutableSlice = lookup("[..]!", 2);
                     if (mutableSlice.failed) return error;
                     if (mutableSlice.ref || mutableSlice.ambiguous) {
                         operandNeedsContext = true;
@@ -402,7 +450,7 @@ namespace AOO::Frontend {
                 const bool mut = slice ? want.form == TypeForm::Slice && result.table[want.parts.front()].form == TypeForm::Mutable : context == ExpressionUse::MutablePlace;
                 if (context != ExpressionUse::Projection && !projectionAccess(file, subscript.operand, mut)) return error;
                 const auto name = slice ? (mut ? "[..]!" : "[..]") : (mut ? "[]!" : "[]");
-                auto match = lookupOperator(node.source, container, name, 2, 0);
+                auto match = lookup(name, 2);
                 if (match.failed) return error;
                 if (!match.ref && !slice && context == ExpressionUse::Projection)
                     match = lookupOperator(node.source, container, "[]!", 2, 0);
@@ -414,7 +462,8 @@ namespace AOO::Frontend {
                         if (expression(file, subscript.index, fixedType(usize), false, ExpressionUse::Index) == error) return error;
                         argument = result.table.wrap(TypeForm::Range, usize);
                     }
-                    const auto sig = indexOperatorSignature(file, id, match, container, subscript.index, argument, slice);
+                    const auto sig = constraints.empty() ? indexOperatorSignature(file, id, match, container, subscript.index, argument, slice)
+                        : traitSignature(*match.ref, container, match.trait);
                     if (sig == error) return error;
                     const auto& signature = result.table[sig];
                     if (signature.parts.size() != 3) return deferred;
@@ -426,19 +475,30 @@ namespace AOO::Frontend {
                         auto& checked = record(file, id);
                         checked.rangeType = result.table.wrap(TypeForm::Range, usize);
                         if (range && !range->last) {
-                            std::optional<Symbol> len;
-                            for (std::size_t i = 0; i < interner.size(); ++i)
-                                if (interner.text(Symbol{i}) == "len") { len = Symbol{i}; break; }
-                            if (!len) return fail(node.source, "type.slice-length", "An open slice needs a `len()` method.");
-                            MemberExpr length{subscript.operand, false, {SpelledName{{node.source}, *len}}};
-                            const auto sig = memberType(file, id, container, length);
-                            if (sig == error) return error;
-                            if (checked.receiver != "self" || !checked.target || result.table[sig].parts != std::vector<ID>{usize, container})
-                                return fail(node.source, "type.slice-length", "An open slice needs `usize len(self)`.");
-                            checked.sliceLength = checked.target;
-                            checked.lengthInstance = checked.instance;
-                            checked.instance.reset();
-                            checked.receiver = {};
+                            auto end = lookup("..", 1);
+                            if (end.failed) return error;
+                            if (end.ambiguous) return fail(node.source, "type.ambiguous-operator", "More than one visible trait supplies this end operator.");
+                            if (!end.ref) {
+                                if (checkingDefinitions && !concreteType(container)) return deferred;
+                                return fail(node.source, "type.slice-end", "Declare `usize op..(self)` in " + diagnosticCode(result.table.spelling(container))
+                                    + " to leave out the right bound of a slice.");
+                            }
+                            const auto& op = operatorDecl(*end.ref);
+                            if (invalidEndOperators.contains(op.operation.nameSource())) {
+                                explainFailure();
+                                return error;
+                            }
+                            if (checkingDefinitions && !concreteType(container) && op.condition) return deferred;
+                            const auto sig = checkingDefinitions && !concreteType(container)
+                                ? traitSignature(*end.ref, container, end.trait) : selectOperator(file, id, end, container, 0);
+                            if (sig.index <= inferred.index) return sig;
+                            if (!validateEndOperator(*end.ref, result.table[sig].parts.front())) {
+                                explainFailure();
+                                return error;
+                            }
+                            checked.sliceEndOperator = end.ref;
+                            checked.sliceEndInstance = end.instance;
+                            checked.sliceEndTrait = end.trait;
                         }
                     }
                     record(file, id).target = match.ref;

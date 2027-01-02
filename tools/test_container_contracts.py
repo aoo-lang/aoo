@@ -5,7 +5,7 @@ from pathlib import Path
 from subprocess import CompletedProcess
 
 import check_process
-from check_runner import CheckRunner, add_jobs, isolated
+from check_runner import DISABLE_UNUSED, CheckRunner, add_jobs, isolated
 from test_frontend import check, diagnostics
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +23,7 @@ class Options(argparse.Namespace):
 def compile_native(compiler: Path, directory: Path, arguments: tuple[str | Path, ...],
                    flags: tuple[str, ...]) -> CompletedProcess[bytes]:
     image = directory / "containers.exe"
-    result = check_process.run([compiler, *arguments, *flags, "--emit", f"exe={image}"],
+    result = check_process.run([compiler, *DISABLE_UNUSED, *arguments, *flags, "--emit", f"exe={image}"],
                                cwd=directory, capture_output=True, timeout=150)
     check(result.returncode == 0 and not result.stderr, result.stderr.decode(errors="replace"))
     return check_process.run([image], cwd=directory, capture_output=True, timeout=60)

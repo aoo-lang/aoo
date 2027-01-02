@@ -130,6 +130,11 @@ namespace AOO::Frontend {
         std::optional<Symbol> spelling;
         std::optional<TypeID> conversion;
         std::vector<ASTRef> errors;
+        std::optional<SourceRange> spellingRange{};
+
+        inline SourceRange nameSource() const {
+            return spellingRange.value_or(at.source);
+        }
 
         template<typename Visitor>
         inline void visitFields(Visitor&& visit) const {

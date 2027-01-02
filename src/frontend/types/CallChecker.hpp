@@ -104,7 +104,7 @@ namespace AOO::Frontend {
         inline ID operatorValue(FileID file, ExprID id, const PathExpr& path, ID expected) {
             const auto& operation = *path.segment.operation;
             const auto name = interner.text(*operation.spelling);
-            const auto at = operation.at.source;
+            const auto at = operation.nameSource();
             auto owner = pathOwner(file, id, path);
             if (isTraitPath(file, path, owner)) {
                 const auto trait = pathTrait(file, path, owner, at);
@@ -326,7 +326,7 @@ namespace AOO::Frontend {
             const bool direct = isTraitPath(file, path, owner);
             std::optional<ID> trait;
             if (direct) {
-                trait = pathTrait(file, path, owner, operation.at.source);
+                trait = pathTrait(file, path, owner, operation.nameSource());
                 if (trait->index <= inferred.index) return *trait;
             }
             else {
@@ -450,7 +450,7 @@ namespace AOO::Frontend {
                 if (!members->completeBody) return deferred;
             }
             if (!concreteType(owner)) return deferred;
-            return fail(operation.at.source, "resolve.type-member", "The type has no operator named " + diagnosticCode(FunctionInstance::operatorSpelling(name)) + ".");
+            return fail(operation.nameSource(), "resolve.type-member", "The type has no operator named " + diagnosticCode(FunctionInstance::operatorSpelling(name)) + ".");
         }
 
         inline ID genericMember(

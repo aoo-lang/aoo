@@ -90,6 +90,8 @@ public:
     T[] op[..](self, usize..usize range) => self.storage[..self.count][range];
     /// Borrows a mutable slice within the current length. Panics on an invalid range.
     T![] op[..]!(self!, usize..usize range) => self.storage[..self.count][range];
+    /// Returns the number of elements available for slicing.
+    usize op..(self) => self.count;
 
     /// Yields pointers to the elements in index order.
     T*~>void op in(self) {

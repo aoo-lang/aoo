@@ -562,9 +562,10 @@ namespace AOO::Frontend {
                 const auto owner = ownerType(file, id);
                 if (owner == deferred || index.files.at(file)->hasError(op->parameters.at.source)) return;
                 const auto name = op->operation.spelling ? interner.text(*op->operation.spelling) : std::string_view{};
-                const auto at = op->operation.at.source;
+                const auto at = op->operation.nameSource();
                 validateGenericIndexPair(ref, owner);
-                if (std::ranges::none_of(op->parameters.items, [](const Parameter& p) { return p.receiver; }))
+                if (name == ".." && invalidEndOperators.contains(at)) return;
+                if (name != ".." && std::ranges::none_of(op->parameters.items, [](const Parameter& p) { return p.receiver; }))
                     fail(at, "type.operator-receiver", "An operator function needs a `self` receiver.");
                 const auto sig = declarationType(ref);
                 const auto returns = op->result ? type(file, *op->result) : deferred;

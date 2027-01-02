@@ -4,6 +4,7 @@ from pathlib import Path
 
 from test_frontend import check
 from lsp_checks.client import Message, server
+from lsp_checks.project_queries import refused
 
 from .support import (
     Token,
@@ -57,6 +58,56 @@ def destructors(compiler: Path, root: Path) -> None:
             exact(client, path, code, snippet, "self", "(local) ~M self")
         for snippet in ("~self!", "self.y"):
             exact(client, path, code, snippet, "self", "(local) ~N! self")
+
+
+def end_operator(compiler: Path, root: Path) -> None:
+    path = root / "end_operator.aoo"
+    code = """type Bytes {
+    u8[] op[..](self, usize..usize range) => [];
+    /// Gives the end of the byte sequence.
+    usize op..(self) => 2;
+}
+/// Ends at [`Bytes:op..`].
+u8[] tail(Bytes text) => text[1..];
+usize direct(Bytes text) => Bytes:op..(text);
+u8[] builtin(u8[] view) => view[..];
+trait Window {
+    u8[] op[..](self, usize..usize range);
+    usize op..(self);
+}
+u8[] generic<type T>(T value) if Window in T => value[1..];"""
+    uri = path.as_uri()
+    with server(compiler, root, capabilities=MARKDOWN) as client:
+        client.open(path, code)
+        check(not (issues := client.diagnostics(path)), repr(issues))
+        end = code.index("op..(self)")
+        bracket = code.index("text[1..]") + len("text")
+        implicit = bracket + len("[1")
+        explicit = code.index("Bytes:op..(text)") + len("Bytes:")
+        builtin = code.index("view[..]") + len("view[")
+        generic = code.index("value[1..]") + len("value[1")
+        trait = code.rindex("op..(self)")
+        for at, expected in ((implicit, "end = text.op..()"), (generic, "end = value.op..()"), (builtin, "end = view.len()")):
+            hover(client, uri, code, at, "..", expected)
+        for at, target, name in ((implicit, end, "op.."), (explicit, end, "op.."), (explicit + 2, end, "op.."), (generic, trait, "op.."),
+                                 (bracket, code.index("op[..]"), "op[..]")):
+            check(definition(client, uri, code, at) == {"uri": uri, "range": span(code, target, name)},
+                  repr((at, definition(client, uri, code, at))))
+        check(definition(client, uri, code, builtin) is None, "builtin slice has an operator definition")
+        exact(client, path, code, "Bytes:op..(text)", "op..", "usize Bytes:op..(self)", "Gives the end of the byte sequence.")
+        exact(client, path, code, "tail(Bytes", "tail", "u8[] tail(Bytes text)", f"Ends at [`Bytes:op..`]({uri}#L4).")
+        document = {"uri": uri}
+        refs = client.request("textDocument/references", textDocument=document, position=point(code, end),
+                              context={"includeDeclaration": False})
+        for at, name in ((implicit, ".."), (explicit, "op..")):
+            check({"uri": uri, "range": span(code, at, name)} in refs, repr(refs))
+        colors = token_map(client, uri, code)
+        for at, declaration in ((end, True), (explicit, False)):
+            pos = point(code, at)
+            check(colors.get((pos["line"], pos["character"])) == Token("op..", "aooOperator", declaration), repr(colors))
+        outline = client.request("textDocument/documentSymbol", textDocument=document)
+        check(any(item["name"] == "op.." for item in outline[0]["children"]), repr(outline))
+        refused(client, "textDocument/prepareRename", "operators", textDocument=document, position=point(code, implicit))
 
 
 def operators(compiler: Path, root: Path) -> None:

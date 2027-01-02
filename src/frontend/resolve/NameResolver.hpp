@@ -503,7 +503,7 @@ namespace AOO::Frontend {
                 }
                 primary(*value.segment.name, target);
             }
-            if (value.segment.operation) deferredOperation(value.segment.operation->at.source, "operator");
+            if (value.segment.operation) deferredOperation(value.segment.operation->nameSource(), "operator");
             walk(value.segment.arguments);
             walk(value.segment.operation);
         }
@@ -513,7 +513,7 @@ namespace AOO::Frontend {
         inline void walk(const MemberExpr& expr) {
             walk(expr.operand);
             if (expr.member.name) primary(*expr.member.name, {NameStatus::Deferred, "member"});
-            if (expr.member.operation) deferredOperation(expr.member.operation->at.source, "operator");
+            if (expr.member.operation) deferredOperation(expr.member.operation->nameSource(), "operator");
             walk(expr.member.arguments);
             walk(expr.member.operation);
             walk(expr.handle);

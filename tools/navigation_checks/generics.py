@@ -227,7 +227,7 @@ def generic_subscripts(compiler: Path, root: Path) -> None:
     Elem!* data;
 public:
     Buf<Elem> make(Elem!* data) => {data = data};
-    usize len(self) => 2;
+    usize op..(self) => 2;
     /// Reads an element.
     Elem* op[](self, usize index) => &self.data[index];
     /// Borrows a mutable element.

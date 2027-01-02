@@ -335,10 +335,13 @@ namespace AOO::LSP {
                     if (const auto& type = naturalLiterals.at(range.first->index); !type.empty()) declared = type + sign + type;
             }
             if (slice != slices.end()) {
-                const auto base = slice->second;
+                const auto id = slice->second;
+                const auto base = std::get<Frontend::IndexExpr>(ast.exprs[id.index].syntax).operand;
                 if (!range.first) docs += "\n\nstart = 0";
                 if (!range.last) {
-                    auto end = declarations.text(ast.exprs[base.index].source) + ".len()";
+                    bool custom = definitionFacts[id.index] && definitionFacts[id.index]->sliceEndOperator;
+                    each(id, [&](Instance, const Frontend::TypedExpression& value) { custom |= value.sliceEndOperator.has_value(); });
+                    auto end = declarations.text(ast.exprs[base.index].source) + (custom ? ".op..()" : ".len()");
                     const auto type = written(base);
                     if (type.ends_with(']') && !type.ends_with("[]") && type.contains('[') && !type.ends_with("[auto]"))
                         end = type.substr(type.rfind('[') + 1, type.size() - type.rfind('[') - 2);
@@ -660,8 +663,9 @@ namespace AOO::LSP {
                 if (const auto* name = std::get_if<Frontend::NamedType>(&node.syntax); name && name->arguments) comptimeExpansion(&*name->arguments);
                 if (const auto* path = std::get_if<Frontend::PathType>(&node.syntax); path && path->segment.arguments) comptimeExpansion(&*path->segment.arguments);
             }
-            for (const auto& node : ast.exprs) {
-                if (const auto* index = std::get_if<Frontend::IndexExpr>(&node.syntax)) slices.emplace(ungroup(index->index).index, index->operand);
+            for (std::size_t i = 0; i < ast.exprs.size(); ++i) {
+                const auto& node = ast.exprs[i];
+                if (const auto* index = std::get_if<Frontend::IndexExpr>(&node.syntax)) slices.emplace(ungroup(index->index).index, Frontend::ExprID{i});
                 if (const auto* cast = std::get_if<Frontend::ConversionExpr>(&node.syntax)) expected.emplace(cast->operand.index, cast->target);
             }
             for (const auto& node : ast.stmts) {

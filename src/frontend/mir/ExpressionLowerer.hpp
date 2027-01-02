@@ -383,15 +383,7 @@ namespace AOO::Frontend::MIR {
                         };
                         const auto first = bound("start");
                         Place last{};
-                        if (t.sliceLength) {
-                            last = temp(usize, at);
-                            const auto next = block();
-                            const auto sig = t.lengthInstance ?
-                                types.instances[*t.lengthInstance].signature
-                                : types.table.find({TypeForm::Closure, {}, {usize, types.table.valueType(base.type)}, {false}}).value();
-                            end({ExitKind::Call, at, {next}, {{base}}, "method", last, sig, t.sliceLength, t.lengthInstance});
-                            current = next;
-                        }
+                        if (t.sliceEndOperator) last = operatorCall(*t.sliceEndOperator, usize, at, {{base}}, t.sliceEndInstance);
                         else {
                             last = bound("end");
                             if (range.form == TypeForm::InclusiveRange) {

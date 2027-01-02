@@ -154,8 +154,11 @@ namespace AOO::Frontend::detail {
 
         inline void operatorReference() {
             const auto start = mark();
-            if (oneOf(text(), {"if", "+", "-", "*", "/", "%", "++", "--", "<<", ">>", "|", "&", "^", "!", "==", "<", ">"})) {
+            if (oneOf(text(), {"if", "+", "-", "*", "/", "%", "++", "--", "<<", ">>", "|", "&", "^", "!", "==", "<", ">", ".."})) {
                 bumpOperatorSymbol();
+            } else if (at("..=")) {
+                error("parse.operator-name", "The end operator is written `op..`.");
+                bump();
             } else if (eat("in")) {
                 if (adjacent()) eat("!");
             } else if (eat("[")) {

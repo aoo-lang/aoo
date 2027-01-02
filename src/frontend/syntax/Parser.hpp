@@ -660,12 +660,16 @@ namespace AOO::Frontend::detail {
             const bool bracketOperator = closedBrackets && (hasReturnType || text(1) == ".." || text(bracketEnd + 1) == "(" || text(bracketEnd + 1) == "<");
             if (at("if") && context != DeclContext::Type && context != DeclContext::Enum)
                 error("parse.condition-context", "Only a type or enum can declare `op if`.");
-            const bool symbolic = bracketOperator || at("if") || at("in") || binary || at("++") || at("--") || at("!");
+            const bool symbolic = bracketOperator || at("if") || at("in") || binary || at("++") || at("--") || at("!") || at("..");
             if (symbolic && !hasReturnType) {
                 error("parse.operator-return-type", "This operator declaration needs a return type.");
                 missing("return type");
             }
-            if (bracketOperator) {
+            if (at("..=")) {
+                error("parse.operator-name", "The end operator is written `op..`.");
+                bump();
+            }
+            else if (bracketOperator) {
                 bump();
                 eat("..");
                 expect("]");

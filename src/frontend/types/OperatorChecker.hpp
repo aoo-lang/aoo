@@ -235,7 +235,7 @@ namespace AOO::Frontend {
             }
             for (auto ref : impl.operators) {
                 const auto declared = matching(ref, members.operators);
-                const auto at = operatorDecl(ref).operation.at.source;
+                const auto at = operatorDecl(ref).operation.nameSource();
                 if (!declared) {
                     if (!hasTraitHole(impl.identity)) fail(at, "type.trait-member", "The trait does not declare this operator.");
                 }
@@ -431,7 +431,7 @@ namespace AOO::Frontend {
                 const auto target = !op.operation.conversion ? deferred : trait != deferred ? conversionTarget(ref, owner, trait)
                     : specializeType(owner, type(ref.file, *op.operation.conversion));
                 if (op.operation.conversion && target.index <= inferred.index) continue;
-                const auto at = op.operation.at.source;
+                const auto at = op.operation.nameSource();
                 const auto [first, fresh] = seen.try_emplace(std::tuple{op.operation.spelling ? interner.text(*op.operation.spelling) : std::string_view{}, items.size(),
                     static_cast<std::size_t>(receiver - items.begin()), target}, at);
                 if (!fresh && duplicateOperators.insert(at).second)
@@ -451,7 +451,13 @@ namespace AOO::Frontend {
             for (auto ref : operators) {
                 const auto& op = operatorDecl(ref);
                 if (op.parameters.items.size() != count || !op.parameters.items[receiver].receiver) continue;
-                if (op.operation.spelling && interner.text(*op.operation.spelling) == name) return ref;
+                if (op.operation.spelling && interner.text(*op.operation.spelling) == name) {
+                    if (name == ".." && op.condition && owner.index > inferred.index && concreteType(owner)
+                        && result.table[owner].form != TypeForm::TraitSelf
+                        && evaluateCondition(ref, op.condition->expression, owner, op.comptimeParameters, {owner},
+                            trait == deferred ? std::nullopt : std::optional{trait}).value == false) continue;
+                    return ref;
+                }
                 if (
                     op.operation.conversion
                     && conversion != deferred
@@ -489,10 +495,40 @@ namespace AOO::Frontend {
             }
         }
 
+        std::set<SourceRange> invalidEndOperators;
+
+        inline bool validateEndOperator(DeclarationRef ref, std::optional<ID> returned = {}) {
+            const auto& op = operatorDecl(ref);
+            const auto& params = op.parameters.items;
+            if (index.files.at(ref.file)->hasError(op.parameters.at.source)) return false;
+            if (!op.comptimeParameters && params.size() == 1 && params.front().receiver && !params.front().transfer && !params.front().mutableReceiver) {
+                const auto type = returned ? *returned : op.result ? this->type(ref.file, *op.result) : deferred;
+                if (type == deferred || type == result.table.primitive("usize")) return true;
+                if (type == error) return false;
+            }
+            const auto at = op.operation.nameSource();
+            if (invalidEndOperators.insert(at).second)
+                fail(at, "type.end-signature", "An end operator must have the signature `usize op..(self)` with no compile-time parameters.");
+            return false;
+        }
+
+        inline void checkEndOperatorDeclarations() {
+            const auto spelling = interner.find("..");
+            if (!spelling) return;
+            for (const auto& [file, input] : index.files) for (std::size_t i = 0; i < input->ast.decls.size(); ++i) {
+                const auto* op = std::get_if<OperatorDecl>(&input->ast.decls[i].syntax);
+                if (op && op->operation.spelling == spelling) validateEndOperator({file, DeclID{i}});
+            }
+        }
+
         inline void validateIndex(DeclarationRef ref, ID owner, ID sig) {
             const auto& op = operatorDecl(ref);
             if (!op.operation.spelling || sig.index <= inferred.index) return;
             const auto name = interner.text(*op.operation.spelling);
+            if (name == "..") {
+                validateEndOperator(ref, result.table[sig].parts.front());
+                return;
+            }
             if (name == "in" || name == "in!") {
                 validateIteration(ref, owner, sig, name == "in!");
                 return;
@@ -684,6 +720,10 @@ namespace AOO::Frontend {
                 auto ref = findOperator(impl.operators, op, count, receiver, conversion, owner, impl.identity);
                 if (!ref) ref = findOperator(impl.defaults, op, count, receiver, conversion, owner, impl.identity);
                 if (ref) {
+                    if (op == "..") {
+                        const auto& members = traits.at(*result.table[impl.identity].declaration);
+                        if (!findOperator(members.operators, op, count, receiver, conversion, owner, impl.identity)) continue;
+                    }
                     const auto query = implementation(owner, impl.identity, at);
                     if (query.failed) return {.failed = true};
                     if (query.value != &impl) continue;
@@ -722,16 +762,17 @@ namespace AOO::Frontend {
             const auto spelling = op.operation.spelling ? interner.text(*op.operation.spelling) : std::string_view{};
             const bool iteration = spelling == "in" || spelling == "in!";
             const bool indexed = spelling == "[]" || spelling == "[]!" || spelling == "[..]" || spelling == "[..]!";
+            const bool sliceEnd = spelling == "..";
             if (!op.comptimeParameters) {
                 if (explicitArgs) return fail(explicitArgs->at.source, "type.argument-count", "This operator has no compile-time parameters.");
-                if (op.condition && (iteration || indexed || spelling == "==" || spelling == "<" || spelling == ">")
+                if (op.condition && (iteration || indexed || sliceEnd || spelling == "==" || spelling == "<" || spelling == ">")
                     && result.table[owner].form != TypeForm::TraitSelf && concreteType(owner)) {
                     const auto sig = traitSignature(ref, owner, match.trait);
                     if (sig.index <= inferred.index) return sig;
                     const auto at = ast(file).exprs[id.index].source;
                     const auto concrete = runtimeType(owner);
                     const std::vector args{concrete};
-                    const bool enabled = iteration || indexed ? permits(ref, op.condition, {}, {}, args, concrete, at)
+                    const bool enabled = iteration || indexed || sliceEnd ? permits(ref, op.condition, {}, {}, args, concrete, at)
                         : permitsComparisonOperator(ref, concrete, args, at, probe);
                     if (!enabled) return error;
                     if (match.trait) {

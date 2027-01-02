@@ -8,6 +8,44 @@ from test_modules import write
 from type_checks.dump import Dump
 
 
+def check_end_operator(executable: Path) -> None:
+    only_len = "type View { public usize len(self) => 1; u8[] op[..](self, usize..usize r) => []; }\n"
+    disabled = only_len.replace("public usize len(self) => 1;", "usize op..(self) if false => 1;")
+    disabled_trait = only_len + """trait End { usize op..(self) if false; }
+trait End in View { usize op..(self) => 1; }
+"""
+    ambiguous = only_len + """trait A { usize op..(self); }
+trait B { usize op..(self); }
+trait A in View { usize op..(self) => 1; }
+trait B in View { usize op..(self) => 2; }
+"""
+    cases = (
+        (only_len + "u8[] f(View a) => a[..];", "a[..]", "type.slice-end"),
+        (only_len + "u8[] f(View a) => a[1..];", "a[1..]", "type.slice-end"),
+        (disabled + "u8[] f(View a) => a[..];", "a[..]", "type.slice-end"),
+        (disabled_trait + "u8[] f(View a) => a[..];", "a[..]", "type.slice-end"),
+        (ambiguous + "u8[] f(View a) => a[..];", "a[..]", "type.ambiguous-operator"),
+        ("u8[] f(u8* a) => a[..];", "a[..]", "type.slice-end"),
+        ("type A { u8 op..(self) => 0; }", "op..", "type.end-signature"),
+        ("type A { usize op..(self, usize lo) => 0; }", "op..", "type.end-signature"),
+        ("type A { usize op..(usize lo) => 0; }", "op..", "type.end-signature"),
+        ("type A { usize op..<usize N>(self) => N; }", "op..", "type.end-signature"),
+        ("type A { usize op..(self!) => 0; }", "!", "parse.operator-mutability"),
+        ("type A { usize op..(~self) => 0; }", "~", "parse.operator-transfer"),
+        ("trait A { usize op..(usize lo); }", "op..", "type.end-signature"),
+        ("enum A { Item u8 op..(self) => 0; }", "op..", "type.end-signature"),
+        ("type A { usize op..=(self) => 0; }", "..=", "parse.operator-name"),
+        ("type A {} usize f(A a) => A:op..=(a);", "..=", "parse.operator-name"),
+    )
+    for source, marker, code in cases:
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        begin = source.index(marker)
+        line = source.count("\n", 0, begin) + 1
+        column = begin - source.rfind("\n", 0, begin)
+        check([(row[1], row[2], row[-1]) for row in diagnostics(result)] == [(line, column, code)],
+              result.stderr.decode())
+
+
 def check_contextual_operators(executable: Path) -> None:
     setup = (
         "enum C { Red, Blue(i32) } type Data { public i32 n; } "
