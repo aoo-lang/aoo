@@ -1222,6 +1222,7 @@ namespace AOO::LSP {
             ScopePosition scope = ScopePosition::Top;
             bool statement = false, loop = false, valueBreak = false, generator = false, otherwise = false, unwrapHandler = false;
             const Frontend::ComptimeParameterList* parameters = nullptr;
+            const Frontend::EnumBody* enumeration = nullptr;
         };
 
         inline CompletionContext context() const {
@@ -1235,18 +1236,27 @@ namespace AOO::LSP {
                     if (!containsCursor(range) || range.begin < inner) return false;
                     context.scope = scope;
                     context.parameters = nullptr;
+                    context.enumeration = nullptr;
                     inner = range.begin;
                     return true;
                 };
                 if (const auto* type = std::get_if<Frontend::TypeDecl>(&node.syntax); type && choose(type->body.at.source, ScopePosition::Type))
                     if (type->parameters) context.parameters = &*type->parameters;
-                if (const auto* en = std::get_if<Frontend::EnumDecl>(&node.syntax); en && choose(en->body.at.source, ScopePosition::Enum))
+                if (const auto* en = std::get_if<Frontend::EnumDecl>(&node.syntax); en && choose(en->body.at.source, ScopePosition::Enum)) {
+                    context.enumeration = &en->body;
+                    auto first = en->body.members.begin();
+                    if (first != en->body.members.end() && !en->body.variants.empty()) {
+                        const auto& member = ast.decls[first->index];
+                        const auto variantBegin = std::visit([](const auto& variant) { return variant.at.source.begin; }, en->body.variants.front());
+                        if (member.source.begin < variantBegin && std::holds_alternative<Frontend::DupDecl>(member.syntax)) ++first;
+                    }
                     context.otherwise = cursor.previous == "," &&
-                        (en->body.members.empty() || cursor.begin < ast.decls[en->body.members.front().index].source.begin)
+                        (first == en->body.members.end() || cursor.begin < ast.decls[first->index].source.begin)
                         && std::ranges::none_of(en->body.variants, [&](const auto& element) {
                             const auto* failure = std::get_if<Frontend::FailureSection>(&element);
                             return failure && failure->at.source.begin < cursor.begin;
                         });
+                }
                 if (const auto* trait = std::get_if<Frontend::TraitDecl>(&node.syntax)) choose(trait->body.at.source, ScopePosition::Trait);
                 if (const auto* impl = std::get_if<Frontend::TraitImplementationDecl>(&node.syntax))
                     choose(impl->body.at.source, ScopePosition::Implementation);
@@ -1316,6 +1326,21 @@ namespace AOO::LSP {
                 }
             }
             return context;
+        }
+
+        inline bool leadingEnumItems(const CompletionContext& context) {
+            const auto* body = context.enumeration;
+            if (!body) return false;
+            if (cursor.previous == "{" && cursor.previousEnd == body->at.source.begin + 1) {
+                simple("dup", 14);
+                return true;
+            }
+            if (cursor.previous != ";" || body->members.empty()) return false;
+            const auto& first = ast.decls[body->members.front().index];
+            return first.source.end == cursor.previousEnd && std::holds_alternative<Frontend::DupDecl>(first.syntax)
+                && std::ranges::none_of(body->variants, [&](const auto& variant) {
+                    return std::visit([&](const auto& item) { return item.at.source.begin < cursor.begin; }, variant);
+                });
         }
 
         inline void completeUnwrap() {
@@ -1614,6 +1639,7 @@ namespace AOO::LSP {
             }
             if (cursor.previous == "." || cursor.previous == "->" || cursor.path) return emit();
             const auto at = context();
+            if (leadingEnumItems(at)) return emit();
             declarationStart = at.scope != ScopePosition::Body && (cursor.previous.empty() || cursor.statementBoundary
                 || cursor.previous == "public" || cursor.previous == "private" || cursor.previous == "export"
                 || cursor.previous == ":" || (at.scope == ScopePosition::Enum && cursor.previous == ","));

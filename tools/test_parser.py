@@ -650,6 +650,78 @@ def check_module_imports_and_enum_members(executable: Path) -> None:
               "separated enum payload lost a delimiter or its type")
 
 
+def check_enum_body_order(executable: Path) -> None:
+    order_error = "parse.enum-member-order"
+    message = "Write this member after the variants."
+
+    def parts(source: str) -> tuple[list[str], list[str], list[str]]:
+        tree, codes, _ = literal(executable, source)
+        body = child_of_kind(tree, child_of_kind(tree, tree.root, "EnumDecl"), "EnumBody")
+        variants, members = [], []
+        for child in tree.nodes[body].children:
+            node = tree.nodes[child]
+            if node.kind == "VariantDecl":
+                name = tree.nodes[node.children[0]].leaf
+                assert name is not None, f"Missing variant name in {source}"
+                variants.append(source[slice(*name.span)])
+            elif node.kind != "Token":
+                members.append(node.kind)
+        return variants, members, codes
+
+    for body, marker, variants in (
+        ("u8 f() => 1; A, B", "f()", ["A", "B"]),
+        ("A u8 f() => 1; B, C", "f()", ["A", "B", "C"]),
+        ("A, dup = auto; B", "dup", ["A", "B"]),
+        ("private: A, B", "private", ["A", "B"]),
+        ("u8 f() => 1; u8 g() => 2; A, B", "f()", ["A", "B"]),
+        ("dup = auto; u8 f() => 1; A, B", "f()", ["A", "B"]),
+        ("u8 f() => 1; A", "f()", ["A"]),
+        ("A, u8 f() => 1; else: B(u8) = 3, C", "f()", ["A", "B", "C"]),
+        ("A u8 f() => 1; B, C u8 g() => 2; D, E", "f()", ["A", "B", "C", "D", "E"]),
+    ):
+        variant = variants[0] if body.startswith("private:") else variants[-1]
+        use = f" E choose() => E:{variant};"
+        if "f()" in body:
+            use += " u8 call() => E:f();"
+        source = f"enum E as u8 {{ {body} }}" + use
+        found, nodes, codes = parts(source)
+        check(found == variants and codes == [order_error], (source, found, nodes, codes))
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        issues = [(header[1], int(header[2]), int(header[3]), header[6], header[7], text)
+                  for header, text in diagnostic_messages(result)]
+        expected = [("<literal-code>", 1, source.index(marker) + 1, "error", order_error, message)]
+        check(result.returncode == 1 and issues == expected, result.stderr.decode())
+        if "else:" in body:
+            check("FailureSection" in nodes, nodes)
+
+    for unfinished in ("u8", "na"):
+        source = f"enum E {{ A, B u8 f() => 1; {unfinished} }}"
+        variants, nodes, codes = parts(source)
+        check(variants == ["A", "B"] and codes == ["parse.expected-name"], (source, variants, nodes, codes))
+
+    for policy in ("dup = auto;", "dup = auto if T:type:dup_auto;"):
+        variants = "A(T), B"
+        method = "bool isB(self) => self == B;"
+        before = f"enum E<type T> {{ {policy} {variants} {method} }}"
+        after = f"enum E<type T> {{ {variants} {policy} {method} }}"
+        for source in (before, after):
+            check(parts(source) == (["A", "B"], ["DupDecl", "Member"], []), source)
+            result = run(executable, "--emit", "mir", "--literal-code", source + " E<u8> copy(E<u8> e) => dup e;")
+            check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+    repeated = "enum E { dup = auto; A, B dup = auto; }"
+    result = run(executable, "--emit", "types", "--literal-code", repeated)
+    check([(issue[2], issue[-1]) for issue in diagnostics(result)] == [(repeated.rindex("dup") + 1, "own.duplicate-dup")],
+          result.stderr.decode())
+    split = "enum E { A, B } enum E { dup = auto; } E copy(E value) => dup value;"
+    result = run(executable, "--emit", "mir", "--literal-code", split)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+    bad_method = "enum E { u8 f() => true; A, B } E choose() => B;"
+    result = run(executable, "--emit", "types", "--literal-code", bad_method)
+    check([issue[-1] for issue in diagnostics(result)] == [order_error, "type.mismatch"], result.stderr.decode())
+
+
 def check_revised_syntax(executable: Path) -> None:
     for source in (
         "void f() { a[..]; a[1..]; a[..3]; a[..=3]; a[1..=3]; a[b[..].len()..]; }",
@@ -945,6 +1017,7 @@ def main() -> int:
         task(check_disambiguation, executable),
         task(check_prior_deferrals, executable),
         task(check_module_imports_and_enum_members, executable),
+        task(check_enum_body_order, executable),
         task(check_revised_syntax, executable),
         task(check_compiler_message_types, executable),
         task(check_nesting_recovery, executable),

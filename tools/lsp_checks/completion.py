@@ -465,6 +465,32 @@ u8 _f() => Box:¦;
     print(f"{count} completion context combinations plus distinct trait imports")
 
 
+def enum_body_completion(editor: Editor, compiler: Path) -> None:
+    for source, expected in (
+        ("enum E { ¦ }", ["dup"]),
+        ("enum E { d¦ }", ["dup"]),
+        ("enum E { ¦ A, B }", ["dup"]),
+        ("enum E { dup = auto; ¦ }", []),
+        ("enum E { dup = auto; d¦ }", []),
+        ("enum E<type T> { dup = auto if T:type:dup_auto; ¦ A(T), B }", []),
+    ):
+        text, result = editor.at(source, "textDocument/completion")
+        items = (result or {}).get("items", [])
+        labels = [item["label"] for item in items]
+        check(labels == expected, (source, expected, labels))
+        if source == "enum E { d¦ }":
+            item = items[0]
+            item["textEdit"]["newText"] += " = auto; A, B"
+            result = run(compiler, "--emit", "types", "--literal-code", apply(text, item))
+            check(result.returncode == 0, result.stderr.decode())
+
+    candidates = []
+    for source in ("enum E { dup = auto; First, ¦ Second }", "enum E { First, ¦ Second dup = auto; }"):
+        _, result = editor.at(source, "textDocument/completion")
+        candidates.append([item["label"] for item in (result or {}).get("items", [])])
+    check("else" in candidates[0] and candidates[0] == candidates[1], repr(candidates))
+
+
 def target_enum_completion(editor: Editor, compiler: Path) -> None:
     def complete(source: str, labels: list[str], *, exact: bool = True) -> tuple[str, dict[str, Message]]:
         text, result = editor.at(source, "textDocument/completion")
@@ -692,6 +718,7 @@ type Callback = [u8] u8(u8);
                               + start + "¦\n}\nelse {}\n};\n}", {"y"}, {"x", "r", "choose", "else"})
         enum_path_completion(editor, compiler)
         target_enum_completion(editor, compiler)
+        enum_body_completion(editor, compiler)
     print("32 applied reflection and pack completions compile, plus builtin, match and initializer checks")
 
 

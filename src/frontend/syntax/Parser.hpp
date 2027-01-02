@@ -273,7 +273,7 @@ namespace AOO::Frontend::detail {
             typedDeclaration(context, cExport);
         }
 
-        inline void typedDeclaration(DeclContext context, bool cExport = false, bool explicitVisibility = false) {
+        inline void typedDeclaration(DeclContext context, bool cExport = false, bool explicitVisibility = false, SourceRange* nameSite = nullptr) {
             if (kind() == TokenKind::CompilerIdentifier && !compilerType()) {
                 compilerDeclaration();
                 return;
@@ -285,6 +285,7 @@ namespace AOO::Frontend::detail {
                 return;
             }
             typeExpression();
+            if (nameSite && (kind() == TokenKind::Identifier || at("op"))) *nameSite = currentRange();
             if (at("op")) {
                 if (explicitVisibility) error("parse.operator-visibility", "Operator functions have no visibility.");
                 operatorDecl(start, context, true);
@@ -418,16 +419,45 @@ namespace AOO::Frontend::detail {
                     takeHole();
                 }
                 else {
-                    enumVariants();
-                    members(DeclContext::Enum, "}");
+                    ignoredModifiers();
+                    if (at("dup")) member(DeclContext::Enum);
+                    enumBodyItems();
                 }
                 expect("}");
             }
             body.finish(CSTKind::EnumBody);
         }
 
-        inline void enumVariants() {
-            bool sawFailureSection = false;
+        inline void enumBodyItems() {
+            bool sawVariant = false, sawFailureSection = false;
+            bool afterComma = enumVariants(sawVariant, sawFailureSection);
+            bool afterMember = false, memberAfterComma = false, reportedOrder = false;
+            std::optional<SourceRange> firstMember;
+            while (!eof() && !at("}")) {
+                const auto before = position();
+                ignoredModifiers();
+                if (afterMember && firstMember && beginsLateEnumVariant(!sawVariant || memberAfterComma)) {
+                    if (!reportedOrder) {
+                        error("parse.enum-member-order", "Write this member after the variants.", *firstMember);
+                        reportedOrder = true;
+                    }
+                    afterComma = enumVariants(sawVariant, sawFailureSection);
+                    afterMember = false;
+                } else {
+                    auto site = currentRange();
+                    const auto start = position();
+                    // Mark the member's name so the written type and body can still be checked.
+                    member(DeclContext::Enum, firstMember ? nullptr : &site);
+                    afterMember = position() != start;
+                    if (!firstMember && afterMember) firstMember = site;
+                    memberAfterComma = std::exchange(afterComma, false);
+                }
+                advanceOnFailure(before);
+            }
+        }
+
+        inline bool enumVariants(bool& sawVariant, bool& sawFailureSection) {
+            bool trailingComma = false;
             while (!eof() && !at("}")) {
                 ignoredModifiers();
                 if (at("else") && text(1) == ":") {
@@ -439,19 +469,39 @@ namespace AOO::Frontend::detail {
                     finish(marker, CSTKind::FailureSection);
                 }
                 if (kind() != TokenKind::Identifier || beginsEnumMember()) break;
-                const auto variant = mark();
-                declarationName();
-                // A separated parenthesis can be the return type of a method
-                // starting immediately after this variant.
-                const bool groupedReturn = at("(") && !adjacent() && beginsEnumMember();
-                if (!groupedReturn && eat("(")) {
-                    typeExpression();
-                    expect(")");
-                }
-                if (eat("=")) expression();
-                finish(variant, CSTKind::VariantDecl);
-                if (!eat(",")) break;
+                enumVariant();
+                sawVariant = true;
+                trailingComma = eat(",");
+                if (!trailingComma) break;
             }
+            return trailingComma;
+        }
+
+        inline void enumVariant() {
+            const auto variant = mark();
+            declarationName();
+            // A separated parenthesis can be the return type of a method
+            // starting immediately after this variant.
+            const bool groupedReturn = at("(") && !adjacent() && beginsEnumMember();
+            if (!groupedReturn && eat("(")) {
+                typeExpression();
+                expect(")");
+            }
+            if (eat("=")) expression();
+            finish(variant, CSTKind::VariantDecl);
+        }
+
+        inline bool beginsLateEnumVariant(bool canEndAtBrace) {
+            return lookAhead([&] {
+                if (at("else") && text(1) == ":") {
+                    bump();
+                    bump();
+                }
+                if (kind() != TokenKind::Identifier || beginsEnumMember()) return false;
+                const auto errors = diagnosticCount();
+                enumVariant();
+                return diagnosticCount() == errors && (at(",") || (canEndAtBrace && at("}")));
+            });
         }
 
         inline bool beginsEnumMember() {
@@ -560,7 +610,7 @@ namespace AOO::Frontend::detail {
             }
         }
 
-        inline void member(DeclContext context) {
+        inline void member(DeclContext context, SourceRange* nameSite = nullptr) {
             const auto start = mark();
             if (at("export")) {
                 error("parse.export-member", "A member cannot be exported.", "Use `public` visibility.");
@@ -571,6 +621,7 @@ namespace AOO::Frontend::detail {
             if (explicitVisibility) {
                 bump();
                 if (eat(":")) {
+                    if (nameSite) nameSite->end = previousEnd();
                     finish(start, CSTKind::VisibilitySection);
                     return;
                 }
@@ -608,7 +659,7 @@ namespace AOO::Frontend::detail {
                     return;
                 }
             }
-            typedDeclaration(context, false, explicitVisibility);
+            typedDeclaration(context, false, explicitVisibility, nameSite);
             finish(start, CSTKind::Member);
         }
 

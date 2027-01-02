@@ -125,6 +125,17 @@ test("compiler paths use the ordinary scopes after the compiler identifier", () 
     }
 });
 
+test("an enum's leading dup leaves its variant scopes unaltered", () => {
+    const names = ["First", "Second", "lost"];
+    const variants = "    First(u8), Second,\nelse:\n    lost\n";
+    const policy = "    dup = auto if T:type:dup_auto;\n";
+    const member = "    bool ready(self) => true;\n}";
+    const scopes = body => tokenize("enum E<type T> {\n" + body + member).filter(([word]) => names.includes(word));
+    const before = scopes(policy + variants);
+    assert.deepEqual(before.map(([word]) => word), names);
+    assert.deepEqual(before, scopes(variants + policy));
+});
+
 test("only interpolation delimiters use template expression punctuation", () => {
     const begin = "punctuation.definition.template-expression.begin.aoo";
     const end = "punctuation.definition.template-expression.end.aoo";

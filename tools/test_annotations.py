@@ -37,8 +37,6 @@ DEFERRED: dict[str, dict[int, set[int]]] = {
     "compiler-identifiers/forms_and_positions.aoo": {16: {58, 59, 60, 61, 62, 63, 64, 65, 68, 69, 70, 71, 74}},
     # The lexer still checks the arguments of ignored extensions.
     "compiler-identifiers/ignored_text.aoo": {16: {2, 3, 4, 6, 7, 10, 11, 15}},
-    # `dup` can't be written before the variants yet, and a member in the wrong place isn't reported as such.
-    "types/enum_body_order.aoo": {16: {2, 8, 26, 31, 37, 42, 49}},
 }
 # Generator/iteration diagnostics are checked as exact sets to catch errors on nearby positive cases
 # and extra errors after recovering from a malformed loop head. Holes are filtered below.
@@ -67,6 +65,7 @@ ROUND_13_DIAGNOSTICS: dict[str, dict[int, set[str]]] = {
 }
 # An unlisted Error in the checking core must be diagnosed by the type checker.
 FAMILIES: dict[str, dict[str, set[int]]] = {
+    "types/enum_body_order.aoo": {"parse.": {26, 31, 37, 42}, "own.": {49}},
     "compiler-identifiers/error_if.aoo": {"resolve.path-start": {10}},
     "c-interop/c_types.aoo": {"resolve.c-type": {17, 20}, "parse.": {21}, "own.immutable": {66}},
     "c-interop/exporting_functions_to_c.aoo": {"parse.": {18, 19, 22}},
@@ -402,7 +401,7 @@ def check_annotations(executable: Path, root: Path, file: Path) -> tuple[list[st
                       if number not in locations and actual - {"parse.hole"}}
         if collateral:
             failures.append(f"{key}: unexpected unmarked diagnostics {collateral}")
-    if key.startswith("reflection/") or key == "c-interop/c_types.aoo":
+    if key.startswith("reflection/") or key in {"c-interop/c_types.aoo", "types/enum_body_order.aoo"}:
         unmarked = {number: actual for number, actual in codes.items() if number not in annotations and actual}
         if unmarked:
             failures.append(f"{key}: unexpected unmarked diagnostics {unmarked}")

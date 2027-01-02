@@ -295,6 +295,48 @@ def compiler_identifiers(compiler: Path, root: Path) -> None:
         ] and not any(d.get("relatedInformation") for d in diagnostics), repr(diagnostics))
 
 
+def enum_body_order_navigation(compiler: Path, root: Path) -> None:
+    path = root / "enum_order.aoo"
+    source = """enum Choice {
+    dup = auto;
+    First(u8), Second
+    bool isSecond(self) {
+        return self == Second;
+    }
+}
+"""
+    moved = source.replace("    dup = auto;\n    First(u8), Second", "    First(u8), Second\n    dup = auto;")
+    path.write_text(source, encoding="utf-8")
+    document = {"textDocument": {"uri": path.as_uri()}}
+
+    def outline(items: list[Message]) -> list[tuple[str, int, list]]:
+        return [(item["name"], item["kind"], outline(item.get("children", []))) for item in items]
+
+    with server(compiler, root, capabilities=MARKDOWN) as client:
+        client.open(path, source)
+        observed = []
+        for version, code in ((1, source), (2, moved)):
+            if version != 1:
+                client.edit(path, version, code)
+            issues = client.diagnostics(path, version)
+            check(not issues, repr(issues))
+            marked = token_map(client, path.as_uri(), code)
+            headers = []
+            for name, kind in (("First", "enumMember"), ("Second", "enumMember"), ("isSecond", "method")):
+                position = point(code, code.index(name))
+                token = marked[position["line"], position["character"]]
+                check(token == Token(name, kind, True), repr(token))
+                reply = client.request("textDocument/hover", **document, position=position)
+                check(reply and name in hover_text(reply), (name, reply))
+                headers.append(hover_text(reply))
+            symbols = outline(client.request("textDocument/documentSymbol", **document))
+            check(symbols == [("Choice", 10, [("First", 22, []), ("Second", 22, []), ("isSecond", 6, [])])], repr(symbols))
+            folds = client.request("textDocument/foldingRange", **document)
+            check(len(folds) >= 2, repr(folds))
+            observed.append((headers, symbols, folds))
+        check(observed[0] == observed[1], repr(observed))
+
+
 def target_enum_navigation(compiler: Path, root: Path) -> None:
     path = root / "platform.aoo"
     source = """if #target:os == Windows { u8 page() => 1; }

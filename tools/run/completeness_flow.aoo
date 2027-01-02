@@ -17,11 +17,11 @@ public:
 }
 
 enum Packet<type T, type E> {
+    dup = auto if T:type:dup_auto && E:type:dup_auto;
     Received(T),
 else:
     Fault(E),
     Lost,
-    dup = auto if T:type:dup_auto && E:type:dup_auto;
 }
 
 Packet<u16, u32> widen(Packet<u8, u16> input) {
