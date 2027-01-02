@@ -1,0 +1,55 @@
+enum DupFirst {
+    dup = auto; // OK: Only the `dup` declaration can be written before the variants.
+    First(u8), Second
+    bool isSecond(self) => self == Second;
+}
+
+enum ConditionalDupFirst<type T> {
+    dup = auto if T:type:dup_auto; // OK
+    Full(T), Empty
+}
+
+enum DupAfterVariants {
+    First, Second
+    dup = auto; // OK
+    u8 count() => 2;
+}
+
+enum DupLast {
+    First, Second
+    u8 count() => 2;
+    dup = auto; // OK
+}
+
+enum DupBetweenVariants {
+    First,
+    dup = auto; // Error: No member can be written between two variants.
+    Second
+}
+
+enum MethodFirst {
+    u8 count() => 2; // Error: Only the `dup` declaration can be written before the variants.
+    First, Second
+}
+
+enum MethodBetweenVariants {
+    First
+    u8 count() => 2; // Error: No member can be written between two variants.
+    Second, Third
+}
+
+enum SectionFirst {
+private: // Error: Only the `dup` declaration can be written before the variants.
+    First, Second
+}
+
+enum TwoDups {
+    dup = auto;
+    First, Second
+    dup = auto; // Error: `dup` is declared twice.
+}
+
+void uses(DupFirst value) {
+    DupFirst a = value; // OK: `DupFirst` has implicit `dup`.
+    DupFirst b = value; // OK
+}
