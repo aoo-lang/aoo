@@ -80,6 +80,7 @@ Value operators use the following precedence and associativity, from highest pre
 | Range | `..`, `..=` | None |
 | Iteration | prefix `in` ([Iteration](statements.md#iteration)) | Right |
 | Value `if` | `if (condition) then-expression else else-expression` ([`if`](statements.md#if)) | Right |
+| Unwrapping | `expr else handler` ([Unwrapping with `else`](statements.md#unwrapping-with-else)) | Right |
 | Assignment | `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, `>>=`, `&=`, `^=`, `\|=`, transfer `:=` ([Transfers](ownership.md#transfers)) | None |
 
 A [value fold](compile-time.md#folds) such as `...+(args)` is a primary expression. Its closing parenthesis ends the pattern, so `...+(args) * 2` multiplies the result. A list expansion occupies a whole list item, an [expansion statement](compile-time.md#expansion-statements) is a whole statement, and neither has a precedence as an expression. A postfix label selects a pack element before any subsequent postfix operation, as in `xs'a[0]` ([Binding pack elements](compile-time.md#binding-pack-elements)).

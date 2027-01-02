@@ -73,7 +73,7 @@ void singleStatement(bool ready, i32... xs) {
     for (0..3) ...log(xs); // OK
     ...log(xs) + 1; // Error: An expansion statement has no result.
     auto x = ...log(xs); // Error: An expansion statement isn't an expression.
-    ...(parse(xs) else return); // Error: The pattern can't contain `expr else handler`.
+    ...(parse(xs) else return); // OK: Returns at the first failure.
     ...&&(check(xs)); // OK: A fold is an expression.
 }
 

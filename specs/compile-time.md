@@ -259,7 +259,7 @@ Expand the items before [distributing arguments](#distributing-arguments) or ass
 
 #### Expansion statements
 
-An expansion statement runs a pattern once per element, as consecutive statements. It's written like a list expansion followed by `;`, with the same rules for the parentheses and the label, as in `...log(args);`, `...(~args);` and `...'a(row(...(combine(xs'a, ys))));`. The pattern is an expression that can be written as an expression statement ([Blocks](statements.md#blocks)), including an assignment, which needs the parentheses, as in `...(total += args);`. It can't be `expr else handler` ([Unwrapping with `else`](statements.md#unwrapping-with-else)).
+An expansion statement runs a pattern once per element, as consecutive statements. It's written like a list expansion followed by `;`, with the same rules for the parentheses and the label, as in `...log(args);`, `...(~args);` and `...'a(row(...(combine(xs'a, ys))));`. The pattern is an expression that can be written as an expression statement ([Blocks](statements.md#blocks)), including an assignment and `expr else handler` ([Unwrapping with `else`](statements.md#unwrapping-with-else)), which need the parentheses, as in `...(total += args);` and `...(check(args) else return);`.
 
 Each instance is an expression statement of its own, and the instances run in order. The value of an instance is discarded, and the prvalues created in it are destroyed before the next instance runs ([Evaluation order](expressions.md#evaluation-order)). An empty pack runs nothing.
 

@@ -1,0 +1,118 @@
+^ abort() { for {} }
+
+enum Option<type T> {
+    Some(T),
+else:
+    None,
+}
+
+enum SaveResult {
+    Saved,
+else:
+    Failed(u8),
+}
+
+type File {
+    public u8 id;
+    ~self {}
+}
+
+Option<u8> lookup(u8 key) {...}
+Option<File> open(u8 id) {...}
+SaveResult save() {...}
+bool ready(u8 value) {...}
+void log() {...}
+void show(u8 a, u8 b) {...}
+void take(~File file, u8 b) {...}
+void view(File file, u8 b) {...}
+void both(File a, File b) {...}
+T same<type T>(~T value) {...}
+
+u8 body(u8 key) => lookup(key) else 0; // OK
+Option<u8> forwarded(u8 key) => Some(lookup(key) else return auto); // OK: Returns `None` if `lookup` fails.
+
+u8 positions(u8[] bytes) {
+    show(lookup(1) else 0, 2); // OK
+    show(1, lookup(1) else return 3); // OK: `show` isn't called if `lookup` fails.
+    u8 a = 1 + (lookup(1) else 0); // OK
+    u8 b = lookup(1) + 1 else 0; // Error: This is `(lookup(1) + 1) else 0`, and an `Option<u8>` can't be added.
+    u8 c = bytes[(lookup(1) else 0) as usize]; // OK
+    u8[2] d = [lookup(1) else 0, lookup(2) else abort()]; // OK
+    auto add = [u8 base = lookup(1) else 0] u8 (u8 x) => base + x; // OK
+    auto next = [] u8 (u8 x) => lookup(x) else 0; // OK: The `else` belongs to the body of the lambda.
+    u8 e = same(lookup(1) else 0); // OK: `T` is `u8`.
+    u8 f = match a { 0 => lookup(1) else 2; else => 3; }; // OK
+    u8 g = lookup(1) else {
+        log();
+        break 4;
+    } + 1; // Error: The handler ends the expression. Write `(lookup(1) else { ... }) + 1`.
+    return lookup(1) else 0; // OK
+}
+
+void leaving() {
+    'scan: for u8 i in 0..10 {
+        show(i, lookup(i) else continue); // OK
+        show(i, lookup(i) else break 'scan); // OK
+        show(i, lookup(i) else {
+            log();
+            return;
+        }); // OK
+    }
+    show(1, lookup(1) else match {
+        None => 0; // OK
+    });
+}
+
+void chains(bool c) {
+    u8 a = lookup(1) else lookup(2) else 0; // OK: `lookup(1) else (lookup(2) else 0)`.
+    u8 b = lookup(1) else lookup(2) else return; // OK
+    u8 d = (lookup(1) else lookup(2)) else 0; // Error: The handler `lookup(2)` is an `Option<u8>`, not a `u8`.
+    u8 e = if (c) lookup(1) else lookup(2) else 0; // OK: Unwraps the value of the `if`.
+    u8 f = if (c) (lookup(1) else 0) else 1; // OK
+    u8 g = lookup(1) else if (c) 1 else 2; // OK: The handler is a value `if`.
+}
+
+void withoutPayload() {
+    (save() else log()); // OK: A `void` expression.
+    show(1, save() else log()); // Error: `save` has no payload, so the result is `void`.
+}
+
+void bracelessBodies(bool c) {
+    if (c) show(1, lookup(1) else 0); // OK: The `else` is inside the argument list.
+    if (c) show(1, lookup(1) else return); // OK
+    for (u8 i in 0..3) show(i, lookup(i) else break); // OK
+    u8! x = 0;
+    if (c) x = (lookup(1) else 0); // OK
+}
+
+u8 bracelessReturn(bool c) {
+    if (c) return lookup(1) else 0; // Error: Wrap the body in `{ ... }`.
+    if (c) return (lookup(1) else 0); // OK
+    return 1;
+}
+
+u8 heads() {
+    if (ready(lookup(1) else 0)) {} // OK
+    if ready(lookup(1) else 0) {} // OK: The `else` is inside the argument list.
+    if ((lookup(1) else 0) == 0) {} // OK
+    u8 a = match (lookup(1) else return 0) { 0 => 1; else => 2; }; // OK
+    return a;
+}
+
+u8 blockHead() {
+    if lookup(1) else 0 == 0 {} // Error: Write the condition in parentheses.
+    return 0;
+}
+
+void ownership(~File file, ~Option<File> name, File other) {
+    take(~file, lookup(1) else return); // OK: The evaluated argument is destroyed if `lookup` fails.
+    both(other, name else return); // OK: Voids `name`.
+    both(other, name else return); // Error: `name` has been voided.
+}
+
+void overlap(~Option<File> name) {
+    view(open(1) else return, 1); // OK: The prvalue is destroyed after the call.
+    both(open(1) else return, name else return); // OK
+}
+
+u8 constant = lookup(1) else 0; // Error: A global initializer must be compile-time known.

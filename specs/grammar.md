@@ -322,7 +322,6 @@ Statement       = Block
                 | "yield" Expr? ";"
                 | "break" LABEL? Expr? ";"
                 | "continue" LABEL? ";"
-                | UnwrapStatement
                 | ExpansionStatement
                 | Expr ";" ;
 ```
@@ -333,7 +332,7 @@ An expression statement can't consist only of a place, and neither can the patte
 
 ```
 VariableDecl    = Type Declarator ( "," Declarator )* ";" ;
-Declarator      = IDENT ComptimeParams? "=" ( IfLevel | UnwrapExpr )
+Declarator      = IDENT ComptimeParams? "=" UnwrapLevel
                 | IDENT ":=" Expr
                 | IDENT "{" ( "..." | List(FieldInit) )? "}"
                 | IDENT "[" ( "..." | List(PositionalInit) )? "]" ;
@@ -354,7 +353,7 @@ IfHead          = DeclHead | Expr ;
 DeclHead        = Type IDENT "=" Expr ;
 ```
 
-An `else` belongs to the nearest `if` without one. A declaration, an alias and a statement that contains `expr else handler` can't be a branch written without braces, or the body of a loop written without braces. See [`if`](statements.md#if) and [Unwrapping declarations](statements.md#unwrapping-declarations).
+An `else` belongs to the nearest `if` without one. A declaration, an alias and a statement with an `expr else handler` outside of all brackets can't be a branch written without braces, or the body of a loop written without braces. See [`if`](statements.md#if) and [Unwrapping declarations](statements.md#unwrapping-declarations).
 
 ### Loops
 
@@ -379,24 +378,23 @@ The forms of a head are told apart by its shape, in this order: a first part fol
 ### Unwrapping with `else`
 
 ```
-UnwrapStatement = ( IfLevel AssignOp )? UnwrapExpr ";" ;
-UnwrapExpr      = IfLevel "else" Handler ;
+UnwrapLevel     = IfLevel ( "else" Handler )? ;
 Handler         = Block
                 | "match" MatchBody
-                | "return" ( IfLevel | "auto" )?
-                | "break" LABEL? IfLevel?
+                | "return" ( UnwrapLevel | "auto" )?
+                | "break" LABEL? UnwrapLevel?
                 | "continue" LABEL?
-                | IfLevel ;
+                | UnwrapLevel ;
 ```
 
-`expr else handler` is only written as the initializer of a declaration, as the right-hand side of an assignment and as an expression statement. See [Unwrapping with `else`](statements.md#unwrapping-with-else).
+An `UnwrapLevel` with a handler has to be inside brackets in a statement that is a branch or a loop body written without braces, and in an `IfHead`, a `ForHead` or the expression of a `match` that is directly followed by a block. See [Unwrapping with `else`](statements.md#unwrapping-with-else).
 
 ## Expressions
 
 The productions follow [Operator precedence](expressions.md#operator-precedence), from the lowest precedence to the highest.
 
 ```
-Expr            = IfLevel ( AssignOp IfLevel )? ;
+Expr            = ( IfLevel AssignOp )? UnwrapLevel ;
 AssignOp        = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>="
                 | "&=" | "^=" | "|=" | ":=" ;
 
@@ -464,8 +462,8 @@ PrimaryExpr     = INT | FLOAT | STRING | CHAR | ValueFold
                 | MatchExpr ;
 PathRoot        = IDENT | ModuleItem | C_ROOT | HASH_IDENT ;
 
-Argument        = ( IDENT ":=" )? ( IfLevel | "auto" )
-                | IDENT ":=" IfLevel ( ";" IfLevel )+   (* several elements only for a pack *)
+Argument        = ( IDENT ":=" )? ( UnwrapLevel | "auto" )
+                | IDENT ":=" UnwrapLevel ( ";" UnwrapLevel )+   (* several elements only for a pack *)
                 | ValueExpansion
                 | FSTRING
                 | Type ;                                (* only for a compiler identifier that takes types *)
@@ -477,7 +475,7 @@ See [Member access](expressions.md#member-access), [Indexing and slicing](expres
 
 ```
 ValueExpansion  = "..." · PostfixExpr
-                | "..." · PatternOpen IfLevel ")" ;
+                | "..." · PatternOpen UnwrapLevel ")" ;
 ComptimeExpansion
                 = "..." · ( PostfixType | PostfixExpr )
                 | "..." · PatternOpen ComptimeArg ")" ;
@@ -485,7 +483,7 @@ ExpansionStatement
                 = "..." · PostfixExpr ";"
                 | "..." · PatternOpen Expr ")" ";" ;
 PatternOpen     = "(" | LABEL · "(" ;
-ValueFold       = "..." · FoldOp · PatternOpen IfLevel ")" ;
+ValueFold       = "..." · FoldOp · PatternOpen UnwrapLevel ")" ;
 TraitFold       = "..." · ( "|" | "&" ) · PatternOpen TraitExpr ")" ;
 FoldOp          = "+" | "-" | "*" | "/" | "%" | "<<" | ">>"
                 | "&" | "|" | "^" | "&&" | "||" ;
@@ -498,19 +496,19 @@ The short alternatives of `ValueExpansion`, `ComptimeExpansion`, `ExpansionState
 ```
 InitList        = "{" ( "..." | List(FieldInit) )? "}"
                 | "[" ( "..." | List(PositionalInit) )? "]" ;
-FieldInit       = IDENT "=" IfLevel
+FieldInit       = IDENT "=" UnwrapLevel
                 | IDENT
                 | HandleInit
                 | "..." · PatternOpen HandleInit ")"
                 | Spread ;
-HandleInit      = "." "(" Expr ")" "=" IfLevel ;       (* a field named by a handle *)
-PositionalInit  = ( IfLevel | "auto" ) ( ";" IfLevel )?
+HandleInit      = "." "(" Expr ")" "=" UnwrapLevel ;   (* a field named by a handle *)
+PositionalInit  = ( UnwrapLevel | "auto" ) ( ";" UnwrapLevel )?
                 | Spread
                 | ValueExpansion ;
-Spread          = "..." "=" IfLevel ;
+Spread          = "..." "=" UnwrapLevel ;
 
 LambdaHead      = "[" List(Capture)? "]" ClosureReturn "(" List(Param)? ")" ;
-Capture         = Type IDENT "=" IfLevel
+Capture         = Type IDENT "=" UnwrapLevel
                 | IDENT ;
 ```
 

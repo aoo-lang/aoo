@@ -32,6 +32,13 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
+    # Unwrapping with `else` isn't an ordinary expression yet.
+    "compile-time/expansion_statements.aoo": {16: {76}},
+    "statements/unwrapping_in_expressions.aoo": {16: {
+        31, 32, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 48, 49, 54, 55, 59, 62, 67, 68, 69, 70, 71, 72, 76, 77, 81,
+        82, 83, 85, 89, 90, 95, 96, 97, 98, 103, 108, 109, 110, 114, 115, 118,
+    }},
+    "statements/unwrapping_with_else.aoo": {16: {189}},
     # The rules about where `auto` can be written aren't complete yet.
     "statements/variable_declarations.aoo": {16: {26, 27, 35}},
 }
@@ -87,7 +94,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
         "parse.pack-expansion-adjacency": {30}, "parse.expected-token": {31}, "type.pack-length": {42},
         "parse.pack-expansion-pattern": {47}, "resolve.pack-expansion": {48, 49},
         "parse.pack-expansion-statement": {56, 74}, "type.discarded-place": {60, 61},
-        "own.use-void": {63}, "parse.pack-expansion-position": {75, 82}, "parse.pack-expansion-handler": {76},
+        "own.use-void": {63}, "parse.pack-expansion-position": {75, 82},
     },
     "compile-time/folds.aoo": {
         "type.pack-fold": {13, 48, 127, 128}, "type.declaration-condition": {110, 112, 113},
@@ -230,7 +237,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     },
     "statements/match.aoo": {"parse.": {114, 121, 329}, "parse.match-only-else": {381, 384}, "resolve.": {185, 189}, "own.": {125, 132, 136, 160, 213, 220, 225, 231, 254, 263, 276, 284}},
     "statements/return.aoo": {"own.": {26, 30}},
-    "statements/unwrapping_with_else.aoo": {"parse.": {147, 149, 152, 189, 193, 195, 198}, "parse.unwrap-initializer": {239}, "parse.match-only-else": {227, 253}, "type.unwrap-block-value": {251, 272, 276}, "type.variant-payload": {151}, "own.": {171}},
+    "statements/unwrapping_with_else.aoo": {"parse.": {147, 149, 152, 193, 195, 198}, "parse.unwrap-initializer": {239}, "parse.match-only-else": {227, 253}, "type.unwrap-block-value": {251, 272, 276}, "type.variant-payload": {151}, "own.": {171}},
     "traits/field_requirements-1.aoo": {"parse.": {126}, "type.trait-field": {72, 88, 94, 100, 106, 122, 146, 156, 171}},
     "traits/trait_pointers.aoo": {"own.immutable": {24, 108}, "own.indirect-move": {112, 238, 239}, "type.trait-pointer-member": {122, 123, 124, 125, 126, 145, 147}},
     "traits/field_requirements-2.aoo": {"type.private-field": {12}},

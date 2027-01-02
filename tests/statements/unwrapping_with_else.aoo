@@ -186,7 +186,7 @@ void implicitDup(~Digit digit) {
 }
 
 void position() {
-    u8 sum = 1 + (lookup(1) else return); // Error: `else` must be the whole initializer, assignment value or expression statement.
+    u8 sum = 1 + (lookup(1) else return); // OK: Returns before the addition.
 }
 
 void bracelessBody(bool cond, String text) {

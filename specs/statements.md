@@ -71,7 +71,7 @@ An `if` runs its first branch if its condition is true, and its `else` branch ot
 
 `if condition statement`, with neither parentheses nor braces, isn't allowed. When `if` is immediately followed by `(`, the matching `)` ends the condition. So a condition that begins with a parenthesized expression and continues after it, like `(a + b) * c > d`, has to be wrapped in another pair of parentheses: `if ((a + b) * c > d) { ... }`.
 
-The `else` branch is written either as a block, `else { statements }`, or as a single statement without braces, `else statement`. `else if ...` is the second form, whose statement is another `if`. An `else` belongs to the nearest preceding `if` that doesn't have one yet, so in `if (a) if (b) f(); else g();` it belongs to `if (b)`. A statement containing `expr else handler` can't be a branch without braces ([Unwrapping with `else`](#unwrapping-with-else)).
+The `else` branch is written either as a block, `else { statements }`, or as a single statement without braces, `else statement`. `else if ...` is the second form, whose statement is another `if`. An `else` belongs to the nearest preceding `if` that doesn't have one yet, so in `if (a) if (b) f(); else g();` it belongs to `if (b)`. A statement with an `expr else handler` outside of all brackets can't be a branch without braces ([Unwrapping with `else`](#unwrapping-with-else)).
 
 A single statement without braces, as a branch of an `if` or as the body of a loop, is in a scope of its own, as it would be in a block. It can't be a declaration, which includes a destructuring and a type or trait alias, because the declared name could never be used: the scope ends right after it. So `if (ready) u8 x = 1;` is a compile error.
 
@@ -84,7 +84,7 @@ Whether a branch is a block, or a single statement or expression, is decided onl
 
 Only the chosen branch is evaluated. If the `if` has an expected type ([Expected type](expressions.md#expected-type)), the value of each branch must have that type or be implicitly convertible to it ([Implicit conversions](expressions.md#implicit-conversions)). Otherwise, the type of the `if` is the type of one of its branches, to which the values of all the other branches must be implicitly convertible. The compiler never chooses a type that no branch has. So for a `u8!*? a` and a `u8* b`, `auto p = if (ready) a else b;` is a compile error, although both would convert to `u8*?`, and `u8*? p = if (ready) a else b;` is valid. A branch that leaves the `if` on every path, with `return`, with a `break` or `continue` targeting something outside of the `if`, or with a call returning `^`, has type `^` ([NoReturn type](types.md#noreturn-type)) and doesn't take part in this choice. Value matches use the same rules for their arms ([`match`](#match)).
 
-A value `if` has the lowest precedence of the value expressions except assignment ([Operator precedence](expressions.md#operator-precedence)). Its `else` branch extends as far to the right as possible, so `if (c) a else b + 1` is `if (c) a else (b + 1)`, and `if (c) a else if (d) b else e` is a chain. An `else` inside a branch of a value `if` always belongs to an `if`, because `expr else handler` can't be a part of a larger expression ([Unwrapping with `else`](#unwrapping-with-else)).
+A value `if` has the lowest precedence of the value expressions except unwrapping with `else` and assignment ([Operator precedence](expressions.md#operator-precedence)). Its `else` branch extends as far to the right as possible, so `if (c) a else b + 1` is `if (c) a else (b + 1)`, and `if (c) a else if (d) b else e` is a chain. An `else` inside a branch of a value `if` always belongs to an `if`, because `expr else handler` has a lower precedence and needs parentheses there, as in `if (c) (lookup(1) else 0) else 1` ([Unwrapping with `else`](#unwrapping-with-else)).
 
 An `if` can be labeled like a loop, as in `'name: if (c) { ... }`, so that `break 'name value;` targets a labeled value `if`, and `break 'name;` ends a branch of a labeled statement `if` early ([`break` and `continue`](#break-and-continue)).
 
@@ -443,7 +443,20 @@ In a function with any other return type, reaching the end of the body is a comp
 
 ## Unwrapping with `else`
 
-For an expression `expr` of an enum with failure variants ([Failure variants](types.md#failure-variants)), `expr else handler` unwraps it. If `expr` holds the success variant, the result is its payload, or nothing if it has no payload. Otherwise `handler` runs. `expr else handler` can only be used as the initializer of a declaration, as the right-hand side of an assignment, or as an expression statement. It can't be a part of a larger expression. A statement containing `expr else handler` can't be the body of an `if`, `else` or loop without braces, because `if (cond) f() else return;` would read like an `if` with an `else` branch. Write `if (cond) { f() else return; }` instead.
+For an expression `expr` of an enum with failure variants ([Failure variants](types.md#failure-variants)), `expr else handler` unwraps it. If `expr` holds the success variant, the result is its payload, or nothing if it has no payload. Otherwise `handler` runs. `expr else handler` is an expression like any other, whatever its handler does, so it can be an argument, a returned value or an operand, as in `print(name() else "unknown")`. Its type is the type of the success payload.
+
+`expr else handler` has the lowest precedence of the value expressions except assignment and groups from right to left ([Operator precedence](expressions.md#operator-precedence)):
+
+1. As an operand, it's written in parentheses, as in `1 + (lookup(1) else 0)`. Without them, `lookup(1) + 1 else 0` is `(lookup(1) + 1) else 0`.
+2. `lookup(1) else lookup(2) else 0` is `lookup(1) else (lookup(2) else 0)`, which tries `lookup(2)` if `lookup(1)` fails.
+3. `if (c) lookup(1) else lookup(2) else 0` is `(if (c) lookup(1) else lookup(2)) else 0`, because the first `else` belongs to the value `if` ([`if`](#if)).
+
+In two places, `expr else handler` has to be inside brackets, such as parentheses or an argument list, so that its `else` isn't taken for a part of something else:
+
+1. In the body of an `if`, `else` or loop without braces, because `if (cond) f() else return;` would read like an `if` with an `else` branch. Write `if (cond) { f() else return; }` instead. `if (cond) print(name() else "unknown");` is valid.
+2. In a head that is directly followed by a block, as in `if (ready() else false) { ... }` or `match (find() else return) { ... }`. In `if ready() else false { ... }`, the `{` could begin a handler.
+
+If the handler leaves while a larger expression is evaluated, as in `send(open(), lookup(1) else return, close())`, the parts after it aren't evaluated, and the values created so far are destroyed ([Evaluation order](expressions.md#evaluation-order)).
 
 `handler` is a block `{ ... }`, `match { ... }` or an expression of the success payload type, or of `void` if the success variant has no payload. The value of the expression becomes the result. A handler that leaves, which is `return`, `break` or `continue` ([`break` and `continue`](#break-and-continue)) written as the handler, or a call to a function returning `^` like `abort()`, has type `^` ([NoReturn type](types.md#noreturn-type)), so it can be used whatever the success payload type is. For example, `u16 port = getInt(table, key) else 8080;` falls back to `8080`, `u8 value = lookup(i) else continue;` goes on with the next iteration, and `u8 value = lookup(i) else print("missing");` is a compile error, because `print` returns `void`, not `u8`. A `{` after `else` always begins a block handler, never an initializer list without a type name ([Initializer lists without a type name](expressions.md#initializer-lists-without-a-type-name)), so `Config c = load() else {};` is a compile error, because the empty block produces no value. A fallback value is written with its type name, as in `Config c = load() else Config {};`.
 
@@ -497,11 +510,19 @@ void handlers() {
         u8 b = lookup(i) else break 'scan; // OK
         u8 c = lookup(i) else 0; // OK: Falls back to `0`.
         u8 d = lookup(i) else print("missing"); // Error: The handler has type `void`, but `u8` is expected.
-        u8 e = 1 + (lookup(i) else return); // Error: `else` must be the whole initializer.
+        u8 e = 1 + (lookup(i) else return); // OK: Returns before the addition.
         u8 f = lookup(i) else {
             print("missing");
             break 0;
         }; // OK: Falls back to `0` after printing.
     }
+}
+
+u8 first(u8 key) => lookup(key) else lookup(key + 1) else 0; // OK: Tries the next key before falling back to `0`.
+
+void report(bool verbose) {
+    print(lookup(1) else 0); // OK
+    if (verbose) print(lookup(2) else return); // OK: The `else` is inside the argument list.
+    if (verbose) lookup(3) else return; // Error: Write `{ lookup(3) else return; }`.
 }
 ```
