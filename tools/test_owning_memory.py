@@ -12,16 +12,19 @@ from test_frontend import RunnerOptions, check, diagnostic_messages
 
 RUN = Path(__file__).resolve().parent / "run"
 MODES: tuple[tuple[str, ...], ...] = ((), ("-O2",), ("--no-wrappable-checks",))
-FAILURE_PREFIX = """
-import std:memory:{Box, Dyn, SharedPtr};
-import "C":failCaptureAllocation;
-trait Value { u32 read(self); }
+VALUE_TRAIT = "trait Value { u32 read(self); }\n"
+NUMBER_TYPE = """\
 type Number {
 public:
     u32 n;
     trait Value { u32 read(self) => self.n; }
 }
 """
+FAILURE_PREFIX = (
+    'import std:memory:{Box, Dyn, SharedPtr};\n'
+    'import "C":failCaptureAllocation;\n'
+    f"{VALUE_TRAIT}{NUMBER_TYPE}"
+)
 
 
 def check_native(compiler: Path, cwd: Path, *flags: str) -> int:
@@ -59,14 +62,15 @@ i32 main() {
 
 
 def check_invalid(compiler: Path, cwd: Path) -> None:
+    dyn_trait = "import std:memory:Dyn;\n" + VALUE_TRAIT
+    dyn_number = dyn_trait + NUMBER_TYPE
     cases = (
-        ('Box<u32> owner = Box:adopt(1u32); owner.getMut();', "own.immutable"),
-        ('Dyn<Value> owner = Dyn<Value>:adopt(Number {n = 1}); owner.getMut();', "own.immutable"),
-        ('Dyn<Value>:adopt(1u32);', "type.constraint"),
-        ('Dyn<Value> owner = Dyn<Value>:adopt(Number {n = 1}); Clone:clone(owner);', "type.trait-missing"),
+        ("import std:memory:Box;\n", "Box<u32> owner = Box:adopt(1u32); owner.getMut();", "own.immutable"),
+        (dyn_number, "Dyn<Value> owner = Dyn<Value>:adopt(Number {n = 1}); owner.getMut();", "own.immutable"),
+        (dyn_trait, "Dyn<Value>:adopt(1u32);", "type.constraint"),
+        ("import std:Clone;\n" + dyn_number, "Dyn<Value> owner = Dyn<Value>:adopt(Number {n = 1}); Clone:clone(owner);", "type.trait-missing"),
     )
-    preamble = FAILURE_PREFIX.replace('import "C":failCaptureAllocation;', 'import std:Clone;')
-    for code, expected in cases:
+    for preamble, code, expected in cases:
         source = preamble + f"i32 main() {{ {code} return 0; }}"
         result = invoke(compiler, "--literal-code", source, "--emit", f"mir={cwd / 'negative.jsonl'}", cwd=cwd)
         issues = tuple(issue[7] for issue, _ in diagnostic_messages(result))

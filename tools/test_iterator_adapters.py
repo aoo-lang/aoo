@@ -61,7 +61,7 @@ trait Overlap in type Y~>type R if Y == Indexed<u8> {}
 trait Overlap in type Y~>type R if Y != u8 {}
 """
     only_overlap = "\n".join(line for line in source.splitlines() if not line.startswith("trait Discovered"))
-    conflicting = only_overlap.replace("self.widen().check();", "auto next = self.widen(); bool exists = Overlap in type(next);") + overlap
+    conflicting = only_overlap.replace("self.widen().check();", "auto next = self.widen(); bool _exists = Overlap in type(next);") + overlap
     for text, expected in ((source, "type.trait-signature"), (conflicting, "type.duplicate-implementation")):
         result = invoke(compiler, "--no-std", STEP, "--literal-code", text, "--emit", f"mir={cwd / 'negative.jsonl'}", cwd=cwd)
         issues = tuple(issue[7] for issue, _ in diagnostic_messages(result))
@@ -70,9 +70,9 @@ trait Overlap in type Y~>type R if Y != u8 {}
 
 
 def check_zero_size_collection(compiler: Path, cwd: Path) -> None:
-    for element, expression in (("void", ""), ("Empty", "{}")):
+    for declaration, element, expression in (("", "void", ""), ("type Empty {} ", "Empty", "{}")):
         source = (
-            "import std:iterator:Iterator; type Empty {} "
+            f"import std:iterator:Iterator; {declaration}"
             f"{element}~>void source() {{ yield {expression}; }} "
             "i32 main() { source().toArray(); return 0; }"
         )

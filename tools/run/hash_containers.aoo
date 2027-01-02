@@ -16,16 +16,16 @@ type MoveOnly {
 i32 voidValues<type M>() {
     M! map = M:new();
     Option<void> previous = map.insert(7u32, void);
-    if (void present = previous) return 51;
+    if (void _present = previous) return 51;
     if (!map.get(7u8) || !map.getMut(7u16)) return 52;
     previous = map.insert(7u32, void);
-    if void present = previous {}
+    if void _present = previous {}
     else return 53;
     void* slot = map.getOrInsert(8u32, void);
     if (map.get(8u32) != slot || map.len() != 2) return 54;
     M! copy = Clone:clone(map);
     Option<void> removed = map.remove(7u32);
-    if void present = removed {}
+    if void _present = removed {}
     else return 55;
     if (map.get(7u32) || !copy.get(7u32) || copy.len() != 2) return 56;
     copy.clear();

@@ -140,7 +140,7 @@ C fixed<type C>(u64 seed) {
 
 bool insert<type C>(C! container, usize id) {
     if C == module:Map<Key, usize> || C == module:HashMap<Key, usize> {
-        if (usize old = container.insert(probeKey(id), id)) return false;
+        if (usize _old = container.insert(probeKey(id), id)) return false;
         return true;
     }
     else return container.insert(probeKey(id));

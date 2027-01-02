@@ -214,7 +214,7 @@ i32 voidSlots() {
     if (branch.len() != 2 || direct.len() != 2 || branch.get(first) == void || direct.get(second) == void) return 3;
     usize! count = 0;
     for SlotHandle<void> key in branch.handles() {
-        if (void payload = branch.remove(key)) count++;
+        if (void _payload = branch.remove(key)) count++;
         else return 4;
     }
     if (count != 2 || branch.len() != 0 || table.len() != 2 || direct.len() != 2) return 5;
