@@ -47,6 +47,10 @@ namespace AOO::LSP {
             const std::map<std::size_t, Frontend::ExprID>& initializers;
             const std::set<std::size_t>& conditional;
         };
+        struct PathType {
+            std::optional<Frontend::DeclarationRef> owner;
+            bool enumeration = false;
+        };
 
         const Declarations& declarations;
         const Frontend::AST& ast;
@@ -114,6 +118,36 @@ namespace AOO::LSP {
             return lookup(std::move(result), types, name, at, Access::Path);
         }
 
+        inline PathType pathType(Frontend::TypeOrExpr base, Frontend::SourceRange at, Bindings bindings) {
+            Match match;
+            std::vector<Owner> types;
+            const auto type = ungroup({ast.file, base});
+            if (const auto* id = std::get_if<Frontend::TypeID>(&type.node)) {
+                if (const auto* of = std::get_if<Frontend::TypeOf>(&ast.types[id->index].syntax))
+                    types = receiver(of->expression, at, bindings, match);
+                else owners(type, at, match, types);
+            } else {
+                owners(type, at, match, types);
+                if (std::ranges::none_of(types, [](const Owner& owner) { return owner.ref || owner.subject; }))
+                    types = receiver(std::get<Frontend::ExprID>(type.node), at, bindings, match);
+            }
+            if (types.empty()) return {};
+            const auto owner = types.front().ref;
+            const bool sameOwner = std::ranges::all_of(types, [&](const Owner& type) { return type.qualifiers.empty() && type.ref == owner; });
+            return {sameOwner ? owner : std::nullopt, std::ranges::all_of(types, [&](const Owner& type) {
+                if (!type.qualifiers.empty()) return false;
+                if (type.ref) return std::holds_alternative<Frontend::EnumDecl>(syntax(*type.ref));
+                if (!type.subject) return false;
+                const auto [file, begin] = *type.subject;
+                const auto* entry = declarations.find(Frontend::SourceRange{file, begin, begin});
+                if (entry && entry->enumParameter) return true;
+                const auto found = branches.find(*type.subject);
+                return found != branches.end() && std::ranges::any_of(found->second, [&](const Region& region) {
+                    return region.choices.enumeration && region.range.begin <= at.begin && at.end <= region.range.end;
+                });
+            })};
+        }
+
         inline const Entry* completion(Frontend::ExprID base, bool arrow, Frontend::Symbol name, Frontend::SourceRange at,
             Bindings bindings) {
             Match result;
@@ -173,6 +207,7 @@ namespace AOO::LSP {
         struct Choices {
             std::vector<Condition> candidates;
             std::vector<Type> traits;
+            bool enumeration = false;
         };
         using Facts = std::map<Site, Choices>;
         struct Region {
@@ -214,7 +249,7 @@ namespace AOO::LSP {
             return name && name->target.identity ? std::get_if<Frontend::DeclarationRef>(&*name->target.identity) : nullptr;
         }
 
-        inline auto& syntax(Frontend::DeclarationRef ref) const { return tree(ref.file).decls[ref.declaration.index].syntax; }
+        inline const Frontend::DeclSyntax& syntax(Frontend::DeclarationRef ref) const { return tree(ref.file).decls[ref.declaration.index].syntax; }
 
         static inline Site site(Frontend::DeclarationRef ref) { return {ref.file, ref.declaration.index}; }
 
@@ -459,7 +494,24 @@ namespace AOO::LSP {
                 }
                 return {};
             }
-            if (std::holds_alternative<Frontend::NameExpr>(node) || std::holds_alternative<Frontend::PathExpr>(node))
+            if (const auto* path = std::get_if<Frontend::PathExpr>(&node)) {
+                const auto* name = use(expression);
+                const auto* item = name ? name->target.reflection : nullptr;
+                if (item && item->space == Frontend::ReflectionSpace::Type && item->name == "is_enum") {
+                    return std::visit([&](auto id) -> Facts {
+                        const auto* qualifier = [&] {
+                            if constexpr (std::is_same_v<decltype(id), Frontend::ExprID>)
+                                return std::get_if<Frontend::PathExpr>(&tree(expression.file).exprs[id.index].syntax);
+                            else return std::get_if<Frontend::PathType>(&tree(expression.file).types[id.index].syntax);
+                        }();
+                        if (qualifier)
+                            if (const auto key = subject(operand(qualifier->base))) return {{*key, Choices{.enumeration = true}}};
+                        return {};
+                    }, path->base);
+                }
+                return constant(expression, expanding, recursive);
+            }
+            if (std::holds_alternative<Frontend::NameExpr>(node))
                 return constant(expression, expanding, recursive);
             const auto* binary = std::get_if<Frontend::BinaryExpr>(&node);
             if (!binary) return {};
@@ -480,20 +532,36 @@ namespace AOO::LSP {
                     if (!extra.empty() && (current.empty() || extra.size() < current.size()
                         || (extra.size() == current.size() && indirect(extra) < indirect(current)))) current = std::move(values.candidates);
                     slot.traits.insert(slot.traits.end(), values.traits.begin(), values.traits.end());
+                    slot.enumeration |= values.enumeration;
                 }
             }
             else {
                 std::erase_if(left, [&](const auto& fact) { return !right.contains(fact.first); });
                 for (auto& [key, values] : left) {
                     const auto& other = right.at(key);
+                    if (values.enumeration || other.enumeration)
+                        values.enumeration = enumChoices(values) && enumChoices(other);
                     if (values.candidates.empty() || other.candidates.empty()) values.candidates.clear();
                     else values.candidates.insert(values.candidates.end(), other.candidates.begin(), other.candidates.end());
                     if (values.traits.empty() || other.traits.empty()) values.traits.clear();
                     else values.traits.insert(values.traits.end(), other.traits.begin(), other.traits.end());
                 }
-                std::erase_if(left, [](const auto& fact) { return fact.second.candidates.empty() && fact.second.traits.empty(); });
+                std::erase_if(left, [](const auto& fact) {
+                    return fact.second.candidates.empty() && fact.second.traits.empty() && !fact.second.enumeration;
+                });
             }
             return left;
+        }
+
+        inline bool enumChoices(const Choices& choices) const {
+            return choices.enumeration || (!choices.candidates.empty()
+                && std::ranges::all_of(choices.candidates, [&](const Condition& choice) {
+                    Match match;
+                    std::vector<Owner> types;
+                    owners(choice.choice, std::nullopt, match, types);
+                    return types.size() == 1 && types.front().qualifiers.empty() && types.front().ref
+                        && std::holds_alternative<Frontend::EnumDecl>(syntax(*types.front().ref));
+                }));
         }
 
         inline void add(Frontend::ExprID condition, Frontend::SourceRange range) {

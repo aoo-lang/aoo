@@ -465,6 +465,104 @@ u8 _f() => Box:¦;
     print(f"{count} completion context combinations plus distinct trait imports")
 
 
+def enum_path_completion(editor: Editor, compiler: Path) -> None:
+    preamble = """enum A { AA, BB A make() => AA; }
+type B = A;
+type C = B;
+A g() => AA;
+enum Generic<type T> {
+    First, Second
+    usize onlyByte() if T == u8 => 1;
+    usize onlyWord() if T == u16 => 2;
+}
+type M<type T> = Generic<T>;
+Generic<u8> byteChoice() => First;
+type Identity<type T := A> = T;
+type Plain { public usize make() => 1; }
+type PlainAlias = Plain;
+trait Measure { usize measure(); }
+trait MeasureAlias = Measure;
+trait Number = u8 | u16;
+trait NumberAlias = Number;
+bool isEnum<type T> = T:type:is_enum;
+"""
+    concrete = ["AA", "BB", "make", "enum", "type"]
+    abstract = ["enum", "type"]
+    type_only = ["type"]
+    byte_choices = ["First", "Second", "onlyByte", "enum", "type"]
+
+    def complete(source: str, expected: list[str]) -> tuple[str, dict[str, Message]]:
+        text, result = editor.at(source, "textDocument/completion")
+        items = (result or {}).get("items", [])
+        labels = [item["label"] for item in items]
+        check(labels == expected, (source, labels, expected))
+        return text, {item["label"]: item for item in items}
+
+    def compile_selection(text: str, item: Message, suffix: str = "", closing: str = "") -> None:
+        item["textEdit"]["newText"] += suffix
+        edited = apply(text, item) + closing
+        verified = run(compiler, "--literal-code", edited, "--emit", "types")
+        check(verified.returncode == 0, (edited, verified.stderr.decode()))
+
+    for head, close, expected in (
+        ("void f() { auto n = A:", "}", concrete),
+        ("void f(A a) { auto n = a:", "}", concrete),
+        ("void f(A! a) { auto n = a:", "}", concrete),
+        ("enum S { AA, BB void make(self) { auto n = self:", "}}", concrete),
+        ("void f() { auto n = g():", "}", concrete),
+        ("void f() { auto n = B:", "}", concrete),
+        ("void f() { auto n = C:", "}", concrete),
+        ("void f(A a) { auto n = type(a):", "}", concrete),
+        ("void f() { auto n = type(g()):", "}", concrete),
+        ("void f() { auto n = Identity<B>:", "}", concrete),
+        ("void f() { auto n = Identity<>:", "}", concrete),
+        ("void f() { auto n = M<u8>:", "}", byte_choices),
+        ("void f() { auto n = M<u16>:", "}", ["First", "Second", "onlyWord", "enum", "type"]),
+        ("void f(M<u8> a) { auto n = a:", "}", byte_choices),
+        ("void f() { auto n = byteChoice():", "}", byte_choices),
+        ("void f<enum E>(E e) { auto n = E:", "}", abstract),
+        ("void f<enum E>(E e) { auto n = e:", "}", abstract),
+        ("void f<type T>(T t) if T:type:is_enum { auto n = T:", "}", abstract),
+        ("void f<type T>(T t) if T:type:is_enum { auto n = t:", "}", abstract),
+        ("void f<type T>() { if T:type:is_enum { auto n = T:", "}}", abstract),
+        ("void f<type T>(T! t) { if T:type:is_enum { auto n = t:", "}}", abstract),
+        ("void f<type T>(T t) { if T:type:is_enum { auto n = type(t):", "}}", abstract),
+        ("void f<type T>() { if T:type:is_enum || T == A { auto n = T:", "}}", abstract),
+        ("void f<type T>() { if T == A { auto n = T:", "}}", concrete),
+        ("void f<type T>() if isEnum<T> { auto n = T:", "}", abstract),
+        ("void f<type T>() { auto n = T:", "}", type_only),
+        ("void f<type T>() { if T:type:is_enum || T == u8 { auto n = T:", "}}", type_only),
+        ("void f<type T>() { if T:type:is_enum {} else { auto n = T:", "}}", type_only),
+        ("void f(u8 n) { auto value = n:", "}", type_only),
+        ("void f(A* p) { auto n = p:", "}", type_only),
+        ("void f() { auto n = PlainAlias:", "}", ["make", "type"]),
+        ("void f() { auto n = Measure:", "}", ["trait", "type"]),
+        ("void f() { auto n = MeasureAlias:", "}", ["trait", "type"]),
+    ):
+        instance = ""
+        if head.startswith("void f<") and "enum" in expected:
+            argument = "" if ">()" in head else "A:AA"
+            instance = f"\nvoid use() {{ f<A>({argument}); }}"
+        for after, terminator, closing in (("", ";", close), (";" + close, "", ""), (close, ";", "")):
+            text, items = complete(preamble + head + "¦" + after, expected)
+            if "enum" in items:
+                compile_selection(text, items["enum"], ":variants:len" + terminator, closing + instance)
+
+    for source, label in (
+        ("A f() => B:¦;", "AA"),
+        ("A f() => B:¦;", "make"),
+        ("A f(A a) => type(a):¦;", "AA"),
+    ):
+        text, items = complete(preamble + source, concrete)
+        compile_selection(text, items[label])
+    text, items = complete(preamble + "usize f(A a) => a:e¦;", ["enum"])
+    compile_selection(text, items["enum"], ":variants:len")
+    text, items = complete(preamble + "usize f() => byteChoice(\n):onlyB¦;", ["onlyByte"])
+    compile_selection(text, items["onlyByte"])
+    text, items = complete(preamble + "bool f() => NumberAlias:¦;", ["trait", "type"])
+    compile_selection(text, items["trait"], ":is_named")
+
+
 def completion_reflection_and_types(compiler: Path, root: Path) -> None:
     main = root / "main.aoo"
     main.write_text("i32 main() => 0;", encoding="utf-8")
@@ -544,6 +642,7 @@ type Callback = [u8] u8(u8);
         for start in ("", "y"):
             editor.completion(preamble + "void f(R r) {\nmatch r {\nGood(n) {\nPoint p = {x = 1, "
                               + start + "¦\n}\nelse {}\n};\n}", {"y"}, {"x", "r", "choose", "else"})
+        enum_path_completion(editor, compiler)
     print("32 applied reflection and pack completions compile, plus builtin, match and initializer checks")
 
 

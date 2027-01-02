@@ -291,6 +291,7 @@ namespace AOO::LSP {
         json::Value value = nullptr;
         std::vector<std::string> documentation;
         bool retryWithoutAngles = false;
+        std::optional<Frontend::SourceRange> conditionalValuePath;
     };
 
     struct CursorQuery : private NavigationIndex {
@@ -323,6 +324,7 @@ namespace AOO::LSP {
         BranchMembers branches{declarations, ast};
         std::vector<Candidate> candidates;
         std::optional<Frontend::ASTRef> marker;
+        std::optional<SourceRange> conditionalValuePath;
         const Frontend::ProgramTypes* definitions = nullptr;
         std::map<std::size_t, ID> definitionBindings;
         ID expected = Frontend::TypeTable::deferred;
@@ -479,8 +481,9 @@ namespace AOO::LSP {
             return found == tables.end() ? nullptr : &found->second;
         }
 
-        inline void memberItems(const Frontend::NameIndex::TypeMembers& table, bool path, bool fields = false,
+        inline bool memberItems(const Frontend::NameIndex::TypeMembers& table, bool path, bool fields = false,
             const std::set<Symbol, Frontend::SymbolOrder>& given = {}, const std::vector<Frontend::DeclarationRef>* enabled = nullptr) {
+            bool hiddenConditional = false;
             for (const auto& [symbol, binding] : table.names) {
                 if (check) check();
                 if (given.contains(symbol) || !table.fieldVisible(symbol, {ast.file, cursor.begin, cursor.begin}, session.names)) continue;
@@ -490,7 +493,10 @@ namespace AOO::LSP {
                 if (enabled && binding.kind == "method") {
                     const auto* ref = binding.identity ? std::get_if<Frontend::DeclarationRef>(&*binding.identity) : nullptr;
                     const auto* fn = ref ? std::get_if<Frontend::FunctionDecl>(&astFor(ref->file).decls[ref->declaration.index].syntax) : nullptr;
-                    if (fn && fn->condition && std::ranges::find(*enabled, *ref) == enabled->end()) continue;
+                    if (fn && fn->condition && std::ranges::find(*enabled, *ref) == enabled->end()) {
+                        hiddenConditional |= matches(session.names.text(symbol));
+                        continue;
+                    }
                 }
                 if (const auto* entry = declarations.find(binding)) {
                     if (entry->runtime && !path && (entry->runtime->items.empty() || !entry->runtime->items.front().receiver)) continue;
@@ -508,6 +514,7 @@ namespace AOO::LSP {
                     else add(word(symbol), entry, Own);
                 }
             }
+            return hiddenConditional;
         }
 
         inline void memberItems(const Frontend::MemberExpr& member) {
@@ -624,8 +631,22 @@ namespace AOO::LSP {
             for (const auto& [name, item] : table.keywords) add(word(name), Binding{item}, 1, {}, {}, false);
         }
 
-        inline void pathItems(Frontend::TypeOrExpr base) {
-            if (const auto* reference = use(base); reference && reference->target.identity)
+        inline bool typedPathItems(const Frontend::ProgramTypes& types, ID owner, std::optional<SourceRange> valuePath = {}) {
+            const auto* table = members(types.table, owner);
+            const auto form = types.table[types.table.valueType(owner)].form;
+            const bool trait = form == Frontend::TypeForm::Trait || form == Frontend::TypeForm::TraitCombination;
+            if (!table && !trait) return false;
+            if (table) {
+                if (memberItems(*table, true, false, {}, trait ? nullptr : &types.cursorNominalMethods)) conditionalValuePath = valuePath;
+                if (table->enumeration) simple("enum", 9);
+            }
+            if (trait) simple("trait", 9);
+            return true;
+        }
+
+        inline void pathItems(Frontend::TypeOrExpr access, Frontend::TypeOrExpr base) {
+            const auto* reference = use(base);
+            if (reference && reference->target.identity)
                 if (const auto* module = std::get_if<Frontend::ModuleID>(&*reference->target.identity)) {
                     moduleItems(*module, false);
                     return;
@@ -653,28 +674,42 @@ namespace AOO::LSP {
                         simple(std::string(item.name), 10, {}, std::string(item.produces));
                 return;
             }
+            simple("type", 9);
+            std::optional<SourceRange> valuePath;
+            if (const auto* id = std::get_if<Frontend::ExprID>(&base); id && fact(*id).type() > Frontend::TypeTable::inferred
+                && !std::holds_alternative<Frontend::TypeOperandExpr>(ast.exprs[details.ungroup(*id).index].syntax))
+                valuePath = ast.exprs[id->index].source;
+            if (const auto* id = std::get_if<Frontend::ExprID>(&access)) {
+                const auto checked = fact(*id);
+                if (checked.value->pathOwner && typedPathItems(*checked.types, *checked.value->pathOwner, valuePath)) return;
+            }
             if (const auto* id = std::get_if<Frontend::ExprID>(&base)) {
                 const auto value = fact(*id);
-                if (const auto* table = members(value.types->table, value.type()))
-                    memberItems(*table, true, false, {}, &value.types->cursorNominalMethods);
+                if (typedPathItems(*value.types, value.type(), valuePath)) return;
             }
-            const auto* reference = use(base);
-            const auto* ref = reference && reference->target.identity
-                ? std::get_if<Frontend::DeclarationRef>(&*reference->target.identity) : nullptr;
-            if (ref) {
-                const auto owner = session.graph.blockOwner(*ref);
+            if (reference) for (const auto* types : {definitions, &session.types}) {
+                if (!types) continue;
+                const auto file = types->files.find(ast.file);
+                if (file == types->files.end()) continue;
+                const auto& applications = file->second.aliasApplications;
+                const auto found = applications.find(reference->range.begin);
+                if (found != applications.end() && found->second.size() == 1
+                    && typedPathItems(*types, found->second.begin()->first)) return;
+            }
+            const auto written = branches.pathType(base, {ast.file, cursor.begin, cursor.begin}, {details.initializers, details.conditionalBindings});
+            if (written.owner) {
+                const auto owner = session.graph.blockOwner(*written.owner);
                 const auto key = Site{owner.file, owner.declaration.index};
                 if (const auto found = session.index->members.find(key); found != session.index->members.end()) {
                     const auto& enabled = definitions ? definitions->cursorNominalMethods : session.types.cursorNominalMethods;
                     memberItems(found->second, true, false, {}, &enabled);
                 }
-                if (const auto found = declarations.traits.find(key); found != declarations.traits.end()) memberItems(found->second, true);
+                if (const auto found = declarations.traits.find(key); found != declarations.traits.end()) {
+                    memberItems(found->second, true);
+                    simple("trait", 9);
+                }
             }
-            simple("type", 9);
-            if (ref && std::holds_alternative<Frontend::EnumDecl>(session.index->files.at(ref->file)->ast.decls[ref->declaration.index].syntax))
-                simple("enum", 9);
-            if (ref && std::holds_alternative<Frontend::TraitDecl>(session.index->files.at(ref->file)->ast.decls[ref->declaration.index].syntax))
-                simple("trait", 9);
+            if (written.enumeration) simple("enum", 9);
         }
 
         inline bool imports() {
@@ -1450,6 +1485,7 @@ namespace AOO::LSP {
 
         inline CursorResult emit() {
             CursorResult response;
+            response.conditionalValuePath = conditionalValuePath;
             json::Array items;
             std::set<std::tuple<unsigned, std::string, std::string>> used;
             const bool preferNamed = traitRequirement || (!typePosition && hover.complete(expected, expectedTypes->table));
@@ -1539,7 +1575,7 @@ namespace AOO::LSP {
                         return emit();
                     }
                     if (const auto* path = std::get_if<Frontend::PathExpr>(&node); cursor.path && path && marked(path->segment.name)) {
-                        pathItems(path->base);
+                        pathItems(*id, path->base);
                         return emit();
                     }
                     const auto value = fact(*id);
@@ -1548,7 +1584,7 @@ namespace AOO::LSP {
                 }
                 if (const auto* id = std::get_if<Frontend::TypeID>(&*marker)) {
                     if (const auto* path = std::get_if<Frontend::PathType>(&ast.types[id->index].syntax); cursor.path && path && marked(path->segment.name)) {
-                        pathItems(path->base);
+                        pathItems(*id, path->base);
                         return emit();
                     }
                     typePosition = !cursor.detachedPath;
@@ -1642,7 +1678,8 @@ namespace AOO::LSP {
 
     inline CursorResult analyzeCursor(const Program& program, const WorkspaceInputs& frozen, const std::string& uri,
         const json::Object* where, CursorQueryKind kind, bool snippets, bool markdown, bool labelDetails, std::string_view trigger,
-        const std::filesystem::path& executable, Boot::HeaderCache& headers, llvm::function_ref<void()> check, bool recoverAngles = true) {
+        const std::filesystem::path& executable, Boot::HeaderCache& headers, llvm::function_ref<void()> check,
+        bool recoverAngles = true, bool recheckValuePath = true) {
         const auto& document = frozen.documents.at(uri);
         const Frontend::SourceFile original(0, {}, *document.text);
         const auto at = byteOffset(original, where);
@@ -1685,7 +1722,26 @@ namespace AOO::LSP {
         const auto bits = llvm::Triple(options.target).getArchPointerBitWidth();
         auto result = CursorQuery(declarations, locations, *source, cursor, snippets, markdown, labelDetails, trigger, bits, check).readCursor();
         if (result.retryWithoutAngles)
-            return analyzeCursor(program, frozen, uri, where, kind, snippets, markdown, labelDetails, trigger, executable, headers, check, false);
+            return analyzeCursor(program, frozen, uri, where, kind, snippets, markdown, labelDetails, trigger, executable, headers, check, false, recheckValuePath);
+        if (recheckValuePath && result.conditionalValuePath && result.conditionalValuePath->end <= cursor.begin) {
+            // The checker selects conditional methods for type paths. Query the
+            // same static type when the user wrote a value path instead.
+            const auto base = *result.conditionalValuePath;
+            auto text = *document.text;
+            text.insert(base.end, ")");
+            text.insert(base.begin, "type(");
+            auto rewritten = frozen;
+            rewritten.documents.at(uri).text = std::make_shared<const std::string>(std::move(text));
+            const Frontend::SourceFile wrapped(0, {}, *rewritten.documents.at(uri).text);
+            const auto adjusted = position(wrapped, *at + std::string_view("type()").size());
+            auto retry = analyzeCursor(program, rewritten, uri, &adjusted, kind, snippets, markdown, labelDetails, trigger,
+                executable, headers, check, recoverAngles, false);
+            if (auto* object = retry.value.getAsObject()) if (auto* items = object->getArray("items"); items && !items->empty()) {
+                for (auto& item : *items) if (auto* candidate = item.getAsObject()) if (auto* edit = candidate->getObject("textEdit"))
+                    (*edit)["range"] = range(cursor.original, cursor.begin, cursor.end);
+                return retry;
+            }
+        }
         return result;
     }
 } // namespace AOO::LSP

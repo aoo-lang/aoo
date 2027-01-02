@@ -52,6 +52,7 @@ namespace AOO::LSP {
             std::string nativeDocumentation;
             std::optional<Frontend::TypeID> receiverType;
             std::optional<Frontend::TypeID> implementationTarget;
+            bool enumParameter = false;
         };
 
         struct ImportBinding {
@@ -208,6 +209,7 @@ namespace AOO::LSP {
             auto* entry = add(name, param.category ? Kind::TypeParameter : Kind::Constant, text(param.at.source), param.constraint);
             if (!entry) return;
             entry->implementationParameter |= implementation;
+            entry->enumParameter = param.category && session.names.text(*param.category) == "enum";
             if (param.category && session.names.text(*param.category) == "trait") traitParameters.emplace(name.file, name.begin);
             if (param.constraint) constrained.push_back(entry);
         }
