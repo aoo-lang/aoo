@@ -113,7 +113,7 @@ else { import module app:vulkan as backend; }
 4. A type or a trait, which gives its name as it's written in code, with its comptime arguments, such as `Array<u8*>`.
 5. A formatted string, which supplies its text and its interpolations as pieces, in order ([Formatted strings](lexical.md#formatted-strings)). Each interpolation is a piece of one of the kinds above, so `f"{T} has no order"` and `T, " has no order"` give the same message.
 
-A list expansion can supply pieces, as in `#error("unsupported: ", ...Ts)` ([List expansion](compile-time.md#list-expansion)). Anything else is a compile error. The exact text of the pieces of rules 2 to 4 isn't specified, because it's only meant to be read by people.
+A list expansion can supply pieces, as in `#error("unsupported: ", ...Ts)` ([List expansion](compile-time.md#list-expansion)). Anything else is a compile error. The exact text of the pieces of rules 2 to 4 isn't specified, because it's only meant to be read by people. If the message is empty, as in `#error()` and `#error("")`, the compiler shows a text of its own instead.
 
 The expression has the type `^`, so it can be written where a value of any type is expected ([NoReturn type](types.md#noreturn-type)). It's a compile error with this message wherever it's compiled:
 
@@ -136,7 +136,7 @@ else { #error("This program doesn't support ", #target:os, "."); }
 
 ## `#error_if`
 
-`#error_if(condition, pieces...)` makes the compilation fail if `condition` is `true`. `condition` must be a compile-time known condition ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), and the pieces are those of [`#error`](#error). `#error_if(condition, pieces...);` is the same as `if condition { #error(pieces...); }`, so wherever it's written, the pieces only need to be syntactically valid if the condition is `false`, while the condition is always checked. The expression has the type `void`. Without pieces, the error reports the condition.
+`#error_if(condition, pieces...)` makes the compilation fail if `condition` is `true`. `condition` must be a compile-time known condition ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), and the pieces are those of [`#error`](#error). `#error_if(condition, pieces...);` is the same as `if condition { #error(pieces...); }`, so wherever it's written, the pieces only need to be syntactically valid if the condition is `false`, while the condition is always checked. The expression has the type `void`. If the message is empty, as in `#error_if(condition)` and `#error_if(condition, "")`, the error reports the condition.
 
 It can also be written at the top level of a file, followed by `;`. Its condition can use the names of the file there, unlike the condition of a top-level `if`, because it doesn't choose any declarations.
 

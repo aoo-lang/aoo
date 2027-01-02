@@ -33,6 +33,7 @@ enum Level { Low, High }
 
 void pieces<type T, usize N, type... Ts>() {
     #error(); // Error: A message can be empty.
+    #error(""); // Error: The same as without pieces.
     #error("size ", N, ", ", true, ", ", Level:High); // Error: The message contains `size`, the value of `N`, `true` and `High`.
     #error(T, u8*, Hash); // Error: Types and traits are written by their names.
     #error(f"{T} has {N} items"); // Error: The same as `T, " has ", N, " items"`.

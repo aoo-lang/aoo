@@ -8,6 +8,7 @@ type Header {
 #error_if(Header:type:align != 8); // Error: The error reports the condition.
 #error_if(false, Missing:type:size); // OK: The pieces aren't checked if the condition is `false`.
 #error_if(Missing:type:size != 8); // Error: `Missing` isn't declared. The condition is always checked.
+#error_if(Header:type:align != 8, ""); // Error: The message is empty, so the error reports the condition.
 
 trait Clone {
     type(self) clone(self);
