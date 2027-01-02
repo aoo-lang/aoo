@@ -308,10 +308,16 @@ namespace AOO::Frontend {
         std::optional<SourceRange> branch;
     };
 
+    struct RelaxedLexicalBlock {
+        SourceRange range;
+        bool runtimeBody;
+    };
+
     struct ParseResult {
         std::vector<CSTNode> nodes;
         NodeID root;
         std::vector<Diagnostic> diagnostics;
         std::vector<GuardedSyntaxDiagnostic> guardedDiagnostics{};
+        std::vector<RelaxedLexicalBlock> relaxedLexicalBlocks{};
     };
 } // namespace AOO::Frontend

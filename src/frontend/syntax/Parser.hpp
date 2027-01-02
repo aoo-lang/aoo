@@ -33,6 +33,10 @@ namespace AOO::Frontend::detail {
             finish(start, CSTKind::Block);
         }
 
+        inline void branchBlock() {
+            conditionalBlock(CSTKind::Block, CSTKind::ExprStmt, [this] { blockContents(); });
+        }
+
         inline void parameters() {
             parameterList(ReceiverPosition::None);
         }
@@ -73,7 +77,7 @@ namespace AOO::Frontend::detail {
                         expect(";");
                     }
                     else {
-                        block();
+                        branchBlock();
                     }
                     advanceOnFailure(before);
                     finish(arm, CSTKind::MatchArm);
@@ -148,6 +152,9 @@ namespace AOO::Frontend::detail {
                 while (position().token < stop) bump();
             }
             const auto node = finish(start, block);
+            const auto first = saved.cursor.token;
+            if (!unavailable.empty()) markRelaxedLexicalBlock(
+                {source.id(), lexed.tokens[first].range.begin, lexed.tokens[first + end - 1].range.end}, block == CSTKind::Block);
             if (opaque || recoverable) markOpaque(node, saved.cursor.token, saved.cursor.token + end);
             if (block == CSTKind::Block)
                 guardDiagnostics(saved, {source.id(), lexed.tokens[saved.cursor.token].range.begin, previousEnd()});
@@ -908,10 +915,6 @@ namespace AOO::Frontend::detail {
             else if (keyword == "yield") finish(start, CSTKind::YieldStmt);
             else if (keyword == "break") finish(start, CSTKind::BreakStmt);
             else finish(start, CSTKind::ContinueStmt);
-        }
-
-        inline void branchBlock() {
-            conditionalBlock(CSTKind::Block, CSTKind::ExprStmt, [this] { blockContents(); });
         }
 
         inline void controlledStatement(bool branch = false) {

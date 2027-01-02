@@ -33,6 +33,7 @@ namespace AOO::Frontend::detail {
             std::size_t nodeCount;
             std::size_t diagnosticCount;
             std::size_t guardedCount;
+            std::size_t lexicalBlockCount;
             Mark forestSize;
             NodeID forestEnd;
         };
@@ -183,7 +184,7 @@ namespace AOO::Frontend::detail {
         }
 
         [[nodiscard]] inline Checkpoint checkpoint() const {
-            return {cursor, previous, nodes.size(), diagnostics.size(), guardedDiagnostics.size(), forestSize, forestEnd};
+            return {cursor, previous, nodes.size(), diagnostics.size(), guardedDiagnostics.size(), relaxedLexicalBlocks.size(), forestSize, forestEnd};
         }
 
         inline void restore(Checkpoint point) {
@@ -192,6 +193,7 @@ namespace AOO::Frontend::detail {
             nodes.resize(point.nodeCount);
             diagnostics.resize(point.diagnosticCount);
             guardedDiagnostics.resize(point.guardedCount);
+            relaxedLexicalBlocks.resize(point.lexicalBlockCount);
             subtrees.resize(point.nodeCount);
             forestSize = point.forestSize;
             forestEnd = point.forestEnd;
@@ -248,7 +250,7 @@ namespace AOO::Frontend::detail {
         inline ParseResult complete(CSTKind kind) {
             if (eof()) bump();
             const auto root = finish(0, kind);
-            return {std::move(nodes), root, std::move(diagnostics), std::move(guardedDiagnostics)};
+            return {std::move(nodes), root, std::move(diagnostics), std::move(guardedDiagnostics), std::move(relaxedLexicalBlocks)};
         }
 
         [[nodiscard]] inline std::span<const CSTNode> nodesSince(Checkpoint point) const {
@@ -257,6 +259,10 @@ namespace AOO::Frontend::detail {
 
         inline void markOpaque(NodeID node, std::size_t first, std::size_t end) {
             nodes[node].opaqueTokens.emplace(first, end);
+        }
+
+        inline void markRelaxedLexicalBlock(SourceRange at, bool runtimeBody) {
+            relaxedLexicalBlocks.push_back({at, runtimeBody});
         }
 
     private:
@@ -274,6 +280,7 @@ namespace AOO::Frontend::detail {
         NodeID forestEnd = 0;
         std::vector<Diagnostic> diagnostics;
         std::vector<GuardedSyntaxDiagnostic> guardedDiagnostics;
+        std::vector<RelaxedLexicalBlock> relaxedLexicalBlocks;
 
         [[nodiscard]] inline const Token& tokenAt(std::size_t lookahead) const {
             const auto remaining = lexed.tokens.size() - cursor.token;

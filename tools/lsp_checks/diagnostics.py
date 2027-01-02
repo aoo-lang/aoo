@@ -33,6 +33,31 @@ def compiler_modifier_positions(compiler: Path, root: Path) -> None:
         ], repr(items))
 
 
+def foreign_argument_edits(compiler: Path, root: Path) -> None:
+    path = root / "foreign-arguments.aoo"
+    program: Message = {"name": "foreign-arguments", "arguments": [path.name, "--no-std"]}
+    declarations = "u8 kept() => 1;\nu8 use() => kept();"
+    incomplete = "#v:text(\n" + declarations
+    extension = '#v:text(\n    [ @class "(" ]\n    an "open quote\n)'
+    complete = extension + "\n" + declarations
+    with server(compiler, root, [program]) as client:
+        client.open(path, incomplete)
+        issues = client.diagnostics(path)
+        check([(item["code"], item["severity"], item["range"]) for item in issues]
+              == [("parse.compiler-modifier-brackets", 1, span(incomplete, incomplete.index("("), "("))], repr(issues))
+
+        client.edit(path, 2, complete)
+        issues = client.diagnostics(path, 2)
+        check([(item["code"], item["severity"], item.get("tags"), item["range"]) for item in issues]
+              == [("parse.ignored-compiler-identifier", 2, [1], span(complete, 0, extension))], repr(issues))
+        for version, source in ((3, incomplete), (4, complete)):
+            client.edit(path, version, source)
+            client.diagnostics(path, version)
+            use = span(source, source.rindex("kept"), "kept")["start"]
+            resolved = client.request("textDocument/definition", textDocument={"uri": path.as_uri()}, position=use)
+            check(resolved is not None and resolved["range"]["start"] == span(source, source.index("kept"), "kept")["start"], repr(resolved))
+
+
 def empty_compiler_messages(compiler: Path, root: Path) -> None:
     path = root / "empty-messages.aoo"
     original = '#error("text");\nu8 probe() => 0;'

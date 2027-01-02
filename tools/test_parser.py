@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from random import Random
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -1070,6 +1071,108 @@ def check_compiler_identifier_positions(executable: Path) -> None:
               (source, result.stderr.decode()))
 
 
+def check_foreign_argument_text(executable: Path) -> None:
+    warning = "parse.ignored-compiler-identifier"
+    brackets = "parse.compiler-modifier-brackets"
+    contexts = (
+        "EXT\nu8 item = 1;",
+        "type T {\nEXT\nu8 field;\n}",
+        "void f(\nEXT\nu8 a\n) {}",
+        "void f() {\nEXT\nu8 a = 1;\n}",
+    )
+    samples = (
+        ("@ $ ` \\ # “x” … \x01 \u00a0", warning),
+        (r'''"\d+" "\u" 'ab' c"\0" f"{@}"''', warning),
+        ('''f"{nested(")")}" fr#"{nested(r#"["#)}"#''', warning),
+        ("0x 08 0b12 cafe\u0301", warning),
+        ('''"(" ')' r#"("# /* ( */''', warning),
+        ('an "open quote', warning),
+        ("';:", warning),
+        ('f"{\n}', warning),
+        ('''~!@#$%^&*()_+{}\\|[]\\;':",./<>?"''', warning),
+        ("(]", brackets),
+        ("{ ( }", brackets),
+        ('r#"(', "lex.unterminated-literal"),
+        ("/* open", "lex.unterminated-comment"),
+    )
+    for template in contexts:
+        for argument, expected in samples:
+            source = template.replace("EXT", f"#foreign:text({argument})") + "\nu8 kept() => 2;"
+            result = run(executable, "--emit", "cst", "--literal-code", source)
+            actual = [header[7] for header, _ in diagnostic_messages(result)]
+            parsed = read_trees(result.stdout)["<literal-code>"]
+            named = [node.leaf for node in parsed.nodes if node.leaf is not None
+                     and source.encode()[slice(*node.leaf.span)] == b"kept"]
+            check(actual == [expected] and len(named) == 1, (source, result.stderr.decode()))
+            check(sum(parsed.nodes[child].kind == "FunctionDecl" for child in parsed.nodes[parsed.root].children)
+                  == 1 + template.startswith("void"), (source, result.stderr.decode()))
+            check(result.returncode == int(expected != warning), (source, result.stderr.decode()))
+
+    units = ["@", "$", "`", "\\", "#", "“", "”", "…", "\x01", "\u00a0"]
+    source = f"#v:text({' '.join(units)}) u8 kept = 1;"
+    result = run(executable, "--emit", "token", "--literal-code", source)
+    found = [token["spelling"] for token in read_tokens(result.stdout)["<literal-code>"] if token["kind"] == "Invalid"]
+    check(result.returncode == 0 and not result.stderr and found == units, (found, result.stderr.decode()))
+
+    for source, codes in (
+        (r'''u8 f() => #foreign:text(@ "\d" f"{@}" 0x);''', ["type.compiler-item"]),
+        ("#v:type(u8) u8 a = 1;", ["parse.compiler-declaration"]),
+        ("#v:text(\nu8 kept = 1;", [brackets]),
+        ("#v:text(\nu8 kept() => 2;\n/* open", [brackets, "lex.unterminated-comment"]),
+        ("#v:text(\ufeff) u8 kept = 1;", ["lex.misplaced-bom", warning]),
+    ):
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        check([header[7] for header, _ in diagnostic_messages(result)] == codes, (source, result.stderr.decode()))
+
+    with tempfile.TemporaryDirectory(dir=executable.parent) as temporary:
+        path = Path(temporary) / "foreign-utf8.aoo"
+        path.write_bytes(b"#v:text(\xff\x00) u8 kept = 1;")
+        result = run(executable, "--emit", "types", path)
+        check([header[7] for header, _ in diagnostic_messages(result)] == ["lex.invalid-utf8", warning], result.stderr.decode())
+        check(b'"name":"kept"' in result.stdout, result.stdout)
+
+    random = Random(20270102)
+    pieces = ('@', '$', '`', '\\', '#', '…', 'φ', '\u00a0', '0b12', 'a < b > c', '[]', '(4)', '{ @ }', '"{"', "'ab'", 'r#"]"#', '/* [ */')
+    modifiers = [f"#foreign:text({' '.join(random.choices(pieces, k=random.randrange(1, 28)))})" for _ in range(36)]
+    source = "\n".join(modifiers + ["u8 kept = 1;"])
+    result = run(executable, "--emit", "types", "--literal-code", source)
+    check(result.returncode == 0 and b'"name":"kept"' in result.stdout
+          and [header[7] for header, _ in diagnostic_messages(result)] == [warning] * len(modifiers), result.stderr.decode())
+
+
+def check_foreign_text_in_discarded_branches(executable: Path) -> None:
+    lexical = "lex.reserved-character"
+    for template, selected, discarded in (
+        ('if COND { #v:code @decorated "\\d" 0x }', "true", "false"),
+        ('void f() { if COND { #v:code @decorated "\\d" 0x } }', "true", "false"),
+        ('void f() { auto a = if (COND) { #v:code @decorated "\\d" 0x yield 1; } else 0; }', "true", "false"),
+        ('enum E { A, B } void f() { match COND { A { #v:code @decorated "\\d" 0x } else {} }; }', "E:A", "E:B"),
+    ):
+        for condition, active in ((selected, True), (discarded, False)):
+            source = template.replace("COND", condition)
+            result = run(executable, "--emit", "types", "--literal-code", source)
+            codes = [header[7] for header, _ in diagnostic_messages(result) if header[6] == "error"]
+            check(result.returncode == int(active)
+                  and ({lexical, "lex.unknown-escape", "lex.missing-base-digits"} <= set(codes) if active else not codes),
+                  (source, result.stderr.decode()))
+
+    for source, code in (
+        ('void f() { if false { @decorated } }', lexical),
+        ('void f() { if false { #v:code "unterminated\n} }', "lex.literal-line-break"),
+        ('if false { #v:code \ufeff }', "lex.misplaced-bom"),
+        ('void f() { if false { #v:code ( } }', "parse.expected-token"),
+    ):
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        check(result.returncode == 1 and code in [header[7] for header, _ in diagnostic_messages(result)],
+              (source, result.stderr.decode()))
+
+    generic = 'void f<type T>() { if T == u8 { #v:code @decorated "\\d" 0x } }'
+    for call, status in (("", 0), ("void g() { f<u16>(); }", 0), ("void g() { f<u8>(); }", 1)):
+        result = run(executable, "--emit", "types", "--literal-code", generic + call)
+        codes = [header[7] for header, _ in diagnostic_messages(result) if header[6] == "error"]
+        check(result.returncode == status and (lexical in codes if status else not codes), result.stderr.decode())
+
+
 def check_compiler_message_types(executable: Path) -> None:
     generic = (
         ('void a<type T>(T r) { #error("unsupported: ", type(r)); }', 'a(1u8);', 'unsupported: u8'),
@@ -1155,6 +1258,8 @@ def main() -> int:
         task(check_revised_syntax, executable),
         task(check_ignored_modifier_positions, executable),
         task(check_compiler_identifier_positions, executable),
+        task(check_foreign_argument_text, executable),
+        task(check_foreign_text_in_discarded_branches, executable),
         task(check_compiler_message_types, executable),
         task(check_nesting_recovery, executable),
     ]

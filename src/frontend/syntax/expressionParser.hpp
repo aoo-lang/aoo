@@ -949,8 +949,15 @@ namespace AOO::Frontend::detail {
                 if (!type) {
                     const auto path = compilerPath();
                     if (!path.definition) {
-                        for (std::size_t i = 0; i < path.end; ++i) bump();
+                        consumeCompilerPath(path);
                         finish(start, CSTKind::NameExpression);
+                        if (path.modifierPath && path.origin == CompilerIdentifierOrigin::Foreign
+                            && ((at("(") && adjacent()) || recoveredCompilerArguments())) {
+                            const auto arguments = mark();
+                            consumeCompilerArguments();
+                            finish(arguments, CSTKind::Arguments);
+                            finish(start, CSTKind::CallExpression);
+                        }
                         return {};
                     }
                 }
@@ -1032,13 +1039,13 @@ namespace AOO::Frontend::detail {
             derived().ifHead(parenthesized);
             if (parenthesized) {
                 expect(")");
-                if (at("{")) derived().block();
+                if (at("{")) derived().branchBlock();
                 else valueIfBranch(context.beforeBlock);
             } else {
-                derived().block();
+                derived().branchBlock();
             }
             if (expect("else")) {
-                if (at("{")) derived().block();
+                if (at("{")) derived().branchBlock();
                 // Only the final branch can run into a positional declaration body.
                 else valueIfBranch(context.beforeBlock, context.beforeDeclarationBody);
             }

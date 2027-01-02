@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -17,6 +18,7 @@
 #endif
 
 #include "builtinNames.hpp"
+#include "CompilerIdentifiers.hpp"
 #include "literals.hpp"
 #include "source.hpp"
 #include "utf8.hpp"
@@ -177,7 +179,10 @@ namespace AOO::Frontend::detail {
         std::size_t pos = 0;
         std::size_t previousEnd = 0;
         bool nonRawInterpolation = false;
+        bool foreignArguments = false;
+        bool probingForeignFormat = false;
         LexResult result;
+        std::unordered_set<std::size_t> unclosedForeignGroups;
 
         struct Interpolation {
             std::size_t begin;
@@ -197,6 +202,7 @@ namespace AOO::Frontend::detail {
         }
 
         inline void error(std::string code, std::string message, std::size_t begin, std::size_t end, std::string help = {}) {
+            if (foreignArguments && code != "lex.unterminated-literal" && code != "lex.unterminated-comment") return;
             result.diagnostics.push_back({std::move(code), std::move(message), {file, begin, end}, {}, DiagnosticSeverity::Error, {}, std::move(help)});
         }
 
@@ -221,7 +227,7 @@ namespace AOO::Frontend::detail {
                 pos += 2;
                 if (tail.starts_with("//")) {
                     while (pos < input.size() && lineBreakWidth(input, pos) == 0) ++pos;
-                    if (tail.starts_with("///") && !tail.starts_with("////"))
+                    if (!foreignArguments && tail.starts_with("///") && !tail.starts_with("////"))
                         result.documentation.push_back({file, commentStart, pos});
                 }
                 else {
@@ -274,6 +280,7 @@ namespace AOO::Frontend::detail {
                         : TokenKind::Identifier;
                 pos = nameEnd;
                 emit(kind, begin, pos);
+                if (compilerIdentifier && !foreignArguments) scanForeignCall(input.substr(begin, pos - begin));
                 return;
             }
 
@@ -300,6 +307,119 @@ namespace AOO::Frontend::detail {
             emit(TokenKind::Invalid, begin, pos);
         }
 
+        inline void scanForeignCall(std::string_view root) {
+            if (byteAt(input, pos) != ':' || compilerIdentifierOrigin(root, true) != CompilerIdentifierOrigin::Foreign) return;
+            auto end = pos;
+            while (byteAt(input, end) == ':') {
+                const auto start = end + 1;
+                end = identifierEnd(start);
+                if (end == start || isKeyword(input.substr(start, end - start))) return;
+            }
+            if (byteAt(input, end) != '(') return;
+            while (pos < end) scanToken();
+            scanForeignArguments();
+        }
+
+        inline void scanForeignArguments() {
+            const auto opening = pos;
+            const auto firstToken = result.tokens.size();
+            const auto firstDiagnostic = result.diagnostics.size();
+            std::vector<std::pair<char, std::size_t>> groups;
+            std::optional<std::size_t> mismatch;
+            foreignArguments = true;
+            if (!unclosedForeignGroups.contains(opening)) {
+                while (pos < input.size()) {
+                    skipTrivia();
+                    if (pos == input.size()) break;
+                    scanToken();
+                    const auto& token = result.tokens.back();
+                    if (token.kind != TokenKind::Punctuation || token.range.end - token.range.begin != 1) continue;
+                    const auto byte = input[token.range.begin];
+                    if (byte == '(') groups.emplace_back(')', token.range.begin);
+                    else if (byte == '[') groups.emplace_back(']', token.range.begin);
+                    else if (byte == '{') groups.emplace_back('}', token.range.begin);
+                    else if (byte == ')' || byte == ']' || byte == '}') {
+                        if (groups.back().first != byte) {
+                            mismatch = token.range.begin;
+                            break;
+                        }
+                        groups.pop_back();
+                        if (groups.empty()) {
+                            foreignArguments = false;
+                            return;
+                        }
+                    }
+                }
+            }
+            foreignArguments = false;
+
+            if (result.diagnostics.size() == firstDiagnostic && !mismatch)
+                for (const auto& group : groups) unclosedForeignGroups.insert(group.second);
+
+            // Recover locally after an unfinished group, leaving later source for the ordinary scanner.
+            auto lineEnd = opening + 1;
+            while (lineEnd < input.size() && lineBreakWidth(input, lineEnd) == 0) ++lineEnd;
+            pos = lineEnd;
+            if (mismatch && *mismatch < lineEnd) {
+                auto close = *mismatch;
+                while (close < lineEnd && std::string_view{"]} \t"}.contains(input[close])) ++close;
+                if (close < lineEnd && input[close] == ')') pos = close + 1;
+                else if (groups.size() == 1) pos = *mismatch;
+            }
+            result.tokens.resize(firstToken);
+            previousEnd = opening;
+            emit(TokenKind::Invalid, opening, pos);
+            // The ordinary scanner will report issues beyond the recovered range.
+            const auto first = result.diagnostics.begin() + firstDiagnostic;
+            result.diagnostics.erase(std::remove_if(first, result.diagnostics.end(), [&](const auto& issue) { return issue.range.begin >= pos; }),
+                result.diagnostics.end());
+            if (result.diagnostics.size() == firstDiagnostic)
+                error("parse.compiler-modifier-brackets", "An argument list here needs matching brackets.", opening, opening + 1);
+        }
+
+        inline bool scanForeignFormat(std::size_t begin, std::size_t quoteAt, bool raw, std::size_t fence) {
+            const auto firstToken = result.tokens.size();
+            const auto firstDiagnostic = result.diagnostics.size();
+            const auto outerFormats = formats.size();
+            const auto outerRestriction = nonRawInterpolation;
+            pos = quoteAt + 1;
+            emit(TokenKind::FormatStart, begin, pos);
+            formats.push_back({begin, fence, pos, raw, false, outerRestriction});
+            probingForeignFormat = true;
+            bool closed = false;
+            while (formats.size() > outerFormats) {
+                const bool outerText = formats.size() == outerFormats + 1 && !formats.back().interpolation;
+                scanFormat();
+                closed = outerText && formats.size() == outerFormats && result.tokens.back().kind == TokenKind::FormatEnd;
+            }
+            probingForeignFormat = false;
+            result.tokens.resize(firstToken);
+            result.diagnostics.resize(firstDiagnostic);
+            previousEnd = firstToken ? result.tokens.back().range.end : 0;
+            if (closed) emit(TokenKind::String, begin, pos);
+            else pos = begin;
+            return closed;
+        }
+
+        inline bool scanForeignLiteral(std::size_t begin, std::size_t quoteAt, char quote, bool raw, bool formatted, std::size_t fence) {
+            const auto close = raw ? std::string_view::npos : literals::findQuoteOnLine(input, quoteAt + 1, quote);
+            if (formatted && (raw || close != std::string_view::npos) && scanForeignFormat(begin, quoteAt, raw, fence)) return true;
+            if (raw) {
+                pos = quoteAt + 1;
+                scanQuoted(begin, quote, true, false, fence);
+                return true;
+            }
+            if (close != std::string_view::npos) {
+                pos = close + 1;
+                emit(quote == '\'' ? TokenKind::Character : TokenKind::String, begin, pos);
+                return true;
+            }
+            if (begin != quoteAt) return false;
+            pos = quoteAt + 1;
+            emit(TokenKind::Invalid, begin, pos);
+            return true;
+        }
+
         inline bool scanLiteral() {
             const auto begin = pos;
             auto quoteAt = pos;
@@ -311,6 +431,8 @@ namespace AOO::Frontend::detail {
 
             const char quote = input[afterFence];
             const auto fence = afterFence - quoteAt;
+            if (foreignArguments && !probingForeignFormat && (quote == '\'' || quote == '"'))
+                return scanForeignLiteral(begin, afterFence, quote, quote == '"' && prefix.contains('r'), quote == '"' && prefix.contains('f'), fence);
 
             if (quote == '\'' && fence == 0) {
                 const auto name = afterFence + 1;

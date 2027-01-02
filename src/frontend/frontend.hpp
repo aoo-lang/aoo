@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <numeric>
 #include <span>
 
 #include "mir/analysis.hpp"
@@ -22,6 +23,47 @@ namespace AOO::Frontend {
     }
     [[nodiscard]] inline ParseResult parse(const SourceFile& source, const LexResult& lexed) {
         return detail::Parser(source, lexed).parseFile();
+    }
+
+    // Report relaxed lexical diagnostics at the same stage as guarded syntax diagnostics.
+    [[nodiscard]] inline ParseResult parse(const SourceFile& source, LexResult& lexed) {
+        auto parsed = parse(source, std::as_const(lexed));
+        if (lexed.diagnostics.empty()) return parsed;
+        auto blocks = std::move(parsed.relaxedLexicalBlocks);
+        if (blocks.empty()) return parsed;
+        std::ranges::sort(blocks, [](const auto& left, const auto& right) {
+            const auto& a = left.range;
+            const auto& b = right.range;
+            return a.begin == b.begin ? a.end > b.end : a.begin < b.begin;
+        });
+        std::vector<std::size_t> order(lexed.diagnostics.size());
+        std::iota(order.begin(), order.end(), std::size_t{});
+        std::ranges::stable_sort(order, {}, [&](auto index) { return lexed.diagnostics[index].range.begin; });
+        std::vector<const RelaxedLexicalBlock*> active;
+        auto next = blocks.begin();
+        for (const auto index : order) {
+            auto& diagnostic = lexed.diagnostics[index];
+            if (!diagnostic.code.starts_with("lex.") || diagnostic.code.starts_with("lex.unterminated-")
+                || diagnostic.code == "lex.invalid-utf8" || diagnostic.code == "lex.misplaced-bom"
+                || diagnostic.code == "lex.literal-line-break") continue;
+            const auto at = diagnostic.range;
+            while (next != blocks.end() && next->range.begin <= at.begin) {
+                const auto* block = &*next++;
+                while (!active.empty() && active.back()->range.end <= block->range.begin)
+                    active.pop_back();
+                active.push_back(block);
+            }
+            while (!active.empty() && active.back()->range.end <= at.begin) active.pop_back();
+            const auto block = std::find_if(active.rbegin(), active.rend(), [&](const auto* item) {
+                return at.end <= item->range.end;
+            });
+            if (block == active.rend()) continue;
+            const auto branch = (*block)->runtimeBody ? std::optional{(*block)->range} : std::nullopt;
+            parsed.guardedDiagnostics.push_back({std::move(diagnostic), branch});
+            diagnostic.code.clear();
+        }
+        std::erase_if(lexed.diagnostics, [](const auto& diagnostic) { return diagnostic.code.empty(); });
+        return parsed;
     }
     [[nodiscard]] inline AST lowerAST(const SourceFile& source, const LexResult& lexed, const ParseResult& parsed, Interner& interner) {
         return detail::ASTLowerer(source, lexed, parsed, interner).lower();

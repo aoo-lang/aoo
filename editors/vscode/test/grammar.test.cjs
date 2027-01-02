@@ -65,6 +65,19 @@ test("string prefixes have their own scope and preserve quote fences", () => {
     }
 });
 
+test("foreign extensions leave unmatched quotes local to their arguments", () => {
+    for (const args of ['an "open quote', "';:", 'f"{ }', '"(" \')\' r#"["# /* } */', 'f"{nested(")")}"']) {
+        const source = `#vendor:write(${args}) u8 kept = 1;\nif true { return; }`;
+        const has = scan(source);
+        has("#vendor", "support.function.builtin");
+        has("kept", "variable.other.constant");
+        has("if", "keyword.control");
+    }
+    const multiline = '#vendor:write(\n  { @data ["}"] }\n  "open\n) u8 kept = 1;';
+    scan(multiline)("kept", "variable.other.constant");
+    scan('#arith:wrapping(3); #v:type(u8);')("#arith", "support.function.builtin");
+});
+
 test("comments, identifiers, literals and labels", () => {
     const has = scan("/* block\nend */ 'outer: for u32 名前 in 1'000..0xAA'FF { f('中', '\\n'); } // line");
     has("end ", "comment.block");

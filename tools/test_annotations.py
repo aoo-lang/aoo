@@ -31,10 +31,7 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 }
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
-DEFERRED: dict[str, dict[int, set[int]]] = {
-    # The lexer still checks the arguments of ignored extensions.
-    "compiler-identifiers/ignored_text.aoo": {16: {2, 3, 4, 6, 7, 10, 11, 15}},
-}
+DEFERRED: dict[str, dict[int, set[int]]] = {}
 # Generator/iteration diagnostics are checked as exact sets to catch errors on nearby positive cases
 # and extra errors after recovering from a malformed loop head. Holes are filtered below.
 ROUND_13_DIAGNOSTICS: dict[str, dict[int, set[str]]] = {
@@ -64,6 +61,7 @@ ROUND_13_DIAGNOSTICS: dict[str, dict[int, set[str]]] = {
 FAMILIES: dict[str, dict[str, set[int]]] = {
     "types/enum_body_order.aoo": {"parse.": {26, 31, 37, 42}, "own.": {49}},
     "compiler-identifiers/error_if.aoo": {"resolve.path-start": {10}},
+    "compiler-identifiers/ignored_text.aoo": {"lex.reserved-character": {11}, "parse.compiler-modifier-brackets": {15}},
     "c-interop/c_types.aoo": {"resolve.c-type": {17, 20}, "parse.": {21}, "own.immutable": {66}},
     "c-interop/exporting_functions_to_c.aoo": {"parse.": {18, 19, 22}},
     "c-interop/importing_c_declarations.aoo": {"parse.": {10, 11, 12, 15, 23}, "resolve.": {13, 14, 20}},

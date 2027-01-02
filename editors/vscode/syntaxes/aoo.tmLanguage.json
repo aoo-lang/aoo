@@ -9,6 +9,9 @@
             "include": "#expansion-labels"
         },
         {
+            "include": "#foreign-extension"
+        },
+        {
             "include": "#strings"
         },
         {
@@ -34,6 +37,61 @@
         }
     ],
     "repository": {
+        "foreign-extension": {
+            "begin": "(#(?!(?:aoo|arith|build|error|error_if|restrict|target|volatile):)[_\\p{XID_Start}][_\\p{XID_Continue}]*)((?::(?!(?:as|auto|break|continue|dup|else|enum|export|for|if|import|in|match|module|op|private|public|return|self|trait|type|void|yield)(?![_\\p{XID_Continue}]))[_\\p{XID_Start}][_\\p{XID_Continue}]*)*:)((?!(?:as|auto|break|continue|dup|else|enum|export|for|if|import|in|match|module|op|private|public|return|self|trait|type|void|yield)(?![_\\p{XID_Continue}]))[_\\p{XID_Start}][_\\p{XID_Continue}]*)\\(",
+            "beginCaptures": {
+                "1": { "name": "support.function.builtin.aoo" },
+                "2": { "patterns": [{ "include": "#names" }, { "include": "#operators" }] },
+                "3": { "name": "entity.name.function.aoo" }
+            },
+            "end": "\\)|(?=[\\]}])",
+            "patterns": [{ "include": "#foreign-arguments" }]
+        },
+        "foreign-arguments": {
+            "patterns": [
+                { "include": "#comments" },
+                {
+                    "name": "string.quoted.double.raw.formatted.aoo",
+                    "begin": "(?<![_\\p{XID_Continue}])fr(#*)\"",
+                    "end": "\"\\1(?!#)",
+                    "patterns": [{ "include": "#fields" }]
+                },
+                {
+                    "name": "string.quoted.double.formatted.aoo",
+                    "begin": "(?<![_\\p{XID_Continue}])f\"(?=(?:\\\\.|[^\"\\\\])*\")",
+                    "end": "\"|$",
+                    "patterns": [{ "include": "#escapes" }, { "include": "#fields" }]
+                },
+                {
+                    "name": "string.quoted.double.raw.aoo",
+                    "begin": "(?<![_\\p{XID_Continue}])(?:cr|r)(#*)\"",
+                    "end": "\"\\1(?!#)"
+                },
+                {
+                    "name": "string.quoted.double.aoo",
+                    "match": "\"(?:\\\\.|[^\"\\\\])*\""
+                },
+                {
+                    "name": "string.quoted.single.aoo",
+                    "match": "'(?:\\\\.|[^'\\\\])*'"
+                },
+                {
+                    "begin": "\\(", "end": "\\)|(?=[\\]}])",
+                    "patterns": [{ "include": "#foreign-arguments" }]
+                },
+                {
+                    "begin": "\\[", "end": "\\]|(?=[)}])",
+                    "patterns": [{ "include": "#foreign-arguments" }]
+                },
+                {
+                    "begin": "\\{", "end": "\\}|(?=[)\\]])",
+                    "patterns": [{ "include": "#foreign-arguments" }]
+                },
+                { "include": "#names" },
+                { "include": "#numbers" },
+                { "include": "#operators" }
+            ]
+        },
         "comments": {
             "patterns": [
                 {

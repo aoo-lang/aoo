@@ -87,7 +87,15 @@ namespace AOO::Frontend::detail {
             for (std::size_t i = 0; i < path.end; ++i) bump();
         }
 
+        inline bool recoveredCompilerArguments() const {
+            return kind() == TokenKind::Invalid && adjacent() && text().starts_with('(');
+        }
+
         inline bool consumeCompilerArguments() {
+            if (recoveredCompilerArguments()) {
+                bump();
+                return false;
+            }
             if (!at("(") || !adjacent()) return true;
             if (const auto end = afterGroup(0)) {
                 for (std::size_t i = 0; i < end; ++i) bump();
@@ -141,8 +149,9 @@ namespace AOO::Frontend::detail {
                 const auto first = position().token;
                 consumeCompilerPath(path);
                 const auto arguments = currentRange();
+                const bool diagnosed = recoveredCompilerArguments();
                 if (!consumeCompilerArguments()) {
-                    error("parse.compiler-modifier-brackets", "An argument list here needs matching brackets.", arguments);
+                    if (!diagnosed) error("parse.compiler-modifier-brackets", "An argument list here needs matching brackets.", arguments);
                     finish(start, CSTKind::IgnoredCompilerModifier);
                     continue;
                 }
