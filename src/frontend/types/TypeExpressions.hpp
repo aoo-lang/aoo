@@ -299,6 +299,10 @@ namespace AOO::Frontend {
         }
 
         inline ID type(FileID file, TypeID id) {
+            if (invalidAutoTypes.contains({file, id.index})) {
+                explainFailure();
+                return error;
+            }
             if (readingPackPattern || runtimePackPattern || !listPackPatterns.empty()) return readType(file, id);
             const auto at = ast(file).types[id.index].source;
             auto& lexical = scope(at);
@@ -314,6 +318,71 @@ namespace AOO::Frontend {
                 : resolve(lexical.syntaxTypes, Site{file, id.index});
             if (recordMemoryLayouts && concreteType(value)) result.layoutTypes[at].insert(value);
             return value;
+        }
+
+        enum struct WrittenAuto { Absent, Complete, Operand };
+
+        inline WrittenAuto writtenAuto(FileID file, TypeOrExpr operand) const {
+            const auto* id = std::get_if<TypeID>(&operand);
+            if (!id) return WrittenAuto::Absent;
+            const auto& syntax = ast(file).types[id->index].syntax;
+            const auto composed = [&](TypeOrExpr part) {
+                return writtenAuto(file, part) == WrittenAuto::Absent ? WrittenAuto::Absent : WrittenAuto::Operand;
+            };
+            const auto composedPair = [&](TypeOrExpr first, TypeOrExpr last) {
+                return composed(first) == WrittenAuto::Operand ? WrittenAuto::Operand : composed(last);
+            };
+            if (const auto* builtin = std::get_if<BuiltinType>(&syntax))
+                return interner.text(builtin->spelling) == "auto" ? WrittenAuto::Complete : WrittenAuto::Absent;
+            if (const auto* group = std::get_if<GroupType>(&syntax)) return writtenAuto(file, group->type);
+            if (const auto* qual = std::get_if<QualifierType>(&syntax))
+                return interner.text(qual->qualifier) == "!" ? writtenAuto(file, qual->type) : composed(qual->type);
+            if (const auto* slice = std::get_if<SliceType>(&syntax)) return composed(slice->element);
+            if (const auto* array = std::get_if<ArrayType>(&syntax)) return composed(array->element);
+            if (const auto* range = std::get_if<RangeType>(&syntax)) return composedPair(range->first, range->last);
+            if (const auto* iterator = std::get_if<IteratorType>(&syntax)) return composedPair(iterator->yielded, iterator->returned);
+            if (const auto* path = std::get_if<PathType>(&syntax)) return composed(path->base);
+            if (const auto* trait = std::get_if<TraitCombinationType>(&syntax)) return composedPair(trait->left, trait->right);
+            if (const auto* fold = std::get_if<TraitFoldType>(&syntax)) return composed(fold->operand);
+            return WrittenAuto::Absent;
+        }
+
+        std::set<Site> invalidAutoTypes;
+
+        // These checks depend only on the written type, even in an uninstantiated body.
+        inline void checkWrittenAuto(FileID file) {
+            enum struct Context { Binding, Alias, Field };
+            const auto check = [&](std::optional<TypeID> id, Context context = Context::Binding) {
+                if (!id) return;
+                const auto spelling = writtenAuto(file, *id);
+                if (spelling == WrittenAuto::Absent || (context == Context::Binding && spelling == WrittenAuto::Complete)) return;
+                const auto at = ast(file).types[id->index].source;
+                if (!invalidAutoTypes.emplace(file, id->index).second) return;
+                switch (context) {
+                    case Context::Alias: fail(at, "type.auto-alias", "A type alias needs a complete type.", "Write the complete type."); break;
+                    case Context::Field: fail(at, "type.unresolved-check", "The compiler could not determine the type of this binding."); break;
+                    case Context::Binding: fail(at, "type.auto-operand", "Only `!` can follow `auto`.", "Write `auto` or the complete type."); break;
+                }
+            };
+            for (const auto& node : ast(file).decls) {
+                if (const auto* variables = std::get_if<VariableDecl>(&node.syntax)) check(variables->type);
+                if (const auto* alias = std::get_if<AliasDecl>(&node.syntax); alias && !alias->trait) check(alias->target, Context::Alias);
+                if (const auto* field = std::get_if<FieldDecl>(&node.syntax)) check(field->type, Context::Field);
+                if (const auto* field = std::get_if<FieldRequirementDecl>(&node.syntax)) check(field->type, Context::Field);
+            }
+            for (const auto& node : ast(file).exprs) {
+                if (const auto* cast = std::get_if<ConversionExpr>(&node.syntax)) check(cast->target);
+                if (const auto* branch = std::get_if<IfExpr>(&node.syntax)) check(branch->head.type);
+                if (const auto* lambda = std::get_if<LambdaExpr>(&node.syntax))
+                    for (const auto& capture : lambda->captures.items) check(capture.type);
+            }
+            for (const auto& node : ast(file).stmts) {
+                if (const auto* branch = std::get_if<IfStmt>(&node.syntax)) check(branch->head.type);
+                if (const auto* loop = std::get_if<ForStmt>(&node.syntax); loop && loop->head) {
+                    if (const auto* head = std::get_if<ConditionHead>(&*loop->head)) check(head->type);
+                    if (const auto* head = std::get_if<IteratorFor>(&*loop->head)) check(head->type);
+                }
+            }
         }
 
         inline ID readType(FileID file, TypeID id) {

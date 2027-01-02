@@ -554,6 +554,8 @@ namespace AOO::Frontend {
             const auto [file, id, slot, element] = ref;
             const Key key{file, id.index, slot};
             const auto& node = ast(file).decls[id.index];
+            if (const auto* field = std::get_if<FieldDecl>(&node.syntax);
+                field && checker().invalidAutoTypes.contains({file, field->type.index})) return checker().type(file, field->type);
             auto& state = scope(node.source);
             if (const auto it = state.declared.find(key); it != state.declared.end()) return it->second;
             if (!state.active.insert(key).second)

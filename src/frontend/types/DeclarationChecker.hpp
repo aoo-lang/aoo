@@ -678,6 +678,10 @@ namespace AOO::Frontend {
                         continue;
                     }
                     auto declaredType = declarationType({file, id, i});
+                    if (invalidAutoTypes.contains({file, vars->type.index})) {
+                        bind(item.name, fixedType(error));
+                        continue;
+                    }
                     // declarationType already checked the initializer of an inferred binding.
                     const bool deduced = current && body && result.table.valueType(type(file, vars->type)) == inferred;
                     const auto pattern = deduced ? expressionPattern(file, item.initializer) : writtenPattern(file, vars->type, declaredType);

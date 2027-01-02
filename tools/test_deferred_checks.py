@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from check_runner import CheckRunner, add_jobs, task
-from test_frontend import check, diagnostics, run
+from test_frontend import check, diagnostic_messages, diagnostics, run
 
 
 def deferred_checks(executable: Path) -> Iterator[tuple[str, Callable[[], None]]]:
@@ -89,6 +89,81 @@ def check_accepted(executable: Path, code: str) -> None:
     check(result.returncode == 0 and not result.stderr, f"{code}\n{result.stderr.decode()}")
 
 
+def written_auto_checks(executable: Path) -> Iterator[tuple[str, Callable[[], None]]]:
+    params = "void f(u8 v, u8* p, u8*? q, u8[] s, u8[2] pair) { "
+    bodies = (
+        "«auto*» x = p; u8 value = *x;",
+        "«auto!*» x = p;",
+        "«auto?» x = q;",
+        "«auto*?» x = p;",
+        "«auto[]» x = s;",
+        "«(auto)*» x = p;",
+        "«auto~>void» x = p;",
+        "«auto[2]» x = pair;",
+        "«auto[2]» x = [1u8, 2u8];",
+        "«auto[auto]» x = [1u8, 2u8];",
+        "«auto..auto» x = 0u8..v;",
+        "for «auto*» x in s { u8 value = *x; }",
+        "if («auto*» x = q) { u8 value = *x; }",
+        "auto closure = [«auto*» x = &v] void() { u8 value = *x; };",
+        "u8* x = p as «auto*»;",
+        "u8*? x = p as «auto?»;",
+        "«auto*» x = p, y = p; u8 value = *y;",
+    )
+    cases = [(params + body + " }", "type.auto-operand") for body in bodies]
+    cases.extend((
+        ("void f<type... Ts>(Ts... values) { for «auto*» x in values { u8 value = *x; } } "
+         "void g() { f(1u8, 2u16); }", "type.auto-operand"),
+        ("u8 v = 1; «auto*» global = &v; void f() { u8 value = *global; }", "type.auto-operand"),
+        ("void f<type T>(T value) { «auto*» x = value; }", "type.auto-operand"),
+        ("void f<type T>(T value) { «auto*» x = value; } void g() { f(1u8); f(2u16); }", "type.auto-operand"),
+        ("type Deduced = «auto»; Deduced value = 1u8;", "type.auto-alias"),
+        ("type Deduced = «auto*»;", "type.auto-alias"),
+        ("type S { «auto» field; }", "type.unresolved-check"),
+        ("type S { public «auto*» field; } void f(S s) { u8 value = *s.field; }", "type.unresolved-check"),
+    ))
+    for number, (source, code) in enumerate(cases, 1):
+        yield task(check_written_auto, executable, source, code, label=f"written auto[{number}]")
+
+    yield task(check_rejected, executable, "void f(u8 v) { u16 x = v as auto!; }",
+               ("type.cast-mutability",), label="cast to mutable auto")
+    yield task(check_accepted, executable, """type Point { public u8 x; dup = auto; }
+u8 defaulted<u8 N := 3>(u8 value := N) => value;
+u8*? forwarded(u8*? input) {
+    auto p = input else return auto;
+    return p;
+}
+void f(u8 v, u8[2] pair, Point point) {
+    auto a = v;
+    auto! b = v;
+    (auto) c = v;
+    (auto)! d = v;
+    auto!! e = v;
+    u8[auto] samples = [1, 2];
+    u8[auto] g = pair;
+    auto [left, right] = pair;
+    auto! {x} = point;
+    u16 widened = v as auto;
+    u8 result = defaulted<auto>(auto);
+}""", label="whole auto and placeholders")
+
+
+def check_written_auto(executable: Path, marked: str, code: str) -> None:
+    prefix, written = marked.split("«")
+    written, suffix = written.split("»")
+    source = prefix + written + suffix
+    result = run(executable, "--emit", "types", "--literal-code", source)
+    messages = diagnostic_messages(result)
+    check(result.returncode == 1 and len(messages) == 1, f"{source}\n{result.stderr.decode()}")
+    match, message = messages[0]
+    underline = "^" + "~" * (len(written) - 1)
+    check(match[7] == code and int(match[3]) == len(prefix) + 1
+          and any(line.endswith(underline) for line in result.stderr.decode().splitlines()),
+          f"{source}\n{result.stderr.decode()}")
+    if code == "type.auto-operand":
+        check(message == "Only `!` can follow `auto`.\nhelp: Write `auto` or the complete type.", message)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -97,6 +172,7 @@ def main() -> None:
     compiler = options.executable.resolve()
     checks = CheckRunner(options.jobs)
     checks.run(deferred_checks(compiler))
+    checks.run(written_auto_checks(compiler))
     checks.finish()
     print("Concrete type and callable diagnostics passed.")
 

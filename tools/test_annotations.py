@@ -39,8 +39,6 @@ DEFERRED: dict[str, dict[int, set[int]]] = {
         82, 83, 85, 89, 90, 95, 96, 97, 98, 103, 108, 109, 110, 114, 115, 118,
     }},
     "statements/unwrapping_with_else.aoo": {16: {189}},
-    # The rules about where `auto` can be written aren't complete yet.
-    "statements/variable_declarations.aoo": {16: {26, 27, 35}},
 }
 # Generator/iteration diagnostics are checked as exact sets to catch errors on nearby positive cases
 # and extra errors after recovering from a malformed loop head. Holes are filtered below.

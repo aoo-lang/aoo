@@ -490,6 +490,7 @@ namespace AOO::Frontend {
 
         inline ID conversion(FileID file, ExprID id, const ConversionExpr& cast, Expected expected) {
             auto target = type(file, cast.target);
+            if (invalidAutoTypes.contains({file, cast.target.index})) return error;
             const bool inferTarget = target == inferred;
             const auto at = ast(file).exprs[id.index].source;
             if (target == inferred) {

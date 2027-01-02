@@ -102,6 +102,7 @@ namespace AOO::Frontend {
             result.table.constantNames = std::move(displayNames);
             for (const auto& [file, input] : index.files) {
                 if (checkpoint) checkpoint();
+                checkWrittenAuto(file);
                 for (const auto root : input->ast.declarations)
                     if (const auto* vars = std::get_if<VariableDecl>(&input->ast.decls[root.index].syntax))
                         for (const auto& item : vars->declarators)
@@ -1349,6 +1350,10 @@ namespace AOO::Frontend {
             const auto source = constantExpression(file, head.condition, fixedType(deferred));
             if (!head.type) { condition(file, head.condition, source); return; }
             const auto declared = type(file, *head.type);
+            if (invalidAutoTypes.contains({file, head.type->index})) {
+                bind(head.name, fixedType(error));
+                return;
+            }
             checkVoidStorage(file, *head.type, declared, "variable", false,
                 "Use `match` to test whether the value represents success or failure.");
             const auto want = result.table.valueType(declared);
@@ -1382,6 +1387,11 @@ namespace AOO::Frontend {
         inline ID checkIterator(FileID file, StmtID id, const IteratorFor& head) {
             const bool mut = head.type && writtenMutableType(file, *head.type);
             const auto binding = head.type ? type(file, *head.type) : inferred;
+            if (head.type && invalidAutoTypes.contains({file, head.type->index})) {
+                bind(head.name, fixedType(error));
+                statementRecord(file, id).iterator = error;
+                return error;
+            }
             const auto bound = result.table.valueType(binding);
             const auto iterable = ungroup(file, head.iterable);
             const auto& syntax = ast(file).exprs[iterable.index].syntax;
@@ -1406,6 +1416,7 @@ namespace AOO::Frontend {
         }
 
         inline std::optional<bool> packLoop(FileID file, StmtID id, const ForStmt& loop, const IteratorFor& head, ID returns) {
+            if (head.type && invalidAutoTypes.contains({file, head.type->index})) return {};
             auto iterable = ungroup(file, head.iterable);
             const auto& syntax = ast(file).exprs[iterable.index].syntax;
             const auto* postfix = std::get_if<PostfixExpr>(&syntax);
