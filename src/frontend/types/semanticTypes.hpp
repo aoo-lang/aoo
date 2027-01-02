@@ -1078,13 +1078,19 @@ namespace AOO::Frontend {
 
     class FileBranches {
         std::map<std::pair<std::size_t, std::size_t>, bool> checked;
+        std::set<std::pair<std::size_t, std::size_t>> independentDiscarded;
         mutable std::optional<SourceRangeIndex> discardedRanges;
 
     public:
-        inline void mark(SourceRange at, bool taken) {
+        inline void mark(SourceRange at, bool taken, bool independent = true) {
             auto [it, inserted] = checked.try_emplace({at.begin, at.end}, taken);
             if ((inserted && !taken) || (taken && !it->second)) discardedRanges.reset();
             it->second |= taken;
+            if (!taken && independent) independentDiscarded.emplace(at.begin, at.end);
+        }
+
+        inline bool discardedInSource(SourceRange at) const {
+            return independentDiscarded.contains({at.begin, at.end}) && !selected(at);
         }
 
         inline bool discarded(SourceRange at) const {
@@ -1190,6 +1196,7 @@ namespace AOO::Frontend {
         };
         std::map<std::size_t, PointerForwarding> pointerForwarding;
         std::map<FileID, FileBranches> checkedBranches;
+        std::map<FileID, std::vector<SourceRange>> configurationUnreachable;
         inline bool discarded(SourceRange at) const {
             const auto file = checkedBranches.find(at.file);
             return file != checkedBranches.end() && file->second.discarded(at);

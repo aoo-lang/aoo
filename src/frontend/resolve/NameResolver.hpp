@@ -67,6 +67,7 @@ namespace AOO::Frontend {
         std::optional<ASTRef> directModuleRoot;
         std::optional<std::size_t> declarator;
         std::optional<std::size_t> aliasScope;
+        std::optional<SourceRange> localVisibility;
 
         inline std::string spelling(Symbol name) const { return std::string(interner.text(name)); }
 
@@ -139,7 +140,12 @@ namespace AOO::Frontend {
                 return;
             }
             locals.back().emplace(name->symbol, NameTarget{NameStatus::Local, kind, identity, name->at.source});
-            if (recordBindings) result.bindings.push_back({*name, warningKind.empty() ? kind : warningKind, owner, ownsValue});
+            if (recordBindings) {
+                auto at = localVisibility.value_or(SourceRange{file.ast.file, 0, file.sourceBytes.size()});
+                at.begin = std::max(at.begin, name->at.source.end);
+                result.bindings.push_back({*name, warningKind.empty() ? kind : warningKind, owner, ownsValue, at,
+                    kind == "alias" || kind == "comptime-parameter" || comptimePacks.contains(name->at.source)});
+            }
             if (recordAliasScopes && kind == "alias" && identity) {
                 result.localAliases.push_back({name->symbol, std::get<DeclarationRef>(*identity), aliasScope});
                 aliasScope = result.localAliases.size() - 1;
@@ -181,13 +187,31 @@ namespace AOO::Frontend {
             return std::visit([&](auto node) { return entry(node); }, id);
         }
 
+        inline SourceRange nodeRange(ASTRef node) const {
+            return std::visit([&](auto id) {
+                using ID = decltype(id);
+                if constexpr (std::is_same_v<ID, DeclID>) return file.ast.decls[id.index].source;
+                else if constexpr (std::is_same_v<ID, StmtID>) return file.ast.stmts[id.index].source;
+                else if constexpr (std::is_same_v<ID, ExprID>) return file.ast.exprs[id.index].source;
+                else if constexpr (std::is_same_v<ID, TypeID>) return file.ast.types[id.index].source;
+                else return file.ast.patterns[id.index].source;
+            }, node);
+        }
+
+        inline SourceRange bodyRange(BodySyntax body) const {
+            return std::visit([&](auto id) { return nodeRange(id); }, body);
+        }
+
         template<typename Action>
-        inline void nested(Action action) {
+        inline void nested(Action action, std::optional<SourceRange> range = {}) {
             const auto priorAliases = aliasScope;
+            const auto priorVisibility = localVisibility;
+            if (recordBindings) localVisibility = range ? *range : nodeRange(owner);
             locals.emplace_back();
             action();
             locals.pop_back();
             aliasScope = priorAliases;
+            localVisibility = priorVisibility;
         }
 
         template<typename T>
@@ -606,8 +630,8 @@ namespace AOO::Frontend {
         inline void walk(const ComptimeParameter& param) {
             walk(param.constraint);
             walk(param.defaults);
-            bind(param.name, param.pack ? "pack" : "comptime-parameter");
             if (param.pack && param.name) comptimePacks.insert(param.name->at.source);
+            bind(param.name, param.pack ? "pack" : "comptime-parameter");
         }
 
         inline void walk(const ComptimeParameterList& parameters) {
@@ -785,7 +809,7 @@ namespace AOO::Frontend {
                         declarator = prior;
                     }
                     walk(item.initializer);
-                });
+                }, item.at.source);
                 if (local && !item.comptimeParameters) bind(item.name, "variable");
             }
         }
@@ -869,7 +893,7 @@ namespace AOO::Frontend {
                 [&] {
                     walk(choice.head.type);
                     walk(choice.head.condition);
-                    nested([&] { bind(choice.head.name, "unwrap"); walk(choice.thenBranch); });
+                    nested([&] { bind(choice.head.name, "unwrap"); walk(choice.thenBranch); }, bodyRange(choice.thenBranch));
                     nested([&] { walk(choice.otherwise); });
                 }
             );
@@ -943,7 +967,7 @@ namespace AOO::Frontend {
                 else if (recordBindings && !first && name) alternatives.push_back(name->at.source);
                 first = false;
             }
-            nested([&] { bind(binding, "match-payload"); walk(arm.body); });
+            nested([&] { bind(binding, "match-payload"); walk(arm.body); }, bodyRange(arm.body));
             if (binding && !alternatives.empty()) result.equivalentBindings.try_emplace(binding->at.source, std::move(alternatives));
         }
 
@@ -966,11 +990,13 @@ namespace AOO::Frontend {
             const auto outer = std::exchange(lambdaBoundary, locals.size());
             const auto outerLabels = labels;
             for (auto& scope : labels) std::erase_if(scope, [](const auto& entry) { return entry.second.kind != "expansion-label"; });
+            const auto extent = bodyRange(expr.body);
+            if (recordBindings) result.lambdaBodies.push_back(extent);
             nested([&] {
                 for (const auto& capture : expr.captures.items) bind(capture.name, "capture");
                 for (const auto& param : expr.parameters.items) bind(param.name, param.pack ? "pack" : "parameter");
                 walk(expr.body);
-            });
+            }, extent);
             lambdaBoundary = outer;
             labels = outerLabels;
         }

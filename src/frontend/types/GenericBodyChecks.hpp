@@ -130,10 +130,13 @@ namespace AOO::Frontend {
         bool unevaluated = false;
         std::optional<TypeID> returnType;
         FileBranches& checkedBranches;
+        const std::set<std::pair<FileID, std::size_t>>& configurationConditions;
+        std::vector<SourceRange>& configurationUnreachable;
         std::vector<Diagnostic>& diagnostics;
         std::vector<Diagnostic>& writes;
 
-        enum class Flow { Next, Stops, Pending };
+        enum class Flow { Next, Stops, ConfiguredStop, Pending };
+        static inline bool stops(Flow flow) { return flow == Flow::Stops || flow == Flow::ConfiguredStop; }
         enum class Choice { Yes, No, Both, Pending };
         enum class RuntimeProof { Flow, Inherent, ComptimeArgument };
         struct Binding {
@@ -1043,12 +1046,19 @@ namespace AOO::Frontend {
                 mark(yes, selected != Choice::No);
                 if (no) mark(*no, selected != Choice::Yes);
             }
-            if (reachable && (selected == Choice::No || (selected == Choice::Yes && no))) {
+            const bool configured = configurationConditions.contains({tree.file, head.condition.index});
+            if (!configured && reachable && (selected == Choice::No || (selected == Choice::Yes && no))) {
                 if (auto warning = unreachableBranch(tree, selected == Choice::No ? yes : *no, selected == Choice::Yes))
                     diagnostics.push_back(std::move(*warning));
             }
-            if (selected == Choice::Yes) return arm(yes, expected);
-            if (selected == Choice::No) return no ? arm(*no, expected) : Flow::Next;
+            if (selected == Choice::Yes || selected == Choice::No) {
+                const auto taken = selected == Choice::Yes ? std::optional{yes} : no;
+                if (!taken) return Flow::Next;
+                const auto other = selected == Choice::Yes ? no : std::optional{yes};
+                const auto flow = arm(*taken, expected);
+                if (configured && stops(flow) && (!other || !returns(*other))) return Flow::ConfiguredStop;
+                return flow;
+            }
             if (selected == Choice::Pending) {
                 // An unexamined arm may leave either the function or a loop.
                 if (no && emptyInfiniteLoop(yes) && emptyInfiniteLoop(*no)) return Flow::Stops;
@@ -1086,9 +1096,10 @@ namespace AOO::Frontend {
             const auto left = arm(yes, expected);
             auto first = std::exchange(locals, std::move(saved));
             const auto right = no ? arm(*no, expected, true) : Flow::Next;
-            if (right == Flow::Stops && left != Flow::Stops) locals = std::move(first);
-            else if (left != Flow::Stops || right == Flow::Stops) merge(locals, first);
+            if (stops(right) && !stops(left)) locals = std::move(first);
+            else if (!stops(left) || stops(right)) merge(locals, first);
             if (left == Flow::Next || right == Flow::Next) return Flow::Next;
+            if (stops(left) && stops(right)) return left == Flow::ConfiguredStop || right == Flow::ConfiguredStop ? Flow::ConfiguredStop : Flow::Stops;
             return left == right ? left : Flow::Pending;
         }
         inline bool noReturnCall(ExprID id) const {
@@ -1112,15 +1123,17 @@ namespace AOO::Frontend {
                 const auto entry = reachable;
                 auto flow = Flow::Next;
                 for (auto child : block->statements) {
-                    if (reachable && flow == Flow::Stops && !block->hole) {
+                    if (reachable && stops(flow) && !block->hole) {
                         auto range = tree.stmts[child.index].source;
                         range.end = tree.stmts[block->statements.back().index].source.end;
-                        if (range.end > range.begin)
-                            diagnostics.push_back({"flow.unreachable", "Unreachable code.", range, {}, DiagnosticSeverity::Warning});
+                        if (range.end > range.begin) {
+                            if (flow == Flow::ConfiguredStop) configurationUnreachable.push_back(range);
+                            else diagnostics.push_back({"flow.unreachable", "Unreachable code.", range, {}, DiagnosticSeverity::Warning});
+                        }
                         reachable = false;
                     }
                     const auto next = statement(child);
-                    if (flow != Flow::Stops && next != Flow::Next) flow = next;
+                    if (!stops(flow) && next != Flow::Next) flow = next;
                 }
                 reachable = entry;
                 return block->hole ? Flow::Pending : flow;
@@ -1288,7 +1301,7 @@ namespace AOO::Frontend {
             selectedDeclaration = previousSelection;
             const std::optional<TypeID> result = fn.result;
             if constexpr (std::is_same_v<Fn, FunctionDecl>) {
-                if (flow == Flow::Stops && !mayReturn && loopExit == Break::None && fn.name && !noReturnType(tree, fn.result)
+                if (stops(flow) && !mayReturn && loopExit == Break::None && fn.name && !noReturnType(tree, fn.result)
                     && !std::holds_alternative<IteratorType>(tree.types[fn.result.index].syntax)
                     && !index.files.at(tree.file)->hasError(tree.stmts[fn.body->index].source)
                     && std::none_of(diagnostics.begin() + before, diagnostics.end(),
@@ -1362,7 +1375,8 @@ namespace AOO::Frontend {
                                  const CompilerCondition& compilerCondition,
                                  const InspectReflection& inspectReflection, const BindLocal& bindLocal,
                                  const CountPackIterations& countPackIterations, std::vector<Diagnostic>& diagnostics,
-                                 std::vector<Diagnostic>& writes, FileBranches& checkedBranches, DefinitionDependencies& dependencies)
+                                 std::vector<Diagnostic>& writes, FileBranches& checkedBranches, DefinitionDependencies& dependencies,
+                                 const std::set<std::pair<FileID, std::size_t>>& configurationConditions, std::vector<SourceRange>& configurationUnreachable)
             : index(index), tree(tree), allNames(names), names(names.at(tree.file)), interner(interner), exposures(exposures),
               implementationDefinitions(implementationDefinitions), variants(variants),
               evaluateCondition(evaluateCondition), evaluateMatch(evaluateMatch), runtimeInput(runtimeInput), runtimeOperation(runtimeOperation), parameterDependency(parameterDependency), typePack(typePack),
@@ -1370,7 +1384,8 @@ namespace AOO::Frontend {
               duplicatesImplicitly(duplicatesImplicitly), independentOperand(independentOperand), compilerCondition(compilerCondition), inspectReflection(inspectReflection),
               bindLocal(bindLocal), countPackIterations(countPackIterations),
               dependencies(dependencies),
-              checkedBranches(checkedBranches), diagnostics(diagnostics), writes(writes) {
+              checkedBranches(checkedBranches), configurationConditions(configurationConditions), configurationUnreachable(configurationUnreachable),
+              diagnostics(diagnostics), writes(writes) {
             for (const auto& use : this->names.uses) {
                 if (use.expansion) expansionRanges.push_back(*use.expansion);
                 if ((use.target.binding && use.target.binding->file == tree.file) || use.target.kind == "type-dependent") localUses.push_back(&use);
@@ -1391,7 +1406,8 @@ namespace AOO::Frontend {
                                  const CompilerCondition& compilerCondition,
                                  const InspectReflection& inspectReflection, const BindLocal& bindLocal,
                                  const CountPackIterations& countPackIterations, const TypePack& typePack,
-                                 ProgramTypes& result, DefinitionDependencies& dependencies, llvm::function_ref<void()> checkpoint = {}) {
+                                 ProgramTypes& result, DefinitionDependencies& dependencies,
+                                 const std::set<std::pair<FileID, std::size_t>>& configurationConditions, llvm::function_ref<void()> checkpoint = {}) {
             std::set<std::size_t> variants;
             for (const auto& [key, members] : index.members)
                 if (members.enumeration) for (const auto& [name, target] : members.names)
@@ -1402,7 +1418,7 @@ namespace AOO::Frontend {
                 GenericBodyChecks checker(index, input->ast, names, interner, exposures, implementationDefinitions, variants, evaluateCondition, evaluateMatch,
                     runtimeInput, runtimeOperation, parameterDependency, typePack, argumentTypes,
                     equivalentTypes, duplicatesImplicitly, independentOperand, compilerCondition, inspectReflection, bindLocal, countPackIterations,
-                    definitions, result.definitionWrites, result.checkedBranches[file], dependencies);
+                    definitions, result.definitionWrites, result.checkedBranches[file], dependencies, configurationConditions, result.configurationUnreachable[file]);
                 std::size_t count = 0;
                 for (auto decl : input->ast.declarations) {
                     if (checkpoint && count++ % 64 == 0) checkpoint();

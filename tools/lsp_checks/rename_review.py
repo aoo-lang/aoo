@@ -248,6 +248,43 @@ def rename_discarded_names(compiler: Path, root: Path) -> None:
             check(len(annotated) == 1 and annotated[0]["range"]["start"]["line"] == 2, repr(edit))
 
 
+def rename_ignored_code(compiler: Path, root: Path) -> None:
+    path, library = root / "main.aoo", root / "lib.aoo"
+    library_source = "module lib; export i32 imported() => 1;"
+    library.write_text(library_source, "utf-8")
+    source = '''import lib:imported;
+i32 helper() => 42;
+i32 f<type T>(i32 p) {
+    i32 local = 2;
+    if false { return p; }
+    #v:note(imported, helper, p, local, T, "imported helper p local T" /* imported helper p local T */)
+    return p + local;
+}
+i32 main() => f<u8>(1);
+'''
+    path.write_text(source, "utf-8")
+    program = [{"name": "ignored", "arguments": [path.name, library.name, "--no-std"]}]
+    with server(compiler, root, program, capabilities=ANNOTATIONS) as client:
+        client.open(path, source)
+        client.open(library, library_source)
+        client.diagnostics(path)
+        for old in ("imported", "helper", "p", "local", "T"):
+            owner, text = (library, library_source) if old == "imported" else (path, source)
+            edit = rename(client, owner, text, "p)" if old == "p" else old, "replacement")
+            annotations = edit["changeAnnotations"]
+            annotated = [change for doc in edit["documentChanges"] for change in doc["edits"] if "annotationId" in change]
+            check(sorted(change["range"]["start"]["line"] for change in annotated) == ([4, 5] if old == "p" else [5]), repr(edit))
+            check(all(annotations[change["annotationId"]]["needsConfirmation"] for change in annotated), repr(edit))
+            quoted = '"imported helper p local T" /* imported helper p local T */'
+            expected = re.sub(rf"\b{old}\b", "replacement", source.replace(quoted, "__quoted__")).replace("__quoted__", quoted)
+            changes = apply(edit, {path: source, library: library_source}, {path: 1, library: 1})
+            check(changes == {path: expected, library: library_source.replace("imported", "replacement") if old == "imported" else library_source}, repr(edit))
+    with server(compiler, root, program) as client:
+        client.open(path, source)
+        client.diagnostics(path)
+        refused(client, "textDocument/rename", "The client cannot confirm these uncertain references", **at(path, source, "p)"), newName="other")
+
+
 def rename_parameters_and_requirements(compiler: Path, root: Path) -> None:
     path = root / "main.aoo"
     source = ('type Box<type T, usize N, type... Ts> { public T[N] value; }\n'

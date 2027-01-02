@@ -10,6 +10,7 @@
 #include <llvm/ADT/STLFunctionalExtras.h>
 
 #include "builtinNames.hpp"
+#include "IgnoredCode.hpp"
 #include "resolve/Documentation.hpp"
 #include "resolve/UnusedImportEdits.hpp"
 #include "semanticTypes.hpp"
@@ -286,6 +287,23 @@ namespace AOO::Frontend {
                     mark(scope.names, *name);
                 }
             }
+        }
+
+        inline void ignoredNames(const SourceFile& source, const LexResult& lexed, const ParseResult& parsed) {
+            const auto file = source.id();
+            const IgnoredCode code{source, lexed, parsed};
+            std::optional<IgnoredNameLookup> lookup;
+            const auto use = [&](std::string_view text, SourceRange at) {
+                const auto name = words.find(text);
+                if (!name) return;
+                if (!lookup) lookup.emplace(index, names.at(file), file);
+                const auto found = lookup->target(*name, at);
+                if (found.status == NameStatus::Local && found.binding) used.insert(*found.binding);
+                if (found.status == NameStatus::Import) import(file, *name);
+                if (found.identity) if (const auto* ref = std::get_if<DeclarationRef>(&*found.identity)) declaration(*ref, at);
+            };
+            code.extensionNames(use);
+            code.opaqueBranchNames(types, use);
         }
 
         inline std::string_view tokenText(FileID file, const Token& token) const {
@@ -826,7 +844,10 @@ namespace AOO::Frontend {
             }
             typeFacts(types, facts, false, checkpoint);
             if (definitions) typeFacts(definitions->types, facts, true, checkpoint);
-            for (const auto& file : syntax) discarded(file.source.id(), file.lexed, file.parsed);
+            for (const auto& file : syntax) {
+                discarded(file.source.id(), file.lexed, file.parsed);
+                ignoredNames(file.source, file.lexed, file.parsed);
+            }
             std::map<SourceRange, std::vector<SourceRange>> references;
             for (auto& [file, state] : facts) {
                 if (checkpoint) checkpoint();

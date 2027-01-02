@@ -435,8 +435,9 @@ namespace AOO::Frontend {
         std::optional<Site> runtimeElseIf;
 
         inline void markBranch(SourceRange at, bool checked) {
-            result.checkedBranches[at.file].mark(at, checked);
-            if (auto* expansion = activeExpansion(at)) expansion->checkedBranches[{at.begin, at.end}] = checked;
+            auto* expansion = activeExpansion(at);
+            result.checkedBranches[at.file].mark(at, checked, !current && !expansion);
+            if (expansion) expansion->checkedBranches[{at.begin, at.end}] = checked;
             if (current && current->contains(at)) current->checkedBranches[{at.begin, at.end}] = checked;
         }
 

@@ -615,6 +615,71 @@ namespace AOO::Frontend {
             return {};
         }
 
+        std::map<FileID, std::map<std::size_t, ExprID>> configurationInitializers;
+
+        // Follow the operands that determine the result, including bindings of compile-time constants.
+        inline bool dependsOnConfiguration(FileID file, ExprID expression) {
+            std::set<Site> active;
+            const auto inspect = [&](this const auto& self, FileID file, ExprID id) -> bool {
+                id = ungroup(file, id);
+                if (!active.emplace(file, id.index).second) return false;
+                struct Leave {
+                    std::set<Site>& active;
+                    Site key;
+                    ~Leave() { active.erase(key); }
+                } leave{active, {file, id.index}};
+                const auto& checked = readRecord(file, id);
+                const auto& syntax = ast(file).exprs[id.index].syntax;
+                const auto value = [&](TypeOrExpr term) {
+                    const auto* expr = std::get_if<ExprID>(&term);
+                    return expr && self(file, *expr);
+                };
+                if (const auto* call = std::get_if<CallExpr>(&syntax)) {
+                    // The call checker uses this result for build options. Other compile-time
+                    // values, such as reflection paths, do not depend on the configuration.
+                    if (checked.builtin == "comptime-value") return true;
+                    return checked.builtin == "wrapping" && !call->arguments.items.empty() && call->arguments.items.front().value
+                        && value(*call->arguments.items.front().value);
+                }
+                if (const auto* binary = std::get_if<BinaryExpr>(&syntax)) {
+                    const auto op = interner.text(binary->operation);
+                    const bool left = self(file, binary->left);
+                    if (op == "&&" || op == "||") {
+                        const bool decisive = op == "||";
+                        if (!left && knownCondition(file, binary->left) == decisive) return false;
+                        const bool right = self(file, binary->right);
+                        if (!right && knownCondition(file, binary->right) == decisive) return false;
+                        return left || right;
+                    }
+                    return left || self(file, binary->right);
+                }
+                if (const auto* comparison = std::get_if<ComparisonExpr>(&syntax)) return value(comparison->left) || value(comparison->right);
+                if (const auto* prefix = std::get_if<PrefixExpr>(&syntax)) return self(file, prefix->operand);
+                if (const auto* conversion = std::get_if<ConversionExpr>(&syntax)) return self(file, conversion->operand);
+                if (const auto* index = std::get_if<IndexExpr>(&syntax)) return self(file, index->operand) || self(file, index->index);
+                if (const auto* range = std::get_if<RangeExpr>(&syntax))
+                    return (range->first && self(file, *range->first)) || (range->last && self(file, *range->last));
+                if (const auto* branch = std::get_if<IfExpr>(&syntax))
+                    return self(file, branch->head.condition) || (checked.selectedBranch && self(file, *checked.selectedBranch));
+                if (!std::holds_alternative<NameExpr>(syntax) && !std::holds_alternative<PathExpr>(syntax)) return false;
+                const auto* binding = use(file, id);
+                if (const auto* ref = identity(binding)) {
+                    const auto* variable = std::get_if<VariableDecl>(&syntaxOf(*ref));
+                    if (!variable || ref->declarator >= variable->declarators.size()) return false;
+                    return index.files.at(ref->file)->compilerProvided || self(ref->file, variable->declarators[ref->declarator].initializer);
+                }
+                if (!binding || !binding->target.binding || binding->target.status != NameStatus::Local) return false;
+                auto [found, fresh] = configurationInitializers.try_emplace(file);
+                if (fresh) for (const auto& node : ast(file).decls)
+                    if (const auto* vars = std::get_if<VariableDecl>(&node.syntax))
+                        for (const auto& item : vars->declarators) if (item.name)
+                            found->second.emplace(item.name->at.source.begin, item.initializer);
+                const auto init = found->second.find(binding->target.binding->begin);
+                return init != found->second.end() && self(file, init->second);
+            };
+            return inspect(file, expression);
+        }
+
         std::map<Site, bool> independentBranchTests;
 
         inline std::optional<bool> knownBranchTest(FileID file, ExprID id) {

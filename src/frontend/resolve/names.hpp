@@ -48,6 +48,8 @@ namespace AOO::Frontend {
             std::string_view kind;
             ASTRef owner;
             bool ownsValue;
+            SourceRange visibility;
+            bool visibleAcrossLambda;
         };
         struct LocalAlias {
             Symbol name;
@@ -66,6 +68,7 @@ namespace AOO::Frontend {
         std::vector<LocalAlias> localAliases;
         std::map<std::size_t, std::size_t> expressionAliasScopes;
         std::vector<Binding> bindings;
+        std::vector<SourceRange> lambdaBodies;
         std::set<SourceRange> possiblyUsedBindings;
         std::map<SourceRange, std::vector<SourceRange>> equivalentBindings;
         bool unknownNames = false;

@@ -25,8 +25,21 @@ namespace AOO::Boot {
         inline void write() {
             // Two diagnostics may link to each other (e.g. a generic body and its use).
             // Keep both links, but show each primary excerpt only under its own message.
-            session.forEachDiagnostic([&](const Frontend::Diagnostic& d) { primaryRanges.insert(d.range); }, [](auto&&...) {});
-            session.forEachDiagnostic([&](const Frontend::Diagnostic& d) { writeDiagnostic(d); },
+            std::map<std::string, std::size_t, std::less<>> extensions;
+            session.forEachDiagnostic([&](const Frontend::Diagnostic& d) {
+                primaryRanges.insert(d.range);
+                if (d.code == Frontend::ignoredCompilerIdentifier) ++extensions[d.message];
+            }, [](auto&&...) {});
+            session.forEachDiagnostic([&](const Frontend::Diagnostic& d) {
+                if (d.code != Frontend::ignoredCompilerIdentifier) return writeDiagnostic(d);
+                const auto extension = extensions.extract(d.message);
+                if (extension.empty()) return;
+                if (extension.mapped() == 1) return writeDiagnostic(d);
+                auto summary = d;
+                summary.message.pop_back();
+                summary.message += " in " + std::to_string(extension.mapped()) + " places.";
+                writeDiagnostic(summary);
+            },
                 [&](const HeaderDiagnostic& header, std::string_view formatted, Frontend::DiagnosticSeverity severity) {
                     if (header.level == clang::DiagnosticsEngine::Warning && severity == Frontend::DiagnosticSeverity::Error) {
                         if (const auto prefix = formatted.find("warning: "); prefix != formatted.npos) {

@@ -126,6 +126,47 @@ def value_if_blocks(compiler: Path, root: Path) -> None:
               "The diagnostic about the selected block survived the edit.")
 
 
+def discarded_code(compiler: Path, root: Path) -> None:
+    path = root / "discarded.aoo"
+    source = '''if #build:flag("first") { u8 first = 1; }
+else if #build:flag("second") { u8 second = 2; }
+else { u8 third = 3; }
+enum Choice { A, B }
+void matched() { match Choice:A { A {} B { absent(); } }; }
+i32 literal() { if false { return 10; } return 11; }
+i32 target() { if #target:os == Windows { return 20; } return 21; }
+i32 matchedExit() { match #target:os { Windows { return 22; } else {} }; return 23; }
+i32 loop() { for (; #build:flag("absent");) { return 24; } return 25; }
+i32 indexed() { if #build:option("mode")[0] == 119 { return 26; } return 27; }
+i32 generic<type T>(T value) { if T == u8 { return 30; } else { return 31; } }
+i32 main() => generic(1u8);
+if false {} else {}
+'''
+    path.write_bytes(source.encode())
+    args = [path.name, "--no-std", "--target", "x86_64-windows-msvc", "--warnings-as-errors", "--option", "mode=wide"]
+    program: Message = {"name": "discarded", "arguments": args + ["--flag", "first"]}
+    body = ("absent();", "return 21;", "return 23;", "return 24;", "return 27;")
+
+    def check_ranges(items: list[Message], unused_branches: tuple[str, ...]) -> None:
+        hints = [issue for issue in items if issue["code"] == "flow.discarded"]
+        actual = sorted((item["range"]["start"]["line"], item["range"]["start"]["character"]) for item in hints)
+        expected = [span(source, source.index(part), part) for part in unused_branches]
+        check(actual == sorted((at["start"]["line"], at["start"]["character"]) for at in expected), repr(items))
+        for item in hints:
+            check(item["range"] in expected and item["severity"] == 4 and item["tags"] == [1]
+                  and item["message"] == "This code isn't compiled in this program.", repr(items))
+        warnings = [issue for issue in items if issue["code"] == "flow.unreachable"]
+        check(len(warnings) == 1 and warnings[0]["range"] == span(source, source.index("return 10;"), "return 10;")
+              and warnings[0]["severity"] == 2 and warnings[0]["tags"] == [1], repr(items))
+
+    with server(compiler, root, [program], discarded=True) as client:
+        client.open(path, source)
+        check_ranges(client.diagnostics(path), ("u8 second = 2;", "u8 third = 3;", *body))
+        program["arguments"] = args + ["--flag", "second"]
+        client.send("workspace/didChangeConfiguration", {"settings": {"aoo": {"programs": [program]}}})
+        check_ranges(client.diagnostics(path), ("u8 first = 1;", "u8 third = 3;", *body))
+
+
 def unreachable(compiler: Path, root: Path) -> None:
     path = root / "flow.aoo"
     code = "bool f() {\n    return true;\n    u8 testConstant = 123;\n    testConstant = 1;\n    nonExistent = 123;\n}"

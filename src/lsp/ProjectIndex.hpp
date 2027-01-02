@@ -3,6 +3,7 @@
 #include <limits>
 
 #include "NavigationBuilder.hpp"
+#include "types/IgnoredCode.hpp"
 
 namespace AOO::LSP {
     struct ProjectSpan {
@@ -40,6 +41,8 @@ namespace AOO::LSP {
         std::map<ProjectSpan, SharedSpelling> sharedSpellings;
         std::map<ProjectSpan, SymbolKind> declarations;
         std::vector<DiscardedName> discarded;
+        std::set<ProjectSpan> discardedUses;
+        std::map<ProjectSpan, std::set<ProjectSpan>> ignoredUses;
         std::set<ProjectSpan> unresolvedMembers, namedParameters, qualifiedNames;
         std::map<std::string, std::set<ProjectSpan>, std::less<>> visibleNames;
         std::map<ProjectSpan, ProjectSpan> traitAliases;
@@ -318,6 +321,35 @@ namespace AOO::LSP {
             }
         }
 
+        inline void ignoredUses(const Boot::AnalysisSession::Syntax& syntax) {
+            const auto file = syntax.source.id();
+            const auto& uri = uris.at(file);
+            for (auto it = index.uses.lower_bound({uri, 0, 0}); it != index.uses.end() && it->first.uri == uri; ++it)
+                if (session.types.discarded({file, it->first.begin, it->first.end})) index.discardedUses.insert(it->first);
+
+            const Frontend::IgnoredCode code{syntax.source, syntax.lexed, syntax.parsed};
+            std::optional<Frontend::FileNames> withBindings;
+            std::optional<Frontend::IgnoredNameLookup> lookup;
+            const auto use = [&](std::string_view text, Frontend::SourceRange at) {
+                const auto name = session.names.find(text);
+                if (!name) return;
+                if (!lookup) {
+                    const auto& resolved = session.resolved.at(file);
+                    if (resolved.bindings.empty())
+                        withBindings = Frontend::resolveNames(*session.index->files.at(file), *session.index, session.names, false, true);
+                    lookup.emplace(*session.index, withBindings ? *withBindings : resolved, file);
+                }
+                const auto target = lookup->target(*name, at);
+                if (target.binding && (target.status == Frontend::NameStatus::Local || aliases.contains(*target.binding))) {
+                    if (const auto binding = span(*target.binding)) index.ignoredUses[*span(at)].insert(*binding);
+                } else if (const auto* entry = declarations.find(target)) {
+                    if (const auto binding = span(entry->name)) index.ignoredUses[*span(at)].insert(*binding);
+                }
+            };
+            code.extensionNames(use);
+            code.opaqueBranchNames(session.types, use);
+        }
+
         inline void lexical(const Frontend::AST& ast, const Navigation& nav, const NavigationBuilder& builder, bool hasDiscarded) {
             const auto& resolved = session.resolved.at(ast.file);
             const auto& scope = session.graph.files.at(ast.file);
@@ -583,6 +615,7 @@ namespace AOO::LSP {
                         for (auto target : role.targets) spelling.right.insert(*span(target));
                     }
                 }
+                if (renaming) ignoredUses(syntax);
                 relationships(ast);
             }
             if (symbols || method == "textDocument/typeDefinition") return std::move(index);

@@ -1137,7 +1137,8 @@ def check_foreign_argument_text(executable: Path) -> None:
     source = "\n".join(modifiers + ["u8 kept = 1;"])
     result = run(executable, "--emit", "types", "--literal-code", source)
     check(result.returncode == 0 and b'"name":"kept"' in result.stdout
-          and [header[7] for header, _ in diagnostic_messages(result)] == [warning] * len(modifiers), result.stderr.decode())
+          and [(header[7], message) for header, message in diagnostic_messages(result)]
+          == [(warning, f"Ignoring the compiler extension `#foreign:text` in {len(modifiers)} places.")], result.stderr.decode())
 
 
 def check_foreign_text_in_discarded_branches(executable: Path) -> None:

@@ -536,6 +536,7 @@ namespace AOO::Frontend {
                 evaluation.result.diagnostics.resize(before);
             }
             DefinitionDependencies definitionDependencies;
+            std::set<Site> configurationConditions;
             GenericBodyChecks::check(index, names, interner, exposures, implementationDefinitions,
                 [&](FileID file, ExprID id, bool independent) -> std::optional<bool> {
                     auto& checker = definitionTypeEvaluation ? *definitionTypeEvaluation : definitionEvaluation;
@@ -545,7 +546,10 @@ namespace AOO::Frontend {
                     std::optional<bool> value;
                     try {
                         const auto actual = checker.constantExpression(file, id, fixedType(deferred));
-                        if (actual != error && checker.result.diagnostics.size() == before) value = checker.knownCondition(file, id);
+                        if (actual != error && checker.result.diagnostics.size() == before) {
+                            value = checker.knownCondition(file, id);
+                            if (value && checker.dependsOnConfiguration(file, id)) configurationConditions.emplace(file, id.index);
+                        }
                     } catch (const InstantiationLimit&) {
                         // The concrete analysis reports limits when this expression is needed.
                     }
@@ -670,7 +674,7 @@ namespace AOO::Frontend {
                     const auto iterations = checker.definitionPackIterations(file, iterable);
                     checker.result.diagnostics.resize(before);
                     return iterations;
-                }, [&](SourceRange binding) { return typePackBinding(binding); }, result, definitionDependencies, checkpoint);
+                }, [&](SourceRange binding) { return typePackBinding(binding); }, result, definitionDependencies, configurationConditions, checkpoint);
             if (recordEditorActions && !result.requiredMethods.empty()) {
                 std::multimap<Site, const GenericImplementation*> patterns;
                 for (const auto& pattern : implementationPatterns)
@@ -1341,9 +1345,10 @@ namespace AOO::Frontend {
             record(file, head.condition).compileTimeBranch = known;
             markBranch(bodyRange(file, yes), !known || *known);
             if (no) markBranch(bodyRange(file, *no), !known || !*known);
-            if (known == false) warnDiscarded(file, yes, false);
-            if (known == true && no) warnDiscarded(file, *no, true);
-            return {known};
+            const bool configured = known && dependsOnConfiguration(file, head.condition);
+            if (!configured && known == false) warnDiscarded(file, yes, false);
+            if (!configured && known == true && no) warnDiscarded(file, *no, true);
+            return {known, false, configured};
         }
 
         inline void conditionHead(FileID file, const ConditionHead& head) {
@@ -1521,20 +1526,53 @@ namespace AOO::Frontend {
             return reachesNext || exits;
         }
 
-        inline bool statement(FileID file, StmtID id, ID returns, bool* specializedExit = nullptr) {
+        inline bool statement(FileID file, StmtID id, ID returns, bool* specializedExit = nullptr, bool* configurationExit = nullptr) {
             const bool entry = reachable;
             bool specialized = false;
+            bool configured = false;
             const auto firstDiagnostic = result.diagnostics.size();
-            const bool normal = checkStatement(file, id, returns, specialized);
+            const bool normal = checkStatement(file, id, returns, specialized, configured);
             markDefinitionOperation(firstDiagnostic, ast(file).stmts[id.index].source);
             auto& checked = statementRecord(file, id);
             checked.type = result.table.primitive(normal ? "void" : "^");
             checked.reachable = entry;
             if (specializedExit) *specializedExit = !normal && specialized;
+            if (configurationExit) *configurationExit = !normal && configured;
             return normal;
         }
 
-        inline bool checkStatement(FileID file, StmtID id, ID returns, bool& specialized) {
+        inline bool canFallThrough(FileID file, StmtID id) const {
+            const auto& syntax = ast(file).stmts[id.index].syntax;
+            if (const auto* block = std::get_if<BlockStmt>(&syntax))
+                return std::ranges::all_of(block->statements, [&](auto child) { return canFallThrough(file, child); });
+            if (const auto* branch = std::get_if<IfStmt>(&syntax))
+                return !branch->otherwise || canFallThrough(file, branch->thenBranch) || canFallThrough(file, *branch->otherwise);
+            return !std::holds_alternative<ReturnStmt>(syntax) && !std::holds_alternative<BreakStmt>(syntax)
+                && !std::holds_alternative<ContinueStmt>(syntax);
+        }
+
+        inline bool configurationCanChangeExit(FileID file, ExprID id) {
+            id = ungroup(file, id);
+            const auto& syntax = ast(file).exprs[id.index].syntax;
+            const auto canReachEnd = [&](BodySyntax body) {
+                const auto* statement = std::get_if<StmtID>(&body);
+                return !statement || canFallThrough(file, *statement);
+            };
+            if (const auto* branch = std::get_if<IfExpr>(&syntax)) {
+                const auto known = readRecord(file, branch->head.condition).compileTimeBranch;
+                return known && canReachEnd(*known ? branch->otherwise : branch->thenBranch)
+                    && dependsOnConfiguration(file, branch->head.condition);
+            }
+            if (const auto* match = std::get_if<MatchExpr>(&syntax)) {
+                const auto selected = readRecord(file, id).selectedMatch;
+                if (!selected || selected->arm >= match->body.arms.size() || !dependsOnConfiguration(file, match->scrutinee)) return false;
+                const auto* taken = &match->body.arms[selected->arm];
+                return std::ranges::any_of(match->body.arms, [&](const auto& arm) { return &arm != taken && canReachEnd(arm.body); });
+            }
+            return false;
+        }
+
+        inline bool checkStatement(FileID file, StmtID id, ID returns, bool& specialized, bool& configured) {
             const auto& node = ast(file).stmts[id.index];
             const auto& syntax = node.syntax;
             if (const auto* block = std::get_if<BlockStmt>(&syntax)) {
@@ -1547,12 +1585,18 @@ namespace AOO::Frontend {
                     if (warn && !normal && !specialized) {
                         const auto first = ast(file).stmts[item.index].source;
                         const auto last = ast(file).stmts[block->statements.back().index].source;
-                        if (last.end > first.begin && unreachableWarnings.emplace(file, first.begin).second)
-                            result.diagnostics.push_back({"flow.unreachable", "Unreachable code.", {file, first.begin, last.end}, {}, DiagnosticSeverity::Warning});
+                        if (last.end > first.begin && unreachableWarnings.emplace(file, first.begin).second) {
+                            const SourceRange range{file, first.begin, last.end};
+                            if (configured) {
+                                if (!current) result.configurationUnreachable[file].push_back(range);
+                            } else result.diagnostics.push_back({"flow.unreachable", "Unreachable code.", range, {}, DiagnosticSeverity::Warning});
+                        }
                         warn = false;
                     }
                     bool depends = false;
-                    if (!statement(file, item, returns, &depends)) {
+                    bool onConfiguration = false;
+                    if (!statement(file, item, returns, &depends, &onConfiguration)) {
+                        if (normal) configured = onConfiguration;
                         if (normal || specialized) specialized = depends;
                         normal = false;
                     }
@@ -1564,7 +1608,10 @@ namespace AOO::Frontend {
                 declaration(file, decl->declaration, true);
                 if (const auto* vars = std::get_if<VariableDecl>(&ast(file).decls[decl->declaration.index].syntax))
                     for (const auto& item : vars->declarators)
-                        if (result.table[record(file, item.initializer).type].name == "^") return false;
+                        if (result.table[record(file, item.initializer).type].name == "^") {
+                            configured = configurationCanChangeExit(file, item.initializer);
+                            return false;
+                        }
             }
             else if (const auto* unpack = std::get_if<DestructuringStmt>(&syntax)) {
                 destructuring(file, *unpack);
@@ -1608,8 +1655,11 @@ namespace AOO::Frontend {
                 if (reachable && result.table[type].name != "^") mayReturn = true;
                 return false;
             }
-            else if (const auto* stmt = std::get_if<ExpressionStmt>(&syntax))
-                return result.table[finalExpression(file, stmt->expression, fixedType(deferred), false, ExpressionUse::Discarded)].name != "^";
+            else if (const auto* stmt = std::get_if<ExpressionStmt>(&syntax)) {
+                const bool normal = result.table[finalExpression(file, stmt->expression, fixedType(deferred), false, ExpressionUse::Discarded)].name != "^";
+                configured = !normal && configurationCanChangeExit(file, stmt->expression);
+                return normal;
+            }
             else if (const auto* stmt = std::get_if<ExpansionStmt>(&syntax)) {
                 if (index.files.at(file)->hasError(node.source, false) || !names.at(file).expansionUses.contains(node.source.begin))
                     return true;
@@ -1635,20 +1685,25 @@ namespace AOO::Frontend {
                 }
             }
             else if (const auto* branch = std::get_if<IfStmt>(&syntax)) {
-                const auto [known, pending] = chooseBranch(file, node.source, branch->head, branch->thenBranch, branch->otherwise);
+                const auto [known, pending, byConfiguration] = chooseBranch(file, node.source, branch->head, branch->thenBranch, branch->otherwise);
                 if (pending) return false;
                 controls.push_back({ControlKind::Statement, branch->label, {id}});
-                bool yesDepends = false, noDepends = false;
-                const bool yes = (!known || *known) && statement(file, branch->thenBranch, returns, &yesDepends);
+                bool yesDepends = false, noDepends = false, yesConfigured = false, noConfigured = false;
+                const bool yes = (!known || *known) && statement(file, branch->thenBranch, returns, &yesDepends, &yesConfigured);
                 const auto saved = runtimeElseIf;
                 if (!known && branch->otherwise) runtimeElseIf = Site{file, bodyRange(file, *branch->otherwise).begin};
-                const bool no = (!known || !*known) && (!branch->otherwise || statement(file, *branch->otherwise, returns, &noDepends));
+                const bool no = (!known || !*known) && (!branch->otherwise || statement(file, *branch->otherwise, returns, &noDepends, &noConfigured));
                 runtimeElseIf = saved;
                 const bool exits = controls.back().exits;
                 controls.pop_back();
                 // A fallback after a compile-time guard can still run for a
                 // different type or trait implementation. A literal is invariant.
                 specialized = yesDepends || noDepends;
+                configured = yesConfigured || noConfigured;
+                if (byConfiguration && !yes && !no && !exits) {
+                    const auto other = *known ? branch->otherwise : std::optional{branch->thenBranch};
+                    configured |= !other || canFallThrough(file, *other);
+                }
                 if (known && current && current->contains(node.source)) {
                     const auto* guard = use(file, ungroup(file, branch->head.condition));
                     if (!guard || guard->target.kind != "literal") specialized = true;
@@ -1665,6 +1720,13 @@ namespace AOO::Frontend {
                 const bool entry = reachable;
                 bool canFinish = loop->head.has_value();
                 bool enters = true;
+                const auto loopCondition = [&](ExprID condition, std::optional<std::uint64_t> bits) {
+                    if (!enters || !bits) return;
+                    if (dependsOnConfiguration(file, condition)) {
+                        configured = *bits != 0;
+                        if (!*bits && entry && !current) result.configurationUnreachable[file].push_back(bodyRange(file, loop->body));
+                    } else if (!*bits) warnDiscarded(file, loop->body, false);
+                };
                 if (loop->head) {
                     if (const auto* c = std::get_if<CStyleFor>(&*loop->head)) {
                         if (c->initializer) std::visit(
@@ -1683,7 +1745,7 @@ namespace AOO::Frontend {
                         condition(file, c->condition, value);
                         enters &= result.table[value].name != "^";
                         const auto bits = result.table[value].name == "bool" ? record(file, c->condition).constantBits : std::nullopt;
-                        if (enters && bits && !*bits) warnDiscarded(file, loop->body, false);
+                        loopCondition(c->condition, bits);
                         canFinish = enters && (!bits || !*bits);
                         enters &= !bits || *bits;
                         reachable = entry && enters;
@@ -1695,7 +1757,7 @@ namespace AOO::Frontend {
                         const auto bits = !head->type && result.table[value].name == "bool"
                             ? record(file, head->condition).constantBits : std::nullopt;
                         enters = result.table[value].name != "^";
-                        if (enters && bits == false) warnDiscarded(file, loop->body, false);
+                        loopCondition(head->condition, bits);
                         canFinish = enters && bits != true;
                         enters &= bits != false;
                     }

@@ -18,7 +18,7 @@ from lsp_checks.completion import (
 )
 from navigation_checks.support import Token, definition, hover_text, point, span, token_map
 from lsp_checks.diagnostics import (
-    compiler_modifier_positions, foreign_argument_edits, empty_compiler_messages, unreachable, generic_bodies, structured_diagnostics, type_alias_recovery,
+    compiler_modifier_positions, foreign_argument_edits, empty_compiler_messages, unreachable, discarded_code, generic_bodies, structured_diagnostics, type_alias_recovery,
     trait_query_recovery, dependent_type_recovery, value_if_blocks, trait_variant_names,
 )
 from lsp_checks.fixes import named_argument_fixes, label_separator_fixes, formatted_brace_fixes, redundant_dup_fixes, trait_import_fixes
@@ -31,7 +31,7 @@ from lsp_checks.project_queries import (
 )
 from lsp_checks.rename_review import (
     ordinary_header_comments, rename_current_module, rename_discarded_names, rename_generic_destructure_and_outline, rename_handles,
-    rename_labels, rename_parameters_and_requirements, rename_reexported_names, rename_std_and_builtins,
+    rename_labels, rename_parameters_and_requirements, rename_reexported_names, rename_std_and_builtins, rename_ignored_code,
 )
 from lsp_checks.sessions import subcommand, single_file, standard_library, multiple_files
 from lsp_checks.symbols import document_structure, symbol_highlights, highlight_roles
@@ -423,6 +423,7 @@ def main() -> None:
         isolated(foreign_argument_edits, compiler),
         isolated(empty_compiler_messages, compiler),
         isolated(unreachable, compiler),
+        isolated(discarded_code, compiler),
         isolated(value_if_blocks, compiler),
         isolated(trait_variant_names, compiler),
         isolated(generic_bodies, compiler),
@@ -441,6 +442,7 @@ def main() -> None:
         isolated(rename_current_module, compiler),
         isolated(rename_handles, compiler),
         isolated(rename_discarded_names, compiler),
+        isolated(rename_ignored_code, compiler),
         isolated(rename_parameters_and_requirements, compiler),
         isolated(rename_generic_destructure_and_outline, compiler),
         isolated(rename_reexported_names, compiler),

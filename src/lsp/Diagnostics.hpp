@@ -21,6 +21,7 @@
 #include "HintTypeNames.hpp"
 #include "DestructionHovers.hpp"
 #include "syntax/BodyEdits.hpp"
+#include "types/IgnoredCode.hpp"
 #include "WatchedInputs.hpp"
 #include "Workspace.hpp"
 #include "locations.hpp"
@@ -153,6 +154,7 @@ namespace AOO::LSP {
                 {"source", "aoo"},
                 {"code", code}
             };
+            if (code == "flow.discarded") item["tags"] = json::Array{1};
             if (diagnostic) {
                 if (const auto* warning = Frontend::findWarning(code); warning && warning->unnecessary)
                     item["tags"] = json::Array{1}; // DiagnosticTag.Unnecessary
@@ -187,6 +189,7 @@ namespace AOO::LSP {
             const auto& session = locations.session;
             const auto& primary = locations.primary;
             std::map<Frontend::SourceRange, std::set<Frontend::DeclarationSite>> methodTraits;
+            std::set<Frontend::SourceRange> unreachable;
             for (const auto& d : session.types.diagnostics)
                 if (!d.traitImportCandidates.empty())
                     methodTraits[d.range].insert(d.traitImportCandidates.begin(), d.traitImportCandidates.end());
@@ -197,6 +200,7 @@ namespace AOO::LSP {
             session.forEachDiagnostic(
                 [&](const Frontend::Diagnostic& d) {
                     const int severity = d.severity == Frontend::DiagnosticSeverity::Error ? 1 : 2;
+                    if (d.code == "flow.unreachable") unreachable.insert(d.range);
                     std::optional<Frontend::Diagnostic> withFix;
                     if (!d.traitImportCandidates.empty())
                         if (auto traits = methodTraits.extract(d.range); traits) {
@@ -217,6 +221,27 @@ namespace AOO::LSP {
                     add(d.location ? locations.header(*d.location) : SourceLocations::Location{primary, point()}, severity, "c." + std::to_string(d.id), d.message);
                 }
             );
+            for (const auto& syntax : session.syntax) {
+                const auto file = syntax.source.id();
+                const Frontend::AST* ast = nullptr;
+                if (session.index) if (const auto unit = session.index->files.find(file); unit != session.index->files.end()) ast = &unit->second->ast;
+                std::vector<Frontend::SourceRange> ranges;
+                Frontend::IgnoredCode{syntax.source, syntax.lexed, syntax.parsed}.discardedContents(ast, session.types,
+                    [&](auto at) { ranges.push_back(at); });
+                std::ranges::sort(ranges, [](auto a, auto b) { return a.begin == b.begin ? a.end > b.end : a.begin < b.begin; });
+                std::size_t covered = 0;
+                for (const auto at : ranges) {
+                    if (at.end <= covered) continue;
+                    covered = at.end;
+                    const auto next = unreachable.lower_bound({file, at.begin, 0});
+                    if (next != unreachable.end() && next->file == file && next->begin < at.end) continue;
+                    if (next != unreachable.begin()) {
+                        const auto before = std::prev(next);
+                        if (before->file == file && before->end > at.begin) continue;
+                    }
+                    add(locations.location(at), 4, "flow.discarded", "This code isn't compiled in this program.");
+                }
+            }
             return std::move(results);
         }
     };

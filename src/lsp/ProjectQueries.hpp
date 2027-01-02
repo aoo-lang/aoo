@@ -191,11 +191,15 @@ namespace AOO::LSP {
                     if (program.text(at) != oldName) continue;
                     edit.confirmation = std::ranges::any_of(targets, [&](const auto& item) { return !family.contains(item); });
                 }
+                edit.confirmation |= program.discardedUses.contains(at);
                 if (!add(at, std::move(edit)))
                     return "The programs disagree on the spelling to change at " + renamePosition(program, at, request) + ".";
             }
             if (member) for (const auto& at : program.unresolvedMembers)
                 if (program.text(at) == oldName && !edits.contains(at)) add(at, {std::string(name), {}, true});
+            for (const auto& [at, targets] : program.ignoredUses)
+                if (program.text(at) == oldName && std::ranges::any_of(targets, [&](const auto& item) { return family.contains(item); }))
+                    add(at, {std::string(name), {}, true});
             for (const auto& token : program.discarded) {
                 if (program.text(token.site) != oldName || edits.contains(token.site)) continue;
                 const auto visible = program.visibleNames.find(token.site.uri);

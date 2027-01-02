@@ -32,7 +32,7 @@ def frames(stream: BinaryIO, inbox: Queue[Message | Exception]) -> None:
 
 
 class Client:
-    def __init__(self, process: subprocess.Popen[bytes], *, unused: bool = False):
+    def __init__(self, process: subprocess.Popen[bytes], *, unused: bool = False, discarded: bool = False):
         assert process.stdin and process.stdout
         self.channel = process.stdin
         self.inbox: Queue[Message | Exception] = Queue()
@@ -41,6 +41,7 @@ class Client:
         self.pending: list[Message] = []
         self.capabilities: Message = {}
         self.unused = unused
+        self.discarded = discarded
         Thread(target=frames, args=(process.stdout, self.inbox), daemon=True).start()
 
     def send(self, method: str, params: Message, request_id: str | None = None) -> None:
@@ -66,9 +67,11 @@ class Client:
         check(message.get("method") in (None, "textDocument/publishDiagnostics", "workspace/inlayHint/refresh"), repr(message))
         # Standalone documents have no program arguments. Keep the fixture
         # diagnostics comparable with configured programs in legacy checks.
-        if not self.unused and message.get("method") == "textDocument/publishDiagnostics":
+        if message.get("method") == "textDocument/publishDiagnostics":
             params = message["params"]
-            params["diagnostics"] = [issue for issue in params["diagnostics"] if issue["code"] not in UNUSED_CODES]
+            params["diagnostics"] = [issue for issue in params["diagnostics"]
+                                     if (self.unused or issue["code"] not in UNUSED_CODES)
+                                     and (self.discarded or issue["code"] != "flow.discarded")]
         return message
 
     def request(self, method: str, **params: Any) -> Any:
@@ -113,14 +116,14 @@ class Client:
 @contextmanager
 def server(compiler: Path, root: Path, programs: list[Message] | None = None, *,
            capabilities: Message | None = None, stdio: bool = False,
-           log: Path | None = None, unused: bool = False,
+           log: Path | None = None, unused: bool = False, discarded: bool = False,
            folders: list[Path] | None = None) -> Generator[Client, None, None]:
     command = [compiler, "lsp", "--stdio"] if stdio else [compiler, "lsp"]
     with (log.open("wb") if log else nullcontext(subprocess.PIPE)) as stderr, check_process.popen(
         command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr
     ) as process:
         try:
-            client = Client(process, unused=unused)
+            client = Client(process, unused=unused, discarded=discarded)
             configured = programs or []
             if not unused:
                 configured = [{**program, "arguments": [*DISABLE_UNUSED, *program.get("arguments", [])]}
@@ -162,5 +165,5 @@ def compare(compiler: Path, path: Path, actual: list[Message], *args: str, allow
         expected.append((match[7], message, 1 if match[6] == "error" else 2, row, units(lines[row][:column])))
     check(result.returncode == int(any(match[6] == "error" for match, _ in issues)), str(result.returncode))
     values = [(d["code"], d["message"], d["severity"], d["range"]["start"]["line"], d["range"]["start"]["character"])
-              for d in actual]
+              for d in actual if d["code"] != "flow.discarded"]
     check(expected == values, f"{path}: {expected!r} != {values!r}")

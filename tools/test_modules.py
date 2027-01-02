@@ -551,6 +551,79 @@ i32 main() { if (true) #vendor:early return answer(); else #vendor:late return 0
               result.stderr.decode())
 
 
+def check_ignored_code_warnings(executable: Path, root: Path) -> None:
+    unreachable = "flow.unreachable"
+    ignored = "parse.ignored-compiler-identifier"
+    target = "x86_64-windows-msvc"
+    sources = (
+        ('i32 pageSize() { if #target:os == Windows { return 4096; } else { return 16384; } }', (), ()),
+        ('i32 pageSize() { if #target:os == Linux { return 16384; } else { return 4096; } }', (), ()),
+        ('i32 f() { if #target:os == Windows { return 1; } return 2; }', (), ()),
+        ('bool onWindows = #target:os == Windows; i32 f() { if onWindows { return 1; } else { return 2; } }', (), ()),
+        ('i32 f() => if (#build:flag("x")) 1 else 2;', ("--flag", "x"), ()),
+        ('i32 f() => if (#build:flag("x")) 1 else 2;', (), ()),
+        ('i32 f() => if (#build:option("mode") == "wide") 1 else 2;', ("--option", "mode=wide"), ()),
+        ('i32 f() => if (#build:option("mode") == "wide") 1 else 2;', (), ()),
+        ('i32 f() { if #build:option("mode")[0] == 119 { return 1; } return 2; }', ("--option", "mode=wide"), ()),
+        ('i32 f() { match #target:os { Windows { return 1; } else {} }; return 2; }', (), ()),
+        ('i32 f() { for (; #build:flag("absent");) { return 1; } return 2; }', (), ()),
+        ('i32 f<type T>(T input) { if #target:os == Windows { return 1; } return 2; } i32 main() => f(1i32);', (), ()),
+        ('i32 f() { if false { return 1; } return 2; }', (), (unreachable,)),
+        ('i32 f() { if false && #target:os == Windows { return 1; } return 2; }', (), (unreachable,)),
+        ('i32 f() { if #target:os == Windows && false { return 1; } return 2; }', (), (unreachable,)),
+        ('i32 f() { if #target:os == Windows { return 1; } else { return 2; } return 3; }', (), (unreachable,)),
+        ('i32 f() { return 1; return 2; }', (), (unreachable,)),
+    )
+    for promote in (False, True):
+        warnings = ("--warnings-as-errors",) if promote else ()
+        severity = "error" if promote else "warning"
+        for source, arguments, expected in sources:
+            result = run(executable, "--emit", "mir", "--target", target, *warnings, *arguments, "--literal-code", source)
+            check(result.returncode == int(bool(expected) and promote)
+                  and [(header[6], header[7]) for header, _ in diagnostic_messages(result)] == [(severity, code) for code in expected],
+                  (source, target, result.stderr.decode()))
+
+    first = write(root, "a.aoo", "module first;\n#v:repeat(1) u8 a = 1;\n#v:other(2) u8 b = 2;")
+    second = write(root, "b.aoo", "module second;\n#v:repeat(3) u8 c = 3;\n#v:repeat(4) u8 d = 4;")
+    for flags, severity in (((), "warning"), (("--warnings-as-errors",), "error")):
+        expected = [("a.aoo", 2, 1, severity, ignored, "Ignoring the compiler extension `#v:repeat` in 3 places."),
+                    ("a.aoo", 3, 1, severity, ignored, "Ignoring the compiler extension `#v:other`.")]
+        for _ in range(2):
+            result = run(executable, "--emit", "types", *flags, first, second)
+            actual = [(Path(h[1]).name, int(h[2]), int(h[3]), h[6], h[7], message) for h, message in diagnostic_messages(result)]
+            check(result.returncode == int(severity == "error") and actual == expected, result.stderr.decode())
+    result = run(executable, "--emit", "types", "--no-warning", ignored, "--warnings-as-errors", first, second)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+
+
+def check_ignored_code_uses(executable: Path, root: Path) -> None:
+    library = write(root, "dep.aoo", "module dep; export i32 imported() => 1; export i32 unusedImport() => 2;")
+    source = '''import dep:{imported, unusedImport};
+i32 onlyInExtension() => 42;
+i32 unusedFunction() => 42;
+i32 compute<type T>(i32 usedParameter, i32 unusedParameter) {
+    i32 usedLocal = 1;
+    i32 unusedLocal = 2;
+    i32 attribute = 3;
+    i32 base = 4;
+    auto run = [i32 usedCapture = 1, i32 unusedCapture = 2]i32() {
+        #v:note(usedCapture, "unusedCapture") return 1;
+    };
+    #v:note(imported, onlyInExtension, usedParameter, usedLocal, T, base:attribute, "unusedParameter unusedLocal" /* unusedImport unusedFunction */)
+    return run();
+}
+i32 main() => compute<u8>(1, 2);
+'''
+    result = run(executable, "--emit", "types", "--no-warning", "parse.ignored-compiler-identifier", library,
+                 "--literal-code", source, unused=True)
+    messages = sorted((h[7], m) for h, m in diagnostic_messages(result))
+    expected = sorted((f"unused.{kind}", f"The {kind} `{name}` is never used.") for kind, name in (
+        ("import", "unusedImport"), ("declaration", "unusedFunction"), ("parameter", "unusedParameter"),
+        ("variable", "unusedLocal"), ("variable", "unusedCapture"), ("variable", "attribute"),
+    ))
+    check(result.returncode == 0 and messages == expected, result.stderr.decode())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -571,6 +644,8 @@ def main() -> None:
         isolated(check_aliases, executable),
         isolated(check_top_level_branches, executable),
         isolated(check_foreign_modifiers, executable),
+        isolated(check_ignored_code_warnings, executable),
+        isolated(check_ignored_code_uses, executable),
     ])
     checks.finish()
     print("Module inputs, imports, re-exports and declaration blocks passed.")

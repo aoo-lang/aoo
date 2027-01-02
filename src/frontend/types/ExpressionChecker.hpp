@@ -15,6 +15,7 @@ namespace AOO::Frontend {
         struct BranchChoice {
             std::optional<bool> known;
             bool pending = false;
+            bool configured = false;
         };
 
         struct BranchSource {
@@ -680,7 +681,9 @@ namespace AOO::Frontend {
                     evaluatingDefault->pendingCondition = true;
                     return deferred;
                 }
-                const auto [known, pending] = checker().chooseBranch(file, node.source, branch->head, branch->thenBranch, branch->otherwise);
+                const auto choice = checker().chooseBranch(file, node.source, branch->head, branch->thenBranch, branch->otherwise);
+                const auto known = choice.known;
+                const auto pending = choice.pending;
                 if (pending) return deferred;
                 const bool parameterCondition = current && expected.index <= inferred.index
                     && dependsOnParameter(ast(file).exprs[branch->head.condition.index].source);
