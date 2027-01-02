@@ -312,7 +312,7 @@ def symbol_highlights(compiler: Path, root: Path) -> None:
             for label, sites in expected.items():
                 for item in sites:
                     result = client.request("textDocument/documentHighlight", textDocument=document, position=item["range"]["start"])
-                    matches = [] if label in ("slice", "index") else [item] if label == "lambda capture" else sites
+                    matches = [] if label in ("slice", "index", "lambda capture") else sites
                     check(result == matches, f"{name} {label} at {item}: {result!r} != {matches!r}")
             client.close(source_path)
 
@@ -362,9 +362,13 @@ def highlight_roles(compiler: Path, root: Path) -> None:
     @{type expression|type}(x) copy = x @{cast|as} u16;
     usize length = T:@{type reflection|type}:size + T:@{type reflection|type}:align;
     u16@{array|[}2@{array|]} init = @{positions|[}1, 2@{positions|]};
+    Pair<u16> point = Pair<u16> @{positions|[}1, 2@{positions|]};
+    u16@{array|[}4@{array|]} repeated = @{positions|[}0; 4@{positions|]};
+    u16@{array|[}@{array length auto|auto}@{array|]} inferred = @{positions|[}1, 2@{positions|]};
     @{destructure auto|auto} @{destructure|[}first, @{destructure void|void}@{destructure|]} = init;
     @{closure type|[}u16@{closure type|]}u16() closure = @{captures|[}first@{captures|]}u16() => first;
     @{closure type|[]}u16() noCapture = @{captures|[]}u16() => 2;
+    @{inference|auto} capturing = @{captures|[}@{inference|auto} c = first@{captures|]}bool(u16 a) => c != a;
     @{if statement|if} Clone @{query in|in} T {
         n = n @{multiplication|*} 2;
     } @{else statement|else} {
@@ -432,13 +436,16 @@ u16 operatorPath(Buffer b) => Buffer:@{op index|op[]}(b, 0)??;
         def query(at: int) -> Any:
             return client.request("textDocument/documentHighlight", textDocument={"uri": path.as_uri()}, position=position(at))
 
+        editor_delimiters = {"generic open", "generic close", "index", "slice", "positional type",
+                             "captures", "closure type", "positions", "destructure"}
         for label, sites in groups.items():
-            expected = [] if label in ("generic open", "generic close", "index", "slice", "positional type") else [
+            expected = [] if label in editor_delimiters else [
                 {"kind": 1, "range": {"start": position(a), "end": position(b)}} for a, b in sites
             ]
             for first, last in sites:
                 for at in range(first, last):
-                    check(query(at) == expected, f"{label} at {position(at)}: {query(at)!r} != {expected!r}")
+                    actual = query(at)
+                    check(actual == expected, f"{label} at {position(at)}: {actual!r} != {expected!r}")
         for sample in ("index, if", "index or T:", "index if as", "i';"):
             for offset in (m.start() for m in re.finditer(re.escape(sample), text)):
                 check(query(offset) == [], f"non-code highlight: {sample!r} at {position(offset)}")

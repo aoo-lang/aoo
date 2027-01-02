@@ -191,6 +191,8 @@ namespace AOO::LSP {
             })) syntaxRole = K::ReExport;
             const bool reference = node.kind == K::OperatorName && !node.children.empty()
                 && syntax.parsed.nodes[node.children.front()].leaf.has_value();
+            const bool typeBrackets = !insideCompound
+                && (syntaxRole == K::ArrayType || syntaxRole == K::SliceType || syntaxRole == K::ArrayOrSliceType);
             Bounds span, declarationName, brackets;
             bool declarationNameClosed = false;
             for (auto child : node.children) {
@@ -199,8 +201,10 @@ namespace AOO::LSP {
                 bool namePart = false;
                 if (leaf) {
                     const auto spelling = text(leaf->range);
-                    if (spelling == "[") brackets.first = leaf;
-                    else if (spelling == "]") brackets.last = leaf;
+                    if (typeBrackets) {
+                        if (spelling == "[") brackets.first = leaf;
+                        else if (spelling == "]") brackets.last = leaf;
+                    }
                     if (node.kind == K::OperatorDecl) {
                         if (!declarationName.first && spelling == "op") {
                             declarationName.first = declarationName.last = leaf;
@@ -228,16 +232,9 @@ namespace AOO::LSP {
                 if (declarationName.first != declarationName.last) addOperatorName(at);
                 else addOccurrence(at, K::OperatorDecl);
             }
-            if (!insideCompound && brackets.first && brackets.last && brackets.first->range.end <= brackets.last->range.begin) {
+            if (brackets.first && brackets.last && brackets.first->range.end <= brackets.last->range.begin) {
                 if (syntaxRole == K::ArrayOrSliceType) syntaxRole = node.children.size() == 3 ? K::SliceType : K::ArrayType;
-                switch (syntaxRole) {
-                    case K::ArrayType: case K::SliceType:
-                    case K::Destructuring: case K::PositionalInitializerList: case K::CaptureList:
-                    case K::ClosureType:
-                        addBrackets(*brackets.first, *brackets.last, syntaxRole);
-                        break;
-                    default: break;
-                }
+                addBrackets(*brackets.first, *brackets.last, syntaxRole);
             }
             return bounds[id] = span;
         }
