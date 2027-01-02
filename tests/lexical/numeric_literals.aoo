@@ -15,7 +15,7 @@ void literalTypes(u16 count, i32 offset) {
     auto! counter = 0; // Error: `0` has no type. Write `0u64` or an explicit type.
     auto half = 0.5; // Error: `0.5` has no type. Write `0.5f64` or an explicit type.
     auto typed = 0u64; // OK
-    auto name = "aoo"; // OK: `u8[3]`.
+    auto name = "aoo"; // OK: `u8[]`.
     auto letter = 'a'; // OK: `u8`.
 }
 

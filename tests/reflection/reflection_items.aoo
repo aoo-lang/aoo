@@ -31,15 +31,40 @@ bool fromContainer = Map:type:module == "std:container"; // true: Compared at co
 void takeText(u8[] text) {}
 void takeWide(u16[] text) {}
 void nameEncodings() {
-    auto plain = Point:type:name; // OK: `u8[5]` without an expected type.
+    auto plain = Point:type:name; // OK: `u8[]` without an expected type.
     u8[] text = Point:type:name; // OK: A name is encoded for its expected type like a string literal.
     takeText(Point:type:name); // OK
     takeWide(Point:type:name); // OK: UTF-16
 }
 
-u8[auto] nameOf<type T> = T:type:name; // OK: As an array, a name is compile-time known.
-u8[] textOf<type T> = T:type:name; // Error: As a slice, a name isn't compile-time known, like a string literal.
-u8[] shapeName = Shape:type:name; // OK: The initial value of a global variable can be a string literal of a slice type.
+u8[auto] nameOf<type T> = T:type:name; // OK: A name is compile-time known, like a string literal.
+u8[] textOf<type T> = T:type:name; // OK: As a slice too.
+auto autoOf<type T> = T:type:name; // OK: The same.
+usize lengthOf<type T> = textOf<T>.len(); // OK: The length of a compile-time known slice is known.
+u8[] shapeName = Shape:type:name; // OK
+
+void tag<u8[auto] Name>() {}
+
+void nameConstants() {
+    type First = u8[lengthOf<Point>]; // OK: `u8[5]`.
+    type Second = u8[if (textOf<Point> == "Point") 1 else 2]; // OK: `u8[1]`.
+    type Third = u8[if (textOf<Point>[0] == 'P') 1 else 2]; // OK: `u8[1]`.
+    tag<Point:type:name>(); // OK: The parameter expects an array.
+    tag<nameOf<Point>>(); // OK
+    tag<textOf<Point>>(); // Error: A slice can't be a comptime argument.
+}
+
+bool thirdLetter<type T>() {
+    u8[] name = T:type:name;
+    return name.len() > 2 && name[2] == 'i'; // OK: `name[2]` isn't evaluated for a shorter name.
+}
+
+type A {}
+
+void thirdLetters() {
+    thirdLetter<Point>(); // OK
+    thirdLetter<A>(); // OK: `name` is `"A"`.
+}
 
 usize sizeOf(Shape shape) => shape:type:size; // OK: Same as `Shape:type:size`. `shape` isn't evaluated.
 

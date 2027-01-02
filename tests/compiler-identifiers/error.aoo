@@ -20,7 +20,7 @@ void uses(u8 byte, bool flag) {
     hashOf(flag);
 }
 
-u8[auto] message = "unsupported";
+u8[] message = "unsupported";
 
 void reached(bool flag, u8[] text) {
     if false { #error("Discarded."); } // OK

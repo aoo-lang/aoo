@@ -18,10 +18,11 @@ trait Hash in u8[usize N] { // OK: For the `u8` arrays of every length.
     u64 hash(self) => self[..].hash();
 }
 
-void hashes(u8[] text, u8![] buffer, u16[] wide, u8[][] lines) {
+void hashes(u8[] text, u8![] buffer, u16[] wide, u8[][] lines, u8[2] key) {
     u64 a = text.hash(); // OK: `T` is `u8`.
     u64 b = buffer.hash(); // OK: `T` is `u8!`, and `u8` implements `Hash`.
-    u64 c = "ab".hash(); // OK: `"ab"` is a `u8[2]`.
+    u64 c = "ab".hash(); // OK: `"ab"` is a `u8[]`, so `T` is `u8`.
+    u64 f = key.hash(); // OK: `N` is `2`.
     u64 d = lines.hash(); // OK: `T` is `u8[]`.
     u64 e = wide.hash(); // Error: The condition `Hash in T` is `false` for `u16`.
     bool pointers = Hash in u8*; // OK: `false`.

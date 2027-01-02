@@ -1,4 +1,6 @@
 u8[auto] backend = #build:option("backend"); // OK: Empty unless the build sets the option.
+u8[] backendSlice = #build:option("backend"); // OK: The same rules as for a string literal.
+usize backendLength = #build:option("backend").len(); // OK: `0`. The text is compile-time known.
 
 if #build:option("backend") == "metal" { // OK
     u8 renderer = 1;
@@ -10,7 +12,9 @@ u32* chosen = &renderer; // OK: The option isn't set, so the second branch is ta
 
 void choose(u8[] name) {
     u8[0] unset = #build:option("never-set"); // OK
+    u16[] wide = #build:option("never-set"); // OK: Encoded in UTF-16.
+    auto plain = #build:option("never-set"); // OK: `u8[]`.
     bool flag = #build:option("never-set"); // Error: An option is a text, not a `bool`.
-    if #build:option("never-set") {} // Error: A `u8[0]` isn't a condition.
+    if #build:option("never-set") {} // Error: A `u8[]` isn't a condition.
     #build:option(name); // Error: `name` isn't compile-time known.
 }

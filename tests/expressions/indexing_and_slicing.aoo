@@ -50,6 +50,23 @@ void slicing(Buffer! buffer, Buffer frozen) {
     u8![] wrong = frozen[0..2]; // Error: `op[..]!` has a `self!` receiver, and `frozen` is immutable.
 }
 
+void knownSliceBounds(usize i) {
+    u8 past = "ab"[2]; // Error: The index `2` is out of bounds for a slice of length `2`.
+    u8[] over = "ab"[..3]; // Error: The end `3` is greater than the length `2`.
+    u8[] after = "ab"[3..]; // Error: The start `3` is greater than the end `2`.
+    u8[] atEnd = "ab"[2..]; // OK: An empty slice.
+    u8[] text = "ab";
+    u8 pastText = text[2]; // Error: `text` is compile-time known, so its length is too.
+    u8 any = text[i]; // OK: Checked when evaluated.
+    u8[] nothing = [];
+    u8 first = nothing[0]; // Error: `nothing` is empty.
+    u8[4] bytes = [1, 2, 3, 4];
+    u8 third = bytes[..2][3]; // OK: The length of `bytes[..2]` isn't compile-time known. Panics when evaluated.
+    u16[] smile = "😀";
+    u16 low = smile[1]; // OK: A surrogate pair has two code units.
+    u16 pastSmile = smile[2]; // Error: The index `2` is out of bounds for a slice of length `2`.
+}
+
 void builtInBounds(usize i) {
     u8[4] a = u8[4] [1, 2, 3, 4];
     u8 last = a[3]; // OK
@@ -59,7 +76,7 @@ void builtInBounds(usize i) {
     u8[] reversed = a[3..1]; // Error: The start `3` is greater than the end `1`.
     u8 any = a[i]; // OK: Checked when evaluated. Panics if `i` isn't smaller than `4`.
     u8[] s = a[..];
-    u8 first = s[0]; // OK: Checked when evaluated, because the length of a slice isn't part of its type.
+    u8 first = s[0]; // OK: Checked when evaluated, because the length of `s` isn't compile-time known.
     u8[] tail = a[1..]; // OK: Ends at the length `4` of `u8[4]`.
     u8[] head = a[..=1]; // OK: Starts at `0`.
     u8[] rest = s[2..]; // OK: Ends at `s.len()`.

@@ -105,7 +105,7 @@ void divergingArguments(bool flag) {
     run(abort); // OK: `R` is `^`.
     take(abort()); // OK: Any parameter can receive an expression of type `^`.
     fallback(1, abort()); // OK: `T` is the default `u64`, and `1` is a `u64`.
-    same("ab", abort()); // OK: `T` is `u8[2]`, because a literal is matched before an expression of type `^`.
+    same("ab", abort()); // OK: `T` is `u8[]`, because a literal is matched before an expression of type `^`.
     split(abort()); // Error: Both packs can receive the argument.
 }
 

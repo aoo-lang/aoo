@@ -77,7 +77,7 @@ void sendUnlessZero(~String text, u8 mode) {
 
 ## Default values
 
-Functions can have default parameter values. The syntax is `Type paramName := defaultValue`. The default value must be a compile-time known expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), which can also hold address constants, as in `u8[] name := "world"` or `Config* config := &defaults` for a global variable `defaults` ([Address constants](compile-time.md#address-constants)). Declaring it does not copy or void a runtime object. A call of a method of a trait uses the default values of the trait's declaration, and an implementation can't write any ([Trait implementations](traits.md#trait-implementations)).
+Functions can have default parameter values. The syntax is `Type paramName := defaultValue`. The default value must be a compile-time known expression ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), as in `u8[] name := "world"`, and it can also hold address constants, as in `Config* config := &defaults` for a global variable `defaults` ([Address constants](compile-time.md#address-constants)). Declaring it does not copy or void a runtime object. A call of a method of a trait uses the default values of the trait's declaration, and an implementation can't write any ([Trait implementations](traits.md#trait-implementations)).
 
 Parameters with default values don't have to appear after parameters without default values. For example, `void func(Type1 param1 := defaultValue1, Type2 param2)` is valid.
 

@@ -86,7 +86,7 @@ u32 countBits(u32 x) {
 
 ## `#build:flag`
 
-`#build:flag(name)` is a compile-time known `bool` that tells whether the build sets the flag `name` ([Modules](program.md#modules)). `name` must be a compile-time known `u8[N]`, such as a string literal ([Encoding](lexical.md#encoding)). It's `false` for every flag that the build doesn't set, including one that nothing else mentions.
+`#build:flag(name)` is a compile-time known `bool` that tells whether the build sets the flag `name` ([Modules](program.md#modules)). `name` must be a compile-time known `u8[]` or `u8[N]`, such as a string literal ([Encoding](lexical.md#encoding), [Compile-time known expressions](compile-time.md#compile-time-known-expressions)). It's `false` for every flag that the build doesn't set, including one that nothing else mentions.
 
 ```aoo
 void check(u8[] data) {
@@ -96,7 +96,7 @@ void check(u8[] data) {
 
 ## `#build:option`
 
-`#build:option(name)` is the text that the build gives to the option `name` ([Modules](program.md#modules)). It's a compile-time known `u8[N]` that holds the text in UTF-8, where `N` is its length in bytes. `name` must be a compile-time known `u8[N]` too, as for [`#build:flag`](#buildflag). The text is empty for every option that the build doesn't set, including one that nothing else mentions, so a program can't tell such an option from one that is set to an empty text. Flags and options are separate, so setting the flag `backend` doesn't set the option `backend`.
+`#build:option(name)` is the text that the build gives to the option `name` ([Modules](program.md#modules)). It's compile-time known and follows the same rules as a string literal with this text ([Encoding](lexical.md#encoding)), so it's a `u8[]` in UTF-8 without an expected type, and an array where one is expected. `name` is written as for [`#build:flag`](#buildflag). The text is empty for every option that the build doesn't set, including one that nothing else mentions, so a program can't tell such an option from one that is set to an empty text. Flags and options are separate, so setting the flag `backend` doesn't set the option `backend`.
 
 ```aoo
 if #build:option("backend") == "metal" { import module app:metal as backend; }
@@ -107,7 +107,7 @@ else { import module app:vulkan as backend; }
 
 `#error(pieces...)` makes the compilation fail with a message of the program. The message is made of the pieces, which are joined without anything between them. There can be any number of them, including none, and each piece is one of these:
 
-1. A compile-time known array of `u8`, such as a string literal or the name of a type or a field, which gives its text as it is ([Encoding](lexical.md#encoding), [Reflection items](reflection.md#reflection-items)).
+1. A compile-time known `u8[]` or `u8[N]`, such as a string literal or the name of a type or a field, which gives its text as it is ([Encoding](lexical.md#encoding), [Reflection items](reflection.md#reflection-items)).
 2. Another compile-time known value of a primitive type, such as `42` or `true`. A character literal is an integer, so it gives a number ([Character literals](lexical.md#character-literals)).
 3. A compile-time known value of an enum with a tag, which gives the name of its variant.
 4. A type or a trait, which gives its name as it's written in code, with its comptime arguments, such as `Array<u8*>`.

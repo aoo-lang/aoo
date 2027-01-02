@@ -32,8 +32,8 @@ void trailingDefaults() {
 
 u8! level = 3;
 
-void greet(u8[] name := "world") {} // OK: A string literal of a slice type is treated like an address constant.
-void open(u8* path := c"data.txt") {} // OK: So is a C string.
+void greet(u8[] name := "world") {} // OK: A string literal is compile-time known.
+void open(u8* path := c"data.txt") {} // OK: A C string is treated like an address constant.
 void raise(u8!* target := &level!) => *target += 1; // OK: `&level!` is an address constant.
 void current(u8 value := level) {} // Error: A use of a mutable global variable is never compile-time known.
 void shifted(u8* path := c"data.txt" + 1) {} // Error: An address constant can't be used in pointer arithmetic.

@@ -47,8 +47,32 @@ void failures() {
 void indexes(u8[] slice) {
     u8[3] primes = u8[3] [2, 3, 5];
     type Third = u8[primes[2]]; // OK: `primes` and `2` are compile-time known, so `primes[2]` is `5`.
-    type FromSlice = u8[slice[0]]; // Error: Indexing a slice is never compile-time known.
+    type FromSlice = u8[slice[0]]; // Error: `slice` is a runtime parameter.
     type Outside = u8[primes[3]]; // Error: The index `3` is out of range at compile time.
+}
+
+void textSlices(bool flag, u8[] runtimeText) {
+    u8[] text = "oak";
+    type Length = u8[text.len()]; // OK: `u8[3]`. The length and the elements of a string literal are compile-time known.
+    type Letter = u8[text[0]]; // OK: `u8[111]`.
+    type Direct = u8["birch".len()]; // OK: `u8[5]`.
+    type Empty = u8[if ("" == (u8[] [])) 1 else 2]; // OK: `u8[1]`. Both are empty.
+    u8[3] array = "oak";
+    type Mixed = u8[if (array == text) 1 else 2]; // OK: `u8[1]`. An array and a slice can be compared.
+    type Runtime = u8[runtimeText.len()]; // Error: `runtimeText` is a runtime parameter.
+    type Part = u8[text[1..].len()]; // Error: A slicing is never compile-time known.
+    u8[]! changing = "oak";
+    type Changing = u8[changing.len()]; // Error: A use of a mutable binding is never compile-time known.
+    u8* start = text.ptr(); // OK: At runtime.
+    bool same = text.ptr() == start; // OK: At runtime, because the address isn't compile-time known.
+    bool skipped = false && text[3] == 'x'; // OK: `text[3]` is never evaluated.
+    bool evaluated = flag && text[3] == 'x'; // Error: The index `3` is out of range at compile time.
+}
+
+u8 laterUse() {
+    u8[] text = "ab";
+    if (text.len() < 3) return 0;
+    return text[2]; // Error: An early `return` doesn't discard the code after it.
 }
 
 type Window<u8..u8 R> {}
@@ -114,11 +138,13 @@ enum Label {
 Mode mode = Fast;
 Setting setting = Level(3);
 Label label = None;
+Label title = Text("oak");
 
 void enumComparisons() {
     type First = u8[if (mode == Fast) 1 else 2]; // OK: An enum without payloads.
     type Second = u8[if (setting == Level(3)) 1 else 2]; // OK: The payloads have primitive types.
-    type Third = u8[if (label == None) 1 else 2]; // Error: Comparing the payload of `Text` can read through a slice.
+    type Third = u8[if (label == None) 1 else 2]; // OK: A slice can be a compile-time known payload.
+    type Fourth = u8[if (title == Text("oak")) 1 else 2]; // OK: So is the text of `title`.
 }
 
 usize globalSize = 4;

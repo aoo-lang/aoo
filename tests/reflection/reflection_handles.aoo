@@ -220,9 +220,9 @@ bool portOptional = Settings:port:has_default; // true
 bool originOptional = Settings:origin:has_default; // false
 u16 usualPort = Settings:port:default_value; // OK: `8080`
 u8 usualRetries = Settings:retries:default_value; // OK: `3`. The default value of a private field isn't the value of a field in any object.
-u8[] usualTitle = Settings:title:default_value; // OK: An address constant can initialize a global variable.
+u8[] usualTitle = Settings:title:default_value; // OK: `"untitled"`
 Point usualOrigin = Settings:origin:default_value; // Error: `origin` has no default value, so it has no `default_value` item.
-bool titleKnown = Settings:title:default_value == "untitled"; // Error: The default value holds an address, so it isn't compile-time known.
+bool titleKnown = Settings:title:default_value == "untitled"; // OK: `true`. A string literal is compile-time known.
 
 type Mirror {
     public u16 port = Settings:port:default_value; // OK

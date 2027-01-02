@@ -32,6 +32,14 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
+    # String literals aren't slices by default yet, and their contents aren't compile-time known.
+    "compile-time/compile_time_known_expressions.aoo": {16: {56, 57, 58, 59, 61, 69, 75, 146, 147}},
+    "compile-time/comptime_parameters.aoo": {16: {79}},
+    "compiler-identifiers/build_option.aoo": {16: {2, 3, 15}},
+    "expressions/indexing_and_slicing.aoo": {16: {57, 59, 62, 67}},
+    "lexical/string_and_character_literals.aoo": {16: {43, 44, 45, 46, 69, 70, 75}},
+    "reflection/reflection_handles.aoo": {16: {225}},
+    "reflection/reflection_items.aoo": {16: {41, 43, 50, 51, 54}},
     # Unwrapping with `else` isn't an ordinary expression yet.
     "compile-time/expansion_statements.aoo": {16: {76}},
     "statements/unwrapping_in_expressions.aoo": {16: {
@@ -86,7 +94,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "compile-time/compile_time_if.aoo": {"type.unknown-member": {37, 58}, "type.array-reflection": {66}},
     "compile-time/parametric_constants.aoo": {"type.constant-arguments": {25}},
     "compiler-identifiers/build_option.aoo": {
-        "type.mismatch": {13}, "type.condition": {14}, "type.build-option": {15},
+        "type.mismatch": {17}, "type.condition": {18}, "type.build-option": {19},
     },
     "compile-time/expansion_statements.aoo": {
         "parse.pack-expansion-adjacency": {30}, "parse.expected-token": {31}, "type.pack-length": {42},
@@ -122,7 +130,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "expressions/conditions.aoo": {"parse.": {58, 62}, "parse.condition-context": {77}, "own.": {35}},
     "expressions/conversions.aoo": {"own.": {19, 21, 95}, "own.use-void": {152}},
     "expressions/enum_variant_construction.aoo": {"own.": {24, 28}},
-    "expressions/indexing_and_slicing.aoo": {"parse.": {47, 129, 173}, "own.immutable": {34, 50}, "type.index": {37}},
+    "expressions/indexing_and_slicing.aoo": {"parse.": {47, 146, 190}, "own.immutable": {34, 50}, "type.index": {37}},
     "expressions/operator_overloading.aoo": {
         "type.duplicate-member": {506, 507, 514, 520, 525},
         "parse.": {148, 152, 156, 160, 161, 191, 199, 207, 211, 212, 213}, "parse.operator-visibility": {218, 219, 233},
@@ -167,7 +175,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     },
     "lexical/numeric_literals.aoo": {"lex.": {2, 3, 27, 28, 29, 30, 38, 39, 40, 42, 43, 52, 53, 54, 57, 69, 70}, "parse.": {55, 56}},
     "lexical/operators_and_punctuation.aoo": {"lex.": {5, 6, 7}, "parse.": {4}},
-    "lexical/string_and_character_literals.aoo": {"lex.literal-line-break": {99}, "lex.interpolation-line-break": {131}, "lex.": {8, 9, 10, 11, 12, 74, 75, 76, 84, 88, 89, 90, 91, 92, 94, 127, 128, 129, 147, 148, 149}},
+    "lexical/string_and_character_literals.aoo": {"lex.literal-line-break": {124}, "lex.interpolation-line-break": {156}, "lex.": {9, 10, 11, 12, 13, 99, 100, 101, 109, 113, 114, 115, 116, 117, 119, 152, 153, 154, 172, 173, 174}},
     "ownership/access_overlap.aoo": {"own.": {40, 46, 52, 55, 58, 66, 70, 73, 79}, "own.access-overlap": {90, 91, 103, 113, 119, 135}},
     "ownership/destruction.aoo": {
         "own.": {48, 56, 60}, "own.merge-state": {115}, "own.destructor-field": {119, 155, 156, 180, 181, 183},
@@ -223,7 +231,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
         "type.field-handle": {60}, "type.declaration-condition": {77}, "type.variant-pattern": {106, 171},
     },
     "reflection/type_items.aoo": {"resolve.reflection-item": {23}, "type.array-reflection": {27, 29}, "type.reflection-name": {53}},
-    "reflection/reflection_items.aoo": {"resolve.reflection-item": {25}, "type.deduction-missing": {24}, "resolve.pack-dependency": {65, 66}, "type.pack-item": {72, 73}},
+    "reflection/reflection_items.aoo": {"resolve.reflection-item": {25}, "type.deduction-missing": {24}, "resolve.pack-dependency": {90, 91}, "type.pack-item": {97, 98}},
     "statements/break_and_continue.aoo": {"parse.": {36}, "resolve.": {19, 43, 52}},
     "statements/blocks.aoo": {"parse.": {27}},
     "statements/destructuring.aoo": {"parse.": {35, 59, 60}, "resolve.": {33}, "own.": {20, 27, 32, 44, 48, 53}},
@@ -395,8 +403,8 @@ def check_annotations(executable: Path, root: Path, file: Path) -> tuple[list[st
         unmarked = {number: actual for number, actual in codes.items() if number not in annotations and actual}
         if unmarked:
             failures.append(f"{key}: unexpected unmarked diagnostics {unmarked}")
-        if key == "reflection/reflection_items.aoo" and codes[49] != {"type.pack-item"}:
-            failures.append(f"{key}:49: expected only type.pack-item, got {sorted(codes[49])}")
+        if key == "reflection/reflection_items.aoo" and codes[74] != {"type.pack-item"}:
+            failures.append(f"{key}:74: expected only type.pack-item, got {sorted(codes[74])}")
         if key == "c-interop/c_types.aoo":
             recovery = {"parse.expected-name", "parse.expected-token", "parse.unexpected-token"}
             if codes[21] != recovery:

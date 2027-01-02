@@ -286,9 +286,9 @@ A comparison that has a [built-in meaning](#built-in-operators) keeps that meani
 
 1. If the other operand is an enum value, its type is the expected type of a variant of that enum written without the enum name ([Enum variant construction](#enum-variant-construction)), as in `color == Red` or `Red != color`.
 2. If the other operand is a primitive numeric value, it gives its type to a numeric literal without a type suffix ([Types of numeric literals](lexical.md#types-of-numeric-literals)), and if that type is `u8`, `u16` or `u32`, also to a character literal ([Character literals](lexical.md#character-literals)).
-3. If the other operand is an array or a slice of `u8`, `u16` or `u32` elements, it gives its element type, but not its length, to a string literal ([Encoding](lexical.md#encoding)).
+3. If the other operand is an array or a slice of `u8`, `u16` or `u32` elements, it gives its element type to a string literal, which is a slice of such elements ([Encoding](lexical.md#encoding)).
 
-These cases also apply to the branches of a value `if` or a value `match`, as in `color == (if (flag) Red else Blue)`. If the types of both operands depend on an expected type, neither gives one to the other, so `Red == Blue` is a compile error, and in `"a" == "b"` both literals are `u8[1]`.
+These cases also apply to the branches of a value `if` or a value `match`, as in `color == (if (flag) Red else Blue)`, or `word == (if (flag) "a" else "abc")` for a `u16[] word`, where both literals are `u16[]`. If the types of both operands depend on an expected type, neither gives one to the other, so `Red == Blue` is a compile error, and in `"a" == "b"` both literals are `u8[]`.
 
 If the comparison has no built-in meaning, the compiler looks for an operator function on each operand's type. Each lookup follows the usual rule for operators of the type itself and of traits in scope.
 
@@ -340,7 +340,7 @@ type Plain {
 
 void equality(String[] names, String[] others, u8[] word, Json a, Json b, Plain[] plains) {
     bool sameNames = names == others; // OK: Compares the elements with the `op==` of `String`.
-    bool isIf = word == "if"; // OK: A slice and an array.
+    bool isIf = word == "if"; // OK: Two slices.
     bool sameJson = a == b; // OK
     bool samePlains = plains == plains; // Error: `Plain` declares no `op==`, and no trait gives `Plain[]` one.
 }
@@ -358,7 +358,7 @@ void equality(String[] names, String[] others, u8[] word, Json a, Json b, Plain[
 
 `x[i]` indexes `x`. If the index is a range, written as a range expression like `a..b` ([Ranges](#ranges)) or given as a value of a range type, `x[i]` slices `x` instead. Pointers are indexed and sliced as defined in [Pointer arithmetic](types.md#pointer-arithmetic). Arrays and slices have built-in index and slice operators ([Arrays](types.md#arrays), [Slices](types.md#slices)), and other types can declare them.
 
-Indexing and slicing an array or a slice are checked operations ([Built-in operators](#built-in-operators)). Indexing `x[i]` fails if `i` isn't smaller than the length of `x`. Slicing fails unless `start` isn't greater than `end` and `end` isn't greater than the length of `x`, where `start` and `end` are given by [Range bounds](#range-bounds). So for an array `a` of length 4, `a[4..4]` is an empty slice, while `a[4]`, `a[3..5]` and `a[3..1]` fail. The length of an array is part of its type, so when the index or the bounds are compile-time known ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)), a failure is a compile error. Otherwise the check is made when the operation is evaluated, and a failure panics before any element is accessed. Indexing and slicing a pointer aren't checked ([Pointer arithmetic](types.md#pointer-arithmetic)), and index and slice operators declared by other types make their own checks.
+Indexing and slicing an array or a slice are checked operations ([Built-in operators](#built-in-operators)). Indexing `x[i]` fails if `i` isn't smaller than the length of `x`. Slicing fails unless `start` isn't greater than `end` and `end` isn't greater than the length of `x`, where `start` and `end` are given by [Range bounds](#range-bounds). So for an array `a` of length 4, `a[4..4]` is an empty slice, while `a[4]`, `a[3..5]` and `a[3..1]` fail. The length of an array is part of its type, and the length of a compile-time known slice, such as a string literal or `[]`, is known too ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)). So for these, a failure is a compile error when the index or the bounds are compile-time known, as in `"ab"[2]` and `"ab"[..3]`. The length of any other slice is only known when the program runs, even if the slice is written with compile-time known bounds, as in `bytes[..2][3]`. Otherwise the check is made when the operation is evaluated, and a failure panics before any element is accessed. Indexing and slicing a pointer aren't checked ([Pointer arithmetic](types.md#pointer-arithmetic)), and index and slice operators declared by other types make their own checks.
 
 ### Index operators
 
@@ -462,7 +462,7 @@ A value is converted implicitly only in the following cases:
 4. From a pointer with a mutable pointee to a pointer with an immutable pointee whose type is otherwise the same, for example, from `T!*` to `T*`, or from `T!*?` to `T*?`. Only the `!` of the pointee itself is removed, not one inside the pointee type: `u8!*!*` converts to `u8!**`, but not to `u8*!*`, because writing a `u8*` through the result would store a pointer to an immutable value into a `u8!*`.
 5. From a slice with mutable elements to a slice with immutable elements whose type is otherwise the same, for example, from `T![]` to `T[]`. As in rule 4, only the `!` of the elements themselves is removed, so `u8!*![]` doesn't convert to `u8*![]`.
 
-One implicit conversion can combine the changes of rules 3 and 4, as from `T!*` to `T*?`. No other type converts implicitly, including arrays, compound types, callable types and iterator types that hold pointers or slices, so `u8!*[4]` doesn't convert to `u8*[4]`, and an array doesn't convert to a slice. A string literal with an expected slice type isn't converted either: it has the slice type from the start ([Encoding](lexical.md#encoding)). Other changes of type attributes are written with `as` ([Changing type attributes](#changing-type-attributes)).
+One implicit conversion can combine the changes of rules 3 and 4, as from `T!*` to `T*?`. No other type converts implicitly, including arrays, compound types, callable types and iterator types that hold pointers or slices, so `u8!*[4]` doesn't convert to `u8*[4]`, and an array doesn't convert to a slice. A string literal isn't converted either: it's an array or a slice from the start, as its expected type asks ([Encoding](lexical.md#encoding)). Other changes of type attributes are written with `as` ([Changing type attributes](#changing-type-attributes)).
 
 Implicit conversions apply wherever a value is given a type by its context, except as an argument of a call. This includes an initializer, the right-hand side of an assignment, a returned or yielded value, a field initializer and an element of an initializer list ([Value construction](#value-construction)), the payload of an enum variant construction ([Enum variant construction](#enum-variant-construction)), the branches of a value `if` or a value `match` ([`if`](statements.md#if), [`match`](statements.md#match)), and the operands of built-in operators ([Built-in operators](#built-in-operators)).
 

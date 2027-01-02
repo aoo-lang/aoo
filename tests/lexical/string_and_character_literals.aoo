@@ -1,4 +1,5 @@
 import std:io:print;
+import std:text:Text;
 
 void prefixes(u32 x, u32 n) {
     auto a = c"text"; // OK
@@ -17,7 +18,7 @@ void encodings() {
     u16[5] wide = "hello"; // OK: UTF-16
     u32[2] chinese = "中文"; // OK: UTF-32
     u16![5] writable = "hello"; // OK: The elements can carry type attributes.
-    auto plain = "hello"; // OK: `u8[5]` without an expected type.
+    auto plain = "hello"; // OK: `u8[]` without an expected type.
     u8[6] chineseBytes = "中文"; // OK: Each character takes 3 bytes in UTF-8.
     u16[2] smile = "😀"; // OK: One surrogate pair.
     u16[1] tooShort = "😀"; // Error: The literal has 2 UTF-16 code units, but the type has 1.
@@ -30,12 +31,20 @@ void encodings() {
 void comparedLiterals(u8[] word, u16[] wideWord, i16[] signed, u32 letter, u16 unit, u8[1] single) {
     bool narrow = word == "if"; // OK: UTF-8
     bool wide = "if" == wideWord; // OK: UTF-16, whichever operand is the literal.
-    bool literals = "a" == "a"; // OK: `true`. Both are `u8[1]`.
-    bool wrongElements = signed == "if"; // Error: Can't compare `i16[]` with `u8[2]`.
+    bool literals = "a" == "a"; // OK: `true`. Both are `u8[]`.
+    bool wrongElements = signed == "if"; // Error: Can't compare `i16[]` with `u8[]`.
     bool middle = letter == '中'; // OK: The literal is a `u32`.
     bool range = letter >= '一' && letter <= '龥'; // OK
     bool tooLarge = unit == '😀'; // Error: `😀` takes 2 UTF-16 code units.
     bool byte = unit == '\x41'; // Error: `\x` can only be used in a character literal of type `u8`.
+}
+
+void comparedBranches(u16[] word, u8[3] bytes, u8[] text, bool flag) {
+    bool either = word == (if (flag) "a" else "abc"); // OK: Both literals are `u16[]`.
+    auto answer = if (flag) "yes" else "no"; // OK: `u8[]`.
+    auto mixed = if (flag) "yes" else text; // OK: `u8[]`.
+    auto copied = if (flag) "yes" else bytes; // Error: The branches are a `u8[]` and a `u8[3]`, and neither converts to the other.
+    u8[3] expected = if (flag) "yes" else bytes; // OK: The expected type makes the literal an array.
 }
 
 usize units<usize N>(u16[N] text) => N;
@@ -49,13 +58,29 @@ void takeText(u8[] text) {}
 void takeWide(u16[] text) {}
 
 void sliceLiterals() {
-    takeText("hello"); // OK: The expected type `u8[]` makes the literal a slice of 5 code units.
+    takeText("hello"); // OK: A slice of 5 code units.
     takeWide("hello"); // OK: A `u16[]` of 5 UTF-16 code units.
     u8[] name = "AOO"; // OK: The code units are stored for the whole run of the program.
     u8![] buffer = "abc"; // Error: The code units of a literal can't be changed, so the slice can't have mutable elements.
     i16[] signed = "abc"; // Error: A string literal can only be encoded as `u8`, `u16` or `u32` elements.
     u8[5] bytes = "hello"; // OK
-    u8[] view = bytes; // Error: Only a literal becomes a slice. An array doesn't convert to a slice, so write `bytes[..]`.
+    u8[] view = bytes; // Error: An array doesn't convert to a slice, so write `bytes[..]`.
+    auto! title = "oak"; // OK: A mutable `u8[]`.
+    title = "birch"; // OK: The length of a slice isn't part of its type.
+    title[0] = 'B'; // Error: The elements of a `u8[]` are immutable.
+    u8[auto]! letters = "oak"; // OK: A `u8[3]` of its own.
+    letters[0] = 'O'; // OK
+}
+
+u8[] trimmed() => "  oak  ".trim(); // OK: The result refers to the code units of the literal, which are stored for the whole run of the program.
+
+void show<type T>(T value) {}
+usize lengthOf<type T, usize N>(T[N] items) => N;
+
+void deducedLiterals() {
+    show("abc"); // OK: `T` is `u8[]`.
+    show<u8[3]>("abc"); // OK: The expected type is an array.
+    usize three = lengthOf("abc"); // OK: `T` is `u8` and `N` is `3`.
 }
 
 void openWide(u16* path) {}

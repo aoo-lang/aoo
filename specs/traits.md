@@ -201,10 +201,11 @@ trait Counted in type Y~>type R {
     }
 }
 
-void hashes(u8[] text, ~u32~>void numbers) {
-    u64 a = "ab".hash(); // OK: `"ab"` is a `u8[2]`, so `N` is `2`.
+void hashes(u8[] text, u8[2] key, ~u32~>void numbers) {
+    u64 a = "ab".hash(); // OK: `"ab"` is a `u8[]`, so `T` is `u8`.
     u64 b = text.hash(); // OK
-    u64 c = numbers.count(); // OK: `Y` is `u32` and `R` is `void`.
+    u64 c = key.hash(); // OK: `N` is `2`.
+    u64 d = numbers.count(); // OK: `Y` is `u32` and `R` is `void`.
 }
 ```
 

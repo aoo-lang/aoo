@@ -197,7 +197,7 @@ void literals(u16 count) {
     u8 small = 300; // Error: `300` is out of the range of `u8`.
     auto zero = 0; // Error: `0` has no type. Write `0u64` or an explicit type.
     auto half = 0.5; // Error: `0.5` has no type. Write `0.5f64` or an explicit type.
-    auto name = "aoo"; // OK: `u8[3]`.
+    auto name = "aoo"; // OK: `u8[]`.
 }
 ```
 
@@ -209,9 +209,9 @@ A string literal is written between double quotes `"`, optionally preceded by pr
 
 ### Encoding
 
-The text of a literal is UTF-8 in the source ([Source text](#source-text)). Without an expected type, a literal is encoded in UTF-8: `"..."` and `r"..."` have the type `u8[N]`, where `N` is the number of bytes, and `c"..."` and `cr"..."` have the type `u8*` and end with one `u8` of value `0` ([C strings](#c-strings)).
+The text of a literal is UTF-8 in the source ([Source text](#source-text)). Without an expected type, a literal is encoded in UTF-8: `"..."` and `r"..."` have the type `u8[]`, and `c"..."` and `cr"..."` have the type `u8*` and end with one `u8` of value `0` ([C strings](#c-strings)).
 
-When the literal has an expected type, the element type of the expected type chooses the encoding. The expected type is known in the same places as for a bare variant name ([Expected type](expressions.md#expected-type)), such as the initializer of a declaration with an explicit type and an argument for a parameter whose type is known after deduction ([Deduction order](compile-time.md#deduction-order)):
+When the literal has an expected type, the element type of the expected type chooses the encoding, and a literal without the prefix `c` is an array if the expected type is an array type, and a slice otherwise. The expected type is known in the same places as for a bare variant name ([Expected type](expressions.md#expected-type)), such as the initializer of a declaration with an explicit type and an argument for a parameter whose type is known after deduction ([Deduction order](compile-time.md#deduction-order)):
 
 | Expected type | Encoding | Terminator of `c"..."` |
 |---|---|---|
@@ -221,14 +221,16 @@ When the literal has an expected type, the element type of the expected type cho
 
 The elements can carry type attributes, as in `u16![N]`, and the expected pointer type of `c"..."` can be nullable, as in `u8*?` for a parameter of a C function ([Calling C functions](c-interop.md#calling-c-functions)), in which case the literal has that type. Any other expected element type, such as `i16` or `u64`, is a compile error. `N` is the number of code units, that is the number of elements, and it must be equal to the length of the expected type. A character outside the Basic Multilingual Plane takes two code units in UTF-16, a surrogate pair, so `u16[2] smile = "😀";` is valid and `u16[1] smile = "😀";` is a compile error. The length can be left to the literal with `auto`, as in `u16[auto] smile = "😀";` ([Arrays](types.md#arrays)). The code units are ordinary integers in the byte order of the target platform, and no byte order mark is added.
 
-When the expected type is a slice, as for a parameter `u8[] path` in `open("a.txt")`, the literal has that slice type, and its length is the number of code units. Its code units are stored once for the whole run of the program, like a global variable ([Global variables](program.md#global-variables)), so the slice stays valid wherever it's passed or stored. Every use of the literal sees the same code units, so they can't be changed: an expected slice with mutable elements, as in `u8![] buffer = "abc";`, is a compile error. This applies only to a literal: an array value never converts to a slice ([Implicit conversions](expressions.md#implicit-conversions)), so `u8[] s = bytes;` for a `u8[5] bytes` is a compile error, and `bytes[..]` is written instead.
+The length of a literal that is a slice is the number of code units. Its code units are stored once for the whole run of the program, like a global variable ([Global variables](program.md#global-variables)), so the slice stays valid wherever it's passed or stored, and so does a slice made from it, such as the result of `"  oak  ".trim()`. Every use of the literal sees the same code units, so they can't be changed: an expected slice with mutable elements, as in `u8![] buffer = "abc";`, is a compile error.
+
+Where an array is expected, the literal is a value of that array type, as in `u8[auto]! name = "oak";`, which declares an array of its own whose elements can be changed. There's no other way to make an array from a literal, so `auto! name = "oak";` declares a mutable slice, and `name[0] = 'O';` is a compile error for it. This choice exists only for a literal: an array value never converts to a slice ([Implicit conversions](expressions.md#implicit-conversions)), so `u8[] s = bytes;` for a `u8[5] bytes` is a compile error, and `bytes[..]` is written instead.
 
 Only the element type has to be known to choose the encoding. The length always comes from the literal, and is then checked against the expected type or used to deduce a length that isn't known yet:
 
 1. An argument is encoded for the type of its parameter, also when that type is deduced from other arguments or from the expected type of the call ([Deduction order](compile-time.md#deduction-order)). If only the length is still unknown, the literal gives it, so `wide("中")` for `void wide<usize N>(u16[N] text)` passes a `u16[1]`.
-2. In a comparison, a string literal is encoded for the element type of the other operand if that is an array or a slice of `u8`, `u16` or `u32` elements, as in `word == "if"` for a `u16[] word`. The lengths can be different ([Comparison operators](expressions.md#comparison-operators)).
+2. In a comparison, a string literal is encoded for the element type of the other operand if that is an array or a slice of `u8`, `u16` or `u32` elements, as in `word == "if"` for a `u16[] word`. The other operand gives nothing else, so the literal is a slice even if that operand is an array. The lengths can be different ([Comparison operators](expressions.md#comparison-operators)).
 
-If nothing gives the element type, the literal is a `u8[N]`. This includes the initializer of a declaration with `auto`, a comparison of two literals, and an argument whose parameter type can only be deduced from the literal itself, even if the parameter type is a slice such as `T[]` ([Comptime argument deduction](compile-time.md#comptime-argument-deduction)).
+If nothing gives the element type, it's `u8`. So the literal is a `u8[]` in the initializer of a declaration with `auto`, in a comparison of two literals, and as an argument whose parameter type can only be deduced from the literal itself, such as `T value` or `T[] items`. For a parameter of an array type such as `T[N] items`, it's a `u8[N]` ([Comptime argument deduction](compile-time.md#comptime-argument-deduction)).
 
 The names produced by reflection follow the same rules as string literals ([Reflection items](reflection.md#reflection-items)). The pieces of a formatted string are encoded for the comptime parameter that receives them ([Formatted strings](#formatted-strings)).
 
@@ -260,13 +262,13 @@ r#"contains "quotes""#
 r##"contains "# fragment"##
 ```
 
-A raw string can span several lines. Its data holds the line breaks exactly as the file writes them, `\r\n` in a file with CRLF line breaks and `\n` in a file with LF line breaks, and the lexer doesn't normalize them. The difference can be observed in the length of the resulting `u8[N]`, or in the number of code units of the literal's encoding ([Encoding](#encoding)).
+A raw string can span several lines. Its data holds the line breaks exactly as the file writes them, `\r\n` in a file with CRLF line breaks and `\n` in a file with LF line breaks, and the lexer doesn't normalize them. The difference can be observed in the length of the literal, which is the number of code units of its encoding ([Encoding](#encoding)).
 
 ### C strings
 
 A C string `c"..."` ends with one code unit of value `0`, which the compiler appends. Without an expected type, it has the type `u8*`. With an expected type of `u16*` or `u32*`, or of one of these made nullable, as in `u16*?`, it's encoded in UTF-16 or UTF-32 and ends with a code unit of value `0` of that width ([Encoding](#encoding)).
 
-Its code units, including the terminator, are stored once for the whole run of the program, like those of a literal of a slice type ([Encoding](#encoding)), so the pointer stays valid wherever it's passed or stored. They can't be changed, so an expected pointer type with a mutable pointee, as in `u8!* p = c"abc";`, is a compile error. A C function that takes such a pointer without modifying the string is given `c"abc" as u8!*` ([Calling C functions](c-interop.md#calling-c-functions)). Writing through that pointer is undefined behavior ([Modifying immutable objects](ownership.md#modifying-immutable-objects)).
+Its code units, including the terminator, are stored once for the whole run of the program, like those of a literal that is a slice ([Encoding](#encoding)), so the pointer stays valid wherever it's passed or stored. They can't be changed, so an expected pointer type with a mutable pointee, as in `u8!* p = c"abc";`, is a compile error. A C function that takes such a pointer without modifying the string is given `c"abc" as u8!*` ([Calling C functions](c-interop.md#calling-c-functions)). Writing through that pointer is undefined behavior ([Modifying immutable objects](ownership.md#modifying-immutable-objects)).
 
 A C string can't contain the character `U+0000` in any form, whether it's written as `\0`, `\x00` or `\u{0}`, because the terminator marks its end.
 
@@ -297,7 +299,7 @@ A character literal is written between single quotes `'`, as in `'a'` or `'\n'`,
 u8[5] bytes = "hello"; // UTF-8
 u16[5] wide = "hello"; // UTF-16
 u32[auto] chinese = "中文"; // u32[2]
-auto plain = "hello"; // u8[5]
+auto plain = "hello"; // u8[]
 u32 middle = '中';
 
 void openWide(u16* path) {...}
