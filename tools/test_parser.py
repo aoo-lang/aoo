@@ -225,6 +225,59 @@ def check_precedence(executable: Path) -> None:
         check(source.encode()[slice(*leaf.span)] == operator, f"incorrect grouping for {operator!r}")
 
 
+def check_nested_type_groups(executable: Path) -> None:
+    positions = (
+        "type Alias = TYPE;",
+        "void accept(TYPE value) {}",
+        "TYPE? produce() => void;",
+        "type Record { public TYPE field; }",
+        "void cast() { auto converted = value as TYPE; }",
+        "void local() { TYPE? pointer = void; }",
+        "void closure() { auto fn = [] TYPE() => value; }",
+        "type Applied = Box<TYPE>;",
+        "type Callback = []void(TYPE);",
+    )
+    types = (
+        ("((u8..u8)~>void)*", {"RangeType", "IteratorType", "PointerType"}),
+        ("((u8)*)", {"PointerType"}),
+        ("((u8~>void)[])*", {"IteratorType", "SliceType", "PointerType"}),
+    )
+    for written, kinds in types:
+        for position in positions:
+            source = position.replace("TYPE", written)
+            tree, codes, _ = literal(executable, source)
+            check(not codes and kinds <= {node.kind for node in tree.nodes}, f"{source}: {codes}")
+
+    def structure(tree: Tree, source: str, index: int) -> object:
+        node = tree.nodes[index]
+        if node.leaf:
+            return node.kind, source[slice(*node.leaf.span)]
+        return node.kind, tuple(structure(tree, source, child) for child in node.children)
+
+    target, _ = types[0]
+    direct = f"type Alias = {target};"
+    applied = f"type Alias = Box<{target}>;"
+    direct_tree, direct_errors, _ = literal(executable, direct)
+    applied_tree, applied_errors, _ = literal(executable, applied)
+    check(not direct_errors and not applied_errors, f"{direct_errors}, {applied_errors}")
+    declaration = child_of_kind(direct_tree, direct_tree.root, "TypeAlias")
+    argument = next(index for index, node in enumerate(applied_tree.nodes) if node.kind == "ComptimeArgument")
+    direct_pointer = child_of_kind(direct_tree, declaration, "PointerType")
+    applied_pointer = child_of_kind(applied_tree, argument, "PointerType")
+    check(structure(direct_tree, direct, direct_pointer) == structure(applied_tree, applied, applied_pointer),
+          "Alias and compile-time argument parsed the same type differently")
+
+    trait, codes, _ = literal(executable, "trait Combined = ((X | Y) & X);")
+    check(not codes and sum(node.kind == "GroupedTrait" for node in trait.nodes) == 2
+          and {"TraitUnion", "TraitIntersection"} <= {node.kind for node in trait.nodes}, repr(codes))
+    plain, codes, _ = literal(executable, "type Plain = ((u8..u8))*;")
+    check(not codes and any(node.kind == "RangeType" for node in plain.nodes), repr(codes))
+    values, codes, _ = literal(executable, "void use() { (f)(x); (a) * b; }")
+    check(not codes and {"CallExpression", "BinaryExpression"} <= {node.kind for node in values.nodes}, repr(codes))
+    arguments, codes, _ = literal(executable, "type C = Box<((f)(x)), ((a) * b)>;")
+    check(not codes and {"CallExpression", "BinaryExpression"} <= {node.kind for node in arguments.nodes}, repr(codes))
+
+
 def check_arrow_after_arguments(executable: Path) -> None:
     for source, expected, argument_lists in (
         ("u8 code<type T>(T value) if small<T> => 1;", {"DeclCondition", "ExpressionBody"}, 1),
@@ -764,6 +817,7 @@ def main() -> int:
     checks = CheckRunner(options.jobs)
     tasks = [
         task(check_precedence, executable),
+        task(check_nested_type_groups, executable),
         task(check_arrow_after_arguments, executable),
         task(check_cli, executable),
         task(check_disambiguation, executable),

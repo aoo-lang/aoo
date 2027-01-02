@@ -51,7 +51,23 @@ namespace AOO::Frontend::detail {
         }
 
         inline void comptimeArgument() {
-            parseExpression(If, {false, true});
+            const Context context{.comptime = true};
+            // Use the ordinary type tree for a nested group that cannot be a
+            // value. Preserve expression parsing for calls and multiplication.
+            if (!inLookAhead() && at("(") && text(1) == "(" && groupedTypeContinues(afterGroup(1))) {
+                const auto count = diagnosticCount();
+                auto end = position();
+                const bool typeOnly = lookAhead([&] {
+                    const auto parsed = parseExpression(If, context);
+                    end = position();
+                    return parsed.canBeType && parsed.typeOnly && diagnosticCount() == count;
+                });
+                if (typeOnly && lookAhead([&] { return parseType(context) && position() == end && diagnosticCount() == count; })) {
+                    parseType(context);
+                    return;
+                }
+            }
+            parseExpression(If, context);
         }
 
         inline void traitArguments() {
@@ -541,8 +557,16 @@ namespace AOO::Frontend::detail {
             return true;
         }
 
+        inline bool groupedTypeContinues(std::size_t after) const {
+            if (!after) return false;
+            const auto next = text(after);
+            const bool suffix = adjacent(after) && oneOf(next, {"*", "?", "!", "[", "(", ":", ".", "->"});
+            const bool selection = kind(after) == TokenKind::Label && (expansionDepth || (adjacent(after) && text(after + 1) != ":"));
+            return suffix || selection || oneOf(next, {"~>", "..", "..="});
+        }
+
         inline void traitAtom() {
-            if (at("(")) {
+            if (at("(") && !groupedTypeContinues(afterGroup(0))) {
                 auto nesting = nest();
                 bump();
                 traitTerms(true);
