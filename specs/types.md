@@ -106,7 +106,7 @@ For a multi-token postfix type construct, the first token is its introducer. The
 
 No trivia is allowed between the last token of the left operand and the introducer of a postfix type construct. Trivia inside a multi-token postfix type construct follows the ordinary trivia rules ([Trivia](lexical.md#trivia)), so it doesn't affect whether the construct is considered to be attached to the left operand. For example, `Type [N]` is invalid because of the trivia ` ` between `Type` and `[`, but `Type[N]` and `Type[ N ]` are valid; `Type *` in `Type * value` is invalid (the whole expression would be parsed as a multiplication expression) because of the trivia ` ` in `Type *`, but `Type* value` and `Type*value` are valid and equivalent.
 
-Postfix type constructs have higher precedence than every non-postfix type-expression construct and associate from left to right. The result of each construct is the left operand of the next one. Applying a construct to a type for which it is not defined is a compile error.
+Postfix type constructs have higher precedence than every non-postfix type-expression construct and associate from left to right. The result of each construct is the left operand of the next one. Applying a construct to a type for which it is not defined is a compile error. So is applying one to `auto`, except for the `!` of a mutable variable ([Variable declarations](statements.md#variable-declarations)).
 
 ### Closure type construct
 

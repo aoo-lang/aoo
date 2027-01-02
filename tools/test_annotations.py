@@ -32,6 +32,8 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
+    # The rules about where `auto` can be written aren't complete yet.
+    "statements/variable_declarations.aoo": {16: {26, 27, 35}},
 }
 # Generator/iteration diagnostics are checked as exact sets to catch errors on nearby positive cases
 # and extra errors after recovering from a malformed loop head. Holes are filtered below.

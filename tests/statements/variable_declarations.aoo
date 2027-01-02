@@ -11,3 +11,25 @@ void several(u8* p, u8* q) {
     u8 g = g; // Error: `g` isn't visible in its own initializer.
     Text first = makeText(), second = first; // OK: `first` is moved into `second`.
 }
+
+void deduced(u8 count, u8* p, u8*? q, u8!* m, u8[] slice, u8[2] pair) {
+    auto copy = count; // OK: A `u8`.
+    auto! total = count; // OK: A mutable `u8`.
+    auto pointer = m; // OK: A `u8!*`, so `*pointer` can be assigned.
+    *pointer = 2; // OK
+    auto* a = p; // Error: Only `!` can follow `auto`.
+    auto!* b = m; // Error: Write `auto` or `u8!*`.
+    auto? c = q; // Error
+    auto*? d = p; // Error: Write `u8*?`.
+    auto[] e = slice; // Error
+    auto[2] f = pair; // Error
+    auto[2] g = [1u8, 2u8]; // Error: Write `u8[2]`.
+    auto[auto] h = [1u8, 2u8]; // Error: Only the length can be `auto`.
+    u8[auto] i = [1, 2]; // OK: A `u8[2]`.
+    u8[auto] j = pair; // OK: A `u8[2]`.
+    for auto* item in slice {} // Error
+    if (auto* value = q) {} // Error
+    u8*? k = p as auto*; // Error: Write `auto` or the complete type.
+}
+
+type Deduced = auto; // Error: Nothing gives the type.

@@ -284,7 +284,7 @@ TypeConstruct   = · LABEL
                 | · ":" · PathPart ( · ComptimeArgs )? ; (* reflection items, as in T:type:ElementType *)
 TypeAtom        = TypePathRoot ( · ComptimeArgs )?
                 | "void"
-                | "auto"
+                | "auto"                                (* only as the whole type, or before the "!" of a declared variable *)
                 | "^"                                   (* only as a direct return type, a comptime argument or an operand of == and != *)
                 | "type" "(" Expr ")"
                 | "(" Type ")"

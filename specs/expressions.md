@@ -471,7 +471,7 @@ A type alias is the same type as its original type, so using one in place of the
 
 ### `as`
 
-`value-expr as type-expr` converts a value explicitly. The type expression must evaluate to a concrete type. If it's `auto`, the target type is deduced from the context of the `as` expression, following the same rules as the deduction of `auto` in a declaration, before the conversion is performed.
+`value-expr as type-expr` converts a value explicitly. The type expression must evaluate to a concrete type. If it's `auto`, the target type is deduced from the context of the `as` expression, following the same rules as the deduction of `auto` in a declaration, before the conversion is performed. `auto` can only be the whole target type, so `p as auto*` is a compile error ([Variable declarations](statements.md#variable-declarations)).
 
 `as` never chooses the mutability of a binding, which is chosen by the declaration of the binding that receives the value ([Mutability](ownership.md#mutability)). So `B` can't be written with `!` at its outermost level: `small as u16!` is a compile error directing the user to write `u16! copy = small;`. The type attributes inside a type, the `!` of a pointee or of the elements of a slice and the `?` of a pointer, are changed by rule 2 below ([Changing type attributes](#changing-type-attributes)).
 
