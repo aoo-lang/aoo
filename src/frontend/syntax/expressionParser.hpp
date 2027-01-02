@@ -460,6 +460,13 @@ namespace AOO::Frontend::detail {
 
         inline bool postfixType(Context context, TypeCall calls, bool cast) {
             const auto start = mark();
+            if (kind() == TokenKind::CompilerIdentifier) {
+                const auto path = compilerPath();
+                if (!compilerType(path)) {
+                    invalidCompilerPath(path, false);
+                    return true;
+                }
+            }
             const Context pathContext{.beforeBlock = true, .comptime = context.comptime, .beforeDeclarationBody = true};
             if (implementationArguments == ImplementationArguments::Target && beginsImplementationParameter()) {
                 const ArgumentContext ordinary(implementationArguments, ImplementationArguments::None);
@@ -468,13 +475,6 @@ namespace AOO::Frontend::detail {
             } else if (const auto colon = valuePathColon(pathContext, calls)) {
                 postfix(pathContext, colon);
             } else if (kind() == TokenKind::Identifier || kind() == TokenKind::CompilerIdentifier || at("\"C\"") || moduleRoot()) {
-                if (kind() == TokenKind::CompilerIdentifier && !compilerPath().definition) {
-                    const auto path = compilerPath();
-                    unavailableCompilerPath(path);
-                    for (std::size_t i = 0; i < path.end; ++i) bump();
-                    finish(start, CSTKind::Error);
-                    return true;
-                }
                 bump();
                 namedComptime(context, !cast);
                 finish(start, CSTKind::NamedType);
@@ -1070,7 +1070,7 @@ namespace AOO::Frontend::detail {
             auto nesting = nest();
             const auto captures = mark();
             expect("[");
-            if (!at("]")) list([this] { capture(); }, [this] { return at("]"); });
+            list([this] { capture(); }, [this] { return at("]"); }, ModifierSite::ParameterOrCapture);
             expect("]");
             finish(captures, CSTKind::CaptureList);
             parseType({}, TypeCall::None);
@@ -1083,7 +1083,6 @@ namespace AOO::Frontend::detail {
         }
 
         inline void capture() {
-            ignoredModifiers();
             const auto start = mark();
             if ((kind() == TokenKind::Identifier || kind() == TokenKind::Keyword) && oneOf(text(1), {",", "]"})) {
                 derived().declarationName();

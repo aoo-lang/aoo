@@ -81,7 +81,9 @@ namespace AOO::Frontend::detail {
         }
 
         [[nodiscard]] inline SourceRange tokenRange(std::size_t lookahead) const { return tokenAt(lookahead).range; }
+        [[nodiscard]] inline SourceRange previousRange() const { return previous; }
         [[nodiscard]] inline std::size_t previousEnd() const { return previous.end; }
+        inline void restorePrevious(SourceRange range) { previous = range; }
 
         [[nodiscard]] inline bool lineBreakBefore() const {
             return source.bytes().substr(previous.end, currentRange().begin - previous.end).find_first_of("\r\n")

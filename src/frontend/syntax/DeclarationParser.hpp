@@ -211,7 +211,8 @@ namespace AOO::Frontend::detail {
         }
 
         inline bool beginsFunction() {
-            if (kind() != TokenKind::Identifier && !compilerType() && !at("auto") && !at("void") && !at("^") && !at("(") && !at("[") && !(at("type") && text(1) == "(") && !cRoot() && !moduleRoot()) {
+            if (kind() != TokenKind::Identifier && !(kind() == TokenKind::CompilerIdentifier && compilerType(compilerPath()))
+                && !oneOf(text(), {"auto", "void", "^", "(", "["}) && !(at("type") && text(1) == "(") && !cRoot() && !moduleRoot()) {
                 return false;
             }
             return lookAhead([&] {
@@ -242,26 +243,6 @@ namespace AOO::Frontend::detail {
 
         inline bool cRoot(std::size_t lookahead = 0) const {
             return kind(lookahead) == TokenKind::String && text(lookahead) == "\"C\"";
-        }
-
-        inline bool compilerType() const {
-            if (kind() != TokenKind::CompilerIdentifier) return false;
-            const auto* item = compilerPath().definition;
-            return item && item->form == CompilerIdentifierForm::Type;
-        }
-
-        inline void compilerDeclaration() {
-            const auto start = mark();
-            const auto lineEnd = source.bytes().find('\n', currentRange().begin);
-            const auto path = compilerPath();
-            if (!path.definition) unavailableCompilerPath(path);
-            else error("parse.compiler-declaration", "This compiler identifier cannot be used as a declaration modifier.", path.range);
-            for (std::size_t i = 0; i < path.end; ++i) bump();
-            while (!eof() && !at("}") && currentRange().begin < lineEnd) {
-                if (eat(";")) break;
-                bump();
-            }
-            finish(start, CSTKind::Error);
         }
 
         inline void importDecl(bool reexport) {
@@ -391,9 +372,8 @@ namespace AOO::Frontend::detail {
             if (expect("(")) {
                 std::size_t index = 0;
                 bool sawReceiver = false;
-                while (!eof() && !at(")") && !at("{") && !at("=>") && !at(";")) {
+                while (itemAfterModifiers(ModifierSite::ParameterOrCapture, {")", "{", "=>", ";"})) {
                     const auto before = position();
-                    ignoredModifiers();
                     if (at("self") || (at("~") && text(1) == "self")) {
                         if (receiverPosition == ReceiverPosition::None) {
                             error("parse.receiver-context", "A receiver is only allowed in a member function.");

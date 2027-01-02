@@ -12,7 +12,7 @@ namespace AOO::Frontend::detail {
 
         inline ParseResult parseFile() {
             if (moduleDeclaration()) moduleDecl();
-            while (!eof()) {
+            while (itemAfterModifiers(ModifierSite::TopLevel, {})) {
                 const auto item = checkpoint();
                 try {
                     topLevelItem();
@@ -156,7 +156,7 @@ namespace AOO::Frontend::detail {
         inline void topLevelBlock() {
             conditionalBlock(CSTKind::TopLevelBlock, CSTKind::CompilerStatement, [&] {
                 if (!expect("{")) return;
-                while (!eof() && !at("}")) {
+                while (itemAfterModifiers(ModifierSite::TopLevel, {"}"})) {
                     const auto before = position();
                     topLevelItem();
                     advanceOnFailure(before);
@@ -180,7 +180,6 @@ namespace AOO::Frontend::detail {
         }
 
         inline void topLevelItem() {
-            ignoredModifiers();
             if (at("if")) {
                 topLevelIf();
                 return;
@@ -191,10 +190,6 @@ namespace AOO::Frontend::detail {
                 expression();
                 expect(";");
                 finish(start, CSTKind::CompilerStatement);
-                return;
-            }
-            if (kind() == TokenKind::CompilerIdentifier && !compilerType()) {
-                compilerDeclaration();
                 return;
             }
             if (at("import")) {
@@ -274,10 +269,6 @@ namespace AOO::Frontend::detail {
         }
 
         inline void typedDeclaration(DeclContext context, bool cExport = false, bool explicitVisibility = false, SourceRange* nameSite = nullptr) {
-            if (kind() == TokenKind::CompilerIdentifier && !compilerType()) {
-                compilerDeclaration();
-                return;
-            }
             const auto start = mark();
             if (at("op")) {
                 if (explicitVisibility) error("parse.operator-visibility", "Operator functions have no visibility.");
@@ -415,13 +406,12 @@ namespace AOO::Frontend::detail {
         inline void enumBody() {
             auto body = nest();
             if (expect("{")) {
-                if (at("...") && text(1) == "}") {
-                    takeHole();
-                }
-                else {
-                    ignoredModifiers();
-                    if (at("dup")) member(DeclContext::Enum);
-                    enumBodyItems();
+                if (itemAfterModifiers(ModifierSite::Member, {"}"})) {
+                    if (at("...") && text(1) == "}") takeHole();
+                    else {
+                        if (at("dup")) member(DeclContext::Enum);
+                        enumBodyItems();
+                    }
                 }
                 expect("}");
             }
@@ -433,9 +423,8 @@ namespace AOO::Frontend::detail {
             bool afterComma = enumVariants(sawVariant, sawFailureSection);
             bool afterMember = false, memberAfterComma = false, reportedOrder = false;
             std::optional<SourceRange> firstMember;
-            while (!eof() && !at("}")) {
+            while (itemAfterModifiers(ModifierSite::Member, {"}"})) {
                 const auto before = position();
-                ignoredModifiers();
                 if (afterMember && firstMember && beginsLateEnumVariant(!sawVariant || memberAfterComma)) {
                     if (!reportedOrder) {
                         error("parse.enum-member-order", "Write this member after the variants.", *firstMember);
@@ -458,8 +447,7 @@ namespace AOO::Frontend::detail {
 
         inline bool enumVariants(bool& sawVariant, bool& sawFailureSection) {
             bool trailingComma = false;
-            while (!eof() && !at("}")) {
-                ignoredModifiers();
+            while (itemAfterModifiers(ModifierSite::Member, {"}"})) {
                 if (at("else") && text(1) == ":") {
                     if (sawFailureSection) error("parse.enum-failure-section", "An enum has at most one failure section.");
                     sawFailureSection = true;
@@ -467,6 +455,7 @@ namespace AOO::Frontend::detail {
                     bump();
                     bump();
                     finish(marker, CSTKind::FailureSection);
+                    if (!itemAfterModifiers(ModifierSite::Member, {"}"})) break;
                 }
                 if (kind() != TokenKind::Identifier || beginsEnumMember()) break;
                 enumVariant();
@@ -496,6 +485,7 @@ namespace AOO::Frontend::detail {
                 if (at("else") && text(1) == ":") {
                     bump();
                     bump();
+                    modifiers(ModifierSite::Member);
                 }
                 if (kind() != TokenKind::Identifier || beginsEnumMember()) return false;
                 const auto errors = diagnosticCount();
@@ -594,6 +584,7 @@ namespace AOO::Frontend::detail {
         inline void memberBody(DeclContext context, std::string_view open, std::string_view close) {
             auto nesting = nest();
             if (expect(open)) {
+                modifiers(ModifierSite::Member);
                 if (at("...") && text(1) == close) takeHole();
                 else members(context, close);
                 expect(close);
@@ -602,9 +593,8 @@ namespace AOO::Frontend::detail {
         }
 
         inline void members(DeclContext context, std::string_view close) {
-            while (!eof() && !at(close)) {
+            while (itemAfterModifiers(ModifierSite::Member, {close})) {
                 const auto before = position();
-                ignoredModifiers();
                 declaration(context);
                 advanceOnFailure(before);
             }
@@ -847,11 +837,12 @@ namespace AOO::Frontend::detail {
 
         inline void blockContents() {
             if (!expect("{")) return;
+            modifiers(ModifierSite::Statement);
             if (at("...") && text(1) == "}") {
                 takeHole();
             }
             else {
-                while (!eof() && !at("}")) {
+                while (itemAfterModifiers(ModifierSite::Statement, {"}"})) {
                     if (at("import") || at("export") || visibility() || moduleDeclaration() || at("enum") || beginsFunction()) break;
                     const auto before = position();
                     statement();
@@ -862,7 +853,6 @@ namespace AOO::Frontend::detail {
         }
 
         inline void statement(bool braced = true) {
-            if (braced) ignoredModifiers();
             const auto position = braced ? UnwrapPosition::Ordinary : UnwrapPosition::Unbraced;
             const auto start = mark();
             if (kind() == TokenKind::Label && text(1) == ":" && text(2) != "match") {
@@ -926,7 +916,8 @@ namespace AOO::Frontend::detail {
 
         inline void controlledStatement(bool branch = false) {
             const auto start = checkpoint();
-            ignoredModifiers();
+            modifiers(ModifierSite::Statement);
+            const auto item = position();
             const auto begin = currentRange().begin;
             if (at("{")) {
                 if (branch) branchBlock();
@@ -937,7 +928,7 @@ namespace AOO::Frontend::detail {
                     error("parse.unbraced-declaration", "A declaration used as the body needs braces.");
                 statement(false);
             }
-            if (branch) guardDiagnostics(start, {source.id(), begin, previousEnd()});
+            if (branch && item != position()) guardDiagnostics(start, {source.id(), begin, previousEnd()});
         }
 
         inline void ifStatement(std::size_t start) {

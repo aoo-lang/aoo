@@ -18,7 +18,7 @@ from lsp_checks.completion import (
 )
 from navigation_checks.support import Token, definition, hover_text, point, span, token_map
 from lsp_checks.diagnostics import (
-    empty_compiler_messages, unreachable, generic_bodies, structured_diagnostics, type_alias_recovery,
+    compiler_modifier_positions, empty_compiler_messages, unreachable, generic_bodies, structured_diagnostics, type_alias_recovery,
     trait_query_recovery, dependent_type_recovery, value_if_blocks, trait_variant_names,
 )
 from lsp_checks.fixes import named_argument_fixes, label_separator_fixes, formatted_brace_fixes, redundant_dup_fixes, trait_import_fixes
@@ -419,6 +419,7 @@ def main() -> None:
         isolated(c_headers, compiler),
         isolated(crt_header_configuration, compiler),
         isolated(structured_diagnostics, compiler),
+        isolated(compiler_modifier_positions, compiler),
         isolated(empty_compiler_messages, compiler),
         isolated(unreachable, compiler),
         isolated(value_if_blocks, compiler),

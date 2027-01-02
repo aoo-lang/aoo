@@ -32,9 +32,6 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
-    # A modifier of another compiler isn't ignored yet if nothing follows it, and a compiler identifier
-    # in place of a type or a modifier isn't reported as such.
-    "compiler-identifiers/forms_and_positions.aoo": {16: {58, 59, 60, 61, 62, 63, 64, 65, 68, 69, 70, 71, 74}},
     # The lexer still checks the arguments of ignored extensions.
     "compiler-identifiers/ignored_text.aoo": {16: {2, 3, 4, 6, 7, 10, 11, 15}},
 }
@@ -78,9 +75,9 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     },
     "compiler-identifiers/forms_and_positions.aoo": {
         "parse.postfix-adjacency": {4}, "parse.expected-token": {11, 46}, "parse.declarator-initializer": {12},
-        "parse.compiler-declaration": {49, 52, 53, 54, 55}, "type.compiler-item": {14}, "type.unknown-name": {45, 48},
+        "parse.compiler-declaration": {6, 49, 52, 53, 54, 55, 68, 69, 70, 71}, "type.compiler-item": {14}, "type.unknown-name": {45, 48},
     },
-    "compiler-identifiers/names_and_modules.aoo": {"parse.": {7}, "type.compiler-item": {8}},
+    "compiler-identifiers/names_and_modules.aoo": {"parse.compiler-declaration": {6}, "parse.": {7}, "type.compiler-item": {8}},
     "compile-time/conditional_declarations.aoo": {"type.unknown-name": {69}, "parse.": {57}, "type.declaration-condition": {13, 14, 21, 29, 31, 35, 36, 37, 47}},
     "compile-time/compile_time_if.aoo": {"type.unknown-member": {37, 58}, "type.array-reflection": {66}},
     "compile-time/parametric_constants.aoo": {"type.constant-arguments": {25}},

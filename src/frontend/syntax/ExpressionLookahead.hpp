@@ -44,6 +44,7 @@ namespace AOO::Frontend::detail {
 
         struct CompilerPath {
             std::size_t end;
+            std::size_t definitionEnd;
             SourceRange range;
             const CompilerIdentifier* definition;
             CompilerIdentifierOrigin origin;
@@ -58,10 +59,12 @@ namespace AOO::Frontend::detail {
                 end += 2;
             }
             const bool qualified = end > offset + 1;
+            const auto definitionEnd = offset + (qualified ? 3 : 1);
             const auto root = text(offset);
             const auto* item = compilerIdentifier(root, qualified ? text(offset + 2) : std::string_view{});
-            if (end > offset + 3 && item && item->form == CompilerIdentifierForm::Call) item = nullptr;
-            return {end, {source.id(), tokenRange(offset).begin, tokenRange(end - 1).end}, item, compilerIdentifierOrigin(root, qualified), modifierPath};
+            if (end > definitionEnd && item && item->form == CompilerIdentifierForm::Call) item = nullptr;
+            return {end, definitionEnd, {source.id(), tokenRange(offset).begin, tokenRange(end - 1).end}, item,
+                compilerIdentifierOrigin(root, qualified), modifierPath};
         }
 
         inline void unavailableCompilerPath(const CompilerPath& path) {
@@ -69,34 +72,94 @@ namespace AOO::Frontend::detail {
                 + diagnosticCode(source.bytes().substr(path.range.begin, path.range.end - path.range.begin)) + ".", path.range);
         }
 
-        inline void ignoredModifiers() {
-            while (kind() == TokenKind::CompilerIdentifier) {
+        inline bool compilerType(const CompilerPath& path) const {
+            if (!path.definition) return false;
+            using enum CompilerIdentifierForm;
+            if (path.definition->form == Type) return true;
+            if (path.definition->form == Value && path.end > path.definitionEnd) return true;
+            // A path can continue from the result of a compiler call.
+            if (path.definition->form != Call || text(path.end) != "(" || !adjacent(path.end)) return false;
+            const auto after = afterGroup(path.end);
+            return after && directPathSeparator(after);
+        }
+
+        inline void consumeCompilerPath(const CompilerPath& path) {
+            for (std::size_t i = 0; i < path.end; ++i) bump();
+        }
+
+        inline bool consumeCompilerArguments() {
+            if (!at("(") || !adjacent()) return true;
+            if (const auto end = afterGroup(0)) {
+                for (std::size_t i = 0; i < end; ++i) bump();
+                return true;
+            }
+            const auto lineEnd = source.bytes().find('\n', currentRange().begin);
+            bump();
+            while (!eof() && !oneOf(text(), {";", "}", "]", ")"}) && currentRange().begin < lineEnd) bump();
+            return false;
+        }
+
+        inline void invalidCompilerPath(const CompilerPath& path, bool modifierSite) {
+            const auto start = mark();
+            const auto first = position().token;
+            if (!path.definition) unavailableCompilerPath(path);
+            else {
+                const auto name = diagnosticCode(source.bytes().substr(path.range.begin, path.range.end - path.range.begin));
+                error("parse.compiler-declaration", name + (modifierSite ? " is neither a type nor a modifier." : " isn't a type."), path.range);
+            }
+            consumeCompilerPath(path);
+            const bool paired = consumeCompilerArguments();
+            const auto node = finish(start, modifierSite ? CSTKind::IgnoredCompilerModifier : CSTKind::Error);
+            // Conditional blocks can retain their parsed bodies when this whole path was recovered.
+            if (paired) markOpaque(node, first, position().token);
+        }
+
+        enum struct ModifierSite { Statement, ParameterOrCapture, Member, TopLevel };
+
+        inline void modifiers(ModifierSite site) {
+            if (kind() != TokenKind::CompilerIdentifier && kind() != TokenKind::Invalid) return;
+            const auto preceding = previousRange();
+            for (;;) {
+                if (kind() == TokenKind::Invalid && at("#")) {
+                    // The lexer has already reported the missing name.
+                    const auto start = mark();
+                    bump();
+                    finish(start, CSTKind::IgnoredCompilerModifier);
+                    continue;
+                }
+                if (kind() != TokenKind::CompilerIdentifier) break;
                 const auto path = compilerPath();
-                if (!path.modifierPath || path.definition || path.origin != CompilerIdentifierOrigin::Foreign) break;
+                const bool foreign = path.modifierPath && !path.definition && path.origin == CompilerIdentifierOrigin::Foreign;
+                if (!foreign && (site == ModifierSite::Statement || compilerType(path)
+                    || (site == ModifierSite::TopLevel && path.definition && path.definition->topLevelStatement))) break;
+                if (!foreign) {
+                    invalidCompilerPath(path, true);
+                    if (site == ModifierSite::Member || site == ModifierSite::TopLevel) eat(";");
+                    continue;
+                }
                 const auto start = mark();
                 const auto first = position().token;
-                for (std::size_t i = 0; i < path.end; ++i) bump();
-                bool paired = true;
-                if (at("(") && adjacent()) {
-                    if (const auto end = afterGroup(0)) {
-                        for (std::size_t i = 0; i < end; ++i) bump();
-                    } else {
-                        paired = false;
-                        error("parse.compiler-modifier-brackets", "An argument list here needs matching brackets.");
-                        const auto lineEnd = source.bytes().find('\n', currentRange().begin);
-                        bump();
-                        while (!eof() && !oneOf(text(), {";", "}", "]", ")"}) && currentRange().begin < lineEnd) bump();
-                    }
+                consumeCompilerPath(path);
+                const auto arguments = currentRange();
+                if (!consumeCompilerArguments()) {
+                    error("parse.compiler-modifier-brackets", "An argument list here needs matching brackets.", arguments);
+                    finish(start, CSTKind::IgnoredCompilerModifier);
+                    continue;
                 }
                 const auto node = finish(start, CSTKind::IgnoredCompilerModifier);
-                if (!paired) return;
                 markOpaque(node, first, position().token);
                 modifierWarning(ignoredCompilerIdentifier, "Ignoring the compiler extension "
                     + diagnosticCode(source.bytes().substr(path.range.begin, path.range.end - path.range.begin)) + ".",
                     {source.id(), path.range.begin, previousEnd()});
             }
+            // Missing-token diagnostics refer to the last token of the retained syntax.
+            restorePrevious(preceding);
         }
 
+        inline bool itemAfterModifiers(ModifierSite site, std::initializer_list<std::string_view> ends) {
+            modifiers(site);
+            return !eof() && !oneOf(text(), ends);
+        }
 
         using Precedence = ExpressionPrecedence;
         using enum ExpressionPrecedence;
@@ -141,8 +204,10 @@ namespace AOO::Frontend::detail {
         }
 
         template<typename Item, typename Done>
-        inline void list(Item item, Done done) {
-            while (!eof() && !done()) {
+        inline void list(Item item, Done done, std::optional<ModifierSite> site = {}) {
+            for (;;) {
+                if (site) modifiers(*site);
+                if (eof() || done()) return;
                 const auto prior = position();
                 item();
                 if (done()) return;

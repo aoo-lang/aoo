@@ -936,6 +936,140 @@ def check_corpus(executable: Path, details: bool) -> None:
     check(not unexpected, "unexpected syntax diagnostics on design lines marked OK:\n" + "\n".join(unexpected))
 
 
+def check_ignored_modifier_positions(executable: Path) -> None:
+    warning = "parse.ignored-compiler-identifier"
+    templates = (
+        ("@ u8 a = 1; @ u8 b = 2; @", True),
+        ("if true { @ u8 a = 1; @ u8 b = 2; @ }", True),
+        ("void g() { @ u8 a = 1; @ u8 b = 2; @ }", True),
+        ("void f(@ u8 a, @ u8 b, @) {}", True),
+        ("type M { void f(self, @ u8 a, @ u8 b, @) {} }", True),
+        ("void g() { auto f = []void(@ u8 a, @ u8 b, @) {}; }", True),
+        ("void g(u8 a, u8 b) { auto f = [@ a, @ b, @]void() {}; }", True),
+        ("type T { @ u8 a; @ u8 b; @ }", True),
+        ("type T [ @ u8 a; @ u8 b; @ ]", True),
+        ("type T [@]", True),
+        ("type T { public: @ u8 a; private: @ u8 b; @ }", True),
+        ("type T { public: @ }", True),
+        ("type T { private: @ }", True),
+        ("trait T { @ u8 a(self); @ u8 b(self); @ }", True),
+        ("trait T { u8 a(self); u8 b(self); } trait T in u8 { @ u8 a(self) => 1; @ u8 b(self) => 2; @ }", True),
+        ("enum E { @ A, @ B @ }", True),
+        ("enum E { @ A, else: @ B @ }", True),
+        ("enum E { A, @ u8 f() => 1; @ u8 g() => 2; @ }", True),
+        ("void f(@) {}", True),
+        ("void g() { auto f = [@]void() {}; }", True),
+        ("void g() { @ }", True),
+        ("if true { @ }", True),
+        ("void g(bool c) { if (c) @ return; }", True),
+        ("@;", False),
+        ("void f(@, u8 a) {}", False),
+        ("void g() { auto f = [@, u8 n = 1]void() {}; }", False),
+        ("void g() { @; }", False),
+        ("void g(bool c) { if (c) @}", False),
+        ("type T { u8 a; @; }", False),
+    )
+    extensions = (("#v:x", ("#v:x",)), ("#v:x(a b)", ("#v:x",)), ("#v:x #v:y(2)", ("#v:x", "#v:y")))
+
+    def issues(source: str, at: int = 0, inserted: int = 0) -> tuple[int, list[tuple[int, str, str, str]], list[str]]:
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        retained, ignored = [], []
+        for header, message in diagnostic_messages(result):
+            position = int(header[3]) - 1
+            if header[7] == warning:
+                ignored.append(message)
+            else:
+                if position >= at + inserted:
+                    position -= inserted
+                retained.append((position, header[6], header[7], message))
+        return result.returncode, retained, ignored
+
+    for template, valid in templates:
+        plain = template.replace("@", "")
+        status, expected, _ = issues(plain)
+        check(status == int(not valid), (plain, expected))
+        for index, marker in enumerate(i for i, char in enumerate(template) if char == "@"):
+            at = marker - index
+            for extension, names in extensions:
+                inserted = extension + " "
+                source = plain[:at] + inserted + plain[at:]
+                actual, retained, ignored = issues(source, at, len(inserted))
+                check((actual, retained, ignored) == (status, expected, [f"Ignoring the compiler extension `{name}`." for name in names]),
+                      (source, expected, retained, ignored))
+
+    broken = "#v:unclosed(4\n#v:next u8 kept = 1;"
+    result = run(executable, "--emit", "types", "--literal-code", broken)
+    check([(int(header[2]), header[7]) for header, _ in diagnostic_messages(result)]
+          == [(1, "parse.compiler-modifier-brackets"), (2, warning)] and b'"name":"kept"' in result.stdout,
+          result.stderr.decode())
+
+
+def check_compiler_identifier_positions(executable: Path) -> None:
+    def expect(source: str, path: str, message: str) -> None:
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        actual = [(int(header[2]), int(header[3]), header[6], header[7], text)
+                  for header, text in diagnostic_messages(result)]
+        expected = [(1, source.index(path) + 1, "error", "parse.compiler-declaration", message)]
+        underlines = [line.split("|", 1)[1].strip() for line in result.stderr.decode().splitlines()
+                      if line.lstrip().startswith("|")]
+        check(result.returncode == 1 and actual == expected and underlines == ["^" + "~" * (len(path) - 1)],
+              (source, result.stderr.decode()))
+
+    for spelling in ('#error("fail")', '#error_if(true, "fail")', '#build:flag("flag")', '#arith:wrapping(3)', '#target:os', '#target'):
+        path = spelling.split("(")[0]
+        modifier = f"`{path}` is neither a type nor a modifier."
+        type_error = f"`{path}` isn't a type."
+        expect(f"void f({spelling}) {{}}", path, modifier)
+        expect(f"u8 f({spelling} u8 a) => a;", path, modifier)
+        expect(f"type M {{ {spelling}; u8 field; }}", path, modifier)
+        expect(f"enum E {{ A, else: {spelling} B }} E f() => E:B;", path, modifier)
+        expect(f"void f(u8 a) {{ auto g = [{spelling} a]u8() => a; }}", path, modifier)
+        expect(f"type L = {spelling};", path, type_error)
+        expect(f"void f() {{ auto a = 1 as {spelling}; }}", path, type_error)
+        expect(f"enum E {{ A({spelling}), B }}", path, type_error)
+        expect(f"enum E as {spelling} {{ A }}", path, type_error)
+        expect(f"void f() {{ auto a = []{spelling} () {{}}; }}", path, type_error)
+    for spelling in ('#eror("fail")', '#target:missing(3)', '#aoo:missing:here(3)'):
+        path = spelling.split("(")[0]
+        message = f"The compiler does not provide `{path}`."
+        expect(f"u8 f({spelling} u8 a) => a;", path, message)
+        expect(f"{spelling}; u8 f() => 1;", path, message)
+        expect(f"type L = {spelling};", path, message)
+    expect('void f() { auto a = 1 as #vendor:Vec(3); }', '#vendor:Vec', 'The compiler does not provide `#vendor:Vec`.')
+    for condition, expected in (("true", ["parse.compiler-declaration", "type.unknown-name", "parse.compiler-declaration"]), ("false", [])):
+        source = (f"void f() {{ if {condition} {{ auto a = 1 as #vendor:Vec(3); auto b = missing; }} }} "
+                  f'if {condition} {{ #build:flag(#vendor:option); u8 good = 1; }}')
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        check(sorted(issue[-1] for issue in diagnostics(result)) == sorted(expected), (source, result.stderr.decode()))
+    for spelling in ('#build:flag("flag")', '#arith:wrapping(3)', '#target:os', '#target'):
+        path = spelling.split("(")[0]
+        expect(f"{spelling} u8 f() => 1;", path, f"`{path}` is neither a type nor a modifier.")
+
+    for source in (
+        "void f(#target:Os a, #target:Os* b, #target:Os:enum:TagType c) {}",
+        "void f(#target:os:enum:TagType a, type(#target:os) b) {}",
+        "type K<#target:Os P> {} type Use = K<#target:os>;",
+        'type K<bool B> {} type Use = K<#build:flag("x")>;',
+        'void f(u8[#arith:wrapping(3)] a) {}',
+        'void f() { #target:os; } bool matched() => #target:os == Windows;',
+        '#error_if(false); void f() { #error_if(false, "text"); }',
+    ):
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        check(result.returncode == 0 and not result.stderr, (source, result.stderr.decode()))
+    for source in ('#error("message");', 'void f() { #error("message"); }'):
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        check([(header[7], text) for header, text in diagnostic_messages(result)] == [("type.compiler-error", "message")],
+              (source, result.stderr.decode()))
+    for source in (
+        'export #v:x u8 a;', 'type T { public #v:x u8 a; }',
+        'void f(u8 a) {} void g() { f(#v:x); }',
+        'void f(bool a) { match a { #v:x true => void; else => void; } }',
+    ):
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        check(result.returncode == 1 and all(header[7] != "parse.ignored-compiler-identifier" for header, _ in diagnostic_messages(result)),
+              (source, result.stderr.decode()))
+
+
 def check_compiler_message_types(executable: Path) -> None:
     generic = (
         ('void a<type T>(T r) { #error("unsupported: ", type(r)); }', 'a(1u8);', 'unsupported: u8'),
@@ -1019,6 +1153,8 @@ def main() -> int:
         task(check_module_imports_and_enum_members, executable),
         task(check_enum_body_order, executable),
         task(check_revised_syntax, executable),
+        task(check_ignored_modifier_positions, executable),
+        task(check_compiler_identifier_positions, executable),
         task(check_compiler_message_types, executable),
         task(check_nesting_recovery, executable),
     ]

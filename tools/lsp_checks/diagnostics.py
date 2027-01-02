@@ -8,6 +8,31 @@ from test_frontend import ROOT, check
 from .client import Message, server, units, compare
 
 
+def compiler_modifier_positions(compiler: Path, root: Path) -> None:
+    path = root / "modifier-positions.aoo"
+    program: Message = {"name": "modifier-positions", "arguments": [path.name, "--no-std"]}
+    incomplete = "void f(#) {}"
+    extension = "void f(#v:x) {}"
+    misplaced = 'u8 f(#build:flag("flag") u8 a) => a;'
+    with server(compiler, root, [program]) as client:
+        client.open(path, incomplete)
+        items = client.diagnostics(path)
+        check([(issue["code"], issue["range"]) for issue in items]
+              == [("lex.compiler-identifier", span(incomplete, incomplete.index("#"), "#"))], repr(items))
+
+        client.edit(path, 2, extension)
+        items = client.diagnostics(path, 2)
+        check([(issue["code"], issue["severity"], issue.get("tags"), issue["range"]) for issue in items]
+              == [("parse.ignored-compiler-identifier", 2, [1], span(extension, extension.index("#"), "#v:x"))], repr(items))
+
+        client.edit(path, 3, misplaced)
+        items = client.diagnostics(path, 3)
+        check([(issue["code"], issue["message"], issue["range"]) for issue in items] == [
+            ("parse.compiler-declaration", "`#build:flag` is neither a type nor a modifier.",
+             span(misplaced, misplaced.index("#"), "#build:flag")),
+        ], repr(items))
+
+
 def empty_compiler_messages(compiler: Path, root: Path) -> None:
     path = root / "empty-messages.aoo"
     original = '#error("text");\nu8 probe() => 0;'
