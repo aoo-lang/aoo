@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -19,9 +20,9 @@ namespace AOO::Frontend {
         FunctionInstance* instance;
 
         std::vector<std::optional<bool>>& literalSubtrees;
-        TypedExpansion* expansion = nullptr;
         bool shortCircuited = false;
         bool* explainedError = nullptr;
+        std::function<TypedExpression&(ExprID)> recordExpression;
 
         inline bool fits(ExprID id, SemanticTypeID target) {
             auto at = ast.exprs[id.index].source;
@@ -174,7 +175,7 @@ namespace AOO::Frontend {
         }
 
         inline TypedExpression& record(ExprID id) {
-            if (expansion) return expansion->expressions[id.index];
+            if (recordExpression) return recordExpression(id);
             return program.expression(ast.exprs[id.index].source, id, instance);
         }
 

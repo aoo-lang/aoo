@@ -52,6 +52,28 @@ namespace AOO::Frontend {
             inspected.insert(value);
         }
 
+        inline std::pair<ID, std::optional<std::uint64_t>> enumDiscriminant(DeclarationRef declaration, ExprID expression, ID owner, ID tag) {
+            const auto file = declaration.file;
+            const auto at = ast(file).exprs[expression.index].source;
+            const auto check = [&] {
+                const auto type = checker().expression(file, expression, fixedType(tag == inferred ? deferred : tag));
+                return std::pair{type, record(file, expression).constantBits};
+            };
+            if (result.table[owner].parts.empty() || !dependsOnParameter(at)) return check();
+
+            // A parameter-dependent tag belongs to this nominal instance.
+            FunctionInstance evaluation{at, declaration.declaration, result.table[owner].parts, {}, {}};
+            evaluation.owner = owner;
+            auto* caller = std::exchange(current, &evaluation);
+            auto callerScope = std::exchange(local, {});
+            constantCallers.push_back({caller, currentID, &callerScope});
+            const auto value = check();
+            constantCallers.pop_back();
+            local = std::move(callerScope);
+            current = caller;
+            return value;
+        }
+
         inline void checkEnum(DeclarationRef declaration, const EnumDecl& decl, ID enumType) {
             const auto file = declaration.file;
             const auto* members = membersOf(enumType);
@@ -90,10 +112,10 @@ namespace AOO::Frontend {
                 if (item->tag) {
                     overflow = false;
                     next.reset();
-                    const auto t = checker().expression(file, *item->tag, fixedType(tag == inferred ? deferred : tag));
+                    const auto [t, value] = enumDiscriminant(declaration, *item->tag, enumType, tag);
                     if (t == error || t == deferred) { next.reset(); continue; }
                     if (!result.table[t].name.starts_with('u')) { fail(item->at.source, "type.enum-tag", "A discriminant must be unsigned."); continue; }
-                    next = record(file, *item->tag).constantBits;
+                    next = value;
                     if (!next) {
                         failConstant(file, *item->tag, {"type.enum-constant", "A discriminant must be compile-time known.", item->at.source});
                         continue;

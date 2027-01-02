@@ -6,6 +6,30 @@ enum Word { Café, Tea }
 enum Shape { Empty, Circle(f64) }
 enum Choice<type T> { Empty, Value(T) }
 enum Overlay as void { Bytes(u8[2]), Number(u16) }
+enum Tagged<type T> as u8 { Empty = 2, Value(T) = 9 }
+enum Flag<u8 N> as u8 { On = N, Off }
+
+type DelayedRecord<type T> {
+public:
+    u8 number = 2 + 3;
+    T[2 + 1] items;
+}
+
+u32 tagSum<enum E>() {
+    u32! sum = 0;
+    for auto variant in E:enum:variants { sum += variant:tag as u32; }
+    return sum;
+}
+
+u8 delayedDefault() {
+    u8! number = 0;
+    for auto _variant in Solo:enum:variants {
+        DelayedRecord<u8> entry = {items = [1, 2, 3]};
+        #error_if(DelayedRecord<u8>:type:fields[1]:Type:type:len != 3);
+        number = entry.number;
+    }
+    return number;
+}
 
 i32 checkNames() {
     if (variantName(Shape:Empty) != "Empty" || variantName(Shape:Circle(1.0)) != "Circle") return 1;
@@ -52,5 +76,8 @@ i32 main() {
     if (payloads != 0) return payloads;
     if (String:fromFormat(typeName<Shape*?[4]>()) != "Shape*?[4]") return 21;
     if (String:fromFormat(f"choice = {typeName<Choice<void>>()}") != "choice = Choice<void>") return 22;
+    if (tagSum<Tagged<u8>>() != 11 || tagSum<Tagged<void>>() != 11) return 23;
+    if (tagSum<Flag<3>>() != 7 || tagSum<Flag<5>>() != 11) return 24;
+    if (delayedDefault() != 5) return 25;
     return 42;
 }

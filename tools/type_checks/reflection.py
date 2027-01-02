@@ -35,6 +35,44 @@ class ReflectionRow(TypedDict):
     reflections: list[ReflectionFact]
 
 
+def check_reflection_expansion_literals(executable: Path) -> None:
+    choice = "enum Choice<type T> as u8 { Empty = 2, Value(T) = 9 }\n"
+    loop = """
+u32! total = 0;
+for auto variant in SUBJECT:enum:variants { total += variant:tag as u32; }
+return total;
+"""
+    cases = (
+        ("first use", choice + f"u32 read() {{ {loop.replace('SUBJECT', 'Choice<u8>')} }}"),
+        ("previous use", choice + f"u32 read() {{ Choice<u8> existing = Empty; {loop.replace('SUBJECT', 'Choice<u8>')} }}"),
+        ("outside expansion", choice + "u8 read() => Choice<u8>:enum:variants[0]:tag;"),
+        ("generic body", choice + f"u32 read<enum E>() {{ {loop.replace('SUBJECT', 'E')} }}\nu32 invoke() => read<Choice<void>>();"),
+        ("fold", choice + "u32 read() => ...+'v(Choice<u8>:enum:variants'v:tag as u32);"),
+        ("two instances", choice + f"u32 small() {{ {loop.replace('SUBJECT', 'Choice<u8>')} }}\n"
+         f"u32 large() {{ {loop.replace('SUBJECT', 'Choice<u64>')} }}"),
+        ("value parameter", "enum Flag<u8 N> as u8 { On = N, Off }\n"
+         f"u32 read() {{ {loop.replace('SUBJECT', 'Flag<3>')} }}"),
+        ("ordinary enum", "enum Plain as u8 { One = 1, Two = 2 }\n"
+         f"u32 read() {{ {loop.replace('SUBJECT', 'Plain')} }}"),
+        ("implicit tags", "enum Implicit<type T> { Empty, Value(T) }\n"
+         f"u32 read() {{ {loop.replace('SUBJECT', 'Implicit<void>')} }}"),
+        ("field default and array length", """type Trigger { public u8 field; }
+type Record<type T> { public u8 number = 2 + 3; public T[2 + 1] items; }
+u8 read() {
+    u8! number = 0;
+    for auto _field in Trigger:type:fields {
+        Record<u8> entry = {items = [1, 2, 3]};
+        #error_if(Record<u8>:type:fields[1]:Type:type:len != 3);
+        number = entry.number;
+    }
+    return number;
+}"""),
+    )
+    for label, source in cases:
+        result = run(executable, "--emit", "mir", "--literal-code", source)
+        check(result.returncode == 0 and not result.stderr, f"{label}: {result.stderr.decode()}")
+
+
 def check_reflection_errors(executable: Path) -> None:
     declarations = ("type Point { u8 hidden; public u64 id; } enum E as u8 { A, B(u32) } "
                     "enum Other { A, B(u32) } enum Raw as void { V(u32), W(i32) } trait Draw {} "

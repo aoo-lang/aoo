@@ -75,7 +75,7 @@ from type_checks.void_mutable_views import check_void_mutable_views
 from type_checks.void_declarations import (
     dependent_void_declarations, void_conditional_unwrap, void_unwrap_runtime, written_void_declarations,
 )
-from type_checks.reflection import check_reflection_errors, check_reflection_records
+from type_checks.reflection import check_reflection_errors, check_reflection_expansion_literals, check_reflection_records
 from type_checks.rules import (
     type_cases,
     check_audited_examples,
@@ -139,6 +139,7 @@ def main() -> None:
         isolated(check_dependent_types, executable),
         task(check_reflection_type_completion, executable),
         task(check_reflection_errors, executable),
+        task(check_reflection_expansion_literals, executable),
         isolated(check_reflection_records, executable),
         task(grouped_call_types, executable),
         task(check_control_flow, executable),

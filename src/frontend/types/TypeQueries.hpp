@@ -168,11 +168,10 @@ namespace AOO::Frontend {
         }
 
         inline LiteralEvaluator literals(FileID file) {
-            auto* expansion = current && current == expansionOwner && current->source.file == file && !expansionPath.empty()
-                ? &current->expansions[expansionPath] : nullptr;
-            if (!current && !expansionOwner && !expansionPath.empty())
-                expansion = &result.fileExpansions[{file, expansionPath}];
-            return {ast(file), interner, result, current, literalSubtrees.at(file), expansion, shortCircuited, expressionError};
+            return {
+                ast(file), interner, result, current, literalSubtrees.at(file), shortCircuited, expressionError,
+                [this, file](ExprID id) -> TypedExpression& { return record(file, id); }
+            };
         }
 
         inline bool integerType(ID id) const {
