@@ -1,0 +1,15 @@
+// No compiler is named `nothing`, so `#nothing:here` is always an extension of another compiler.
+#nothing:text(@decorated $name `quoted` \ ~ “curly”) u8 characters = 1; // OK: The arguments can be any text whose brackets match.
+#nothing:text(# a note) u8 hash = 1; // OK
+#nothing:text("\d+" 'ab' "\u" 0x 08) u8 literals = 1; // OK: The content of a literal isn't checked.
+#nothing:text("(" ')' r#"[{"# /* ] */) u8 hidden = 1; // OK: A bracket in a literal or a comment doesn't count.
+#nothing:text(an "open quote) u8 openQuote = 1; // OK: The quote has no closing one on its line, so it's a token of its own.
+#nothing:text(';:) u8 openCharacter = 1; // OK
+
+void discarded() {
+    if false { #nothing:here @decorated "\d" \ } // OK: A discarded block with an unknown compiler identifier follows the same rules.
+    if false { @decorated } // Error: Without an unknown compiler identifier, the branch must be syntactically valid.
+}
+
+#nothing:text(a[0], {b < c} -> d) u8 angles = 1; // OK: `<` and `>` aren't brackets here.
+#nothing:text(@ [ ( ] ) u8 brackets = 1; // Error: The brackets don't match.

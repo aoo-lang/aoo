@@ -52,7 +52,15 @@ An extension can have any of these forms or another one, in which case the compi
 
 ### Modifiers of other compilers
 
-An extension of another compiler that the compiler doesn't provide is ignored where a modifier can be written. The program then means the same as without the path and the argument list of the extension, and the compiler emits a warning. The arguments only need to be made of valid tokens with matching brackets. The code that is left is checked as usual, so it's a compile error if it isn't valid. The extension is also ignored if nothing follows that it could apply to, so `void f(#vendor:here) {}` means the same as `void f() {}`.
+An extension of another compiler that the compiler doesn't provide is ignored where a modifier can be written. The program then means the same as without the path and the argument list of the extension, and the compiler emits a warning. The code that is left is checked as usual, so it's a compile error if it isn't valid. The extension is also ignored if nothing follows that it could apply to, so `void f(#vendor:here) {}` means the same as `void f() {}`.
+
+Another compiler can choose the syntax of its arguments freely, so they can be any text whose brackets match. The brackets are `(` and `)`, `[` and `]`, and `{` and `}`, which must be closed in the reverse order in which they're opened. `<` and `>` don't count, because they're also operators. These rules apply to the text:
+
+1. The text is divided into tokens and trivia as usual, so a bracket in a literal or a comment doesn't count. The content of a literal isn't checked, so `"\d"` and `'ab'` are allowed.
+2. A character that can't begin a token, such as `@`, counts as a token of its own ([Operators and punctuation](lexical.md#operators-and-punctuation)). The same applies to a quote if its literal doesn't end on the same line, unless it begins a raw string.
+3. A raw string and a block comment must be terminated.
+
+Text whose brackets don't match, such as the source code of another language with a `(` in one of its own comments, can be written as a raw string, as in `#vendor:code(r#"..."#)` ([Raw strings](lexical.md#raw-strings)).
 
 ```aoo
 void fill(u8!* to, u8 value, usize count) {
@@ -66,7 +74,7 @@ So an extension must be defined in such a way that ignoring it is harmless: if a
 
 ### Identifiers in discarded branches
 
-A branch that is discarded at compile time can contain compiler identifiers that the compiler doesn't provide, so a file can use the extensions of several compilers. This applies to the blocks of a compile-time `if`, of a top-level `if` and of the arms of a compile-time `match` ([Compile-time `if`](compile-time.md#compile-time-if), [Top-level `if`](program.md#top-level-if), [Compile-time `match`](compile-time.md#compile-time-match)). The compiler doesn't know how such an identifier affects the tokens around it, so a discarded block that contains one only needs to be made of valid tokens with matching brackets, instead of being syntactically valid.
+A branch that is discarded at compile time can contain compiler identifiers that the compiler doesn't provide, so a file can use the extensions of several compilers. This applies to the blocks of a compile-time `if`, of a top-level `if` and of the arms of a compile-time `match` ([Compile-time `if`](compile-time.md#compile-time-if), [Top-level `if`](program.md#top-level-if), [Compile-time `match`](compile-time.md#compile-time-match)). The compiler doesn't know how such an identifier affects the tokens around it, so a discarded block that contains one only needs to be made of tokens with matching brackets, instead of being syntactically valid. As in the arguments of an ignored extension, the same brackets count, the content of literals isn't checked, and a character that can't begin a token counts as a token of its own ([Modifiers of other compilers](#modifiers-of-other-compilers)).
 
 ```aoo
 u32 countBits(u32 x) {

@@ -352,4 +352,4 @@ A fold keeps `...` and the operator as separate, adjacent tokens. For example, `
 
 A list of items separated by `,` between brackets can end with a `,` after its last item, as in `f(a, b,)`. This applies to argument lists, parameter lists, comptime parameter and argument lists, initializer lists, capture lists, the capture and parameter lists of callable types, the braces of an import, the names of a destructuring declaration and the variants of an enum. The extra `,` isn't an item, so `f(a,)` has one argument. A list that isn't between brackets, such as the variables of a declaration or a partial void contract, can't end with `,`.
 
-`@`, `$` and `` ` `` are reserved for macros. Until macros are specified, using them outside of comments and literals is a compile error. A `\` outside of a literal is a compile error.
+`@`, `$` and `` ` `` are reserved for macros. Until macros are specified, using them outside of comments and literals is a compile error. A `\` outside of a literal is a compile error. Ignored code for other compilers can contain all of them ([Modifiers of other compilers](compiler-identifiers.md#modifiers-of-other-compilers)).

@@ -35,6 +35,8 @@ DEFERRED: dict[str, dict[int, set[int]]] = {
     # A modifier of another compiler isn't ignored yet if nothing follows it, and a compiler identifier
     # in place of a type or a modifier isn't reported as such.
     "compiler-identifiers/forms_and_positions.aoo": {16: {58, 59, 60, 61, 62, 63, 64, 65, 68, 69, 70, 71, 74}},
+    # The lexer still checks the arguments of ignored extensions.
+    "compiler-identifiers/ignored_text.aoo": {16: {2, 3, 4, 6, 7, 10, 11, 15}},
     # `dup` can't be written before the variants yet, and a member in the wrong place isn't reported as such.
     "types/enum_body_order.aoo": {16: {2, 8, 26, 31, 37, 42, 49}},
 }
