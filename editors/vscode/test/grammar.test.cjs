@@ -155,12 +155,26 @@ test("Ctrl+click can identify operator names and their uses as words", () => {
     for (const name of ["op+", "op<<", "op==", "op[]!", "op[..]", "op if", "op in!"]) {
         assert.deepEqual(words("A:" + name + "(x)"), ["A", name, "x"]);
     }
-    assert.deepEqual(words("A:op<<u8>"), ["A", "op<", "<", "u8", ">"]);
-    assert.deepEqual(words("A:op<<<u8>"), ["A", "op<<", "<", "u8", ">"]);
+    assert.deepEqual(words("A:op<<u8>"), ["A", "op<", "u8", ">"]);
+    assert.deepEqual(words("A:op<<<u8>"), ["A", "op<<", "u8", ">"]);
+    assert.deepEqual(words("a < b"), ["a", "<", "b"]);
+    assert.deepEqual(words("xs[..n]"), ["xs", "[", "..", "n", "]"]);
     for (const op of ["+", "++", "!=", ">=", "<<", ">>=", "*=", "&&", "||"]) {
         assert.deepEqual(words("x" + op + "y"), ["x", op, "y"]);
     }
     assert.deepEqual(words("stop[数] + #size 'loop"), ["stop", "[", "数", "]", "+", "#size", "'loop"]);
+});
+
+test("completion triggers do not end a word", () => {
+    const { wordPattern } = require("../language-configuration.json");
+    const endsAtCaret = text => Array.from(text.matchAll(new RegExp(wordPattern, "g")))
+        .some(match => match.index + match[0].length === text.length);
+    for (const text of ["str.", "p->", "Map<", "Map<Map<", "i <", "std:", "#"]) {
+        assert.equal(endsAtCaret(text), false, text);
+    }
+    for (const text of ["a..", "x -", "Option<u8>"]) {
+        assert.equal(endsAtCaret(text), true, text);
+    }
 });
 
 test("continue documentation comments only at the end of the line", () => {
@@ -442,16 +456,17 @@ test("AOO style defaults only contribute the two font properties", () => {
     });
 });
 
-test("the word pattern covers every lexer symbol except structural separators", () => {
+test("the word pattern preserves lexer symbols used as words", () => {
     const lexer = readFileSync(join(__dirname, "../../../src/frontend/syntax/lexer.hpp"), "utf8");
     const table = lexer.split("Symbol symbols[] = {")[1].split("};")[0];
     const symbols = [...table.matchAll(/\{"([^"]+)"/g)].map(([, spelling]) => spelling);
-    const separators = new Set("(){},;:");
+    const separators = new Set([..."(){},;:.", "->"]);
     const { wordPattern } = require("../language-configuration.json");
     const words = text => text.match(new RegExp(wordPattern, "g"));
     for (const symbol of symbols) {
         for (const [left, right] of [["one", "two"], ["左", "右"], ["alpha ", " beta"]]) {
-            const expected = separators.has(symbol) ? [left.trim(), right.trim()] : [left.trim(), symbol, right.trim()];
+            const separated = separators.has(symbol) || (symbol === "<" && !left.endsWith(" "));
+            const expected = separated ? [left.trim(), right.trim()] : [left.trim(), symbol, right.trim()];
             assert.deepEqual(words(left + symbol + right), expected);
         }
     }
