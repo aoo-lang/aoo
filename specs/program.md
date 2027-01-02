@@ -467,7 +467,7 @@ Every mention of a name is a use of it, also in code that is never evaluated, su
 Some code uses a name without mentioning it, or can't show which names it uses:
 
 1. A call, an operator or a field access that finds its member through a trait in scope uses the name of that trait ([Method resolution](traits.md#method-resolution)).
-2. A name written in code that is discarded at compile time counts as a use of whatever has that name there. This applies to a compile-time `if` or `match` and to a top-level `if` ([Compile-time `if`](compile-time.md#compile-time-if), [Compile-time `match`](compile-time.md#compile-time-match), [Top-level `if`](#top-level-if)). So an import that only the code for another target needs isn't reported.
+2. A name written in code that is discarded at compile time, or in the arguments of an ignored extension of another compiler ([Modifiers of other compilers](compiler-identifiers.md#modifiers-of-other-compilers)), counts as a use of whatever has that name there. Discarded code can be in a compile-time `if` or `match` and in a top-level `if` ([Compile-time `if`](compile-time.md#compile-time-if), [Compile-time `match`](compile-time.md#compile-time-match), [Top-level `if`](#top-level-if)). So an import that only the code for another target needs isn't reported.
 3. A hole uses every name that code written in its place could use ([Holes](#holes)). The same applies to code with a compile error that leaves unknown what its names stand for.
 
 If several imports bind the same name to the same declaration, a use of the name is a use of all of them.

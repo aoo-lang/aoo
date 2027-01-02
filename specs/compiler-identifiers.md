@@ -52,7 +52,7 @@ An extension can have any of these forms or another one, in which case the compi
 
 ### Modifiers of other compilers
 
-An extension of another compiler that the compiler doesn't provide is ignored where a modifier can be written. The program then means the same as without the path and the argument list of the extension, and the compiler emits a warning. The code that is left is checked as usual, so it's a compile error if it isn't valid. The extension is also ignored if nothing follows that it could apply to, so `void f(#vendor:here) {}` means the same as `void f() {}`.
+An extension of another compiler that the compiler doesn't provide is ignored where a modifier can be written. The program then means the same as without the path and the argument list of the extension, and the compiler warns about each such extension at least once. The code that is left is checked as usual, so it's a compile error if it isn't valid. The extension is also ignored if nothing follows that it could apply to, so `void f(#vendor:here) {}` means the same as `void f() {}`.
 
 Another compiler can choose the syntax of its arguments freely, so they can be any text whose brackets match. The brackets are `(` and `)`, `[` and `]`, and `{` and `}`, which must be closed in the reverse order in which they're opened. `<` and `>` don't count, because they're also operators. These rules apply to the text:
 
