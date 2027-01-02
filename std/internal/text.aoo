@@ -5,8 +5,30 @@ module std:internal:text;
 
 import std:{Option, panic};
 
-/// Tests whether a byte is one of the six ASCII whitespace characters.
-export bool isAsciiWhitespace(u8 byte) => byte == 32 || (byte >= 9 && byte <= 13);
+bool isAsciiWhitespace(u8 byte) => byte == ' ' || (byte >= 9 && byte <= 13);
+
+/// Returns the byte length of a Unicode White_Space character at the given byte index.
+///
+/// Returns zero for other bytes and -1 if the slice ends on a prefix of a whitespace character.
+export i32 whitespaceAt(u8[] text, usize offset) {
+    u8 first = text[offset];
+    if (first < 0x80) return if (isAsciiWhitespace(first)) 1 else 0;
+    if (first != 0xC2 && first != 0xE1 && first != 0xE2 && first != 0xE3) return 0;
+    usize remaining = text.len() - offset;
+    if (remaining == 1) return -1;
+    u8 second = text[offset + 1];
+    if (first == 0xC2) return if (second == 0x85 || second == 0xA0) 2 else 0;
+    if (first == 0xE1 && second != 0x9A) return 0;
+    if (first == 0xE2 && second != 0x80 && second != 0x81) return 0;
+    if (first == 0xE3 && second != 0x80) return 0;
+    if (remaining == 2) return -1;
+    u8 third = text[offset + 2];
+    if (first == 0xE2) {
+        if (second == 0x81) return if (third == 0x9F) 3 else 0;
+        return if ((third >= 0x80 && third <= 0x8A) || third == 0xA8 || third == 0xA9 || third == 0xAF) 3 else 0;
+    }
+    return if (third == 0x80) 3 else 0;
+}
 
 /// Tests a prefix by comparing its bytes.
 export bool startsWith(u8[] text, u8[] prefix) => prefix.len() <= text.len() && text[..prefix.len()] == prefix;
@@ -27,11 +49,22 @@ export Option<usize> find(u8[] text, u8[] part) {
 /// Tests whether an exact byte sequence occurs in the input.
 export bool contains(u8[] text, u8[] part) => find(text, part) != None;
 
-/// Borrows the bytes between leading and trailing ASCII whitespace.
+/// Borrows the bytes between leading and trailing Unicode whitespace.
 export u8[] trim(u8[] text) {
     usize! first = 0, last = text.len();
-    for (first < last && isAsciiWhitespace(text[first])) first++;
-    for (last > first && isAsciiWhitespace(text[last - 1])) last--;
+    for first < last {
+        i32 width = whitespaceAt(text, first);
+        if (width <= 0) break;
+        first += width as usize;
+    }
+    for last > first {
+        u8 byte = text[last - 1];
+        if (isAsciiWhitespace(byte)) last--;
+        else if (byte < 0x80 || byte >= 0xC0) break;
+        else if (last - first >= 2 && whitespaceAt(text, last - 2) == 2) last -= 2;
+        else if (last - first >= 3 && whitespaceAt(text, last - 3) == 3) last -= 3;
+        else break;
+    }
     return text[first..last];
 }
 
@@ -52,15 +85,18 @@ export u8[]~>void split(~u8[] text, ~u8[] separator) {
     return segments(~text, ~separator);
 }
 
-/// Borrows runs of bytes separated by ASCII whitespace.
+/// Borrows runs of bytes separated by Unicode whitespace.
 export u8[]~>void words(~u8[] text) {
-    usize! offset = 0;
+    usize! start = 0, offset = 0;
     for offset < text.len() {
-        for (offset < text.len() && isAsciiWhitespace(text[offset])) offset++;
-        usize start = offset;
-        for (offset < text.len() && !isAsciiWhitespace(text[offset])) offset++;
-        if (start < offset) yield text[start..offset];
+        i32 width = whitespaceAt(text, offset);
+        if (width > 0) {
+            if (start < offset) yield text[start..offset];
+            offset += width as usize;
+            start = offset;
+        } else offset++;
     }
+    if (start < offset) yield text[start..offset];
 }
 
 /// Borrows each line and removes its LF or CRLF terminator.

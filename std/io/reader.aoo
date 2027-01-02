@@ -1,7 +1,7 @@
 module std:io;
 
 import std:{text:String, memory:{Dyn, replace}, panic};
-import std:internal:text:isAsciiWhitespace;
+import std:internal:text:whitespaceAt;
 import std:io:{ByteSource, ReadResult};
 
 usize readerCapacity = 1024;
@@ -46,19 +46,26 @@ export type Reader {
 
     ReadResult<void> fill(self!) {
         if (self.start < self.end) return Data;
+        return self.fillAfterPrefix();
+    }
+
+    ReadResult<void> fillAfterPrefix(self!) {
         ReadResult<void> prior = replace(&self.pending!, Data);
         match ~prior {
             Data {}
             End { self.pending = End; return End; }
             Failed(error) { return Failed(~error); }
         };
-        u8![] destination = self.buffer[..];
+        usize remaining = self.end - self.start;
+        for (usize i in 0..remaining) self.buffer[i]! = self.buffer[self.start + i];
+        self.start = 0;
+        self.end = remaining;
+        u8![] destination = self.buffer[remaining..];
         match self.source.getMut()->read(destination) {
             Data(count) {
-                if (count > readerCapacity) panic("source read exceeds buffer");
+                if (count > readerCapacity - remaining) panic("source read exceeds buffer");
                 if count == 0 { self.pending = End; return End; }
-                self.start = 0;
-                self.end = count;
+                self.end += count;
                 return Data;
             }
             End { self.pending = End; return End; }
@@ -144,11 +151,11 @@ public:
         }
     }
 
-    /// Skips leading ASCII whitespace and reads one nonempty word.
+    /// Skips leading Unicode whitespace and reads one nonempty word.
     ///
     /// Leaves the whitespace after the word for the next call. Read a line first to split it independently.
     ///
-    /// An I/O failure discards any incomplete word.
+    /// Invalid UTF-8 bytes are part of the word. An I/O failure discards any incomplete word.
     ReadResult<String> readWord(self!) {
         String! text = String:new("");
         for {
@@ -160,14 +167,34 @@ public:
                 }
                 Failed(error) { return Failed(~error); }
             };
-            if text.len() == 0 {
-                for (self.start < self.end && isAsciiWhitespace(self.buffer[self.start])) self.start++;
-            }
             usize! stop = self.start;
-            for (stop < self.end && !isAsciiWhitespace(self.buffer[stop])) stop++;
-            text.append(self.buffer[self.start..stop]);
+            i32! width = 0;
+            for stop < self.end {
+                width = whitespaceAt(self.buffer[..self.end], stop);
+                if (width < 0) break;
+                if width > 0 {
+                    if (stop != self.start || text.len() != 0) break;
+                    stop += width as usize;
+                    self.start = stop;
+                } else stop++;
+            }
+            if (stop > self.start) text.append(self.buffer[self.start..stop]);
             self.start = stop;
-            if (stop < self.end) return Data(~text);
+            if (stop == self.end) continue;
+            if (width > 0) return Data(~text);
+
+            match self.fillAfterPrefix() {
+                Data {}
+                End {
+                    text.append(self.buffer[self.start..self.end]);
+                    self.start = self.end;
+                    return Data(~text);
+                }
+                Failed(error) {
+                    self.start = self.end;
+                    return Failed(~error);
+                }
+            };
         }
     }
 }

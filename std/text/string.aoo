@@ -150,7 +150,7 @@ public:
     Option<usize> find(self, u8[] part) => find(self[..], part);
     /// Tests whether the string contains these bytes.
     bool contains(self, u8[] part) => contains(self[..], part);
-    /// Borrows the bytes between leading and trailing ASCII whitespace.
+    /// Borrows the bytes between leading and trailing Unicode whitespace.
     ///
     /// The returned slice expires when the string is destroyed or grows.
     u8[] trim(self) => trim(self[..]);
@@ -171,7 +171,7 @@ public:
     /// if (count != 4 || text.len() != 5) return 2;
     /// ```
     u8[]~>void split(self, ~u8[] separator) => split(self[..], ~separator);
-    /// Yields borrowed nonempty words separated by ASCII whitespace.
+    /// Yields borrowed nonempty words separated by Unicode whitespace.
     ///
     /// Keep the string's bytes valid while using the iterator or its results.
     u8[]~>void words(self) => words(self[..]);

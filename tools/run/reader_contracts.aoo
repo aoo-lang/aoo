@@ -142,6 +142,77 @@ i32 textParity() {
     return 0;
 }
 
+bool unicodeWordParity(u8[] input, usize chunk) {
+    u32! reads = 0, drops = 0;
+    Reader! reader = Reader:new(Scripted {bytes = input, chunk, reads = &reads!, drops = &drops!});
+    for u8[] expected in (dup input).words() {
+        String actual = reader.readWord() else return false;
+        if (actual != expected) return false;
+    }
+    return match reader.readWord() { End => true; else => false; };
+}
+
+bool preservesSeparator(u8[] separator, usize split, usize chunk) {
+    u8[1024] prefix = ['a'; 1024];
+    u8[] expected = prefix[..1024usize - split];
+    String! input = String:new(expected);
+    input.append(separator);
+    input.append("中\nend");
+    u32! reads = 0, drops = 0;
+    Reader! reader = Reader:new(Scripted {bytes = input[..], chunk, reads = &reads!, drops = &drops!});
+    String word = reader.readWord() else return false;
+    if (word != expected) return false;
+    u8 byte = reader.readByte() else return false;
+    if (byte != separator[0]) return false;
+    String line = reader.readLine() else return false;
+    if (line[..separator.len() - 1] != separator[1..] || line[separator.len() - 1..] != "中") return false;
+    String end = reader.readWord() else return false;
+    return end == "end";
+}
+
+bool interruptedSeparator(u8[] separator, usize split) {
+    String! partial = String:new("word");
+    partial.append(separator[..split]);
+    if (!unicodeWordParity(partial[..], 1) || !unicodeWordParity(separator[..split], 1)) return false;
+
+    String! input = String:new("word");
+    input.append(separator);
+    input.append("next");
+    u32! reads = 0, drops = 0;
+    u32 failOn = (partial.len() + 1) as u32;
+    Reader! reader = Reader:new(Scripted {bytes = input[..], chunk = 1, reads = &reads!, drops = &drops!, failOn});
+    match reader.readWord() {
+        Failed(error) {
+            match error { Other(code) { if (code != 12345) return false; } else { return false; } };
+        }
+        else { return false; }
+    };
+    String word = reader.readWord() else return false;
+    return word == input[partial.len()..];
+}
+
+bool unicodeWords() {
+    u8[][19] separators = [
+        "\u{85}", "\u{A0}", "\u{1680}",
+        "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}", "\u{2004}", "\u{2005}",
+        "\u{2006}", "\u{2007}", "\u{2008}", "\u{2009}", "\u{200A}",
+        "\u{2028}", "\u{2029}", "\u{202F}", "\u{205F}", "\u{3000}"
+    ];
+    for u8[] separator in separators {
+        String! input = String:new(separator);
+        input.append("你好");
+        input.append(separator);
+        input.append("à世界\x85\xA0\xE0\x80\xA0\u{200B}\u{FEFF}");
+        input.append(separator);
+        if (!unicodeWordParity(input[..], 1) || !unicodeWordParity(input[..], 1024)) return false;
+        for usize split in 0..=separator.len() {
+            if (!preservesSeparator(separator, split, 1024) || !preservesSeparator(separator, split, 1)) return false;
+            if (split > 0 && split < separator.len() && !interruptedSeparator(separator, split)) return false;
+        }
+    }
+    return true;
+}
+
 i32 main() {
     i32 cost = counted();
     if (cost != 0) return cost;
@@ -149,5 +220,6 @@ i32 main() {
     if (errors != 0) return errors;
     i32 parity = textParity();
     if (parity != 0) return parity;
+    if (!unicodeWords()) return 50;
     return 42;
 }

@@ -67,6 +67,54 @@ bool linesAndWords() {
     return words == 2 && allSpace.trim().len() == 0;
 }
 
+bool unicodeWhitespace() {
+    u8[][25] spaces = [
+        "\t", "\n", "\x0B", "\x0C", "\r", " ", "\u{85}", "\u{A0}", "\u{1680}",
+        "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}", "\u{2004}", "\u{2005}",
+        "\u{2006}", "\u{2007}", "\u{2008}", "\u{2009}", "\u{200A}",
+        "\u{2028}", "\u{2029}", "\u{202F}", "\u{205F}", "\u{3000}"
+    ];
+    for u8[] space in spaces {
+        String! input = String:new(space);
+        input.append("你好");
+        input.append(space);
+        input.append("世界");
+        input.append(space);
+        u8[] bytes = input[..];
+        u8[] trimmed = bytes.trim();
+        if (trimmed != bytes[space.len()..bytes.len() - space.len()] || input.trim() != trimmed) return false;
+        if (trimmed.ptr() != bytes.ptr() + space.len() || input.trim().ptr() != trimmed.ptr()) return false;
+        if (space.trim().len() != 0 || String:new(space).trim().len() != 0) return false;
+        auto owned = input.words();
+        u8[][2] expected = ["你好", "世界"];
+        usize! count = 0;
+        for u8[] word in bytes.words() {
+            u8[] fromString = owned() else return false;
+            if (count >= 2 || word != expected[count] || fromString.ptr() != word.ptr()) return false;
+            count++;
+        }
+        if (u8[] extra = owned()) return false;
+        if (count != 2) return false;
+    }
+    return true;
+}
+
+bool nonWhitespace() {
+    u8[][9] samples = ["\u{200B}", "\u{FEFF}", "à", "\x85", "\xA0", "\xE0\x80\xA0", "\xC2", "\xE2\x80", "\xE3\x81\x80"];
+    for u8[] raw in samples {
+        String input = String:new(raw);
+        if (raw.trim() != raw || input.trim() != raw) return false;
+        auto fromBytes = (dup raw).words();
+        auto fromString = input.words();
+        u8[] word = fromBytes() else return false;
+        u8[] owned = fromString() else return false;
+        if (word != raw || owned != raw) return false;
+        if (u8[] extra = fromBytes()) return false;
+        if (u8[] extra = fromString()) return false;
+    }
+    return true;
+}
+
 bool copies() {
     u8[3]! input = [255, 65, 128];
     CString data = toCString(input[..]) else return false;
@@ -92,5 +140,7 @@ i32 main() {
     if (!splitAndBorrow()) return 1;
     if (!linesAndWords()) return 2;
     if (!copies()) return 3;
+    if (!unicodeWhitespace()) return 4;
+    if (!nonWhitespace()) return 5;
     return 42;
 }
