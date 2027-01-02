@@ -86,6 +86,12 @@ def rejection_cases() -> list[tuple[str, str, str]]:
         ("format payload enum",
          "enum Choice { Empty, Number(u8) } i32 main() { json:format(Choice:Empty); return 0; }",
          "Cannot write Choice with payload variants. Implement ToJson."),
+        ("from untagged enum",
+         "enum Overlay as void { Byte(u8) } i32 main() { json:from(Overlay:Byte(0)); return 0; }",
+         "Cannot write Overlay with payload variants. Implement ToJson."),
+        ("parse untagged enum",
+         'enum Overlay as void { Byte(u8) } i32 main() { json:parse<Overlay>("{}"); return 0; }',
+         "Cannot choose a variant of Overlay. Implement JsonVariant or FromJson."),
         ("parse Hidden without default",
          'type Hidden { u8 secret; } i32 main() { json:parse<Hidden>("{}"); return 0; }',
          "Cannot read Hidden from JSON. Implement FromJson for a custom representation."),
@@ -119,13 +125,13 @@ def rejection_cases() -> list[tuple[str, str, str]]:
     return cases
 
 
-def invalid(compiler: Path, cwd: Path, code: str, message: str) -> None:
+def invalid(compiler: Path, cwd: Path, code: str, message: str, diagnostic_code: str = "type.compiler-error") -> None:
     source = ("import module std:json; import std:{container:{Map, HashMap, SortedMap}, "
               f"memory:{{Box, SharedPtr}}}}; {code}")
     result = compile_command(compiler, "--literal-code", source, "--emit", f"mir={cwd / 'invalid.jsonl'}", cwd=cwd, timeout=240)
     diagnostics = list(diagnostic_messages(result))
     check(result.returncode == 1 and len(diagnostics) == 1 and diagnostics[0][0][6] == "error"
-          and diagnostics[0][0][7] == "type.compiler-error"
+          and diagnostics[0][0][7] == diagnostic_code
           and message.encode() in result.stderr, result.stderr.decode(errors="replace"))
 
 
@@ -138,6 +144,11 @@ def main() -> None:
     check(which("cl") is not None, "run from an x64 Visual Studio developer environment")
     runner = CheckRunner(options.jobs)
     rejections = rejection_cases()
+    untagged_void = "enum Single<type T> as void { One(T) } "
+    untagged_rejections = (
+        ("parse", 'json:parse<Single<void>>("\\\"One\\\"")', "variantFromName"),
+        ("from", "json:from(Single<void>:One)", "variantName"),
+    )
     counts = runner.run([
         *(isolated(native, compiler, name, *flags, label=f"{name} {flags}")
           for name in ("json_core", "json_conversion", "json_grouped", "json_construction") for flags in MODES),
@@ -145,9 +156,13 @@ def main() -> None:
         *(isolated(out_of_range, compiler, *flags, label=f"JSON out-of-range message {flags}") for flags in MODES),
         *(isolated(invalid, compiler, code, message, label=f"JSON rejection {name}")
           for name, code, message in rejections),
+        *(isolated(invalid, compiler, f"{untagged_void} void probe() {{ {expression}; }}",
+                   f"The condition of `{function}` is false for these arguments.", "type.declaration-condition",
+                   label=f"JSON rejection {name} untagged enum with void payload")
+          for name, expression, function in untagged_rejections),
     ])
     runner.finish()
-    print(f"Passed {len(rejections)} JSON compile-time rejections", flush=True)
+    print(f"Passed {len(rejections) + len(untagged_rejections)} JSON compile-time rejections", flush=True)
     print(f"Passed {sum(count for count in counts if count is not None)} JSON native checks")
 
 

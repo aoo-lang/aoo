@@ -2,6 +2,7 @@ module std:json;
 
 import std:{Option, Result, Tuple, container:{Array, HashMap, HashSet, Map, Set, SortedMap, SortedSet}, text:String, memory:{allocRaw, free}, panic};
 import std:primitive:{Float, Integer, SignedInteger, UnsignedInteger};
+import std:reflection:{hasPayload, variantFromName, variantName};
 import std:json:{Json, JsonError};
 
 type TextMap<type V> = Map<String, V>;
@@ -11,7 +12,6 @@ type TextSortedMap<type V> = SortedMap<String, V>;
 bool isMap<type T> = (TextMap | TextHashMap | TextSortedMap) in T;
 bool isSet<type T> = (Set | HashSet | SortedSet) in T;
 bool isRecord<type T> = if (T:type:is_compound) (T:type:fields:len == 0 || ...||'f(T:type:fields'f:is_public && T:type:fields'f:is_named)) else false;
-bool namedEnum<type T> = ...&&'v(T:enum:variants'v:PayloadType == void);
 
 /// Defines how a type is constructed from JSON, including when used as a field or array element.
 export trait FromJson {
@@ -257,14 +257,12 @@ private:
     }
 
     Result<T, JsonError> enumeration<type T>(self, Json value) {
-        if namedEnum<T> {
+        if !hasPayload<T> {
             match value {
                 Text(text) {
-                    for auto variant in T:enum:variants {
-                        u8[] name = variant:name;
-                        if (text == name) return Ok((variant));
-                    }
-                    return Err(self.failure(String:fromFormat(f"unknown {T:type:name} variant {text}")));
+                    T variant = variantFromName<T>(text[..])
+                        else return Err(self.failure(String:fromFormat(f"unknown {T:type:name} variant {text}")));
+                    return Ok(~variant);
                 }
                 else { return Err(self.expected(value, "text")); }
             };
@@ -470,12 +468,7 @@ Json encode<type T>(T value, JsonWriteOptions options) {
         return Object(~fields);
     }
     else if T:type:is_enum {
-        if namedEnum<T> {
-            for auto variant in T:enum:variants {
-                if (T:enum:tag_of(value) == variant:tag) return Text(String:new(variant:name));
-            }
-            panic("invalid enum tag");
-        }
+        if (!hasPayload<T>) return Text(String:new(variantName(value)));
         else #error("Cannot write ", T, " with payload variants. Implement ToJson.");
     }
     else if isRecord<T> {

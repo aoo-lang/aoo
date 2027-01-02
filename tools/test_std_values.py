@@ -8,10 +8,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import check_process
-from check_runner import DISABLE_UNUSED, CheckRunner, add_jobs
+from check_runner import DISABLE_UNUSED, CheckRunner, add_jobs, isolated
 from stage_schema import records
 from test_frontend import check, diagnostics
 from test_modules import install_compiler
+from type_checks.std_reflection import check_reflection_rejections, check_type_names
 
 
 CASES = Path(__file__).resolve().parent / "run"
@@ -146,6 +147,8 @@ def main() -> None:
             ("no-wrappable-checks", partial(run_native, executable, root, ("--no-wrappable-checks",))),
             ("incompatible-string-ordering", partial(invalid_ordering, executable, root)),
             ("shared-state-across-modules", partial(seed_across_modules, executable, root)),
+            isolated(check_type_names, executable),
+            isolated(check_reflection_rejections, executable),
         ])
         runner.finish()
     print("passed standard value ownership, numeric traits, 64 SipHash vectors, seeded hashing and byte ordering")

@@ -390,10 +390,10 @@ def standard_condition_members(compiler: Path, root: Path) -> None:
             (197, "new", "method", array, False), (198, "reserve", "method", array, True),
             (202, "push", "method", array, True), (214, "new", "method", maps, False),
             (218, "insert", "method", maps, True), (246, "new", "method", maps, False),
-            (251, "insert", "method", maps, True), (298, "None", "enumMember", values, False),
-            (444, "Some", "enumMember", values, False), (445, "None", "enumMember", values, False),
-            (456, "len", "method", maps, False), (488, "None", "enumMember", values, False),
-            (489, "Some", "enumMember", values, False),
+            (251, "insert", "method", maps, True), (296, "None", "enumMember", values, False),
+            (442, "Some", "enumMember", values, False), (443, "None", "enumMember", values, False),
+            (454, "len", "method", maps, False), (481, "None", "enumMember", values, False),
+            (482, "Some", "enumMember", values, False),
         ):
             lines = code.splitlines(keepends=True)
             offset = sum(map(len, lines[:line - 1])) + lines[line - 1].index(name)

@@ -55,6 +55,7 @@ public:
 }
 
 enum Colour { Red, Blue }
+enum Signal<type T> { Idle, Ready(T) }
 
 enum Figure {
     Empty,
@@ -191,6 +192,9 @@ i32 values() {
 i32 customizing() {
     Colour color = json:parse<Colour>("\"Blue\"") else return 51;
     if (Colour:enum:tag_of(color) != Colour:Blue:tag || json:format(color) != "\"Blue\"") return 52;
+    if (mismatchText<Colour>(json:parse<Colour>("\"blue\"")) != "unknown Colour variant blue") return 67;
+    Signal<void> signal = json:parse<Signal<void>>("\"Ready\"") else return 68;
+    if (signal != Ready || json:format(signal) != "\"Ready\"") return 69;
     Figure chosen = json:parse<Figure>("{\"side\":15}") else return 53;
     match chosen {
         Box(square) { if (square.side != 15) return 54; }

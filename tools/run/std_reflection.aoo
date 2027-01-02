@@ -1,0 +1,56 @@
+import std:{reflection:{hasPayload, typeName, variantFromName, variantFromTag, variantName}, text:String};
+
+enum Level as u8 { Low = 1, Medium = 4, High = 10 }
+enum Solo { Only }
+enum Word { Café, Tea }
+enum Shape { Empty, Circle(f64) }
+enum Choice<type T> { Empty, Value(T) }
+enum Overlay as void { Bytes(u8[2]), Number(u16) }
+
+i32 checkNames() {
+    if (variantName(Shape:Empty) != "Empty" || variantName(Shape:Circle(1.0)) != "Circle") return 1;
+    if (variantName(Solo:Only) != "Only" || variantName(Choice<u8>:Value(4)) != "Value") return 2;
+    for auto variant in Level:enum:variants {
+        u8[] label = variant:name;
+        Level fromName = variantFromName<Level>(label) else return 3;
+        Level fromTag = variantFromTag<Level>(variant:tag) else return 4;
+        if (fromName != (variant) || fromTag != (variant) || variantName(fromTag) != label) return 5;
+    }
+    Solo single = variantFromName<Solo>("Only") else return 6;
+    Solo tagged = variantFromTag<Solo>(Solo:Only:tag) else return 7;
+    if (single != Only || tagged != Only) return 8;
+    if (auto _unexpected = variantFromName<Level>("")) return 9;
+    if (auto _unexpected = variantFromName<Level>("low")) return 10;
+    if (auto _unexpected = variantFromName<Level>("Missing")) return 11;
+    if (auto _unexpected = variantFromTag<Level>(2)) return 12;
+    if (auto _unexpected = variantFromTag<Level>(255)) return 13;
+    Word accent = variantFromName<Word>("Café") else return 14;
+    if (accent != Café || variantName(accent) != "Café") return 15;
+    if (auto _unexpected = variantFromName<Word>("café")) return 16;
+    return 0;
+}
+
+i32 checkEmptyVariants<enum E>() {
+    if hasPayload<E> { return 17; }
+    else {
+        for auto variant in E:enum:variants {
+            u8[] label = variant:name;
+            E fromName = variantFromName<E>(label) else return 18;
+            E fromTag = variantFromTag<E>(variant:tag) else return 19;
+            if (fromName != (variant) || fromTag != (variant) || variantName(fromName) != label) return 20;
+        }
+    }
+    return 0;
+}
+
+i32 main() {
+    #error_if(!hasPayload<Shape> || !hasPayload<Choice<u8>> || !hasPayload<Overlay>, "Expected a payload.");
+    #error_if(hasPayload<Level> || hasPayload<Solo> || hasPayload<Word> || hasPayload<Choice<void>>, "Expected no payload.");
+    i32 names = checkNames();
+    if (names != 0) return names;
+    i32 payloads = checkEmptyVariants<Choice<void>>();
+    if (payloads != 0) return payloads;
+    if (String:fromFormat(typeName<Shape*?[4]>()) != "Shape*?[4]") return 21;
+    if (String:fromFormat(f"choice = {typeName<Choice<void>>()}") != "choice = Choice<void>") return 22;
+    return 42;
+}

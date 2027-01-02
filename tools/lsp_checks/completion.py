@@ -554,6 +554,11 @@ def standard_completion_conditions(compiler: Path, root: Path) -> None:
         prefix = "import std:container:Array;\n"
         editor.completion(prefix + "void _f(Array<u8> list) { auto m = (in list).ma¦; }", {"map"})
         editor.completion(prefix + "void _f(Array<u8> list) { auto m = (in list).fi¦; }", {"filter"})
+        editor.completion("import std:reflection:{¦};",
+                          {"TypeName", "hasPayload", "typeName", "variantFromName", "variantFromTag", "variantName"},
+                          {"writeTrait", "writeType"})
+        text, items = editor.completion("void _probe() { typeNa¦; }", {"typeName"})
+        check("import std:reflection:typeName;" in apply(text, items["typeName"]), repr(items["typeName"]))
 
 
 def cursor_lifecycle(compiler: Path, root: Path) -> None:

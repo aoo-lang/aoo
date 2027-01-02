@@ -141,10 +141,11 @@ def check_split_standard_library(executable: Path, root: Path) -> None:
     installed = install_compiler(executable, root)
     library = root / "lib/aoo/std"
     shutil.copytree(development, library)
-    code = ('import std:{Hash, Option, Ordered, Tuple, container:Array, text:String, format:Display, io:println}; '
+    code = ('import std:{Hash, Option, Ordered, Tuple, container:Array, text:String, format:Display, io:println, reflection:typeName}; '
             'i32 main() { Array<u8> values = Array<u8>:new(); '
             'usize count = values.len(); Display* item = &count as Display*; '
             'String text = String:fromFormat(f"len={item}"); println(text); '
+            'if (String:fromFormat(typeName<u8>()) != "u8") return 3; '
             'Tuple<u64, bool> tuple = [Hash:hash(text, 0), Ordered in String]; '
             'Option<Tuple<u64, bool>> some = Option<Tuple<u64, bool>>:Some(~tuple); '
             'auto result = some else return 1; auto [hash, valid] = result; '
@@ -166,7 +167,7 @@ def check_split_standard_library(executable: Path, root: Path) -> None:
             check(any(row["function"] == "format_dyn" for row in bodies), "Display lost its default dynamic method")
             files = {Path(str(row["file"])) for row in bodies}
             check({standard_library / path for path in ("container/array.aoo", "text/string.aoo",
-                                                         "format/primitives.aoo", "io/print.aoo")} <= files,
+                                                         "format/primitives.aoo", "io/print.aoo", "reflection.aoo")} <= files,
                   "standard library did not load the expected split sources")
 
     replacement = root / "container-replacement"
