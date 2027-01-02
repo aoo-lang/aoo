@@ -486,7 +486,7 @@ namespace AOO::Frontend {
                 if (found != constantNames->compounds.end()) compound = &found->second;
             }
             const auto isVoid = [&](SemanticTypeID element) { return (*this)[(*this)[element].parts.front()].name == "void"; };
-            const bool positional = type.form == TypeForm::Array || (compound && compound->positional &&
+            const bool positional = type.form == TypeForm::Array || type.form == TypeForm::Slice || (compound && compound->positional &&
                 !std::ranges::any_of(value.elements.runs, [&](const auto& run) { return isVoid(run.second); }));
             if (source && !source->literal.empty() && source->literal.size() <= displayLimit && type.form == TypeForm::Array) return source->literal;
             std::string elements;

@@ -37,6 +37,7 @@ namespace AOO::Backend {
         std::map<Ref, std::size_t> targets;
         std::map<std::tuple<Frontend::FileID, std::size_t, std::optional<std::size_t>, Frontend::ExpansionPath>, std::size_t> lambdas;
         std::map<std::tuple<Frontend::FileID, std::size_t, std::size_t>, llvm::GlobalVariable*> globals;
+        std::map<ID, llvm::Constant*> constantSlices;
 
         const Frontend::MIR::Function* body{};
         llvm::Function* function{};
@@ -565,6 +566,8 @@ namespace AOO::Backend {
                 auto* pointer = llvm::ConstantExpr::getIntToPtr(ir.getInt64(layout.get(t.parts.front()).alignment), ir.getPtrTy());
                 return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(type(id)), {pointer, ir.getInt64(0)});
             }
+            if (t.form == Frontend::TypeForm::Slice)
+                if (const auto found = constantSlices.find(valueID); found != constantSlices.end()) return found->second;
             if (value.literalAddress) {
                 const auto pointer = t.form == Frontend::TypeForm::Nullable ? shape(t.parts.front()) : t;
                 auto* codeUnit = llvm::cast<llvm::IntegerType>(type(pointer.parts.front()));
@@ -630,7 +633,9 @@ namespace AOO::Backend {
                 if (t.form == Frontend::TypeForm::Array) return data;
                 auto* literal = new llvm::GlobalVariable(mod, data->getType(), true, llvm::GlobalValue::PrivateLinkage, data, "literal");
                 literal->setAlignment(llvm::Align(layout.get(t.parts.front()).alignment));
-                return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(type(id)), {literal, ir.getInt64(start)});
+                auto* slice = llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(type(id)), {literal, ir.getInt64(start)});
+                constantSlices.emplace(valueID, slice);
+                return slice;
             }
 
             const auto& spec = layout.get(id);

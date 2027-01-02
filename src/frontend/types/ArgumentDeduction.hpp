@@ -762,8 +762,8 @@ namespace AOO::Frontend {
                 const auto& shape = result.table[result.table.valueType(input.pattern)];
                 if (shape.form == TypeForm::Array) {
                     const auto element = substitute(generic, shape.parts.front(), contextualTypes);
-                    if (element.index > inferred.index && !hasDependentType(element))
-                        encoding = result.table.wrap(TypeForm::Array, element);
+                    encoding = result.table.wrap(TypeForm::Array,
+                        element.index > inferred.index && !hasDependentType(element) ? element : result.table.primitive("u8"));
                 }
                 const auto actual = inInput(input, [&] { return expression(file, input.id, fixedType(encoding), false, input.use); });
                 if (auto issue = inInput(input, [&] { return deduce(input, actual, locked); })) return *issue;

@@ -64,6 +64,7 @@ trait LongName in Item { u8 shortPath(self) => 5; }
 
         for source, fixed, path in (
             (trim, "import std:text:Text;\n\n" + trim, "std:text:Text"),
+            ('u8[] _probe() => "a".trim();', 'import std:text:Text;\n\nu8[] _probe() => "a".trim();', "std:text:Text"),
             ("import std:text:String;\n\n" + trim, "import std:text:{String, Text};\n\n" + trim, "std:text:Text"),
             ("import std:text:{Text as void, *};\n\n" + trim,
              "import std:text:{Text as void, *};\nimport std:text:Text;\n\n" + trim, "std:text:Text"),
@@ -99,7 +100,6 @@ trait LongName in Item { u8 shortPath(self) => 5; }
             ("import lib:Item; u8 _probe(Item item) => item.privateMethod();", "type.unknown-member"),
             ("import lib:Item; u8 _probe(Item item) => item.pubMethod();", "type.unknown-member"),
             ("import lib:Item; u8 _probe(Item item) => item.disabled();", "type.unknown-member"),
-            ('u8[] _probe() => "a".trim();', "type.unknown-member"),
             ("u8[] _probe(u8[1] local) => local.trim();", "type.unknown-member"),
             ('void _probe() { println("a"); }', "type.unknown-name"),
             ("import lib:Item; Item _probe(Item item) => item + item;", "type.binary-operator"),

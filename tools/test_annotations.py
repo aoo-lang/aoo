@@ -32,14 +32,6 @@ MISPLACED: dict[str, dict[int, tuple[int, str]]] = {
 # A design line can depend on more than one round of the roadmap. Record the
 # first round that can decide its annotated expectation.
 DEFERRED: dict[str, dict[int, set[int]]] = {
-    # String literals aren't slices by default yet, and their contents aren't compile-time known.
-    "compile-time/compile_time_known_expressions.aoo": {16: {56, 57, 58, 59, 61, 69, 75, 146, 147}},
-    "compile-time/comptime_parameters.aoo": {16: {79}},
-    "compiler-identifiers/build_option.aoo": {16: {2, 3, 15}},
-    "expressions/indexing_and_slicing.aoo": {16: {57, 59, 62, 67}},
-    "lexical/string_and_character_literals.aoo": {16: {43, 44, 45, 46, 69, 70, 75}},
-    "reflection/reflection_handles.aoo": {16: {225}},
-    "reflection/reflection_items.aoo": {16: {41, 43, 50, 51, 54}},
     # A modifier of another compiler isn't ignored yet if nothing follows it, and a compiler identifier
     # in place of a type or a modifier isn't reported as such.
     "compiler-identifiers/forms_and_positions.aoo": {16: {58, 59, 60, 61, 62, 63, 64, 65, 68, 69, 70, 71, 74}},
@@ -173,7 +165,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     },
     "lexical/numeric_literals.aoo": {"lex.": {2, 3, 27, 28, 29, 30, 38, 39, 40, 42, 43, 52, 53, 54, 57, 69, 70}, "parse.": {55, 56}},
     "lexical/operators_and_punctuation.aoo": {"lex.": {5, 6, 7}, "parse.": {4}},
-    "lexical/string_and_character_literals.aoo": {"lex.literal-line-break": {124}, "lex.interpolation-line-break": {156}, "lex.": {9, 10, 11, 12, 13, 99, 100, 101, 109, 113, 114, 115, 116, 117, 119, 152, 153, 154, 172, 173, 174}},
+    "lexical/string_and_character_literals.aoo": {"lex.literal-line-break": {124}, "lex.interpolation-line-break": {156}, "own.immutable": {70}, "lex.": {9, 10, 11, 12, 13, 99, 100, 101, 109, 113, 114, 115, 116, 117, 119, 152, 153, 154, 172, 173, 174}},
     "ownership/access_overlap.aoo": {"own.": {40, 46, 52, 55, 58, 66, 70, 73, 79}, "own.access-overlap": {90, 91, 103, 113, 119, 135}},
     "ownership/destruction.aoo": {
         "own.": {48, 56, 60}, "own.merge-state": {115}, "own.destructor-field": {119, 155, 156, 180, 181, 183},
@@ -297,10 +289,10 @@ def inputs_for(file: Path) -> list[Path]:
 
 def line_codes(executable: Path, file: Path, fixtures: Path, failures: list[str] | None = None) -> dict[int, set[str]]:
     unused = failures is not None and file.name in {"unused_names-1.aoo", "unused_names-2.aoo"}
-    # These examples depend on the real String destructor. The standard
-    # library stubs intentionally omit its runtime implementation.
-    standard: list[str | Path] = [] if unused else ["--no-std", *standard_fixtures(file)]
-    result = run(executable, "--emit", "mir", *inputs_for(file), *standard, fixtures, unused=unused, shipped_std=unused)
+    # The stubs omit the String destructor and the Text implementation.
+    shipped_std = unused or file.name == "string_and_character_literals.aoo"
+    standard: list[str | Path] = [] if shipped_std else ["--no-std", *standard_fixtures(file)]
+    result = run(executable, "--emit", "mir", *inputs_for(file), *standard, fixtures, unused=unused, shipped_std=shipped_std)
     if unused and failures is not None:
         expected = [line for line, source in enumerate(file.read_text(encoding="utf-8").splitlines(), 1)
                     if "// OK: The compiler emits a warning" in source]
@@ -327,6 +319,14 @@ def check_annotations(executable: Path, root: Path, file: Path) -> tuple[list[st
     checked = deferred = waiting = misplaced = conflicts = supplemented = typed_calls = 0
     key = file.relative_to(TESTS).as_posix()
     codes = line_codes(executable, file, fixtures, failures)
+    if key == "compile-time/comptime_parameters.aoo":
+        # Earlier invalid calls in the same function can hold back instantiation.
+        lines = file.read_text(encoding="utf-8").splitlines()
+        body = lines.index("void comptimeDefaults() {")
+        call = next(i for i, line in enumerate(lines) if 'add1("asd", "asd");' in line)
+        single_call = fixtures.parent / file.name
+        single_call.write_text("\n".join([*lines[:body + 1], *([""] * (call - body - 1)), lines[call], "}"]), encoding="utf-8")
+        codes[call + 1].update(line_codes(executable, single_call, fixtures).get(call + 1, ()))
     if key == "statements/unwrapping_with_else.aoo":
         for number in (68, 69):
             if codes[number]:

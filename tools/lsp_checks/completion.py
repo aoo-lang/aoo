@@ -615,9 +615,13 @@ trait Private in Item { u8 privateMethod(self) => 4; }
         _, items = members("import std:text:{String, Text};\nvoid _probe(String s) { s.tr¦; }")
         trim, = [item for item in items if item["label"] == "trim"]
         check("additionalTextEdits" not in trim, repr(items))
-        for source in ("void _probe(u8[3] local) { local.tr¦; }", 'void _probe() { "abc".tr¦; }'):
-            _, items = members(source)
-            check("trim" not in names(items), repr(items))
+        _, items = members("void _probe(u8[3] local) { local.tr¦; }")
+        check("trim" not in names(items), repr(items))
+        _, slice_items = members("void _probe(u8[] s) { s.¦; }")
+        _, literal_items = members('void _probe() { "abc".¦; }')
+        check(names(literal_items) == names(slice_items), repr(literal_items))
+        trim, = [item for item in literal_items if item["label"] == "trim"]
+        check(added(trim) == "import std:text:Text;\n\n", repr(trim))
 
         for source in ("void _probe() { ¦; }", "type Alias = ¦;"):
             _, result = editor.at(source, "textDocument/completion")

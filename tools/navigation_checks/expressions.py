@@ -91,8 +91,8 @@ void other(usize..usize range, i32*? address) {
                 ("1..=5", "..=", "u8..=u8", inclusive),
                 ("0..10", "..", "u8..u8", exclusive),
                 ("range.start", "start", "(field) usize usize..usize:start", "Built-in field."),
-                ('"abc"', '"abc"', "(literal) u8[]", "Type inferred from context, otherwise `u8[3]`.\nLength: 3"),
-                ('"😀"', '"😀"', "(literal) u16[]", "Type inferred from context, otherwise `u8[4]`.\nLength: 2"),
+                ('"abc"', '"abc"', "(literal) u8[]", "Length: 3"),
+                ('"😀"', '"😀"', "(literal) u16[]", "Type inferred from context, otherwise `u8[]`.\nLength: 2"),
                 ('c"abc"', 'c"abc"', "(literal) u8*", "Length: 3 (excluding the terminating zero)."),
                 ("'a'", "'a'", "(literal) u8 = 97", ""),
                 ("true", "true", "(literal) bool = true", ""),
@@ -350,14 +350,14 @@ void strings<type T>() {
             issues = client.diagnostics(path, version)
             check(not issues, repr(issues))
             for snippet, word, name, length, default in (
-                ('take("allocation failed")', '"allocation failed"', "u8[]", 17, 17),
-                ('slice = "abc"', '"abc"', "u8[]", 3, 3),
-                ('wide = "😀"', '"😀"', "u16[]", 2, 4),
-                ('units = "abc"', '"abc"', "u16[3]", 3, 3),
-                ('plain = "abc"', '"abc"', "u8[3]", 3, None),
-                ('fixed = "abc"', '"abc"', "u8[3]", 3, None),
+                ('take("allocation failed")', '"allocation failed"', "u8[]", 17, False),
+                ('slice = "abc"', '"abc"', "u8[]", 3, False),
+                ('wide = "😀"', '"😀"', "u16[]", 2, True),
+                ('units = "abc"', '"abc"', "u16[3]", 3, True),
+                ('plain = "abc"', '"abc"', "u8[]", 3, False),
+                ('fixed = "abc"', '"abc"', "u8[3]", 3, True),
             ):
-                docs = f"Type inferred from context, otherwise `u8[{default}]`.\n" if default else ""
+                docs = "Type inferred from context, otherwise `u8[]`.\n" if default else ""
                 exact(client, path, code, snippet, word, "(literal) " + name, docs + f"Length: {length}")
             exact(client, path, code, 'c"abc"', 'c"abc"', "(literal) u8*", "Length: 3 (excluding the terminating zero).")
 

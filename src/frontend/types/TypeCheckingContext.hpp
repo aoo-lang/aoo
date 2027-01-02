@@ -249,6 +249,13 @@ namespace AOO::Frontend {
             auto name = id;
             if (const auto* call = std::get_if<CallExpr>(&node)) {
                 name = ungroup(file, call->callee);
+                if (const auto* path = std::get_if<PathExpr>(&ast(file).exprs[name.index].syntax);
+                    path && path->segment.name && interner.text(path->segment.name->symbol) == "option") {
+                    const auto* base = std::get_if<ExprID>(&path->base);
+                    const auto* compiler = base ? std::get_if<NameExpr>(&ast(file).exprs[base->index].syntax) : nullptr;
+                    if (compiler && compiler->compiler && compiler->name && interner.text(compiler->name->symbol) == "build")
+                        return ArgumentKind::Quoted;
+                }
                 if (const auto* entry = use(file, name)) {
                     if (const auto* ref = identity(entry)) {
                         const Site site{ref->file, ref->declaration.index};

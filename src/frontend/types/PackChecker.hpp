@@ -914,7 +914,7 @@ namespace AOO::Frontend {
                 if (!item.comptimeParameters || !item.name) continue;
                 const auto& params = *item.comptimeParameters;
                 const auto pattern = parameterPattern({file, id.index}, params);
-                if (!pattern || checker().invalidAtConstantDefinition(file, vars.type, item.initializer)) continue;
+                if (!pattern || checker().runtimeInput(file, item.initializer)) continue;
                 const auto& tree = ast(file);
                 currentID = result.instances.size();
                 auto& frame = result.instances.emplace_back(FunctionInstance{tree.decls[id.index].source, id, pattern->parameters, {}, {}});

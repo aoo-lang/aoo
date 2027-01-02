@@ -38,7 +38,8 @@ namespace AOO::Frontend {
             auto element = table.primitive("u8");
             auto container = expected;
             if (cString && table[container].form == TypeForm::Nullable) container = table[container].parts.front();
-            const bool slice = !character && !cString && table[container].form == TypeForm::Slice;
+            const bool slice = !character && !cString && table[container].form != TypeForm::Array;
+            if (slice && table[container].form != TypeForm::Slice) container = table.wrap(TypeForm::Slice, element);
             if (slice && table[table[container].parts.front()].form == TypeForm::Mutable)
                 return fail("type.literal-mutability", "The code units of a string literal slice are immutable.");
             if (character && expected != TypeTable::deferred && expected != TypeTable::inferred) element = expected;
@@ -86,7 +87,7 @@ namespace AOO::Frontend {
                 // Probe the receiving shape without interning a value or an
                 // array type for a rejected encoding or distribution.
                 if (character) return units == 1 && element == expected ? expected : TypeTable::error;
-                if (slice) return use == Use::Probe ? expected : TypeTable::error;
+                if (slice) return use == Use::Probe && container == expected ? expected : TypeTable::error;
                 const auto& shape = table[container];
                 if (cString)
                     return shape.form == TypeForm::Pointer && element == table.valueType(element)

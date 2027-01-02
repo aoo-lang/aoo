@@ -497,12 +497,14 @@ namespace AOO::Frontend {
             return std::ranges::any_of(v.elements.runs, [&](const auto& run) { return hasStoredResource(run.second); });
         }
 
-        inline bool needsRelocation(ID value) const {
+        inline bool needsRelocation(ID value, bool includeSliceStorage = true) const {
             const auto& v = result.table[value];
             if (v.form != TypeForm::ValueArgument) return false;
-            if (v.address || v.literalAddress || (!v.emptySlice && result.table[v.parts.front()].form == TypeForm::Slice)) return true;
-            return std::ranges::any_of(v.elements.runs, [&](const auto& run) { return needsRelocation(run.second); });
+            if (v.address || v.literalAddress || (includeSliceStorage && !v.emptySlice && result.table[v.parts.front()].form == TypeForm::Slice)) return true;
+            return std::ranges::any_of(v.elements.runs, [&](const auto& run) { return needsRelocation(run.second, includeSliceStorage); });
         }
+
+        inline bool hasAddressConstant(ID value) const { return needsRelocation(value, false); }
 
         inline void setConstant(FileID file, ExprID id, ID value) {
             if (value == deferred) return;

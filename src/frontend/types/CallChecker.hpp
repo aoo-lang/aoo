@@ -581,10 +581,11 @@ namespace AOO::Frontend {
             const auto actual = constantExpression(file, id, fixedType(deferred));
             if (actual == error) return false;
             const auto value = knownValue(file, id, actual);
-            if (value.index > inferred.index && !needsRelocation(value)) {
+            if (value.index > inferred.index && !hasAddressConstant(value)) {
                 const auto& constant = result.table[value];
                 const auto& shape = result.table[result.table.valueType(actual)];
-                if (shape.form == TypeForm::Array && result.table[result.table.valueType(shape.parts.front())].name == "u8") {
+                if ((shape.form == TypeForm::Array || shape.form == TypeForm::Slice)
+                    && result.table[result.table.valueType(shape.parts.front())].name == "u8") {
                     std::uint64_t begin = 0;
                     for (const auto [end, item] : constant.elements.runs) {
                         message.append(end - begin, static_cast<char>(result.table[item].bits.value()));
@@ -703,11 +704,12 @@ namespace AOO::Frontend {
                     const auto type = expression(file, arg);
                     if (type == error || type == deferred) return type;
                     const auto value = knownValue(file, arg, type);
-                    if (result.table[type].form != TypeForm::Array || result.table[type].parts.front() != result.table.primitive("u8")
-                        || value.index <= inferred.index)
+                    const auto& shape = result.table[type];
+                    if ((shape.form != TypeForm::Array && shape.form != TypeForm::Slice)
+                        || result.table.valueType(shape.parts.front()) != result.table.primitive("u8") || value.index <= inferred.index)
                         return fail(args[0].at.source, "type.build-option", flag
-                            ? "The flag name must be a compile-time known u8 array."
-                            : "The option name must be a compile-time known u8 array.");
+                            ? "The flag name must be a compile-time known `u8` array or slice."
+                            : "The option name must be a compile-time known `u8` array or slice.");
                     const auto& bytes = result.table[value].elements;
                     std::string spelling;
                     spelling.reserve(bytes.size());
@@ -724,13 +726,8 @@ namespace AOO::Frontend {
                         const auto found = input.buildOptions->find(spelling);
                         if (found != input.buildOptions->end()) text = found->second;
                     }
-                    const auto u8 = result.table.primitive("u8");
-                    const auto array = result.table.wrap(TypeForm::Array, u8, text.size());
-                    SemanticType data{TypeForm::ValueArgument, {}, {array}};
-                    for (auto byte : text)
-                        data.elements.append(result.table.valueArgument(u8, static_cast<unsigned char>(byte)));
-                    setConstant(file, id, result.table.intern(std::move(data)));
-                    return array;
+                    return LiteralTyper{result.table, result.diagnostics, ast(file).exprs[id.index].source, record(file, id), expressionError}
+                        .quoted("r\"" + std::string(text) + '"', false, expected.type == deferred ? expected.stringLiteral : expected.type);
                 }
             }
             const auto* entry = use(file, calleeID);
@@ -978,6 +975,12 @@ namespace AOO::Frontend {
                 }
             }
             if (!argumentsOK) return error;
+            if (checked.builtin == "len") {
+                const auto& member = std::get<MemberExpr>(syntax);
+                if (!member.dereference)
+                    if (const auto value = readRecord(file, member.operand).constantValue)
+                        checked.constantBits = result.table[*value].elements.size();
+            }
             if (tagSubject) inExpansion(normalized->frames.front(), [&] {
                 const auto owner = shape.parts.back();
                 const auto& value = result.table[knownValue(file, checked.arguments->front().value, owner)];

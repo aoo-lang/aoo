@@ -178,10 +178,10 @@ namespace AOO::Frontend {
 
         inline Reflection reflectionText(std::string_view bytes) {
             const auto byte = result.table.primitive("u8");
-            const auto array = result.table.wrap(TypeForm::Array, byte, bytes.size());
-            SemanticType value{TypeForm::ValueArgument, {}, {array}};
+            const auto slice = result.table.wrap(TypeForm::Slice, byte);
+            SemanticType value{TypeForm::ValueArgument, {}, {slice}};
             for (unsigned char c : bytes) value.elements.append(result.table.valueArgument(byte, c));
-            return {ReflectionKind::Value, array, {}, result.table.intern(std::move(value)), {}, std::string(bytes)};
+            return {ReflectionKind::Value, slice, {}, result.table.intern(std::move(value)), {}, std::string(bytes)};
         }
 
         inline std::string reflectionModule(const SemanticType& shape) const {

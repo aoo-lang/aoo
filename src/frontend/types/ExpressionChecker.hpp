@@ -881,7 +881,7 @@ namespace AOO::Frontend {
             const IntegerValue integer{enumeration ? 64 : TypeTable::width(name), !enumeration && name.starts_with('i')};
             if (subject) subject = matchSubject(file, *subject);
             auto known = subject ? knownValue(file, *subject, source) : deferred;
-            if (needsRelocation(known) || hasStoredResource(known)) known = deferred;
+            if (hasAddressConstant(known) || hasStoredResource(known)) known = deferred;
             const auto& constant = result.table[known];
             auto bits = constant.bits;
             if (bits && integer.signedType) *bits ^= integer.sign();

@@ -672,7 +672,7 @@ namespace AOO::Frontend {
                                 && (namesType(file, binary->left) || namesType(file, binary->right))
                             )
                                 fail(expr.source, "type.trait-operand", "The trait expression needs grouping for the `in` query.", "Enclose the trait expression in parentheses.");
-                            if (checker().invalidAtConstantDefinition(file, vars->type, item.initializer))
+                            if (checker().runtimeInput(file, item.initializer))
                                 invalidConstantInitializer(file, item.initializer);
                         }
                         continue;
@@ -704,7 +704,7 @@ namespace AOO::Frontend {
                     }
                     if (body && item.name && result.table[declaredType].form != TypeForm::Mutable) {
                         const auto value = knownValue(file, item.initializer, declaredType);
-                        if (value != deferred && !needsRelocation(value)) rememberBindingConstant(item.name->at.source, value);
+                        if (value != deferred) rememberBindingConstant(item.name->at.source, value);
                     }
                 }
             }

@@ -989,7 +989,7 @@ namespace AOO::Frontend {
                     if (declared == inferred) declared = actual;
                     if (!mut && concreteType(actual) && result.diagnostics.size() == before) {
                         const auto known = knownValue(file, *initializer, declared);
-                        if (known != deferred && !needsRelocation(known)) value = known;
+                        value = known;
                     }
                 }
             }

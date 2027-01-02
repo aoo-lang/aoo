@@ -1,0 +1,64 @@
+import std:Option;
+import std:text:Text;
+
+type Tagged<u8[auto] Name> { public u8 letter() => Name[0]; }
+type Settings { public u8[] title = "untitled"; }
+type Label { public u8[] text; }
+enum J { Null, List(J[]) }
+
+bool defaultTitle = Settings:title:default_value == "untitled";
+bool recursiveEquality = J:Null == J:Null;
+u8[] name<type T> = T:type:name;
+
+u8[] trimmed() => "  oak  ".trim();
+u8[] firstPiece() {
+    for (u8[] piece in "a b".split(" ")) return piece;
+    return "";
+}
+
+T first<type T>(T[] text) => text[0];
+T same<type T>(T a, T b) => b;
+usize units<usize N>(u16[N] text) => N;
+C[N] sameArray<type C, usize N>(C[N] a, C[N] b) => b;
+
+u8[] pick(bool c) => if (c) "yes" else "no";
+bool wideMatch(u16[] word, bool c) => word == (if (c) "a" else "abc");
+bool nameMatches(u8[] value) => value == "Label";
+u8* labelAddress() => name<Label>.ptr();
+
+bool encodings(u8[] bytes, u16[] wide, u32[] scalars) {
+    return bytes.len() == 4 && bytes[0] == 0xF0 && bytes == "😀"
+        && wide.len() == 2 && wide[0] == 0xD83D && wide[1] == 0xDE00 && wide == "😀"
+        && scalars.len() == 1 && scalars[0] == 0x1F600 && scalars == "😀";
+}
+
+i32 main() {
+    auto oak = "oak";
+    u8[auto]! writable = "oak";
+    writable[0] = 'O';
+    if (type(oak) != u8[] || oak != "oak" || writable != "Oak") return 1;
+    if (Tagged<"a">:letter() != 'a' || first("abc") != 'a' || same("ab", "abc") != "abc") return 2;
+    if (units("ab") != 2 || sameArray("ab", "cd") != "cd") return 3;
+    if (pick(true) != "yes" || pick(false) != "no" || !wideMatch("a", true) || !wideMatch("abc", false)) return 4;
+    auto option = Option:Some("oak");
+    if (type(option) != Option<u8[]>) return 5;
+    u8[] value = option else return 6;
+    if (value != "oak") return 7;
+
+    u8[] savedTrim = trimmed();
+    u8[] savedPiece = firstPiece();
+    if (pick(true) != "yes" || savedTrim != "oak" || savedPiece != "a") return 8;
+
+    if (!encodings("😀", "😀", "😀")) return 9;
+    u8[] empty = [];
+    if (empty.len() != 0 || "".len() != 0 || [] != "") return 12;
+
+    bool known = name<Label> == "Label";
+    bool skipped = name<u8>.len() > 2 && name<u8>[2] == 'a';
+    if (!known || !nameMatches(name<Label>) || skipped || !defaultTitle || !recursiveEquality) return 13;
+    u8* ptr = oak.ptr();
+    Label label = {text = "oak"};
+    u8* field = label.text.ptr();
+    if (oak.ptr() != ptr || label.text.ptr() != field || labelAddress() != name<Label>.ptr()) return 14;
+    return 42;
+}

@@ -37,7 +37,7 @@ EXITS = {
     "generic": 42, "evaluation": 21, "nullable": 42, "equality": 42, "empty_slice": 0, "mutable_view": 42,
     "propagation": 42, "destruction": 42, "transfers": 42, "ownership_views": 42, "partial_contract": 42, "dup_modes": 42,
     "c_keyword_types": 42, "operator_resolution": 42, "comparison_operators": 42, "reachability": 42,
-    "comptime_values": 42, "parametric_members": 42, "unwrap_blocks": 42, "unwrap_expressions": 42,
+    "comptime_values": 42, "parametric_members": 42, "unwrap_blocks": 42, "unwrap_expressions": 42, "string_literals": 42,
     "static_initializers": 42, "aggregate_parameters": 42, "parametric_constants": 42, "dependent_array_lengths": 42,
     "comptime_conditions": 42, "callable_defaults": 42, "lambda_comptime": 42, "call_results": 42,
     "trait_methods": 42, "trait_path_calls": 42, "trait_forwarding": 42, "trait_generic": 42, "trait_dispatch": 42, "trait_slices": 42, "end_operator": 42, "std_reflection": 42,
@@ -79,7 +79,7 @@ UNREACHABLE = {
     "comptime_conditions": (31, 32, 34),
     "comptime_mutability": (79,),
     "comptime_values": (14, 15),
-    "completeness_construction": (57, 58, 73),
+    "completeness_construction": (57, 58, 65, 70, 73),
     "completeness_comptime": (49, 50, 51, 52, 56),
     "container_clone": (27, 28),
     "container_ownership": (17,),
@@ -87,7 +87,8 @@ UNREACHABLE = {
     "operator_resolution": (74, 85),
     "parametric_constants": (18, 19, 20),
     "parametric_destructuring": (41,),
-    "static_initializers": (24, 25),
+    "static_initializers": (23, 24, 25),
+    "string_literals": (44, 54),
     "trait_generic": (13,),
     "trait_methods": (35,),
     "trait_mutability": (*range(48, 60), *range(90, 97)),
@@ -1526,10 +1527,6 @@ type Settings { u8 retries = 3; }
 u8 read(Settings settings) => settings.(Settings:retries);
 """.strip(), ((2, 41, "type.private-field"),)),
         ("""
-type Settings { public u8[] title = "untitled"; }
-bool compare = Settings:title:default_value == "untitled";
-""".strip(), ((2, 16, "type.global-initializer"),)),
-        ("""
 type Settings { public u8 port; }
 u8 value = Settings:port:default_value;
 """.strip(), ((2, 26, "type.field-default"),)),
@@ -2223,7 +2220,7 @@ def main() -> int:
     options = parser.parse_args(namespace=RunnerOptions())
     compiler = options.executable.resolve()
     optimized = ("floating", "destruction", "transfers", "completeness_access", "completeness_flow", "completeness_consuming",
-                 "completeness_nullable", "abandoned_arguments", "operator_resolution", "comparison_operators", "comptime_values", "parametric_members", "unwrap_blocks", "unwrap_expressions",
+                 "completeness_nullable", "abandoned_arguments", "operator_resolution", "comparison_operators", "comptime_values", "parametric_members", "unwrap_blocks", "unwrap_expressions", "string_literals",
                  "static_initializers", "aggregate_parameters", "parametric_constants", "dependent_array_lengths", "comptime_conditions",
                  "lambda_comptime", "call_results", "callable_defaults", "trait_methods", "trait_path_calls", "trait_forwarding", "trait_generic",
                  "trait_dispatch", "trait_slices", "end_operator", "std_reflection", "trait_self", "trait_query_order", "trait_private",

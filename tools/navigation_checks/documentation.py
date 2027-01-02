@@ -244,7 +244,7 @@ def hover_sections(compiler: Path, root: Path) -> None:
             'i32 main() { print("Hello, World!\\n"); return 0; }')
     declaration = ("import void std:io:print<u8[auto]... Pieces, Printable... Ts>(Ts... args) "
                    "if piecesLenValid<Pieces:len, Ts:len>")
-    details = "Pieces = (pack)\nTs = (pack u8[14])\nargs:len = 1"
+    details = "Pieces = (pack)\nTs = (pack u8[])\nargs:len = 1"
     print_docs = (
         "Writes to standard output without appending a newline.\n\n"
         "- Ordinary arguments concatenate, with no separator. A formatted string interleaves its literal text and argument displays.\n"

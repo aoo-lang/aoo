@@ -49,7 +49,7 @@ namespace AOO::Frontend {
         {"#build", "flag", CompilerIdentifierForm::Call, CompilerArguments::OptionName, false,
             "bool", "`#build:flag(name)` is a compile-time known `bool` that tells whether the build sets the flag `name`."},
         {"#build", "option", CompilerIdentifierForm::Call, CompilerArguments::OptionName, false,
-            "u8[auto]", "`#build:option(name)` is the text that the build gives to the option `name`."},
+            "u8[]", "`#build:option(name)` is the text that the build gives to the option `name`."},
         {"#error", {}, CompilerIdentifierForm::Call, CompilerArguments::Message, true,
             "^", "Reports a compile error with a message supplied by the program."},
         {"#error_if", {}, CompilerIdentifierForm::Call, CompilerArguments::ConditionAndMessage, true,

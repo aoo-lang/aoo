@@ -74,9 +74,9 @@ void handles(Point point) {
         ("Fixed:type:len", "len", "usize Fixed:type:len\nFixed:type:len = 3", "The number of elements."),
         ("Shape:type:is_enum", "is_enum", "bool Shape:type:is_enum\nShape:type:is_enum = true", "Whether the type is an enum type."),
         ("Point:x:has_default", "has_default", "bool Point:x:has_default\nPoint:x:has_default = true", "Whether a value construction may omit this field."),
-        ("Point:type:name", "name", 'u8[auto] Point:type:name\nPoint:type:name = "Point"',
+        ("Point:type:name", "name", 'u8[] Point:type:name\nPoint:type:name = "Point"',
          "The name of the type, without its module path, its comptime arguments or its type attributes."),
-        ("Point:type:module", "module", 'u8[auto] Point:type:module\nPoint:type:module = "hover_reflection"',
+        ("Point:type:module", "module", 'u8[] Point:type:module\nPoint:type:module = "hover_reflection"',
          'The full path of the module that declares the type, such as `"std:container"`.'),
         ("Callback:type:ReturnType", "ReturnType", "type Callback:type:ReturnType\nCallback:type:ReturnType = u8*", "The return type, with its type attributes."),
         ("Pipeline:type:YieldType", "YieldType", "type Pipeline:type:YieldType\nPipeline:type:YieldType = u8", "The yield type, with its type attributes."),
@@ -159,7 +159,7 @@ void dependent<type T, enum E>(E value) {
                 ("T:type:fields:len", "len", "usize T:type:fields:len", '\nT:type:fields:len = 1 if (T = A)\nT:type:fields:len = 2 if (T = B)', COUNT),
                 ("T:type:args:len", "len", "usize T:type:args:len", '\nT:type:args:len = 0 if (T = A)\nT:type:args:len = 1 if (T = Box<B>)', COUNT),
                 ("auto f in T:type:fields", "fields", "auto... T:type:fields", '\nT:type:fields = (pack A:x) if (T = A)\nT:type:fields = (pack B:y, B:z) if (T = B)', FIELDS),
-                ("T:type:fields[0]:name", "name", "u8[auto] T:type:fields[0]:name", '\nT:type:fields[0]:name = "x" if (T = A)\nT:type:fields[0]:name = "y" if (T = B)', NAME),
+                ("T:type:fields[0]:name", "name", "u8[] T:type:fields[0]:name", '\nT:type:fields[0]:name = "x" if (T = A)\nT:type:fields[0]:name = "y" if (T = B)', NAME),
             ):
                 exact(client, path, code, snippet, word, signature + (rows if suffix else ""), docs)
             exact(client, path, code, "value.(f)", "f", "auto f in T:type:fields", within=len("value.("))
@@ -370,14 +370,14 @@ void different(R r, E3 e, Outer<R> a) {
 """
     cases = (
         ("auto size = T:type:size", "T:type:size", "usize", SIZE, "T", ("P", "4"), ("Q", "4"), ("R", "1")),
-        ("T:type:name", "T:type:name", "u8[auto]",
+        ("T:type:name", "T:type:name", "u8[]",
          "The name of the type, without its module path, its comptime arguments or its type attributes.", "T",
          ("P", '"P"'), ("Q", '"Q"'), ("R", '"R"')),
         ("Holder<T>:type:size", "Holder<T>:type:size", "usize", SIZE, "T", ("P", "4"), ("Q", "4"), ("R", "1")),
         ("type(value):type:size", "type(value):type:size", "usize", SIZE, "T", ("P", "4"), ("Q", "4"), ("R", "1")),
         ("T:type:fields {", "T:type:fields", "auto...", FIELDS, "T",
          ("P", "(pack P:x, P:y)"), ("Q", "(pack Q:x)"), ("R", "(pack R:z)")),
-        ("f:name", "f:name", "u8[auto]", NAME, "T", None, ("Q", '"x"'), ("R", '"z"')),
+        ("f:name", "f:name", "u8[]", NAME, "T", None, ("Q", '"x"'), ("R", '"z"')),
         ("T:type:ElementType", "T:type:ElementType", "type",
          "The element type of an array or a slice, the pointee type of a pointer, or the type of the bounds of a range type, "
          "with its type attributes, so `u8![]:type:ElementType` is `u8!`, and for `type Digits = u8..=u8;`, "

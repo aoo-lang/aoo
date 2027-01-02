@@ -23,7 +23,7 @@ namespace AOO::Frontend {
                 for (auto operand : {left, right}) {
                     const auto value = knownValue(file, operand, deferred);
                     if (value != deferred) {
-                        if (needsRelocation(value)) return false;
+                        if (hasAddressConstant(value)) return false;
                     } else {
                         if (!pendingConstant(file, operand)) return false;
                         pending = true;
@@ -58,7 +58,7 @@ namespace AOO::Frontend {
                 const auto ready = [&](ExprID arg) {
                     return knownValue(file, arg, deferred) != deferred || pendingConstant(file, arg);
                 };
-                if (checked.builtin == "toBits")
+                if (checked.builtin == "toBits" || checked.builtin == "len")
                     if (const auto* member = std::get_if<MemberExpr>(&ast(file).exprs[target.index].syntax))
                         return !member->dereference && ready(member->operand);
                 if (checked.builtin == "fromBits" || checked.builtin == "toBits")
@@ -77,15 +77,6 @@ namespace AOO::Frontend {
         // Diagnose unconditional runtime inputs even when a constant is never instantiated.
         inline bool runtimeInput(FileID file, ExprID id) {
             return runtimePresence(file, id) == RuntimePresence::Always;
-        }
-
-        inline bool invalidAtConstantDefinition(FileID file, TypeID written, ExprID initializer) {
-            if (runtimeInput(file, initializer)) return true;
-            const auto id = ungroup(file, initializer);
-            if (argumentKind(file, id) != ArgumentKind::Quoted) return false;
-            if (const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[id.index].syntax);
-                literal && literal->tokenKind != TokenKind::String) return false;
-            return result.table[type(file, written)].form == TypeForm::Slice;
         }
 
         inline RuntimePresence runtimePresence(FileID file, ExprID id, const DefinitionRuntimeInputs* definition = nullptr) {
@@ -115,9 +106,13 @@ namespace AOO::Frontend {
                 const auto target = ungroup(file, call->callee);
                 const auto& calleeSyntax = ast(file).exprs[target.index].syntax;
                 const auto& checked = record(file, id);
-                if (checked.builtin == "toBits")
-                    if (const auto* member = std::get_if<MemberExpr>(&calleeSyntax))
+                if (const auto* member = std::get_if<MemberExpr>(&calleeSyntax)) {
+                    if (checked.builtin == "toBits" || checked.builtin == "len")
                         return either(present(member->dereference), member->operand);
+                    // A dependent receiver can select the built-in slice length when instantiated.
+                    if (checked.type == deferred && !member->dereference && member->member.name && call->arguments.items.empty()
+                        && interner.text(member->member.name->symbol) == "len") return reads(member->operand);
+                }
                 if (checked.builtin == "fromBits" || checked.builtin == "toBits")
                     return inputs(call->arguments.items);
                 const auto* callee = use(file, target);
@@ -294,7 +289,7 @@ namespace AOO::Frontend {
             }
             auto [cached, fresh] = constantInstances.try_emplace({site, parent, arguments});
             if (fresh) {
-                if (invalidAtConstantDefinition(ref.file, vars.type, item.initializer)) {
+                if (runtimeInput(ref.file, item.initializer)) {
                     cached->second.value = error;
                     return invalidConstantInitializer(ref.file, item.initializer);
                 }
@@ -319,7 +314,7 @@ namespace AOO::Frontend {
                 const auto actual = constantExpression(ref.file, item.initializer, {want, cached->second.pattern});
                 auto value = knownValue(ref.file, item.initializer, want);
                 if (actual == error || want == error) value = error;
-                else if (value != deferred && needsRelocation(value))
+                else if (value != deferred && hasAddressConstant(value))
                     value = fail(at, "type.constant-initializer", "This parametric constant requires a compile-time known initializer.", {}, {
                         {ast(ref.file).exprs[item.initializer.index].source, "The initializer produces an address constant."}
                     });
@@ -368,7 +363,7 @@ namespace AOO::Frontend {
             return true;
         }
 
-        inline ID bindingValue(const NameUse& use) {
+        inline ID bindingValue(const NameUse& use, bool projection = false) {
             const auto* ref = identity(&use);
             const auto* vars = ref ? std::get_if<VariableDecl>(&ast(ref->file).decls[ref->declaration.index].syntax) : nullptr;
             auto binding = use.target.binding;
@@ -381,7 +376,8 @@ namespace AOO::Frontend {
             if (const auto param = valueBinding(&use); result.table[param].form == TypeForm::ValueArgument) return param;
             if (!ref) {
                 checker().bindDefinitionLocal(site);
-                return storedBindingConstant(at);
+                const auto value = storedBindingConstant(at);
+                return projection || !hasAddressConstant(value) ? value : deferred;
             }
             if (!vars || index.cImports.external(*ref)) return deferred;
             // An initializer has its own arithmetic context even if its first
@@ -399,7 +395,7 @@ namespace AOO::Frontend {
             const auto init = vars->declarators[ref->declarator].initializer;
             if (!initializeGlobal(*ref, *vars, {declared, writtenPattern(ref->file, vars->type, declared)})) return deferred;
             const auto value = knownValue(ref->file, init, declared);
-            return value != deferred && !needsRelocation(value) && !hasStoredResource(value) ? value : deferred;
+            return value != deferred && (projection || !hasAddressConstant(value)) && !hasStoredResource(value) ? value : deferred;
         }
 
         inline ID initializer(FileID file, ExprID id, const InitializerExpr& init, Expected context) {

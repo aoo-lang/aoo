@@ -71,8 +71,11 @@ def check_array_branch_lengths(executable: Path) -> None:
                             selected = selected.replace(left, f"{element}[2] {left}", 1)
                             good, wrong = f"{element}[2] {right}", f"{element}[3] {bad}"
                     verify(executable, prefix + selected.replace("{}", good) + after + " }", stage="mir")
-                    expect_messages(executable, prefix + selected.replace("{}", wrong) + after + " }", "types", False,
-                                    (marker, "error", "type.branch-value"))
+                    changed_length = prefix + selected.replace("{}", wrong) + after + " }"
+                    if before.startswith("bool") and left.startswith('"'):
+                        verify(executable, changed_length, stage="mir")
+                    else:
+                        expect_messages(executable, changed_length, "types", False, (marker, "error", "type.branch-value"))
     nested = "void test(bool b) { u8[auto][auto] x = if (b) [[1], [2]] else "
 
     def check_nested(*, shipped_std: bool = False) -> None:
@@ -109,15 +112,17 @@ def check_sequence_comparison_context(executable: Path) -> None:
                 value, bad = pair.split("|")
                 left, right = (bad, value) if reverse else (value, bad)
                 reject_initializer(header + f"{left} {op} {right};", bad)
-            for branch, mark in (('(if (b) v else "ab")', "if (b)"), ('(match k { 0 => v; else => "ab"; })', "else =>")):
+            for branch in ('(if (b) v else "ab")', '(match k { 0 => v; else => "ab"; })'):
                 left, right = (branch, "v") if reverse else ("v", branch)
-                verify(executable, header + f"{left} {op} {right};", mark, "type.branch-value")
+                verify(executable, header + f"{left} {op} {right};", stage="mir")
     for element in ("u8", "u16", "u32"):
-        for token in ('"ab"', '(if (b) "ab" else "cd")', '(if (b) a else "ab")',
+        for token in ('"ab"', '(if (b) "ab" else "cd")', '(if (b) v else "ab")',
                       f'{element}[2] [1, 2]', f'{element}[] []',
-                      f'(match k {{ 0 => {element}[2] [1, 2]; else => "cd"; }})'):
+                      f'(match k {{ 0 => {element}[] []; else => "cd"; }})'):
             source = f"bool same({element}[] v, {element}[2] a, bool b, u8 k) => v == {token};"
             verify(executable, source, stage="mir")
+        verify(executable, f'bool same({element}[] v, {element}[2] a, bool b) => v == (if (b) a else "ab");',
+               "if (b)", "type.branch-value")
     custom = 'type W { bool op==(self, u8[] v) => v.len() == 0; }\nbool same(W w) => w == [];'
     verify(executable, custom, stage="mir")
     initializer = "(if (b) [1, 2] else [1, 3])"
@@ -321,7 +326,7 @@ def check_independent_type_errors(executable: Path) -> None:
         ("auto s2 = h(y);", "type.mismatch"), ("auto s3 = h(x, x);", "type.argument-count"),
         ("auto s4 = a.zz;", "type.unknown-member"), ("auto s5 = *x;", "type.dereference"),
         ("auto s6 = [1, 2];", "type.initializer"), ("bool s7 = v == w;", "type.comparison"),
-        ('auto s8 = if (b) "ab" else "cde";', "type.branch-value"),
+        ('auto s8 = if (b) "ab" else u8[2] [1, 2];', "type.branch-value"),
         ("if x {}", "type.condition"), ("return y;", "type.mismatch"),
     )
     for statement, code in cases:
@@ -368,8 +373,7 @@ def check_parametric_address_diagnostics(executable: Path) -> None:
     for tail in (invalid, invalid + use, use + invalid):
         verify(executable, declarations + tail, "P == &a", "type.constant-initializer",
                stage="mir")
-    verify(executable, 'u8[] text<type T> = T:type:name; u8[] bad = text<u8>;',
-           'T:type:name', 'type.constant-initializer')
+    verify(executable, 'u8[] text<type T> = T:type:name; u8[] name = text<u8>;', stage="mir")
     verify(executable, dependent, stage="mir")
     valid = dependent + "bool valid = same<u8, 1>;"
     mixed = declarations + dependent + "bool invalid = same<u8*, &a>; bool valid = same<u8, 1>;"
@@ -452,7 +456,7 @@ def check_contextual_trial_paths(executable: Path) -> None:
         ("Color x, bool flag", "x == (if (flag) Red else Blue)", "(if (flag) Red else Blue) == x"),
         ("u16[] x, u8 k", 'x == (match k { 0 => "😀"; else => "😎"; })', '(match k { 0 => "😀"; else => "😎"; }) == x'),
         ("u8 x, u8 y, bool flag", "x == (if (flag) y else 3)", "(if (flag) y else 3u8) == x"),
-        ("u16[] x, u16[2] y, bool flag", 'x == (if (flag) y else "😀")', '(if (flag) "😀" else y) == x'),
+        ("u16[] x, u16[] y, bool flag", 'x == (if (flag) y else "😀")', '(if (flag) "😀" else y) == x'),
         ("Color x, Color y, bool flag", "x == (if (flag) y else Red)", "(if (flag) Red else y) == x"),
     )
     for generic in ("", "<type T>"):

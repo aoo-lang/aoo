@@ -70,7 +70,7 @@ namespace AOO::Frontend {
             if (
                 evaluatingDefault
                 && !evaluatingDefault->address
-                && (checked.stringSliceLength || (checked.constantValue && result.table[*checked.constantValue].address))
+                && checked.constantValue && result.table[*checked.constantValue].address
             ) {
                 if (evaluatingDefault->contains(at)) evaluatingDefault->address = at;
             }

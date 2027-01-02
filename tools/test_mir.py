@@ -148,6 +148,17 @@ def probe(exe: Path, source: str, codes: tuple[str, ...] = (), *inputs: Path) ->
     return functions(dump.stdout)
 
 
+def string_literal_instances(exe: Path) -> None:
+    source = ('void show<type T>(T value) {} '
+              'void use() { show("a"); show("bb"); show("ccc"); }')
+    bodies = probe(exe, source)
+    specialization, = [body for body in bodies if body["function"] == "show" and "instance" in body]
+    caller, = [body for body in bodies if body["function"] == "use"]
+    calls = [block["exit"] for block in caller["blocks"] if block["exit"]["kind"] == "call"]
+    check(specialization["complete"] and any(local["name"] == "value" and local["type"] == "u8[]" for local in specialization["locals"])
+          and len(calls) == 3 and all(call.get("instance") == specialization["instance"] for call in calls), repr(calls))
+
+
 def packed_callables(exe: Path) -> None:
     source = ("usize n<type... Ts>(Ts... args) => args:len; usize s(u8... args) => args:len; "
               "usize use() { []usize() empty = n<>; []usize(u8,bool) written = n<u8,bool>; "
@@ -1407,6 +1418,7 @@ def main() -> None:
         task(comptime_mutability, exe),
         task(callable_values, exe),
         task(packed_callables, exe),
+        task(string_literal_instances, exe),
         task(pack_access_overlap, exe),
         task(comparisons, exe),
         task(completeness_ownership, exe),

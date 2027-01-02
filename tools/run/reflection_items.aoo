@@ -1,5 +1,5 @@
 type Text { public u8[] bytes; }
-type SizedByName { public u8[SizedByName:marker:name:type:len] marker; }
+type SizedByName { public u8[SizedByName:marker:name.len()] marker; }
 type SizedByIndex { public u8[SizedByIndex:marker:index + 1] marker; }
 enum SizedPayload as u8 { Data(u8[SizedPayload:Length:tag as usize]), Length = 3 }
 type Account { public u8 marker; public u64 id; i32 secret; public Account new() => {marker = 0, id = 1, secret = 0}; }
@@ -75,7 +75,7 @@ i32 main() {
         || !Numbers:type:needs_destroy || Callback:type:needs_destroy || !OwnedClosure:type:needs_destroy)) return 3;
     if (test(!Account:type:is_named || u8*:type:is_named || !Shape:type:is_named || !bool:type:is_named
         || Alias:type:name != "Account" || u8!:type:name != "u8" || Café<>:type:name != "Café"
-        || Café<>:type:name:type:len != 5 || Account:type:module != "" || u8:type:module != "")) return 4;
+        || Café<>:type:name.len() != 5 || Account:type:module != "" || u8:type:module != "")) return 4;
     if (test(!Buffer:type:is_mutable || u8![]:type:is_mutable || !u8![]:type:ElementType:type:is_mutable
         || !u8!*?:type:is_nullable || u8!*:type:is_nullable || !Buffer:type:is_array || Account:type:is_array
         || !u8[]:type:is_slice || u8[4]:type:is_slice || !u8*?:type:is_pointer || Draw*:type:is_pointer

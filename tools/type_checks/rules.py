@@ -190,7 +190,7 @@ def type_cases(executable: Path) -> Iterator[tuple[str, Callable[[], None]]]:
         ('u16[] f() => "\\x41";', "type.literal-encoding", '"'),
         ('u8[] f() => c"hi";', "type.mismatch", 'c"'),
         ('u8[] f(u8[2] a) => a;', "type.mismatch", "a;"),
-        ('void first<type T>(T[] a) {} void f() { first("abc"); }', "type.mismatch", '"abc"'),
+        ('void first<type T>(T[] a) {} void f() { first("abc"); }', None, ""),
         ('void first<type T>(T[] a) {} void f() { first<u16>("abc"); }', None, ""),
         ('void pair<type T>(T[] text, T n) {} void f() { pair("abc", 1u16); }', None, ""),
         ("type Exit = i32; Exit main() => 0;", None, ""),
@@ -302,7 +302,7 @@ def check_audited_examples(executable: Path) -> None:
         ],
         "expressions/indexing_and_slicing.aoo": [("part = a[window];", None)],
         "expressions/conversions.aoo": [("void!* ptr20", None)],
-        "compile-time/comptime_parameters.aoo": [('first("abc");', "type.mismatch")],
+        "compile-time/comptime_parameters.aoo": [('first("abc");', None)],
         "lexical/string_and_character_literals.aoo": [
             ('takeText("hello");', None), ('takeWide("hello");', None), ('name = "AOO";', None),
             ('buffer = "abc";', "type.literal-mutability"), ('signed = "abc";', "type.literal-encoding"),

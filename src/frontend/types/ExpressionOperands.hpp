@@ -41,7 +41,7 @@ namespace AOO::Frontend {
                                 auto& checked = record(file, id);
                                 checked.builtin = "comptime-value";
                                 return LiteralTyper{result.table, result.diagnostics, node.source, checked, expressionError}
-                                    .quoted("r\"" + *reflection->text + '"', false, expected);
+                                    .quoted("r\"" + *reflection->text + '"', false, expected == deferred ? targetType.stringLiteral : expected);
                             }
                             if (reflection->layoutType) {
                                 auto& checked = record(file, id);
@@ -211,7 +211,7 @@ namespace AOO::Frontend {
                         return result.table[value].parts.front();
                     }
                 }
-                setConstant(file, id, bindingValue(*entry));
+                setConstant(file, id, bindingValue(*entry, context == ExpressionUse::Projection));
             }
             if (const auto* ref = identity(use(file, id))) {
                 record(file, id).target = *ref;
@@ -533,6 +533,9 @@ namespace AOO::Frontend {
             const bool writeArray = shape.form == TypeForm::Array && (slice ? mutableSlice : context == ExpressionUse::MutablePlace);
             if (context != ExpressionUse::Projection && !projectionAccess(file, subscript.operand, writeArray)) return error;
             auto element = shape.parts.front();
+            const auto sequence = pointer ? std::nullopt : record(file, subscript.operand).constantValue;
+            const auto length = shape.form == TypeForm::Slice && sequence
+                ? std::optional{result.table[*sequence].elements.size()} : shape.length;
             if (slice) {
                 if (const auto* range = std::get_if<RangeExpr>(&ast(file).exprs[ungroup(file, subscript.index).index].syntax)) {
                     if (!targetType.operandProbe && context != ExpressionUse::Projection)
@@ -548,17 +551,13 @@ namespace AOO::Frontend {
                         }
                     }
                     const auto start = range->first ? record(file, *range->first).constantBits : std::optional<std::uint64_t>{0};
-                    const auto end = range->last ? record(file, *range->last).constantBits : shape.length;
-                    if (!pointer && range->inclusive && end == UINT64_MAX)
+                    const auto end = range->last ? record(file, *range->last).constantBits : length;
+                    if (!pointer && !shortCircuited && range->inclusive && end == UINT64_MAX)
                         return fail(node.source, "type.slice-range", "The exclusive upper bound would overflow `usize`.");
-                    if (
-                        !pointer
-                        && end
-                        && (
-                            (shape.length && (*end > *shape.length || (range->inclusive && *end == *shape.length)))
-                            || (start && *start > *end && (!range->inclusive || *start - *end > 1))
-                        )
-                    )
+                    const bool outside = length && ((start && *start > *length)
+                        || (end && (*end > *length || (range->inclusive && *end == *length))));
+                    const bool reversed = start && end && *start > *end && (!range->inclusive || *start - *end > 1);
+                    if (!pointer && !shortCircuited && (outside || reversed))
                         return fail(node.source, "type.slice-range", "These constant slice bounds are out of range.");
                 }
                 if (shape.form == TypeForm::Array && mutableSlice && mutableStorage(file, subscript.operand))
@@ -569,15 +568,15 @@ namespace AOO::Frontend {
             if (!integerType(key)) return fail(node.source, "type.index", "An index must be an integer.");
             if (pointer && !pointerOffset(file, subscript.index, key)) return error;
             const auto value = record(file, subscript.index).constantBits;
-            const auto array = shape.form == TypeForm::Array ? record(file, subscript.operand).constantValue : std::nullopt;
-            if (shape.length && value && *value >= *shape.length) {
-                if (!shortCircuited) return fail(node.source, "type.index-bounds", "The index exceeds the array bounds.");
-                record(file, id).unevaluatedConstant = array.has_value();
+            if (length && value && *value >= *length) {
+                if (!shortCircuited) return fail(node.source, "type.index-bounds", shape.form == TypeForm::Slice
+                    ? "The index exceeds the slice bounds." : "The index exceeds the array bounds.");
+                record(file, id).unevaluatedConstant = sequence.has_value();
                 return element;
             }
-            if (array && value && *value < result.table[*array].elements.size())
-                setConstant(file, id, result.table[*array].elements.at(*value));
-            if (array && record(file, subscript.index).unevaluatedConstant)
+            if (sequence && value && *value < result.table[*sequence].elements.size())
+                setConstant(file, id, result.table[*sequence].elements.at(*value));
+            if (sequence && record(file, subscript.index).unevaluatedConstant)
                 record(file, id).unevaluatedConstant = true;
             if ((shape.form == TypeForm::Slice || pointer) && result.table[element].name == "void") {
                 const auto& written = result.table[expressionPattern(file, subscript.operand)];

@@ -457,7 +457,7 @@ def container_contexts(compiler: Path) -> None:
         exact(client, path, code, "yield self.storage.ptr() + i", "+",
               "u8!* u8!*:op+(self, usize other) if (T = u8)", "Built-in operator.")
         exact(client, path, code, 'panic("allocation failed")', '"allocation failed"', "(literal) u8[]",
-              "Type inferred from context, otherwise `u8[17]`.\nLength: 17")
+              "Length: 17")
         exact(client, path, code, "usize count = 0", "count", "(field) usize Array<T>:count = 0")
         exact(client, path, code, "self.count", "count", "(field) usize Array<T>:count = 0")
         exact(client, path, code, "~self.storage[self.count]", "~", "~T → void", "Destroys the value of the place immediately.")

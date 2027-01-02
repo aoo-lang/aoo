@@ -318,7 +318,7 @@ def check_reflection_records(executable: Path, root: Path) -> None:
     trait = facts[source.index(":ElementTrait") + 1]
     check(trait["kind"] == "trait" and types[trait["type"]] == "Draw", repr(trait))
     name = facts[source.index(":name") + 1]
-    check(name.get("namespace") == "trait" and types.get(name.get("value", -1)) == "u8[4] [68, 114, 97, 119]", repr(name))
+    check(name.get("namespace") == "trait" and types.get(name.get("value", -1)) == "u8[] [68, 114, 97, 119]", repr(name))
 
     first = root / "first.aoo"
     second = root / "second.aoo"
@@ -343,5 +343,5 @@ def check_reflection_records(executable: Path, root: Path) -> None:
             owners.add(field["owner"])
             trait_owners.update(fact["owner"] for fact in modules if fact.get("namespace") == "trait")
             check(types[field["owner"]] == "local:Same" and types[field["type"]] == expected[Path(row["file"]).name]
-                  and all(types.get(fact.get("value", -1)) == "u8[5] [108, 111, 99, 97, 108]" for fact in modules), repr(row["reflections"]))
+                  and all(types.get(fact.get("value", -1)) == "u8[] [108, 111, 99, 97, 108]" for fact in modules), repr(row["reflections"]))
         check(len(owners) == len(trait_owners) == 2, "Private declarations shared a reflected owner")

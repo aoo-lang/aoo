@@ -245,7 +245,7 @@ def compiler_identifiers(compiler: Path, root: Path) -> None:
         'type Library = #target:CLibrary;\n'
         'OS os = #target:os; CPU arch = #target:arch; Library libc = #target:c_library;\n'
         'bool flag = #build:flag("trace");\n'
-        'u8[0] option = #build:option("trace");\n'
+        'u8[] option = #build:option("trace");\n'
         'u8 wrap(u8 n) => #arith:wrapping(n + 1);\n'
         'void unused<type T>() { #error("message"); #error_if(false); }\n'
         'void typed(u8 datum) { #error_if(false, type(datum)); #error_if(false, f"{type(datum)}"); }\n'
@@ -258,7 +258,7 @@ def compiler_identifiers(compiler: Path, root: Path) -> None:
         ('#target:Arch;', 'Arch', 'enum #target:Arch', 'The enum of target processor architectures.'),
         ('#target:CLibrary;', 'CLibrary', 'enum #target:CLibrary', 'The enum of target C libraries.'),
         ('#build:flag(', 'flag', 'bool #build:flag(name)', '`#build:flag(name)` is a compile-time known `bool` that tells whether the build sets the flag `name`.'),
-        ('#build:option(', 'option', 'u8[auto] #build:option(name)', '`#build:option(name)` is the text that the build gives to the option `name`.'),
+        ('#build:option(', 'option', 'u8[] #build:option(name)', '`#build:option(name)` is the text that the build gives to the option `name`.'),
         ('#arith:wrapping(', 'wrapping', 'type(expr) #arith:wrapping(expr)',
          'Evaluates the argument with wrapping arithmetic for every wrappable operation.'),
         ('#error(', '#error', '^ #error(pieces...)', 'Reports a compile error with a message supplied by the program.'),
@@ -562,7 +562,7 @@ def reflection_edits(compiler: Path, root: Path) -> None:
                 hover(client, uri, code, index, "[0]", "The first field.")
             for snippet in ("f:name", "T:type:fields[0]:name"):
                 at = code.index(snippet) + snippet.index("name")
-                hover(client, uri, code, at, "name", f"u8[auto] {snippet}")
+                hover(client, uri, code, at, "name", f"u8[] {snippet}")
                 hover(client, uri, code, at, "name", "The name of the field.")
                 check(definition(client, uri, code, at) is None, snippet)
             for pack, kind, item in (("args", "argument", "Type"), ("params", "parameter", "Type"),
@@ -572,7 +572,7 @@ def reflection_edits(compiler: Path, root: Path) -> None:
                 hover(client, uri, code, at, "[0]", f"auto {prefix}[0]")
                 check(definition(client, uri, code, at) is None, prefix)
                 item_at = at + len("[0]:")
-                ty = "u8[auto]" if item == "name" else "type"
+                ty = "u8[]" if item == "name" else "type"
                 hover(client, uri, code, item_at, item, f"{ty} {prefix}[0]:{item}")
                 check(definition(client, uri, code, item_at) is None, item)
 
@@ -586,7 +586,7 @@ def reflection_edits(compiler: Path, root: Path) -> None:
         check(not client.diagnostics(path, 7), "diagnostics persisted after restoring reflection path")
         index = source.index("fields[0]") + len("fields")
         hover(client, uri, source, index, "[0]", "auto T:type:fields[0]")
-        hover(client, uri, source, index + len("[0]:"), "name", "u8[auto] T:type:fields[0]:name")
+        hover(client, uri, source, index + len("[0]:"), "name", "u8[] T:type:fields[0]:name")
 
         broken = ("enum E { A, B }\n"
                   "void f<type T>() { auto n = E:enum:variants[1 + 2]:tag; }\n"

@@ -110,13 +110,52 @@ void probe() {
 
 
 def check_string_slice_lengths(executable: Path) -> None:
-    source = 'u8[] a = "😀"; u16[] b = "😀"; u32[] c = "😀"; u8[] d = ""; auto e = "abc";'
+    source = 'u8[] a = "😀"; u16[] b = "😀"; u32[] c = "😀"; u8[] d = ""; auto e = "abc"; u8[3] f = "abc";'
     result = run(executable, "--emit", "types", "--literal-code", source)
     check(not diagnostics(result), result.stderr.decode())
     file = cast(Dump, records("types", result.stdout)[0])
     types = {entry["id"]: entry["spelling"] for entry in file["types"]}
-    lengths = [(types[e["type"]], e.get("stringSliceLength")) for e in file["expressions"]]
-    check(lengths == [("u8[]", 4), ("u16[]", 2), ("u32[]", 1), ("u8[]", 0), ("u8[3]", None)], str(lengths))
+    raw = source.encode("utf-8")
+    lengths = [(types[e["type"]], e.get("stringSliceLength")) for e in file["expressions"]
+               if raw[e["begin"]:e["end"]].startswith(b'"')]
+    check(lengths == [("u8[]", 4), ("u16[]", 2), ("u32[]", 1), ("u8[]", 0), ("u8[]", 3), ("u8[3]", None)], str(lengths))
+
+
+def check_known_string_slices(executable: Path) -> None:
+    mixed = ('u8 uart = 0; type Ref { public u8* target; public u8[] text; } '
+             'Ref value = {target = &uart, text = "a"};')
+    for source in (
+        mixed + ' #error_if(value.text != "a");',
+        'u8 f(u8[3] bytes) => bytes[..2][3];',
+        'bool same = "" == [] && [] == "";',
+        'bool same = u8[1] [97] == "a";',
+    ):
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        check(result.returncode == 0, (source, result.stderr.decode()))
+
+    for source, code in (
+        ('void f(bool c, u8[3] bytes) { auto result = if (c) "yes" else bytes; }', "type.branch-value"),
+        ('void f() { "ab"[2]; }', "type.index-bounds"),
+        ('void f() { "ab"[..3]; }', "type.slice-range"),
+        ('void f() { u8[] s = "ab"; s[2]; }', "type.index-bounds"),
+        ('void f() { u8[] e = []; e[0]; }', "type.index-bounds"),
+        ('void f(usize end) { u8[] s = "ab"; s[3..end]; }', "type.slice-range"),
+        ('void f() { u8[] s = "a"; if (s.len() < 3) return; s[2]; }', "type.index-bounds"),
+        ('u8 g = 0; bool same = &g == &g;', "type.address-constant"),
+        ('bool same = c"a" == c"a";', "type.address-constant"),
+        ('u8 g = 0; usize converted = &g as usize;', "type.address-constant"),
+        ('usize converted = c"a" as usize;', "type.address-constant"),
+        ('u8 g = 0; u8 value = if (&g == &g) 1 else 2;', "type.global-initializer"),
+        ('u8 value = if (c"a" == c"a") 1 else 2;', "type.global-initializer"),
+        (mixed + ' bool same = value.target == &uart;', "type.address-constant"),
+        ('void f() { u8[]! s = "a"; type Wrong = u8[s.len()]; }', "type.array-length"),
+        ('void f() { u8[] s = "a"; u8[]* address = &s; type Wrong = u8[s.len()]; }', "type.array-length"),
+        ('void f() { u8[] s = "a"; type Wrong = u8[s[..].len()]; }', "type.array-length"),
+        ('type Wrong<u8[] Text> {}', "type.comptime-parameter"),
+    ):
+        result = run(executable, "--emit", "types", "--literal-code", source)
+        codes = {issue[-1] for issue in diagnostics(result)}
+        check(result.returncode == 1 and code in codes, (source, code, result.stderr.decode()))
 
 
 def check_void_types(executable: Path) -> None:

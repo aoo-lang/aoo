@@ -138,10 +138,11 @@ namespace AOO::Frontend {
         inline bool constantEqualityType(ID id, std::map<ID, bool>& memo) {
             const auto& type = result.table[id];
             if (type.form == TypeForm::Primitive) return type.name != "^";
-            if (type.form == TypeForm::Array) return constantEqualityType(result.table.valueType(type.parts.front()), memo);
+            if (type.form == TypeForm::Array || type.form == TypeForm::Slice)
+                return constantEqualityType(result.table.valueType(type.parts.front()), memo);
             const auto* members = membersOf(id);
             if (!members || !members->enumeration || result.table[enumTag(*members)].name == "void") return false;
-            auto [saved, fresh] = memo.try_emplace(id, false);
+            auto [saved, fresh] = memo.try_emplace(id, true);
             if (!fresh) return saved->second;
             const bool known = std::ranges::all_of(members->names, [&](const auto& item) {
                 const auto& target = item.second;
@@ -182,7 +183,7 @@ namespace AOO::Frontend {
             const auto& y = result.table[b];
             const auto foldEquality = [&] {
                 const auto l = knownValue(file, *left, a), r = knownValue(file, *right, b);
-                if (l != deferred && r != deferred && !needsRelocation(l) && !needsRelocation(r))
+                if (l != deferred && r != deferred && !hasAddressConstant(l) && !hasAddressConstant(r))
                     record(file, id).constantBits = equalConstants(l, r) == (op == "==");
             };
             if (x.name == "^" || y.name == "^") return result.table.primitive("^");
@@ -205,7 +206,7 @@ namespace AOO::Frontend {
                 std::map<ID, bool> constants;
                 ElementEquality operators;
                 if (equalityType(element, false, file, id, &operators) != boolean) return {};
-                if (operators.empty() && x.form == TypeForm::Array && y.form == TypeForm::Array && constantEqualityType(element, constants)) foldEquality();
+                if (operators.empty() && constantEqualityType(element, constants)) foldEquality();
                 record(file, id).elementEquality = std::move(operators);
                 return boolean;
             }
@@ -537,10 +538,10 @@ namespace AOO::Frontend {
                     const auto& name = checker.result.table[checker.result.table.valueType(type)].name;
                     return name == "u8" || name == "u16" || name == "u32";
                 };
-                const auto stringArray = [&](ID other) {
+                const auto textType = [&](ID other) {
                     if (sequence(other)) {
                         const auto element = checker.result.table.valueType(checker.result.table[other].parts.front());
-                        if (encoding(element)) return checker.result.table.wrap(TypeForm::Array, element);
+                        if (encoding(element)) return checker.result.table.wrap(TypeForm::Slice, element);
                     }
                     return deferred;
                 };
@@ -566,7 +567,7 @@ namespace AOO::Frontend {
                 const auto quote = [&](ExprID operand, ID other) {
                     const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[ungroup(file, operand).index].syntax);
                     const bool character = literal && literal->tokenKind == TokenKind::Character;
-                    const auto expected = character ? (encoding(other) ? other : deferred) : stringArray(other);
+                    const auto expected = character ? (encoding(other) ? other : deferred) : textType(other);
                     return checker.expression(file, operand, fixedType(expected));
                 };
                 if (leftKind == ArgumentKind::Quoted && rightKind != ArgumentKind::Quoted) x = quote(*left, y);
@@ -574,8 +575,13 @@ namespace AOO::Frontend {
                 if (leftKind == ArgumentKind::Quoted && rightKind == ArgumentKind::Quoted) x = quote(*left, y);
                 const auto contextual = [&](ExprID operand, ArgumentKind kind, ID other, ExprID peer) {
                     if (sequence(other)) {
+                        const auto& syntax = ast(file).exprs[ungroup(file, operand).index].syntax;
+                        if (const auto* list = std::get_if<InitializerExpr>(&syntax);
+                            list && !list->named && !list->hole && list->items.empty() && checker.result.table[other].form == TypeForm::Slice
+                            && argumentKind(file, peer) == ArgumentKind::Quoted)
+                            return checker.expression(file, operand, fixedType(other));
                         auto context = fixedType(deferred);
-                        if ((op == "==" || op == "!=") && branched(operand)) context.stringLiteral = stringArray(other);
+                        if ((op == "==" || op == "!=") && branched(operand)) context.stringLiteral = textType(other);
                         return fallback || context.stringLiteral != deferred ? checker.expression(file, operand, context) : deferred;
                     }
                     if (builtinContext(other, operand) || (fallback && kind == ArgumentKind::Contextual))
@@ -647,20 +653,13 @@ namespace AOO::Frontend {
                 const auto element = result.table.valueType(shape.parts.front());
                 const auto& encoding = result.table[element].name;
                 if (encoding != "u8" && encoding != "u16" && encoding != "u32") return false;
-                const auto expected = result.table.wrap(TypeForm::Array, element);
-                std::optional<std::size_t> length;
+                const auto expected = result.table.wrap(TypeForm::Slice, element);
                 return everyValue(contextual, [&](ExprID value) {
                     const auto* literal = std::get_if<LiteralExpr>(&ast(file).exprs[value.index].syntax);
-                    std::size_t units = 0;
-                    if (literal && literal->tokenKind == TokenKind::String) {
-                        if (!compatibleQuote(interner.text(literal->spelling), false, expected, false, &units)) return false;
-                    } else {
-                        const auto& fixed = result.table[fixedTypeOf(value)];
-                        if (fixed.form != TypeForm::Array || result.table.valueType(fixed.parts.front()) != element || !fixed.length) return false;
-                        units = *fixed.length;
-                    }
-                    if (!length) length = units;
-                    return length == units;
+                    if (literal && literal->tokenKind == TokenKind::String)
+                        return compatibleQuote(interner.text(literal->spelling), false, expected, false);
+                    const auto& fixed = result.table[fixedTypeOf(value)];
+                    return fixed.form == TypeForm::Slice && result.table.valueType(fixed.parts.front()) == element;
                 });
             };
             if (a && b) {

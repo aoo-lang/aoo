@@ -801,8 +801,9 @@ namespace AOO::Frontend {
                             else if (contextual && kinds[arg] == ArgumentKind::Quoted) {
                                 const auto projected = instantiatedRuntimeElement(pack, patterns[slot], i, count, elements);
                                 const auto& shape = table[projected];
-                                const auto encoding = shape.form == TypeForm::Array && concreteType(shape.parts.front())
-                                    ? table.wrap(TypeForm::Array, shape.parts.front()) : deferred;
+                                const auto encoding = shape.form == TypeForm::Array
+                                    ? table.wrap(TypeForm::Array, concreteType(shape.parts.front()) ? shape.parts.front() : table.primitive("u8"))
+                                    : deferred;
                                 actual = inExpansion(call.frames[arg], [&] { return expression(file, expr, fixedType(encoding)); });
                             }
                         }

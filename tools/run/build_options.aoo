@@ -6,8 +6,20 @@ void selected<type T>() {
 
 type Options { public u8 flavor; }
 u8[auto] value = #build:option("flavor");
+u8[] text = #build:option("flavor");
+u16[] wide = #build:option("flavor");
+usize length = #build:option("flavor").len();
+usize wideLength = wide.len();
+#error_if(text != value, "The option has the same code units in an array and a slice.");
+
+bool matchesOption(u8[] bytes, u16[] encoded, usize count, usize units) {
+    if (bytes.len() != count || encoded.len() != units) return false;
+    if (bytes == "雪") return encoded == "雪" && units == 1 && count == 3;
+    return units == count;
+}
 
 i32 main() {
+    if (!matchesOption(text, wide, length, wideLength)) return 1;
     print(#build:flag("flavor"), ":", value, ":");
     selected<Options>();
     return 0;
