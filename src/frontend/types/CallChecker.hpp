@@ -654,11 +654,13 @@ namespace AOO::Frontend {
                 }
                 else if (!append(item)) return error;
             }
-            if (condition && arguments.items.size() == 1) {
-                const auto expression = operandRange(file, *condition);
-                const auto bytes = index.files.at(file)->sourceBytes;
-                const auto text = bytes.substr(std::min(bytes.size(), expression.begin), expression.end - expression.begin);
-                message = "The condition " + diagnosticCode(text) + " is true.";
+            if (message.empty()) {
+                if (condition) {
+                    const auto expression = operandRange(file, *condition);
+                    const auto bytes = index.files.at(file)->sourceBytes;
+                    const auto text = bytes.substr(std::min(bytes.size(), expression.begin), expression.end - expression.begin);
+                    message = "The condition " + diagnosticCode(text) + " is true.";
+                } else message = diagnosticCode("#error") + " was reached.";
             }
             result.diagnostics.push_back({"type.compiler-error", std::move(message), at});
             return returns;

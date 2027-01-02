@@ -169,7 +169,7 @@ namespace AOO::LSP {
                 }
                 if (!related.empty()) item["relatedInformation"] = std::move(related);
             }
-            item["message"] = json::fixUTF8(message);
+            item["message"] = json::fixUTF8(message.empty() ? code : message);
             auto& document = results[at.uri];
             if (diagnostic && diagnostic->code == "type.trait-required") {
                 auto [fix, fresh] = missingMethods.try_emplace(diagnostic->range);

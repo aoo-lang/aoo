@@ -31,6 +31,9 @@ def c_headers(compiler: Path, root: Path) -> None:
         check(not client.diagnostics(header, 2) and not client.diagnostics(app), "header fix was ignored")
         info = client.request("aoo/programs", uri=app.as_uri(), forRun=True)
         check(set(info["files"]) == {app.as_uri(), header.as_uri()}, f"missing transitive header: {info}")
+        client.edit(header, 3, "#error\nint answer(void);")
+        empty, = client.diagnostics(header, 3)
+        check(empty["severity"] == 1 and empty["code"].startswith("c.") and empty["message"] == empty["code"], repr(empty))
 
 
 def crt_header_configuration(compiler: Path, root: Path) -> None:

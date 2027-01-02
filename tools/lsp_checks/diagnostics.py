@@ -2,9 +2,37 @@ from __future__ import annotations
 from pathlib import Path
 
 import check_process
+from navigation_checks.support import span
 from test_frontend import ROOT, check
 
 from .client import Message, server, units, compare
+
+
+def empty_compiler_messages(compiler: Path, root: Path) -> None:
+    path = root / "empty-messages.aoo"
+    original = '#error("text");\nu8 probe() => 0;'
+    edited = '#error("");\nu8 probe() => missing;'
+    path.write_bytes(original.encode())
+    program: Message = {"name": "empty-messages", "arguments": [path.name, "--no-std"]}
+    with server(compiler, root, [program]) as client:
+        client.open(path, original)
+        initial = client.diagnostics(path)
+        compare(compiler, path, initial, "--no-std")
+        check([(issue["code"], issue["message"], issue["range"]) for issue in initial]
+              == [("type.compiler-error", "text", span(original, 0, '#error("text")'))], repr(initial))
+
+        path.write_bytes(edited.encode())
+        client.edit(path, 2, edited)
+        changed = client.diagnostics(path, 2)
+        compare(compiler, path, changed, "--no-std")
+        check(len(changed) == 2 and {issue["code"]: (issue["message"], issue["range"]) for issue in changed} == {
+            "type.compiler-error": ("`#error` was reached.", span(edited, 0, '#error("")')),
+            "type.unknown-name": ("No binding for `missing` in this context.",
+                                  span(edited, edited.index("missing"), "missing")),
+        }, repr(changed))
+
+        client.edit(path, 3, original)
+        check(client.diagnostics(path, 3) == initial, "Restoring the message kept stale diagnostics.")
 
 
 def trait_variant_names(compiler: Path, root: Path) -> None:

@@ -207,8 +207,9 @@ def check_comptime_use_points(executable: Path) -> None:
 
 
 def check_compiler_diagnostics(executable: Path) -> None:
-    silent = ('#error_if(false, Missing:type:size);\n'
-              'void test() { #error_if(false, Missing:type:size); }\n'
+    reached = "`#error` was reached."
+    silent = ('#error_if(false, Missing:type:size);\n#error_if(false, "");\n'
+              'void test() { #error_if(false, Missing:type:size); #error_if(false, ""); }\n'
               'void uncalled<type T>() { #error(T, Missing:type:size); }\n'
               'void use<type T>() { if T == u16 { #error(T); } }\n'
               'void selected() { use<u8>(); }')
@@ -222,8 +223,8 @@ def check_compiler_diagnostics(executable: Path) -> None:
     output = run(executable, "--emit", "types", "--literal-code", source)
     text = output.stderr.decode()
     chunks = [match[8] for match, _ in diagnostic_messages(output) if match[7] == "type.compiler-error"]
-    check(len(chunks) == 2 and any(not chunk for chunk in chunks), text)
-    message = next(chunk for chunk in chunks if chunk)
+    check(len(chunks) == 2 and chunks.count(reached) == 1, text)
+    message = next(chunk for chunk in chunks if chunk != reached)
     start = 0
     for piece in ("kinds: ", "Named", "Mark", "High", "2", "u8", "u16"):
         found = message.find(piece, start)
@@ -232,14 +233,36 @@ def check_compiler_diagnostics(executable: Path) -> None:
     check("In `report<u8, u16>`." in text and text.count("Instantiated here") == 1, text)
     for note in ("Message text", "Text piece", "Type piece", "Trait piece", "Primitive piece", "Enum piece"):
         check(note not in text, text)
-    condition = '#error_if(1 == 1);'
-    expect_messages(executable, condition, "mir", False,
-                    ('#error_if', 'error', 'type.compiler-error'))
-    output = run(executable, "--emit", "types", "--literal-code", condition)
-    matches = diagnostic_messages(output)
-    check(len(matches) == 1 and matches[0][1] == "The condition `1 == 1` is true."
-          and "note:" not in output.stderr.decode(), output.stderr.decode())
+    condition_text = "The condition `1 == 1` is true."
+    cases = (
+        ('#error()', reached),
+        ('#error("")', reached),
+        ('#error(...Empty:type:args)', reached),
+        ('#error("  ")', "  "),
+        ('#error_if(1 == 1)', condition_text),
+        ('#error_if(1 == 1, "")', condition_text),
+        ('#error_if(1 == 1, "", f"")', condition_text),
+        ('#error_if(1 == 1, ...Empty:type:args)', condition_text),
+        ('#error_if(1 == 1, " ", f" ")', "  "),
+    )
+
+    def check_messages(source: str, line: int, column: int, *wanted: str) -> None:
+        result = run(executable, "--emit", "mir", "--literal-code", source)
+        actual = [(int(header[2]), int(header[3]), header[6], header[7], text)
+                  for header, text in diagnostic_messages(result)]
+        expected = [(line, column, "error", "type.compiler-error", text) for text in wanted]
+        check(result.returncode == 1 and actual == expected, (source, actual, expected))
+
+    for directive, expected in cases:
+        check_messages(f"type Empty {{}}\n{directive};", 2, 1, expected)
+        check_messages(f"type Empty {{}}\nvoid probe() {{ {directive}; }}", 2, len("void probe() { ") + 1, expected)
+
+    generic_head = "void report<type T, type... Ts>() { "
+    check_messages(generic_head + "#error_if(1 == 1, ...Ts); }\nvoid use() { report<u8>(); report<u16>(); }",
+                   1, len(generic_head) + 1, *(condition_text + f"\nIn `report<{kind}>`." for kind in ("u8", "u16")))
     expect_messages(executable, 'void bad(u8 n) { #error(f"fwa{n}"); }', "mir", False,
+                    ('n}"', 'error', 'type.compiler-message'))
+    expect_messages(executable, 'void bad(u8 n) { #error_if(true, "", f"{n}", ""); }', "mir", False,
                     ('n}"', 'error', 'type.compiler-message'))
     expect_messages(executable, 'void done() { return; #error("after return"); }', "types", False,
                     ('#error', 'warning', 'flow.unreachable'), ('#error', 'error', 'type.compiler-error'))
