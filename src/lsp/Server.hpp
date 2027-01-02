@@ -59,7 +59,12 @@ namespace AOO::LSP {
             std::size_t messageBurst = 0;
             for (;;) {
                 std::unique_lock lock(mutex);
-                const auto ready = [&] { return closed || !messages.empty() || !completions.empty() || !collectedInputs.empty() || !cursorCompletions.empty(); };
+                const auto cursorReady = [&] {
+                    if (cursorCompletions.empty()) return false;
+                    if (cursorCompletions.front()->project) return true;
+                    return waitingForInputs.empty() && std::ranges::none_of(messages, mayAffectCursor);
+                };
+                const auto ready = [&] { return closed || !messages.empty() || !completions.empty() || !collectedInputs.empty() || cursorReady(); };
                 const auto next = nextDeadline();
                 if (next == Clock::time_point::max()) changed.wait(lock, ready);
                 else if (!changed.wait_until(lock, next, ready)) {
@@ -67,7 +72,7 @@ namespace AOO::LSP {
                     check();
                     continue;
                 }
-                const bool worked = !completions.empty() || !collectedInputs.empty() || !cursorCompletions.empty();
+                const bool worked = !completions.empty() || !collectedInputs.empty() || cursorReady();
                 if (messages.empty() || (!closed && messageBurst >= 32 && worked)) {
                     if (closed) break;
                     if (!collectedInputs.empty()) {
@@ -79,20 +84,13 @@ namespace AOO::LSP {
                         check(false);
                         continue;
                     }
-                    if (!cursorCompletions.empty() && completions.empty()) {
+                    if (cursorReady() && completions.empty()) {
                         auto job = std::move(cursorCompletions.front());
                         cursorCompletions.pop_front();
                         const bool fresh = std::ranges::none_of(messages, [&](const Message& message) {
                             if (mayChangeWorkspace(message)) return true;
                             const auto* object = message.body ? message.body->getAsObject() : nullptr;
                             const auto method = object ? object->getString("method").value_or("") : "";
-                            if (method == "aoo/cursorMoved" && !job->project) {
-                                const auto* params = object->getObject("params");
-                                const auto* position = params ? params->getObject("position") : nullptr;
-                                return position && params->getString("uri") == job->uri &&
-                                    (position->getInteger("line") != job->position.getInteger("line") ||
-                                     position->getInteger("character") != job->position.getInteger("character"));
-                            }
                             if (job->project) {
                                 if (method != "$/cancelRequest") return false;
                                 const auto* params = object->getObject("params");
@@ -101,15 +99,12 @@ namespace AOO::LSP {
                                 const auto request = projectRequests.find(describeID(*id));
                                 return request != projectRequests.end() && request->second.job == job;
                             }
-                            return method == "$/cancelRequest" || method == "textDocument/completion" || method == "textDocument/signatureHelp";
+                            return false;
                         });
                         lock.unlock();
                         messageBurst = 0;
                         if (job->project) finishProject(job, fresh);
-                        else if (cursorRequest && cursorRequest->job == job) {
-                            if (fresh) finishCursor(std::move(job));
-                            else cancelCursor(true);
-                        }
+                        else finishCursor(std::move(job));
                         check(false);
                         continue;
                     }
@@ -128,16 +123,14 @@ namespace AOO::LSP {
                 lock.unlock();
                 if (needsInputCollection(incoming)) {
                     if (mayChangeWorkspace(incoming)) {
-                        cancelCursor(true);
+                        cancelOtherCursors(true);
                         cancelProjects(true);
-                        completionDocumentation.clear();
                     }
                     if (const auto* request = incoming.body ? incoming.body->getAsObject() : nullptr) {
                         const auto method = request->getString("method").value_or("");
-                        if (method == "textDocument/completion" || method == "textDocument/signatureHelp") {
-                            const auto* params = request->getObject("params");
-                            const auto* doc = params ? params->getObject("textDocument") : nullptr;
-                            if (const auto uri = doc ? doc->getString("uri") : std::nullopt) cancelWaitingCursors(*uri);
+                        if (const auto kind = cursorKind(method)) {
+                            cancelCursor(cursorSlot(*kind), true);
+                            cancelWaitingCursors([&](const auto& queued, const auto&) { return cursorKind(queued) == kind; });
                         }
                     }
                     waitingForInputs.push_back(std::move(incoming));
@@ -246,12 +239,15 @@ namespace AOO::LSP {
             json::Value id;
             Timing timing;
             std::shared_ptr<CursorJob> job;
+            json::Object position;
+            bool restart = false;
         };
-        std::optional<PendingCursor> cursorRequest;
+        std::array<std::optional<PendingCursor>, 4> cursorRequests;
         std::map<std::string, PendingCursor> projectRequests;
         std::vector<std::string> completionDocumentation;
+        std::string completionDocument;
         std::size_t cursorGeneration = 0;
-        bool snippets = false;
+        bool snippets = false, labelDetails = false;
         bool renameAnnotations = false;
         std::string lastAOO;
         bool publishNeeded = false, refreshNeeded = false, tokensNeeded = false;
@@ -279,6 +275,23 @@ namespace AOO::LSP {
             const auto method = object->getString("method").value_or("");
             return method.starts_with("textDocument/did") || method.starts_with("workspace/didChange") ||
                 method == "aoo/selectProgram" || method == "shutdown";
+        }
+
+        static inline std::optional<CursorQueryKind> cursorKind(llvm::StringRef method) {
+            if (method == "textDocument/completion") return CursorQueryKind::Completion;
+            if (method == "textDocument/signatureHelp") return CursorQueryKind::Signature;
+#ifdef AOO_DEBUG
+            if (method == "aoo/cursorTypes") return CursorQueryKind::TypesAtCursor;
+#endif
+            return {};
+        }
+
+        static inline bool mayAffectCursor(const Message& message) {
+            if (mayChangeWorkspace(message)) return true;
+            const auto* request = message.body ? message.body->getAsObject() : nullptr;
+            if (!request) return false;
+            const auto method = request->getString("method").value_or("");
+            return method == "aoo/cursorMoved" || method == "$/cancelRequest" || cursorKind(method).has_value();
         }
 
         static inline std::string describeRequest(const json::Object& request, llvm::StringRef method, const json::Value& id) {
@@ -373,6 +386,7 @@ namespace AOO::LSP {
             const auto* object = message.body->getAsObject();
             if (!object) return false;
             const auto method = object->getString("method").value_or("");
+            if (method == "aoo/cursorMoved") return !waitingForInputs.empty();
             if (method == "workspace/didChangeWatchedFiles") {
                 // Collect the union of independent watcher bursts. An earlier
                 // lifecycle change still has to be applied before later events.
@@ -487,10 +501,18 @@ namespace AOO::LSP {
         }
 
         inline void reconcile(llvm::StringRef reason, const std::vector<PathChange>& paths,
-            const std::string& changedURI = {}) {
-            cancelCursor(true);
+            const std::string& changedURI = {}, bool continuingCompletion = false) {
+            cancelOtherCursors(true);
             cancelProjects(true);
-            completionDocumentation.clear();
+            auto& completion = cursorSlot(CursorQueryKind::Completion);
+            if (reason == "textDocument/didClose") {
+                if (completion && completion->job->uri == changedURI) cancelCursor(completion, true);
+                if (completionDocument == changedURI) completionDocumentation.clear();
+            }
+            if (completion && !continuingCompletion) {
+                completion->job->wanted = false;
+                completion->restart = true;
+            }
             refreshProgramInputs(paths, reason == "workspace/didChangeConfiguration");
             std::set<Key> changedOwners;
             if (!collecting && reason != "textDocument/didChange" && reason != "textDocument/didSave") {
@@ -554,6 +576,7 @@ namespace AOO::LSP {
             if (reason == "workspace/didChangeWatchedFiles" && !affected && log.enabled(PerformanceLog::Verbose))
                 log.write("verbose", "Ignored workspace/didChangeWatchedFiles: no affected snapshot");
             if (reason == "textDocument/didOpen" || reason == "textDocument/didClose") publishNeeded = true;
+            if (completion && completion->restart && !collecting) restartCompletion(completion);
         }
 
         inline Job start(const Key& key, State& state, llvm::StringRef trigger, int priority) {
@@ -858,8 +881,10 @@ namespace AOO::LSP {
 
         inline void cancel(const json::Value& id) {
             const auto key = describeID(id);
-            if (cursorRequest && describeID(cursorRequest->id) == key) {
-                cancelCursor(true);
+            if (auto slot = std::ranges::find_if(cursorRequests, [&](const auto& request) {
+                return request && describeID(request->id) == key;
+            }); slot != cursorRequests.end()) {
+                cancelCursor(*slot, true);
                 return;
             }
             if (auto project = projectRequests.extract(key); !project.empty()) {
@@ -888,7 +913,7 @@ namespace AOO::LSP {
         }
 
         inline void stopAnalysis(bool respond) {
-            cancelCursor(respond);
+            for (auto& slot : cursorRequests) cancelCursor(slot, respond);
             cancelProjects(respond);
             completionDocumentation.clear();
             if (collecting) collecting->wanted = false;
@@ -905,14 +930,97 @@ namespace AOO::LSP {
                 if (state.job) state.job->wanted = false;
         }
 
-        inline void cancelCursor(bool respond) {
-            if (!cursorRequest) return;
-            cursorRequest->job->wanted = false;
+        inline std::optional<PendingCursor>& cursorSlot(CursorQueryKind kind) { return cursorRequests[static_cast<std::size_t>(kind)]; }
+
+        inline bool hasCursor(const std::string& key) const {
+            return std::ranges::any_of(cursorRequests, [&](const auto& request) { return request && describeID(request->id) == key; });
+        }
+
+        inline void cancelCursor(std::optional<PendingCursor>& slot, bool respond) {
+            if (!slot) return;
+            slot->job->wanted = false;
             if (respond) {
-                reject(cursorRequest->id, -32800, "Request cancelled");
-                completed(cursorRequest->timing);
+                reject(slot->id, -32800, "Request cancelled");
+                completed(slot->timing);
             }
-            cursorRequest.reset();
+            slot.reset();
+        }
+
+        inline void cancelOtherCursors(bool respond) {
+            for (auto& slot : cursorRequests) if (slot && slot->job->kind != CursorQueryKind::Completion) cancelCursor(slot, respond);
+        }
+
+        static inline bool samePosition(const json::Object& left, const json::Object& right) {
+            return left.getInteger("line") == right.getInteger("line") && left.getInteger("character") == right.getInteger("character");
+        }
+
+        static inline bool identifierCharacters(std::string_view text) {
+            for (std::size_t i = 0; i < text.size();) {
+                const auto scalar = Frontend::decodeUTF8(text, i);
+                if (!u_hasBinaryProperty(scalar.value, UCHAR_XID_CONTINUE)) return false;
+                i += scalar.width;
+            }
+            return !text.empty();
+        }
+
+        inline bool completionEdit(const std::string& before, const std::string& after, const json::Array* changes) {
+            auto& slot = cursorSlot(CursorQueryKind::Completion);
+            if (before == after) return true;
+            const Frontend::SourceFile old(0, {}, before), updated(0, {}, after);
+            const auto cursor = byteOffset(old, &slot->position);
+            if (!cursor || !samePosition(position(old, *cursor), slot->position)) {
+                cancelCursor(slot, true);
+                return false;
+            }
+            std::size_t begin = 0, end = 0, inserted = 0;
+            const auto* edit = changes && changes->size() == 1 ? changes->front().getAsObject() : nullptr;
+            const auto* range = edit ? edit->getObject("range") : nullptr;
+            if (range) {
+                begin = *byteOffset(old, range->getObject("start"));
+                end = *byteOffset(old, range->getObject("end"));
+                inserted = edit->getString("text")->size();
+            } else if (after.size() > before.size() && after.starts_with(std::string_view(before).substr(0, *cursor))
+                && after.ends_with(std::string_view(before).substr(*cursor))) {
+                begin = end = *cursor;
+                inserted = after.size() - before.size();
+            } else {
+                while (begin < before.size() && begin < after.size() && before[begin] == after[begin]) ++begin;
+                end = before.size();
+                auto newEnd = after.size();
+                while (end > begin && newEnd > begin && before[end - 1] == after[newEnd - 1]) { --end; --newEnd; }
+                inserted = newEnd - begin;
+            }
+            if (begin == *cursor && end == begin && identifierCharacters(std::string_view(after).substr(begin, inserted))) {
+                slot->position = position(updated, *cursor + inserted);
+                return true;
+            }
+            if (begin <= *cursor && *cursor <= end) cancelCursor(slot, true);
+            else if (end < *cursor) slot->position = position(updated, *cursor - (end - begin) + inserted);
+            return false;
+        }
+
+        inline void restartCompletion(std::optional<PendingCursor>& slot) {
+            const auto& old = *slot->job;
+            const auto document = workspace.documents.find(old.uri);
+            const auto owner = owners.find(old.uri);
+            if (document == workspace.documents.end() || owner == owners.end()) {
+                cancelCursor(slot, true);
+                return;
+            }
+            const Frontend::SourceFile source(0, {}, *document->second.text);
+            const auto byte = byteOffset(source, &slot->position);
+            if (!byte || !samePosition(position(source, *byte), slot->position)) {
+                cancelCursor(slot, true);
+                return;
+            }
+            auto program = configured(owner->second);
+            if (!program) program = Program::single(document->second);
+            auto job = std::shared_ptr<CursorJob>(new CursorJob{
+                std::move(program), workspace.inputs(), old.uri, slot->position, old.kind, old.snippets, old.markdown, old.labelDetails, old.trigger
+            });
+            slot->job = job;
+            slot->restart = false;
+            worker->submit(std::move(job));
         }
 
         inline void cancelProject(const PendingCursor& request, bool respond) {
@@ -928,19 +1036,15 @@ namespace AOO::LSP {
             projectRequests.clear();
         }
 
-        inline void cancelWaitingCursors(llvm::StringRef uri, const json::Object* position = nullptr) {
+        inline void cancelWaitingCursors(llvm::function_ref<bool(llvm::StringRef, const json::Object&)> cancels) {
             std::erase_if(waitingForInputs, [&](const Message& message) {
                 const auto* request = message.body ? message.body->getAsObject() : nullptr;
                 if (!request) return false;
                 const auto method = request->getString("method").value_or("");
-                if (method != "textDocument/completion" && method != "textDocument/signatureHelp") return false;
+                if (!cursorKind(method)) return false;
                 const auto* id = request->get("id");
                 const auto* params = request->getObject("params");
-                const auto* doc = params ? params->getObject("textDocument") : nullptr;
-                if (!id || !doc || doc->getString("uri") != uri) return false;
-                const auto* prior = params->getObject("position");
-                if (position && prior && position->getInteger("line") == prior->getInteger("line") &&
-                    position->getInteger("character") == prior->getInteger("character")) return false;
+                if (!id || !params || !cancels(method, *params)) return false;
                 reject(*id, -32800, "Request cancelled");
                 return true;
             });
@@ -958,22 +1062,26 @@ namespace AOO::LSP {
             }
             lastAOO = uri;
             const auto key = describeID(id);
-            if (pending.contains(key) || projectRequests.contains(key) || (cursorRequest && describeID(cursorRequest->id) == key)) {
+            if (pending.contains(key) || projectRequests.contains(key) || hasCursor(key)) {
                 reject(id, -32600, "Duplicate request ID");
                 return false;
             }
-            cancelCursor(true);
-            auto kind = method == "textDocument/signatureHelp" ? CursorQueryKind::Signature : CursorQueryKind::Completion;
+            auto kind = *cursorKind(method);
 #ifdef AOO_DEBUG
             if (method == "aoo/cursorTypes") kind = params.getBoolean("full").value_or(false) ? CursorQueryKind::AllTypes : CursorQueryKind::TypesAtCursor;
 #endif
+            auto& slot = cursorSlot(kind);
+            cancelCursor(slot, true);
+            std::string trigger;
             if (kind == CursorQueryKind::Completion) {
-                completionDocumentation.clear();
-                ++cursorGeneration;
-                if (const auto* context = params.getObject("context"); context && context->getString("triggerCharacter") == ">") {
+                if (const auto* context = params.getObject("context")) trigger = context->getString("triggerCharacter").value_or("").str();
+                if (trigger == ">") {
                     Frontend::SourceFile text(0, {}, *document->second.text);
                     const auto at = byteOffset(text, position);
                     if (!at || *at < 2 || text.bytes().substr(*at - 2, 2) != "->") {
+                        ++cursorGeneration;
+                        completionDocument = uri;
+                        completionDocumentation.clear();
                         reply(id, json::Object{{"isIncomplete", false}, {"items", json::Array{}}});
                         return false;
                     }
@@ -982,9 +1090,9 @@ namespace AOO::LSP {
             auto program = configured(owner->second);
             if (!program) program = Program::single(document->second);
             auto job = std::shared_ptr<CursorJob>(new CursorJob{
-                std::move(program), workspace.inputs(), uri, *position, kind, snippets, markdown
+                std::move(program), workspace.inputs(), uri, *position, kind, snippets, markdown, labelDetails, std::move(trigger)
             });
-            cursorRequest.emplace(PendingCursor{id, timing, job});
+            slot.emplace(PendingCursor{id, timing, job, *position});
             worker->submit(std::move(job));
             return true;
         }
@@ -1003,7 +1111,7 @@ namespace AOO::LSP {
                 return false;
             }
             const auto key = describeID(id);
-            if (pending.contains(key) || projectRequests.contains(key) || (cursorRequest && describeID(cursorRequest->id) == key)) {
+            if (pending.contains(key) || projectRequests.contains(key) || hasCursor(key)) {
                 reject(id, -32600, "Duplicate request ID");
                 return false;
             }
@@ -1034,18 +1142,21 @@ namespace AOO::LSP {
         }
 
         inline void finishCursor(std::shared_ptr<CursorJob> job) {
-            if (!cursorRequest || cursorRequest->job != job) return;
+            auto& slot = cursorSlot(job->kind);
+            if (!slot || slot->job != job || slot->restart) return;
             auto& result = job->result;
             if (job->kind == CursorQueryKind::Completion) {
+                ++cursorGeneration;
+                completionDocument = job->uri;
                 completionDocumentation = std::move(result.documentation);
                 if (auto* object = result.value.getAsObject())
                     if (auto* items = object->getArray("items")) for (auto& value : *items)
                         if (auto* item = value.getAsObject())
                             if (auto* data = item->getObject("data")) (*data)["generation"] = cursorGeneration;
             }
-            reply(cursorRequest->id, std::move(result.value));
-            completed(cursorRequest->timing);
-            cursorRequest.reset();
+            reply(slot->id, std::move(result.value));
+            completed(slot->timing);
+            slot.reset();
         }
 
         inline void finishProject(const std::shared_ptr<CursorJob>& job, bool fresh) {
@@ -1109,7 +1220,7 @@ namespace AOO::LSP {
                 capabilities["semanticTokensProvider"] = semanticTokensProvider();
                 capabilities["inlayHintProvider"] = true;
                 capabilities["codeActionProvider"] = json::Object{{"codeActionKinds", json::Array{"quickfix"}}};
-                capabilities["completionProvider"] = json::Object{{"resolveProvider", true}, {"triggerCharacters", json::Array{".", ":", ">", "#"}}};
+                capabilities["completionProvider"] = json::Object{{"resolveProvider", true}, {"triggerCharacters", json::Array{".", ":", ">", "#", "{", "<"}}};
                 capabilities["signatureHelpProvider"] = json::Object{{"triggerCharacters", json::Array{"(", ",", "<"}}};
                 if (const auto* client = params->getObject("capabilities")) {
                     bool honorsRenameAnnotations = false;
@@ -1117,8 +1228,10 @@ namespace AOO::LSP {
                         if (const auto* definition = document->getObject("definition"))
                             definitionLinks = definition->getBoolean("linkSupport").value_or(false);
                         if (const auto* completion = document->getObject("completion"))
-                            if (const auto* item = completion->getObject("completionItem"))
+                            if (const auto* item = completion->getObject("completionItem")) {
                                 snippets = item->getBoolean("snippetSupport").value_or(false);
+                                labelDetails = item->getBoolean("labelDetailsSupport").value_or(false);
+                            }
                         if (const auto* hover = document->getObject("hover"))
                             if (const auto* formats = hover->getArray("contentFormat"))
                                 for (const auto& format : *formats)
@@ -1157,7 +1270,7 @@ namespace AOO::LSP {
             else if (id && projectMethod(*method)) return requestProject(*id, *method, *params, timing);
             else if (!id && *method == "workspace/didChangeWorkspaceFolders") {
                 if (const auto* event = params->getObject("event")) {
-                    cancelCursor(true);
+                    cancelOtherCursors(true);
                     cancelProjects(true);
                     workspace.changeFolders(event->getArray("added"), event->getArray("removed"));
                 }
@@ -1170,11 +1283,14 @@ namespace AOO::LSP {
                 if (const auto uri = params->getString("uri"); position && uri) {
                     if (const auto doc = workspace.documents.find(uri->str()); doc != workspace.documents.end() && doc->second.isAOO)
                         lastAOO = doc->first;
-                    cancelWaitingCursors(*uri, position);
+                    cancelWaitingCursors([&](const auto&, const auto& queued) {
+                        const auto* document = queued.getObject("textDocument");
+                        const auto* before = queued.getObject("position");
+                        return document && document->getString("uri") == uri && before && !samePosition(*before, *position);
+                    });
+                    for (auto& slot : cursorRequests)
+                        if (slot && slot->job->uri == *uri && !samePosition(slot->position, *position)) cancelCursor(slot, true);
                 }
-                if (cursorRequest && !cursorRequest->job->project && position && params->getString("uri") == cursorRequest->job->uri &&
-                    (position->getInteger("line") != cursorRequest->job->position.getInteger("line") ||
-                     position->getInteger("character") != cursorRequest->job->position.getInteger("character"))) cancelCursor(true);
             }
             else if (id && *method == "completionItem/resolve") resolveCompletion(*id, *params);
             else if ((*method == "aoo/programs" || *method == "aoo/selectProgram") && id) {
@@ -1262,17 +1378,24 @@ namespace AOO::LSP {
                             reconcile(*method, events, uri);
                         }
                     }
-                } else if (workspace.update(*method, *params)) {
-                    std::vector<PathChange> paths;
-                    auto add = [&](Boot::PathIdentity identity) {
-                        // Opening an on-disk file changes the overlay, not the
-                        // input set. A missing open/closed file can be a member.
-                        paths.push_back({std::move(identity), *method == "textDocument/didChange" ? 0 : 1u << 2, false});
-                    };
-                    if (auto doc = workspace.documents.find(uri); doc != workspace.documents.end() && doc->second.identity)
-                        add(*doc->second.identity);
-                    else if (const auto path = filePath(uri)) add(Boot::PathIdentity(*path));
-                    reconcile(*method, paths, uri);
+                } else {
+                    const auto& completion = cursorSlot(CursorQueryKind::Completion);
+                    Boot::SourceOverrides::Text previousText;
+                    if (*method == "textDocument/didChange" && completion && completion->job->uri == uri)
+                        if (const auto doc = workspace.documents.find(uri); doc != workspace.documents.end()) previousText = doc->second.text;
+                    if (workspace.update(*method, *params)) {
+                        std::vector<PathChange> paths;
+                        auto add = [&](Boot::PathIdentity identity) {
+                            // Opening an on-disk file changes the overlay. A missing open or closed file can change membership.
+                            paths.push_back({std::move(identity), *method == "textDocument/didChange" ? 0 : 1u << 2, false});
+                        };
+                        if (auto doc = workspace.documents.find(uri); doc != workspace.documents.end() && doc->second.identity)
+                            add(*doc->second.identity);
+                        else if (const auto path = filePath(uri)) add(Boot::PathIdentity(*path));
+                        const bool continuing = previousText && completionEdit(*previousText, *workspace.documents.at(uri).text,
+                            params->getArray("contentChanges"));
+                        reconcile(*method, paths, uri, continuing);
+                    }
                 }
             }
             for (const auto& error : workspace.configurationErrors) {

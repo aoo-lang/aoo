@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -67,6 +68,8 @@ namespace AOO::LSP {
         json::Object position;
         CursorQueryKind kind;
         bool snippets, markdown;
+        bool labelDetails = false;
+        std::string trigger;
         std::atomic<bool> wanted{true};
         CursorResult result;
         std::optional<ProjectRequest> project;
@@ -132,7 +135,7 @@ namespace AOO::LSP {
                 if (job->project) {
                     std::erase_if(projects, [](const auto& entry) { return !entry->wanted.load(std::memory_order_relaxed); });
                     projects.push_back(std::move(job));
-                } else cursor = std::move(job);
+                } else cursors[static_cast<std::size_t>(job->kind)] = std::move(job);
             }
             cursorChanged.notify_one();
         }
@@ -150,7 +153,7 @@ namespace AOO::LSP {
         std::condition_variable cursorChanged;
         std::deque<Job> jobs;
         Collection collection;
-        std::shared_ptr<CursorJob> cursor;
+        std::array<std::shared_ptr<CursorJob>, 4> cursors;
         std::deque<std::shared_ptr<CursorJob>> projects;
         bool stopping = false;
         std::size_t nextAnalysis = 0;
@@ -167,9 +170,10 @@ namespace AOO::LSP {
                 std::shared_ptr<CursorJob> job;
                 {
                     std::unique_lock lock(mutex);
-                    cursorChanged.wait(lock, [&] { return stopping || cursor || !projects.empty(); });
+                    const auto next = [&] { return std::ranges::find_if(cursors, [](const auto& job) { return bool(job); }); };
+                    cursorChanged.wait(lock, [&] { return stopping || next() != cursors.end() || !projects.empty(); });
                     if (stopping) return;
-                    if (cursor) job = std::exchange(cursor, {});
+                    if (const auto at = next(); at != cursors.end()) job = std::exchange(*at, {});
                     else {
                         job = std::move(projects.front());
                         projects.pop_front();
@@ -184,7 +188,7 @@ namespace AOO::LSP {
                         job->projectError = std::move(reply.error);
                     } else {
                         job->result = analyzeCursor(*job->program, *job->inputs, job->uri, &job->position,
-                            job->kind, job->snippets, job->markdown, executable, headers, check);
+                            job->kind, job->snippets, job->markdown, job->labelDetails, job->trigger, executable, headers, check);
                     }
                     check();
                 } catch (const AnalysisObsolete&) {

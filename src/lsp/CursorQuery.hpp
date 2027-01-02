@@ -1,6 +1,7 @@
 #pragma once
 
 #include <charconv>
+#include <limits>
 #include <tuple>
 
 #include "NavigationIndex.hpp"
@@ -23,13 +24,16 @@ namespace AOO::LSP {
         std::string marker, prefix, previous;
         std::string_view following;
         std::size_t previousEnd = 0;
-        std::optional<std::pair<std::size_t, std::size_t>> recoveredAngle;
+        bool recoveredAngle = false;
+        std::optional<std::size_t> angle;
+        std::optional<std::pair<std::size_t, std::string>> afterAngles;
+        std::string declarationPlaceholder;
         const bool signatures;
         bool compiler = false, valid = true, path = false, detachedPath = false, cImport = false;
         bool labelColon = false, statementBoundary = false, nextSameLine = false, declarationHead = false;
-        char suffix = '\0';
+        std::string suffix;
 
-        inline CursorText(const Document& document, std::size_t offset, bool signatures) :
+        inline CursorText(const Document& document, std::size_t offset, bool signatures, bool recoverAngles) :
             original(0, SourceInputs::utf8(document.path), *document.text),
             begin(offset), end(offset), offset(offset), marker("__aoo_cursor"), signatures(signatures) {
             using Token = Frontend::TokenKind;
@@ -50,7 +54,8 @@ namespace AOO::LSP {
                     const bool literal = token.kind == Token::String || token.kind == Token::Character
                         || token.kind == Token::Integer || token.kind == Token::Float || token.kind == Token::FormatText;
                     if (literal && (offset < last || token.kind == Token::Integer || token.kind == Token::Float)) valid = false;
-                    if ((token.kind == Token::Identifier || token.kind == Token::CompilerIdentifier) && offset <= last) {
+                    if (token.kind == Token::Identifier || token.kind == Token::CompilerIdentifier
+                        || (token.kind == Token::Keyword && first < offset)) {
                         begin = first;
                         end = last;
                         compiler = token.kind == Token::CompilerIdentifier;
@@ -137,11 +142,11 @@ namespace AOO::LSP {
                     return *block < node.source.begin && surrounds(node.source)
                         && std::holds_alternative<Frontend::InitializerExpr>(node.syntax);
                 });
-                if (block && !nested) suffix = ';';
+                if (block && !nested) suffix = ";";
             }
-            if (signatures && prior && !following.starts_with('>') &&
-                (later || following == "(" || following == ")" || following == ";" || following == "}")) {
-                std::size_t closedAngles = 0, commas = 0;
+            if (prior) {
+                std::size_t closedAngles = 0;
+                std::size_t openAngles = 0;
                 std::vector<std::string_view> closedGroups;
                 for (auto token = prior; token != lexed.tokens.data(); --token) {
                     const auto text = spelling(*token);
@@ -152,16 +157,54 @@ namespace AOO::LSP {
                         closedGroups.pop_back();
                     } else if (closedGroups.empty()) {
                         if (text == ">" || text == ">>") closedAngles += text.size();
-                        if (text == "," && !closedAngles) ++commas;
                         if (text != "<") continue;
                         const auto* name = token - 1;
                         if (name->kind != Token::Identifier || name->range.end != token->range.begin) continue;
-                        if (!closedAngles) {
-                            recoveredAngle.emplace(token->range.begin, commas);
-                            suffix = '>';
-                            break;
+                        if (closedAngles) --closedAngles;
+                        else {
+                            if (!angle) angle = token->range.begin;
+                            ++openAngles;
                         }
-                        --closedAngles;
+                    }
+                }
+                if (openAngles && recoverAngles) {
+                    std::size_t nested = 0, closed = 0;
+                    auto after = next;
+                    auto followingAngles = next;
+                    auto lastCloser = end;
+                    for (; after != lexed.tokens.end(); ++after) {
+                        const auto text = spelling(*after);
+                        if (original.lineIndex(after->range.begin) > original.lineIndex(end) || text == ";" || text == "{"
+                            || text == "}" || text == "(" || text == ")" || (text == "]" && after == followingAngles)
+                            || after->kind == Token::End) break;
+                        if (text == "<") ++nested;
+                        if (text != ">" && text != ">>") continue;
+                        const auto inner = std::min(nested, text.size());
+                        nested -= inner;
+                        closed += text.size() - inner;
+                        lastCloser = after->range.end;
+                        followingAngles = std::next(after);
+                        if (closed >= openAngles) { ++after; break; }
+                    }
+                    const auto missing = openAngles - std::min(openAngles, closed);
+                    const auto subsequent = after != lexed.tokens.end() ? spelling(*after) : std::string_view{};
+                    std::string repair(missing, '>');
+                    if (after != lexed.tokens.end() && original.lineIndex(after->range.begin) > original.lineIndex(end)
+                        && (subsequent == "return" || subsequent == "yield" || subsequent == "break" || subsequent == "continue")) repair += ';';
+                    if (!repair.empty()) {
+                        recoveredAngle = true;
+                        suffix.clear();
+                        if (lastCloser == end) suffix = std::move(repair);
+                        else afterAngles.emplace(lastCloser, std::move(repair));
+                    }
+                    if (valid && after == followingAngles && (subsequent.empty() || subsequent == "}" || subsequent == "]")
+                        && missingDeclarator()) {
+                        recoveredAngle = true;
+                        declarationPlaceholder = marker + "_declaration";
+                        auto name = " " + declarationPlaceholder + "()";
+                        if (lastCloser == end) suffix += name;
+                        else if (afterAngles) afterAngles->second += name;
+                        else afterAngles.emplace(lastCloser, std::move(name));
                     }
                 }
             }
@@ -174,8 +217,34 @@ namespace AOO::LSP {
 
         inline std::string replacement() const {
             auto text = std::string(original.bytes());
-            text.replace(begin, end - begin, suffix ? marker + suffix : marker);
+            if (afterAngles) text.insert(afterAngles->first, afterAngles->second);
+            text.replace(begin, end - begin, marker + suffix);
             return text;
+        }
+
+        inline bool missingDeclarator() const {
+            using K = Frontend::CSTKind;
+            const Frontend::SourceFile repaired(0, {}, replacement());
+            const auto parsed = Frontend::parse(repaired, Frontend::lex(repaired));
+            std::vector<K> parents;
+            const auto findAngle = [&](this const auto& self, Frontend::NodeID id) -> bool {
+                const auto& node = parsed.nodes[id];
+                if (node.leaf) return node.leaf->range.begin == angle;
+                if (!std::ranges::any_of(node.children, [&](auto child) { return self(child); })) return false;
+                parents.push_back(node.kind);
+                return true;
+            };
+            if (!findAngle(parsed.root) || parents.empty() || parents.front() != K::ComptimeArguments) return false;
+            // A type without a name is an error item in a declaration list.
+            // The same type in an alias, payload or parameter has a parent of its own.
+            const auto error = std::ranges::find(parents, K::Error);
+            if (error == parents.end() || error == parents.begin()) return false;
+            const auto type = *std::prev(error);
+            if (type != K::NamedType && type != K::QualifiedType) return false;
+            const auto region = std::find_if(std::next(error), parents.end(), [](K kind) {
+                return kind != K::Member && kind != K::TopLevelVisibility && kind != K::Export;
+            });
+            return region != parents.end() && (*region == K::File || *region == K::MemberBody || *region == K::EnumBody);
         }
 
         inline bool followedBy(std::string_view token) const {
@@ -184,15 +253,19 @@ namespace AOO::LSP {
 
         inline std::size_t originalOffset(std::size_t adjusted) const {
             if (adjusted <= begin) return adjusted;
-            const auto width = marker.size() + static_cast<std::size_t>(suffix != '\0');
-            if (adjusted >= begin + width) return end + adjusted - begin - width;
-            return begin;
+            const auto width = marker.size() + suffix.size();
+            if (adjusted < begin + width) return begin;
+            auto original = end + adjusted - begin - width;
+            if (afterAngles && original > afterAngles->first)
+                original -= std::min(original - afterAngles->first, afterAngles->second.size());
+            return original;
         }
     };
 
     struct CursorResult {
         json::Value value = nullptr;
         std::vector<std::string> documentation;
+        bool retryWithoutAngles = false;
     };
 
     struct CursorQuery : private NavigationIndex {
@@ -201,6 +274,7 @@ namespace AOO::LSP {
         using SourceRange = Frontend::SourceRange;
         using Symbol = Frontend::Symbol;
         using Binding = Frontend::ModuleBinding;
+        enum Rank : unsigned { Variant, Local, Named, Own, Imported, Keyword, Builtin, TypeKeyword, TypeNamed, Unimported };
         struct Edit { std::size_t begin, end; std::string text; };
         struct Candidate {
             std::string label;
@@ -208,15 +282,18 @@ namespace AOO::LSP {
             const Entry* entry = nullptr;
             std::optional<Edit> import;
             unsigned kind = 1;
-            unsigned rank = 2;
+            unsigned rank = Keyword;
             bool snippet = false;
             bool call = false;
             bool compatible = false;
             bool separateImport = false;
+            std::size_t order = 0;
+            std::string module;
         };
 
         const CursorText& cursor;
-        bool snippets;
+        bool snippets, labelDetails;
+        std::string_view trigger;
         llvm::function_ref<void()> check;
         BranchMembers branches{declarations, ast};
         std::vector<Candidate> candidates;
@@ -225,12 +302,15 @@ namespace AOO::LSP {
         std::map<std::size_t, ID> definitionBindings;
         ID expected = Frontend::TypeTable::deferred;
         const Frontend::ProgramTypes* expectedTypes = &session.types;
+        std::optional<std::pair<Frontend::FileID, Frontend::TypeID>> traitRequirement;
         bool typePosition = false, traitPosition = false, constraintPosition = false, declarationStart = false, incomplete = false;
 
         inline CursorQuery(const Declarations& declarations, SourceLocations& locations,
-            const Boot::AnalysisSession::Syntax& syntax, const CursorText& cursor, bool snippets, bool markdown, unsigned pointerBits,
+            const Boot::AnalysisSession::Syntax& syntax, const CursorText& cursor, bool snippets, bool markdown, bool labelDetails,
+            std::string_view trigger, unsigned pointerBits,
             llvm::function_ref<void()> check)
-            : NavigationIndex(declarations, locations, syntax, markdown, pointerBits), cursor(cursor), snippets(snippets), check(check) {}
+            : NavigationIndex(declarations, locations, syntax, markdown, pointerBits), cursor(cursor), snippets(snippets),
+              labelDetails(labelDetails), trigger(trigger), check(check) {}
 
         inline std::string word(Symbol symbol) const { return std::string(session.names.text(symbol)); }
         inline bool marked(const std::optional<Frontend::SpelledName>& name) const {
@@ -248,14 +328,14 @@ namespace AOO::LSP {
             return {&session.types, &session.types.files.at(ast.file).expressions[id.index]};
         }
 
-        static inline unsigned itemKind(Kind kind) {
-            switch (kind) {
+        static inline unsigned itemKind(const Entry& entry) {
+            switch (entry.kind) {
                 case Kind::Namespace: return 9;
                 case Kind::Type: case Kind::Struct: return 22;
                 case Kind::Enum: return 13;
                 case Kind::Interface: return 8;
                 case Kind::TypeParameter: return 25;
-                case Kind::Constant: return 21;
+                case Kind::Constant: return entry.valueParameter || entry.comptime ? 21 : 6;
                 case Kind::Property: return 5;
                 case Kind::EnumMember: return 20;
                 case Kind::Function: return 3;
@@ -265,7 +345,14 @@ namespace AOO::LSP {
             }
         }
 
-        inline bool matches(std::string_view label) const { return Frontend::startsWithIgnoringCase(label, cursor.prefix); }
+        inline bool matches(std::string_view label) const {
+            return label != cursor.declarationPlaceholder && Frontend::startsWithIgnoringCase(label, cursor.prefix);
+        }
+        static inline bool denotesType(const Entry& entry) {
+            return entry.kind == Kind::Type || entry.kind == Kind::Struct || entry.kind == Kind::Enum || entry.kind == Kind::Interface
+                || (entry.kind == Kind::TypeParameter && !entry.valueParameter);
+        }
+
         inline bool allowed(const Entry& entry) const {
             if (!typePosition && !traitPosition && !declarationStart) return true;
             if (traitPosition) return entry.kind == Kind::Interface || (entry.typeAlias && entry.typeAlias->trait);
@@ -274,14 +361,26 @@ namespace AOO::LSP {
             return entry.kind == Kind::Type || entry.kind == Kind::Struct || entry.kind == Kind::Enum;
         }
 
-        inline void simple(std::string label, unsigned kind, std::string insertion = {}, std::string detail = {}, unsigned rank = 2) {
+        inline void simple(std::string label, unsigned kind, std::string insertion = {}, std::string detail = {}, unsigned rank = Keyword,
+            std::size_t order = 0, bool compatible = false) {
             if (!matches(label)) return;
             if (insertion.empty()) insertion = label;
-            candidates.push_back({std::move(label), std::move(insertion), std::move(detail), nullptr, {}, kind, rank});
+            candidates.push_back({std::move(label), std::move(insertion), std::move(detail), nullptr, {}, kind, rank,
+                false, false, compatible, false, order});
+        }
+
+        inline ID declaredType(const Entry& entry, const Frontend::ProgramTypes& types) const {
+            if (&types == definitions && entry.name.file == ast.file)
+                if (const auto found = definitionBindings.find(entry.name.begin); found != definitionBindings.end()) return found->second;
+            if (const auto found = types.files.find(entry.name.file); found != types.files.end()) {
+                const auto binding = std::ranges::find(found->second.declarations, entry.name, &Frontend::TypedBinding::site);
+                if (binding != found->second.declarations.end()) return binding->type;
+            }
+            return Frontend::TypeTable::deferred;
         }
 
         inline void add(std::string label, const Entry* entry, unsigned rank, std::optional<Edit> import = {}, std::string module = {},
-            bool offerCall = true, bool place = false, std::optional<ID> typed = {}) {
+            bool offerCall = true, bool place = false, std::optional<ID> typed = {}, std::size_t order = 0) {
             if (!entry || !allowed(*entry) || !matches(label)) return;
             const auto wants = expectedTypes->table.valueType(expected);
             const auto wanted = expectedTypes->table[wants].form;
@@ -297,26 +396,32 @@ namespace AOO::LSP {
                 insertion += '!';
             auto detail = entry->signature;
             if (!module.empty()) detail += " (" + module + ")";
-            if (!typed && expected > Frontend::TypeTable::inferred) {
-                if (const auto found = expectedTypes->files.find(entry->name.file); found != expectedTypes->files.end()) {
-                    const auto binding = std::ranges::find(found->second.declarations, entry->name, &Frontend::TypedBinding::site);
-                    if (binding != found->second.declarations.end()) typed = binding->type;
-                }
-            }
-            if (call && typed) {
+            if ((!typed || *typed <= Frontend::TypeTable::inferred) && expected > Frontend::TypeTable::inferred)
+                typed = declaredType(*entry, *expectedTypes);
+            if (typed && expectedTypes->table[*typed].form == Frontend::TypeForm::ValueParameter)
+                typed = expectedTypes->table[*typed].parts.front();
+            if (expected > Frontend::TypeTable::inferred && (!typed || *typed <= Frontend::TypeTable::inferred)
+                && entry->type && (entry->kind == Kind::Constant || entry->kind == Kind::Mutable || entry->valueParameter))
+                typed = writtenValueType(entry->name.file, *entry->type, *expectedTypes);
+            if (typed && (entry->runtime || payload) && !callableValue) {
                 const auto& signature = expectedTypes->table[expectedTypes->table.valueType(*typed)];
                 if ((signature.form == Frontend::TypeForm::Function || signature.form == Frontend::TypeForm::Closure) && !signature.parts.empty())
                     typed = signature.parts.front();
             }
-            const bool fits = typed && expected > Frontend::TypeTable::inferred && expectedTypes->table.accepts(wants, *typed, true);
+            const bool variant = entry->kind == Kind::EnumMember && rank == Variant;
+            const bool fits = rank != Unimported && (variant || (traitRequirement && satisfiesTrait(*entry))
+                || (typed && !denotesType(*entry) && hover.complete(wants, expectedTypes->table) && hover.complete(*typed, expectedTypes->table)
+                    && expectedTypes->table[expectedTypes->table.valueType(*typed)].name != "void"
+                    && expectedTypes->table.accepts(wants, *typed, true)));
             candidates.push_back({std::move(label), std::move(insertion), std::move(detail), entry, std::move(import),
-                itemKind(entry->kind), rank, call && snippets && hasArguments, call && hasArguments, fits});
+                itemKind(*entry), rank, call && snippets && hasArguments, call && hasArguments, fits, false, order, std::move(module)});
         }
 
         inline void add(std::string label, const Binding& binding, unsigned rank, std::optional<Edit> import = {}, std::string module = {},
             bool offerCall = true) {
             if (const auto* id = std::get_if<Frontend::ModuleID>(&binding)) {
-                if (matches(label)) candidates.push_back({label, label, std::move(module), nullptr, std::move(import), 9, rank});
+                if (matches(label)) candidates.push_back({label, label, module, nullptr, std::move(import), 9, rank,
+                    false, false, false, false, 0, std::move(module)});
             } else if (std::holds_alternative<Frontend::CKeywordType>(binding)) simple(std::move(label), 22);
             else add(std::move(label), declarations.find(binding), rank, std::move(import), std::move(module), offerCall);
         }
@@ -364,11 +469,18 @@ namespace AOO::LSP {
                 }
                 if (const auto* entry = declarations.find(binding)) {
                     if (entry->runtime && !path && (entry->runtime->items.empty() || !entry->runtime->items.front().receiver)) continue;
+                    const auto* ref = binding.identity ? std::get_if<Frontend::DeclarationRef>(&*binding.identity) : nullptr;
+                    const auto ordinal = [&](const auto& entries) -> std::size_t {
+                        return ref ? std::ranges::find(entries, *ref) - entries.begin() : entries.size();
+                    };
                     if (fields) {
                         const auto name = word(symbol);
                         if (matches(name)) candidates.push_back({name, name + (cursor.followedBy("=") ? "" : " = "),
-                            entry->signature, entry, {}, 5, 1});
-                    } else add(word(symbol), entry, 1);
+                            entry->signature, entry, {}, 5, Local, false, false, false, false, ordinal(table.fields)});
+                    } else if (binding.kind == "variant") add(word(symbol), entry, Variant, {}, {}, true, false, {}, ordinal(table.variants));
+                    else if (binding.kind == "field" || binding.kind == "field-pack")
+                        add(word(symbol), entry, Local, {}, {}, true, false, {}, ordinal(table.fields));
+                    else add(word(symbol), entry, Own);
                 }
             }
         }
@@ -383,17 +495,17 @@ namespace AOO::LSP {
             }
             const auto form = table[id].form;
             if (form == Frontend::TypeForm::Slice) {
-                simple("len", 2, cursor.followedBy("(") ? "len" : "len()", "usize len(self)");
-                simple("ptr", 2, cursor.followedBy("(") ? "ptr" : "ptr()", table.spelling(table[id].parts.front()) + "* ptr(self)");
+                simple("len", 2, cursor.followedBy("(") ? "len" : "len()", "usize len(self)", Own);
+                simple("ptr", 2, cursor.followedBy("(") ? "ptr" : "ptr()", table.spelling(table[id].parts.front()) + "* ptr(self)", Own);
             }
             if (form == Frontend::TypeForm::Range || form == Frontend::TypeForm::InclusiveRange) {
                 const auto element = table.spelling(table[id].parts.front());
-                simple("start", 5, {}, element + " start");
-                simple("end", 5, {}, element + " end");
+                simple("start", 5, {}, element + " start", Local, 0);
+                simple("end", 5, {}, element + " end", Local, 1);
             }
             if (table[id].name == "f32" || table[id].name == "f64") {
                 const auto bits = table[id].name == "f32" ? "u32" : "u64";
-                simple("toBits", 2, cursor.followedBy("(") ? "toBits" : "toBits()", std::string(bits) + " toBits(self)");
+                simple("toBits", 2, cursor.followedBy("(") ? "toBits" : "toBits()", std::string(bits) + " toBits(self)", Own);
             }
             if (const auto* known = members(table, id); known && form != Frontend::TypeForm::Trait) {
                 memberItems(*known, false, false, {}, &receiver.types->cursorNominalMethods);
@@ -410,7 +522,8 @@ namespace AOO::LSP {
                 if (check) check();
                 if (const auto* entry = branches.completion(member.operand, member.dereference, name,
                     {ast.file, cursor.begin, cursor.begin}, {details.initializers, details.conditionalBindings}))
-                    add(word(name), entry, 1);
+                    add(word(name), entry, entry->kind == Kind::Property ? Local : Own, {}, {}, true, false, {},
+                        entry->kind == Kind::Property ? entry->name.begin : 0);
             }
             traitItems(*receiver.types);
         }
@@ -457,7 +570,7 @@ namespace AOO::LSP {
                 const auto visible = std::ranges::count_if(options, [&](const auto& option) { return visibleTrait(option.first); });
                 if (visible == 1) {
                     const auto option = std::ranges::find_if(options, [&](const auto& option) { return visibleTrait(option.first); });
-                    add(name, declarations.find(option->second), 1);
+                    add(name, declarations.find(option->second), Own);
                 } else if (visible == 0 && !std::ranges::any_of(candidates, [&](const auto& item) { return item.label == name; })) {
                     if (cursor.prefix.empty()) { incomplete = true; continue; }
                     for (const auto& [trait, method] : options)
@@ -465,9 +578,12 @@ namespace AOO::LSP {
                             const auto* declaration = declarations.find(trait);
                             const auto traitName = declaration ? declarations.text(declaration->name) : path->second;
                             const auto count = candidates.size();
-                            add(name, declarations.find(method), 3, addImport(path->first, path->second),
+                            add(name, declarations.find(method), Unimported, addImport(path->first, path->second),
                                 traitName + " from " + path->first.substr(0, path->first.size() - 1));
-                            if (candidates.size() != count) candidates.back().separateImport = true;
+                            if (candidates.size() != count) {
+                                candidates.back().separateImport = true;
+                                candidates.back().module = path->first.substr(0, path->first.size() - 1);
+                            }
                         }
                 }
             }
@@ -631,7 +747,7 @@ namespace AOO::LSP {
                     best = {entry, &call->arguments, nullptr, call->callee, call->arguments.at.source};
                 }
                 const auto checkArgs = [&](const auto& args) {
-                    if (!args || !relevant(*args)) return;
+                    if (!args || !relevant(*args) || args->at.source.begin != cursor.angle) return;
                     const auto* entry = target(Frontend::ExprID{i});
                     if (entry && entry->comptime) best = {entry, nullptr, &*args, Frontend::ExprID{i}, args->at.source};
                 };
@@ -641,7 +757,7 @@ namespace AOO::LSP {
             }
             for (std::size_t i = 0; i < ast.types.size(); ++i) {
                 const auto checkArgs = [&](const auto& args) {
-                    if (!args || !relevant(*args)) return;
+                    if (!args || !relevant(*args) || args->at.source.begin != cursor.angle) return;
                     const auto* name = use(Frontend::TypeID{i});
                     const auto* entry = name ? declarations.find(name->target) : nullptr;
                     if (entry && entry->comptime) best = {entry, nullptr, &*args, {}, args->at.source};
@@ -692,6 +808,124 @@ namespace AOO::LSP {
 
         inline const Frontend::AST& astFor(Frontend::FileID file) const { return session.index->files.at(file)->ast; }
 
+        inline ID writtenValueType(Frontend::FileID file, Frontend::TypeID id, const Frontend::ProgramTypes& types) const {
+            const auto& node = astFor(file).types[id.index];
+            if (const auto* group = std::get_if<Frontend::GroupType>(&node.syntax)) return writtenValueType(file, group->type, types);
+            const auto* use = declarations.primary(file, id);
+            if (const auto* entry = use ? declarations.find(use->target) : nullptr) return declaredType(*entry, types);
+            if (const auto built = types.table.find({Frontend::TypeForm::Primitive, declarations.text(node.source)})) return *built;
+            return Frontend::TypeTable::deferred;
+        }
+
+        using TypeIdentity = std::variant<Site, std::string>;
+        std::optional<std::map<TypeIdentity, std::set<Site>>> traitImplementations;
+
+        inline std::optional<TypeIdentity> typeIdentity(Frontend::FileID file, Frontend::TypeID id, std::set<Site>& seen) const {
+            const auto& node = astFor(file).types[id.index];
+            if (!seen.emplace(file, node.source.begin).second) return {};
+            if (const auto* group = std::get_if<Frontend::GroupType>(&node.syntax)) return typeIdentity(file, group->type, seen);
+            if (const auto* named = std::get_if<Frontend::NamedType>(&node.syntax); named && named->arguments) return {};
+            if (const auto* path = std::get_if<Frontend::PathType>(&node.syntax); path && path->segment.arguments) return {};
+            const auto* name = declarations.primary(file, id);
+            if (const auto* entry = name ? declarations.find(name->target) : nullptr) {
+                if (entry->comptime) return {};
+                if (entry->typeAlias) return typeIdentity(entry->name.file, entry->typeAlias->target, seen);
+                if (entry->kind == Kind::Struct || entry->kind == Kind::Enum || entry->kind == Kind::Interface)
+                    return Site{entry->name.file, entry->name.begin};
+            }
+            const auto spelling = declarations.text(node.source);
+            if (session.types.table.find({Frontend::TypeForm::Primitive, spelling})) return spelling;
+            return {};
+        }
+
+        inline void indexTraitImplementations() {
+            if (traitImplementations) return;
+            traitImplementations.emplace();
+            const auto insert = [&](Frontend::DeclarationRef ref, std::optional<TypeIdentity> owner) {
+                if (!owner) return;
+                const auto& impl = std::get<Frontend::TraitImplementationDecl>(astFor(ref.file).decls[ref.declaration.index].syntax);
+                if (impl.condition || impl.forwarding || impl.trait.empty() || !impl.trait.back().name || impl.trait.back().arguments) return;
+                const auto at = impl.trait.back().name->at.source;
+                const auto& uses = session.resolved.at(ref.file).uses;
+                const auto name = std::ranges::find(uses, at, &Frontend::NameUse::range);
+                const auto* entry = name == uses.end() ? nullptr : declarations.find(name->target);
+                if (!entry || entry->comptime) return;
+                std::set<Site> seen;
+                const auto trait = entry->typeAlias ? typeIdentity(entry->name.file, entry->typeAlias->target, seen)
+                    : std::optional<TypeIdentity>{Site{entry->name.file, entry->name.begin}};
+                if (const auto* site = trait ? std::get_if<Site>(&*trait) : nullptr) (*traitImplementations)[*owner].insert(*site);
+            };
+            for (const auto& module : session.graph.modules) for (auto ref : module.implementations) {
+                const auto& impl = std::get<Frontend::TraitImplementationDecl>(astFor(ref.file).decls[ref.declaration.index].syntax);
+                std::set<Site> seen;
+                if (impl.target) insert(ref, typeIdentity(ref.file, *impl.target, seen));
+            }
+            for (const auto& [site, members] : session.index->members) {
+                if (members.implementations.empty()) continue;
+                const auto* entry = declarations.find(Frontend::DeclarationRef{site.first, Frontend::DeclID{site.second}});
+                if (!entry || entry->comptime) continue;
+                for (auto ref : members.implementations) insert(ref, Site{entry->name.file, entry->name.begin});
+            }
+        }
+
+        inline bool satisfiesTrait(const TypeIdentity& candidate) {
+            indexTraitImplementations();
+            const auto implementations = traitImplementations->find(candidate);
+            if (implementations == traitImplementations->end()) return false;
+            const auto [file, written] = *traitRequirement;
+            const auto matches = [&](this const auto& self, Frontend::TypeID id) -> bool {
+                const auto& syntax = astFor(file).types[id.index].syntax;
+                if (const auto* group = std::get_if<Frontend::GroupType>(&syntax)) return self(group->type);
+                if (const auto* combined = std::get_if<Frontend::TraitCombinationType>(&syntax))
+                    return word(combined->operation) == "&" ? self(combined->left) && self(combined->right)
+                        : self(combined->left) || self(combined->right);
+                std::set<Site> seen;
+                const auto trait = typeIdentity(file, id, seen);
+                const auto* site = trait ? std::get_if<Site>(&*trait) : nullptr;
+                return site && implementations->second.contains(*site);
+            };
+            return matches(written);
+        }
+
+        inline bool satisfiesTrait(const Entry& entry) {
+            if (entry.comptime) return false;
+            if (entry.typeAlias) {
+                std::set<Site> seen;
+                const auto type = typeIdentity(entry.name.file, entry.typeAlias->target, seen);
+                return type && satisfiesTrait(*type);
+            }
+            if (entry.kind == Kind::TypeParameter && entry.type) {
+                const auto [file, wanted] = *traitRequirement;
+                std::set<Site> candidateSeen, wantedSeen;
+                const auto candidate = typeIdentity(entry.name.file, *entry.type, candidateSeen);
+                const auto required = typeIdentity(file, wanted, wantedSeen);
+                return candidate && required && candidate == required;
+            }
+            return satisfiesTrait(TypeIdentity{Site{entry.name.file, entry.name.begin}});
+        }
+
+        inline void runtimeExpected(const CallSite& call, std::size_t active) {
+            if (!call.runtime || !call.callee || hover.complete(expected, expectedTypes->table)) return;
+            const auto callee = fact(*call.callee);
+            const auto& table = callee.types->table;
+            auto signature = callee.type();
+            if (signature <= Frontend::TypeTable::inferred && call.entry) signature = declaredType(*call.entry, *callee.types);
+            const auto& callable = table[table.valueType(signature)];
+            const bool bound = call.entry && call.entry->runtime && !call.entry->runtime->items.empty()
+                && call.entry->runtime->items.front().receiver && std::holds_alternative<Frontend::MemberExpr>(ast.exprs[call.callee->index].syntax);
+            const auto slot = active + 1 + static_cast<unsigned>(bound);
+            if ((callable.form == Frontend::TypeForm::Function || callable.form == Frontend::TypeForm::Closure) && slot < callable.parts.size()) {
+                expected = callable.parts[slot];
+                expectedTypes = callee.types;
+            } else if (call.entry && call.entry->runtime && slot <= call.entry->runtime->items.size()) {
+                const auto& param = call.entry->runtime->items[slot - 1];
+                if (param.type) {
+                    expected = writtenValueType(param.at.source.file, *param.type, *callee.types);
+                    expectedTypes = callee.types;
+                }
+            }
+        }
+
         struct ArgumentProgress {
             std::set<std::size_t> supplied;
             std::size_t active = 0;
@@ -703,20 +937,6 @@ namespace AOO::LSP {
             std::size_t prior = 0;
             std::optional<Symbol> named;
             const auto visit = [&](const auto& arg) {
-                if (call.runtime && cursor.recoveredAngle) {
-                    const auto [angle, commas] = *cursor.recoveredAngle;
-                    if (commas && arg.at.source.begin <= angle && cursor.begin < arg.at.source.end) {
-                        // If the semantic lookup found no inner generic call, the
-                        // recovered angle may have absorbed runtime separators.
-                        if (!arg.name) prior += commas;
-                        else {
-                            const auto index = std::ranges::find(parameters, std::optional{arg.name->symbol}, &ParameterHelp::name);
-                            if (index != parameters.end()) result.supplied.insert(index - parameters.begin());
-                            prior += commas - 1;
-                        }
-                        return;
-                    }
-                }
                 if (arg.name && arg.name->at.source.begin <= cursor.begin && cursor.begin < arg.at.source.end) named = arg.name->symbol;
                 if (arg.at.source.end > cursor.begin || marked(arg.name)) return;
                 if (arg.name) {
@@ -816,6 +1036,7 @@ namespace AOO::LSP {
             const auto& table = value.types->table;
             const auto* shape = members(table, value.type());
             if (!shape) shape = members(table, value.value->expected);
+            if (!shape) shape = members(expectedTypes->table, expected);
             if (!shape) shape = initializerDeclaredMembers(*id);
             if (!shape || shape->positional || shape->enumeration) return false;
             std::set<Symbol, Frontend::SymbolOrder> given;
@@ -878,11 +1099,12 @@ namespace AOO::LSP {
             }
             const bool insertBody = snippets && !(cursor.nextSameLine &&
                 (cursor.following == "(" || cursor.following == "{" || cursor.following == "=>" || cursor.following == "|"));
+            std::size_t order = 0;
             const auto pattern = [&](std::string label, const Entry* entry, bool payload) {
                 if (!matches(label)) return;
                 const auto insertion = insertBody ? label + (payload ? "($1) {$0}" : " {$0}") : label;
                 candidates.push_back({std::move(label), insertion, entry ? entry->signature : std::string{}, entry,
-                    {}, entry ? 20u : 14u, 0, insertBody});
+                    {}, entry ? 20u : 14u, entry ? Variant : Keyword, insertBody, false, false, false, order++});
             };
             for (const auto ref : failures ? *failures : table->variants) if (const auto* entry = declarations.find(ref, true)) {
                 const auto name = declarations.text(entry->name);
@@ -1042,8 +1264,9 @@ namespace AOO::LSP {
         }
 
         inline void keywords(const CompletionContext& at) {
+            const auto rank = at.scope == ScopePosition::Top || at.scope == ScopePosition::Body ? Keyword : TypeKeyword;
             const auto add = [&](std::initializer_list<std::string_view> names) {
-                for (const auto name : names) simple(std::string(name), 14);
+                for (const auto name : names) simple(std::string(name), 14, {}, {}, rank);
             };
             if (constraintPosition) { add({"type", "enum", "trait"}); return; }
             if (traitPosition) return;
@@ -1058,7 +1281,7 @@ namespace AOO::LSP {
                 if (at.scope != ScopePosition::Implementation) add({"public", "private"});
                 add({"op"});
                 if (at.scope == ScopePosition::Type || at.scope == ScopePosition::Enum) add({"trait", "dup"});
-                if (at.otherwise) simple("else", 14, "else:");
+                if (at.otherwise) simple("else", 14, "else:", {}, rank);
                 return;
             }
             if (at.otherwise) simple("else", 14);
@@ -1084,7 +1307,10 @@ namespace AOO::LSP {
                     if (auto type = definitionBindings.find(entry->name.begin); type != definitionBindings.end()) typed = type->second;
                 } else if (auto type = bindings.find(entry->name.begin); type != bindings.end()) typed = type->second;
                 const auto last = candidates.size();
-                add(word(symbol), entry, 0, {}, {}, true, grants, typed);
+                const auto rank = denotesType(*entry) && entry->kind != Kind::TypeParameter ? Own : Local;
+                const bool byName = denotesType(*entry) && (rank == Own || typePosition || traitPosition || declarationStart);
+                const auto order = byName ? 0 : std::numeric_limits<std::size_t>::max() - entry->name.begin;
+                add(word(symbol), entry, rank, {}, {}, true, grants, typed, order);
                 if (candidates.size() != last) {
                     if (takes) candidates.back().detail += " (parameter takes ownership)";
                 }
@@ -1092,26 +1318,26 @@ namespace AOO::LSP {
             }
             if (declarationStart && at.parameters) for (const auto& param : at.parameters->items) {
                 if (!param.name || !localNames.insert(param.name->symbol).second) continue;
-                add(word(param.name->symbol), declarations.find(param.name->at.source), 0);
+                add(word(param.name->symbol), declarations.find(param.name->at.source), Local);
             }
             for (const auto* entries : {&scope().names, &scope().imports})
                 for (const auto& [symbol, binding] : *entries) {
                     if (localNames.contains(symbol)) continue;
-                    const auto* entry = declarations.find(binding);
-                    add(word(symbol), binding, entry && entry->name.file == ast.file ? 1 : 2);
+                    add(word(symbol), binding, entries == &scope().names ? Own : Imported);
                 }
         }
 
         inline void builtinTypes(const CompletionContext& at) {
             if (traitPosition) return;
-            const auto rank = typePosition || declarationStart ? 2u : 4u;
-            for (const auto name : Frontend::detail::integerSuffixes) simple(std::string(name), 22, {}, {}, rank);
-            for (const auto name : Frontend::detail::floatSuffixes) simple(std::string(name), 22, {}, {}, rank);
-            simple("bool", 22, {}, {}, rank);
-            simple("void", 22, {}, {}, rank);
-            if ((at.scope == ScopePosition::Top && declarationStart)
-                || (at.scope == ScopePosition::Body && (at.statement || cursor.declarationHead)))
-                simple("auto", 22, {}, {}, rank);
+            const auto add = [&](std::string_view name) {
+                simple(std::string(name), 22, {}, {}, Builtin, 0, traitRequirement && satisfiesTrait(TypeIdentity{std::string(name)}));
+            };
+            for (const auto name : Frontend::detail::integerSuffixes) add(name);
+            for (const auto name : Frontend::detail::floatSuffixes) add(name);
+            add("bool");
+            add("void");
+            if (!traitRequirement && ((at.scope == ScopePosition::Top && declarationStart)
+                || (at.scope == ScopePosition::Body && (at.statement || cursor.declarationHead)))) simple("auto", 22, {}, {}, Builtin);
         }
 
         inline std::string modulePath(Frontend::ModuleID id) const {
@@ -1242,13 +1468,13 @@ namespace AOO::LSP {
                 }
             }
             for (const auto& [label, found] : available)
-                add(label, found.second, 3, addImport(found.first, label), found.first.substr(0, found.first.size() - 1));
+                add(label, found.second, Unimported, addImport(found.first, label), found.first.substr(0, found.first.size() - 1));
         }
 
         inline void templates(const CompletionContext& context) {
             if (!snippets || typePosition || traitPosition) return;
             const auto snippet = [&](std::string label, std::string insertion) {
-                if (matches(label)) candidates.push_back({std::move(label), std::move(insertion), {}, nullptr, {}, 15, 2, true});
+                if (matches(label)) candidates.push_back({std::move(label), std::move(insertion), {}, nullptr, {}, 15, Keyword, true});
             };
             if (context.scope == ScopePosition::Body) {
                 const bool statement = context.statement;
@@ -1305,18 +1531,23 @@ namespace AOO::LSP {
             CursorResult response;
             json::Array items;
             std::set<std::tuple<unsigned, std::string, std::string>> used;
+            const bool preferNamed = traitRequirement || (!typePosition && hover.complete(expected, expectedTypes->table));
+            const auto order = [&](const Candidate& candidate) {
+                const auto group = candidate.rank == Unimported ? 3 : candidate.compatible ? 0 : candidate.kind == 10 && preferNamed ? 1 : 2;
+                return std::tuple{!candidate.label.starts_with(cursor.prefix), group, candidate.rank, candidate.order, std::string_view(candidate.label)};
+            };
             std::ranges::sort(candidates, [&](const Candidate& a, const Candidate& b) {
-                return std::tuple{!a.label.starts_with(cursor.prefix), !a.compatible, a.rank, std::string_view(a.label), a.kind, std::string_view(a.detail)}
-                    < std::tuple{!b.label.starts_with(cursor.prefix), !b.compatible, b.rank, std::string_view(b.label), b.kind, std::string_view(b.detail)};
+                return std::tuple{order(a), a.kind, std::string_view(a.detail)} < std::tuple{order(b), b.kind, std::string_view(b.detail)};
             });
             for (const auto& item : candidates) {
                 if (!used.emplace(item.kind, item.label, item.separateImport ? item.detail : "").second) continue;
+                const auto [caseMismatch, group, rank, ordinal, label] = order(item);
                 json::Object edit{{"range", range(cursor.original, cursor.begin, cursor.end)}, {"newText", item.insertion}};
                 json::Object value{{"label", item.label}, {"kind", item.kind}, {"detail", item.detail},
-                    {"sortText", std::to_string(!item.label.starts_with(cursor.prefix)) + std::to_string(!item.compatible) +
-                        std::to_string(item.rank) + item.label},
+                    {"sortText", std::format("{}{}{:02}{:020}{}", static_cast<unsigned>(caseMismatch), group, rank, ordinal, label)},
                     {"textEdit", std::move(edit)}};
                 if (item.snippet) value["insertTextFormat"] = 2;
+                if (labelDetails && !item.module.empty()) value["labelDetails"] = json::Object{{"description", item.module}};
                 if (item.call) value["command"] = json::Object{{"title", "Show Parameter Hints"}, {"command", "editor.action.triggerParameterHints"}};
                 if (item.import) value["additionalTextEdits"] = json::Array{json::Object{
                     {"range", range(cursor.original, item.import->begin, item.import->end)}, {"newText", item.import->text}}};
@@ -1346,7 +1577,14 @@ namespace AOO::LSP {
             const auto call = callSite();
             const auto args = parameters(call);
             const auto state = progress(call, args);
+            if (trigger == "<" && (!call.comptime || call.arguments.begin + 1 != cursor.offset)) return emit();
+            if (cursor.recoveredAngle && !call.comptime) return {nullptr, {}, true};
             if (cursor.signatures) return {signature(call, args, state), {}};
+            if (trigger == "{") {
+                runtimeExpected(call, state.active);
+                initializerItems();
+                return emit();
+            }
             if (cursor.compiler) {
                 for (const auto& item : Frontend::compilerIdentifiers) simple(std::string(item.root), 14, {}, std::string(item.meaning));
                 return emit();
@@ -1396,32 +1634,48 @@ namespace AOO::LSP {
             declarationStart = at.scope != ScopePosition::Body && (cursor.previous.empty() || cursor.statementBoundary
                 || cursor.previous == "public" || cursor.previous == "private" || cursor.previous == "export"
                 || cursor.previous == ":" || (at.scope == ScopePosition::Enum && cursor.previous == ","));
-            const bool constraint = constraintItems();
-            if (!constraint && !cursor.detachedPath && !(at.scope == ScopePosition::Enum && (at.otherwise || cursor.previous == "{"))
+            const bool constraint = !call.comptime && constraintItems();
+            if (!call.comptime && !constraint && !cursor.detachedPath && !(at.scope == ScopePosition::Enum && (at.otherwise || cursor.previous == "{"))
                 && (names.cursorIntroducesName || declarations.find(SourceRange{ast.file, cursor.begin, cursor.begin}))) return emit();
+            runtimeExpected(call, state.active);
             if (initializerItems()) return emit();
             if (matchItems()) return emit();
             if (call.comptime && state.active < args.size() && call.entry && call.entry->comptime) {
                 const auto& arg = call.entry->comptime->items[state.active];
-                typePosition = arg.category && word(*arg.category) == "type";
+                const auto category = arg.category ? word(*arg.category) : "";
+                const auto file = arg.at.source.file;
+                const auto* parameter = arg.name ? declarations.find(arg.name->at.source) : nullptr;
+                if (arg.constraint && parameter && parameter->kind == Kind::TypeParameter && !parameter->valueParameter)
+                    traitRequirement = {file, *arg.constraint};
+                declarationStart = false;
+                typePosition = traitRequirement || category == "type" || category == "enum";
                 traitPosition = arg.category && word(*arg.category) == "trait";
+                if (!typePosition && !traitPosition && arg.constraint) {
+                    if (definitions && !definitionBindings.empty()) expectedTypes = definitions;
+                    expected = writtenValueType(file, *arg.constraint, *expectedTypes);
+                }
             }
-            if (!constraintPosition && at.statement && (!cursor.nextSameLine || cursor.following == ";" || cursor.following == "}"))
+            if (!call.comptime && !constraintPosition && at.statement && (!cursor.nextSameLine || cursor.following == ";" || cursor.following == "}"))
                 typePosition = false;
             for (std::size_t i = 0; i < args.size(); ++i)
-                if (!state.supplied.contains(i) && args[i].name && !cursor.followedBy(":="))
-                    simple(word(*args[i].name), 10, word(*args[i].name) + " := ", args[i].label, 0);
+                if (!state.supplied.contains(i) && args[i].name && !cursor.followedBy(":=")) {
+                    const auto name = word(*args[i].name) + " :=";
+                    simple(name, 10, name + ' ', args[i].label, typePosition ? TypeNamed : Named);
+                }
             if (!typePosition && !traitPosition && hover.complete(expected, expectedTypes->table)) {
                 if (const auto* known = members(expectedTypes->table, expected); known && known->enumeration)
-                    for (auto ref : known->variants) if (const auto* entry = declarations.find(ref, true))
-                        add(declarations.text(entry->name), entry, 0);
+                    for (std::size_t i = 0; i < known->variants.size(); ++i)
+                        if (const auto* entry = declarations.find(known->variants[i], true))
+                            add(declarations.text(entry->name), entry, Variant, {}, {}, true, false, {}, i);
             }
             namesInScope(state.active < args.size() && args[state.active].takes,
                 state.active < args.size() && args[state.active].grants, at);
             builtinTypes(at);
-            keywords(at);
-            if (ast.module && !constraintPosition) simple("module", 9, cursor.followedBy(":") ? "module" : "module:");
-            templates(at);
+            if (!call.comptime) {
+                keywords(at);
+                if (ast.module && !constraintPosition) simple("module", 9, cursor.followedBy(":") ? "module" : "module:");
+                templates(at);
+            }
             autoImports();
             return emit();
         }
@@ -1462,8 +1716,8 @@ namespace AOO::LSP {
 #endif
 
     inline CursorResult analyzeCursor(const Program& program, const WorkspaceInputs& frozen, const std::string& uri,
-        const json::Object* where, CursorQueryKind kind, bool snippets, bool markdown, const std::filesystem::path& executable,
-        Boot::HeaderCache& headers, llvm::function_ref<void()> check) {
+        const json::Object* where, CursorQueryKind kind, bool snippets, bool markdown, bool labelDetails, std::string_view trigger,
+        const std::filesystem::path& executable, Boot::HeaderCache& headers, llvm::function_ref<void()> check, bool recoverAngles = true) {
         const auto& document = frozen.documents.at(uri);
         const Frontend::SourceFile original(0, {}, *document.text);
         const auto at = byteOffset(original, where);
@@ -1471,7 +1725,7 @@ namespace AOO::LSP {
         const bool signatures = kind == CursorQueryKind::Signature;
         const bool full = kind == CursorQueryKind::AllTypes;
         const bool inspect = full || kind == CursorQueryKind::TypesAtCursor;
-        const CursorText cursor(document, *at, signatures);
+        const CursorText cursor(document, *at, signatures, recoverAngles && !inspect);
         if (!inspect && !cursor.valid) return signatures ? CursorResult{} : CursorResult{json::Object{{"isIncomplete", false}, {"items", json::Array{}}}};
         auto documents = frozen.documents;
         auto& rewritten = documents.at(uri);
@@ -1503,6 +1757,9 @@ namespace AOO::LSP {
         SourceLocations locations{inputs, session, uri, identities, std::move(uris)};
         const Declarations declarations(session);
         const auto bits = llvm::Triple(options.target).getArchPointerBitWidth();
-        return CursorQuery(declarations, locations, *source, cursor, snippets, markdown, bits, check).readCursor();
+        auto result = CursorQuery(declarations, locations, *source, cursor, snippets, markdown, labelDetails, trigger, bits, check).readCursor();
+        if (result.retryWithoutAngles)
+            return analyzeCursor(program, frozen, uri, where, kind, snippets, markdown, labelDetails, trigger, executable, headers, check, false);
+        return result;
     }
 } // namespace AOO::LSP

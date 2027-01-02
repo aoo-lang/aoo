@@ -111,7 +111,7 @@ u8 choose(u8 left, u8 right) => left + right;
         editor.completion(declared + "void _f() { auto _s = f\"{cho¦ose(1, 2)}\"; }", {"choose"})
         editor.completion(declared + "void _f() { u8 _n = 1¦2; }", set(), {"choose", "Point"})
         editor.completion(declared + "type Alias = Po¦;", {"Point"}, {"choose"})
-        editor.completion(declared + "void _f() { choose(left := 1, ri¦); }", {"right"}, {"left"})
+        editor.completion(declared + "void _f() { choose(left := 1, ri¦); }", {"right :="}, {"left :="})
         editor.completion("import module lib; void _f() { lib:¦; }", {"available", "existing"}, {"privateValue"})
         editor.completion("import lib:av¦;", {"available"}, {"privateValue"})
         editor.completion("import lib:{existing, deep:¦};", {"deepItem"}, {"existing", "available"})
@@ -148,7 +148,7 @@ u8 choose(u8 left, u8 right) => left + right;
         for source, label, insert_after in (
             (declared + "u8 _f(Point point) => point.coo¦rdinate;", "coordinate", ""),
             (declared + "type Alias = Po¦;", "Point", ""),
-            (declared + "u8 _f() => choose(left := 1, ri¦);", "right", "2"),
+            (declared + "u8 _f() => choose(left := 1, ri¦);", "right :=", "2"),
             ("import module lib; u8 _f() => lib:av¦;", "available", ""),
             ("import lib:av¦;", "available", ""),
             ("import lib:{existing, deep:deepI¦};", "deepItem", ""),
@@ -206,6 +206,7 @@ def single_import_group(compiler: Path, root: Path) -> None:
         _, items = editor.completion("import std:io:{*};\nvoid use() { printl¦(); }", {"println"})
         check(not items["println"].get("additionalTextEdits"), repr(items["println"]))
         editor.completion("import std:io:{¦};", {"print", "println"})
+        editor.completion("import std:in¦;", {"internal"})
 
         source = "import std:io:{println};\nvoid use() { println(); }"
         version = editor.version + 1
@@ -340,9 +341,9 @@ type Stride { public u8 size; }
                 ("lib:on¦e();", {"one"}, {"String"}),
                 ("#ta¦;", {"#target"}, {"#error"}),
                 ("#¦;", {"#target"}, {"param"}),
-                ("choose(1, ri¦)", {"right"}, {"left"}),
-                ("choose(1, ri¦", {"right"}, {"left"}),
-                ("choose(1, ¦);", {"right"}, {"return", "for"}),
+                ("choose(1, ri¦)", {"right :="}, {"left :="}),
+                ("choose(1, ri¦", {"right :="}, {"left :="}),
+                ("choose(1, ¦);", {"right :="}, {"return", "for"}),
                 ("Point point = {¦};", {"x", "y"}, {"param", "for"}),
                 ("Point point = {x = 1, ¦};", {"y"}, {"x"}),
                 ("Point point = {x = 1, y¦}", {"y"}, {"x"}),
@@ -565,50 +566,289 @@ def cursor_lifecycle(compiler: Path, root: Path) -> None:
     main = root / "main.aoo"
     shared = root / "shared.aoo"
     declared = "module shared; export type Box { public u8 before; }"
-    source, where = mark("import shared:Box; void _probe(Box box) { box.¦; }\n"
-                         + "\n".join(f"u8 _work{i}(u8 n) => n;" for i in range(600)))
+    padding = "\n" + "\n".join(f"u8 _work{i}(u8 n) => n;" for i in range(600))
+    source, where = mark("import shared:Box; void _probe(Box box) { box.¦; }" + padding)
     shared.write_text(declared, encoding="utf-8")
     main.write_text(source, encoding="utf-8")
-    with server(compiler, root, [{"name": "cursor", "arguments": [main.name, shared.name, "--no-std"]}], unused=True) as client:
+    programs: list[Message] = [{"name": "cursor", "arguments": [main.name, shared.name, "--no-std"]}]
+    with server(compiler, root, programs, capabilities=CAPABILITIES) as client:
         client.open(shared, declared)
         client.open(main, source)
         request: Message = {"textDocument": {"uri": main.as_uri()}, "position": where}
 
+        replies: dict[str, Message] = {}
+        version = 1
+
         def receive(request_id: str) -> Message:
-            while True:
+            while request_id not in replies:
                 packet = client.inbox.get(timeout=client.timeout)
                 if isinstance(packet, Exception):
                     raise packet
                 if "id" not in packet:
                     continue
-                check(packet["id"] == request_id, repr(packet))
-                return packet
+                replies[packet["id"]] = packet
+            return replies.pop(request_id)
 
         def cancelled(request_id: str) -> None:
             packet = receive(request_id)
             check(packet.get("error", {}).get("code") == -32800, repr(packet))
 
-        def interrupt(request_id: str, method: str, params: Message) -> None:
+        def write(*messages: Message) -> None:
             frames = []
-            for message in ({"method": "textDocument/completion", "params": request, "id": request_id},
-                            {"method": method, "params": params}):
-                body = json.dumps({"jsonrpc": "2.0", **message}).encode()
+            for message in messages:
+                body = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False).encode()
                 frames.append(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
             client.channel.write(b"".join(frames))
             client.channel.flush()
+
+        def completion_request(request_id: str, position: Message = where) -> Message:
+            return {"method": "textDocument/completion", "params": {**request, "position": position}, "id": request_id}
+
+        def change(text: str, span: Message | None = None) -> Message:
+            nonlocal version
+            version += 1
+            changes = [{"text": text, "range": span}] if span is not None else [{"text": text}]
+            return {"method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": main.as_uri(), "version": version}, "contentChanges": changes}}
+
+        def move(position: Message) -> Message:
+            return {"method": "aoo/cursorMoved", "params": {"uri": main.as_uri(), "position": position}}
+
+        def interrupt(request_id: str, method: str, params: Message) -> None:
+            write(completion_request(request_id), {"method": method, "params": params})
+
+        def result(request_id: str, label: str) -> Message:
+            packet = receive(request_id)
+            items = {item["label"]: item for item in (packet.get("result") or {}).get("items", [])}
+            check(label in items, repr(packet))
+            return items[label]
 
         interrupt("cancel", "$/cancelRequest", {"id": "cancel"})
         cancelled("cancel")
         interrupt("move", "aoo/cursorMoved", {"uri": main.as_uri(), "position": {"line": where["line"], "character": 0}})
         cancelled("move")
-        interrupt("edit", "textDocument/didChange", {"textDocument": {"uri": main.as_uri(), "version": 2},
-                   "contentChanges": [{"text": source + "\n// Changed"}]})
-        cancelled("edit")
+        write(completion_request("edit"), change(source + "\n// Changed"))
+        result("edit", "before")
         interrupt("shared", "textDocument/didChange", {"textDocument": {"uri": shared.as_uri(), "version": 2},
                    "contentChanges": [{"text": declared.replace("before", "after")}]})
-        cancelled("shared")
-        current: Message = client.request("textDocument/completion", **request)
-        labels = {item["label"] for item in current["items"]}
-        check("after" in labels and "before" not in labels, repr(current))
+        result("shared", "after")
+
+        for number, (marked, label, letters) in enumerate((
+            ("i¦", "import", "mpo"),
+            ("void f() { ad¦; }\n/// Adds one.\nu8 addOne() => 1;", "addOne", "dOn"),
+            ("import shared:Box; void f(Box box) { box.a¦; }", "after", "fte"),
+        )):
+            text, cursor = mark(marked + padding)
+            for count in (1, 3):
+                index = offset(text, cursor)
+                edits = [change(text)]
+                if number == 0 and count == 3:
+                    edits.insert(0, {"method": "workspace/didChangeConfiguration", "params": {"settings": {"programs": programs}}})
+                key = f"typing-{number}-{count}"
+                edits.append(completion_request(key, cursor))
+                for character in letters[:count]:
+                    inserted = text[:index] + character + text[index:]
+                    edits.append(change(inserted) if count == 3 else change(character, {"start": cursor, "end": cursor}))
+                    index += 1
+                    cursor = {**cursor, "character": cursor["character"] + 1}
+                    edits.append(move(cursor))
+                    text = inserted
+                write(*edits)
+                item = result(key, label)
+                if label == "addOne":
+                    resolved: Message = client.request("completionItem/resolve", **item)
+                    check(resolved.get("documentation", {}).get("value") == "Adds one.", repr(resolved))
+                text, cursor = mark(marked + padding)
+
+        for marked, label in (("void f() { add(c¦); } u8 count = 1; u8 add(u8 value) => value;", "count"),
+                              ("type Map<type K, type V> {} void f() { Map<¦\n}", "K :=")):
+            text, cursor = mark(marked + padding)
+            for first in (True, False):
+                complete = completion_request(f"complete-{first}", cursor)
+                signature = {**complete, "method": "textDocument/signatureHelp", "id": f"signature-{first}"}
+                queries = (complete, signature) if first else (signature, complete)
+                write(change(text), *queries)
+                result(complete["id"], label)
+                hints = receive(signature["id"]).get("result")
+                check(hints and hints["activeParameter"] == 0, repr(hints))
+
+        before, cursor = mark("import shared:Box; void f(Box box) { box.a¦; }" + padding)
+        index = offset(before, cursor)
+        write(change(before), completion_request("delete", cursor), change(before[:index-1] + before[index:]))
+        cancelled("delete")
+        write(change(before), completion_request("operator", cursor), change(before[:index] + "+" + before[index:]))
+        cancelled("operator")
+        write(change(before), completion_request("replace", cursor), completion_request("newer", cursor))
+        cancelled("replace")
+        result("newer", "after")
+        write(change(source))
         interrupt("close", "textDocument/didClose", {"textDocument": {"uri": main.as_uri()}})
         cancelled("close")
+
+
+def completion_rules(compiler: Path, root: Path) -> None:
+    path = root / "main.aoo"
+    path.write_text("i32 main() => 0;", encoding="utf-8")
+    library = root / "library.aoo"
+    library.write_text("module library; export u8 absent() => 1; export type Imported {}", encoding="utf-8")
+    programs: list[Message] = [{"name": "rules", "arguments": [path.name, library.name, "--no-std"]}]
+    capabilities = {"textDocument": {"completion": {"completionItem": {"snippetSupport": True, "labelDetailsSupport": True}}}}
+    keywords = ("as auto break continue dup else enum export for if import in match module op private public return self trait type void yield"
+                " true false").split()
+    declarations = """trait Hash {}
+type Map<Hash K, type V> {}
+type Option<type T> {}
+type Satisfies {}
+trait Hash in Satisfies {}
+trait Hash in u8 {}
+type Plain {}
+enum Season { Spring, Autumn, Summer }
+type Ranked<Season S> {}
+type Size = usize;
+usize count<usize N>() => N;
+usize limit<type T> = 3;
+u8 global = 1;
+u8 one() => 1;
+void nothing() {}
+void generic<type T>(T x) {}
+void take(u8 port) {}
+type Point { public u8 zebra, alpha; public u8 access(self) => 1; }
+void use(Point point) {}
+"""
+    with server(compiler, root, programs, capabilities=capabilities) as client:
+        editor = Editor(client, path)
+
+        def items(code: str, trigger: str = "", *, preamble: str = declarations) -> list[Message]:
+            params = {"context": {"triggerKind": 2, "triggerCharacter": trigger}} if trigger else {}
+            _, answer = editor.at(preamble + code, "textDocument/completion", **params)
+            check(answer is not None, code)
+            assert answer is not None
+            found = answer["items"]
+            check([item["sortText"] for item in found] == sorted(item["sortText"] for item in found), repr(found))
+            if not found:
+                check(answer["isIncomplete"] is False, repr(answer))
+            return found
+
+        def order(code: str, expected: list[str], *, trigger: str = "", exact: bool = False) -> list[Message]:
+            found = items(code, trigger)
+            labels = [item["label"] for item in found]
+            check((labels if exact else [label for label in labels if label in expected]) == expected, f"{code}: {labels}")
+            return found
+
+        fields = "type R { " + " ".join(f"public u8 {word}Field;" for word in keywords if word != "yield") + " }\n"
+        for word in keywords:
+            code = f"void f(R r) {{ r.{word}¦; }}"
+            found = items(code, preamble=fields)
+            check([item["label"] for item in found] == ([word + "Field"] if word != "yield" else []), f"{code}: {found}")
+            if found:
+                text, _ = mark(fields + code)
+                check(f"r.{word}Field;" in apply(text, found[0]), repr(found[0]))
+        for code in ("void f(R* r) { r->in¦; }", "void f() { u8 inner = 1; u8 z = in¦; }"):
+            found = items(code, preamble=fields)
+            check([item["label"] for item in found] == (["inField"] if "->" in code else ["inner"]), repr(found))
+        for code in ("void f(R r) { r.in¦(); }", "void f() { R:in¦; }", "void f() { R:i¦nside; }"):
+            found = items(code, preamble="type R { public u8 inspect(self) => 1; public u8 inside() => 2; }\n")
+            check([item["label"] for item in found] == (["inspect"] if "r." in code else ["inside", "inspect"]), repr(found))
+        order("void f() { u8 iffy = 1; if¦; }", ["iffy", "if", "if condition", "if declaration"], exact=True)
+        order("void f() { u8 foreach = 1; for¦; }", ["foreach", "for", "for condition", "for counter", "for declaration",
+                                                           "for infinite", "for iteration", "for range"], exact=True)
+
+        order("void f() { Map<¦, u8> value {}; }", ["Satisfies", "u8", "K :=", "Map", "Plain", "Season", "bool"])
+        good, chosen = editor.completion(declarations + "void f() { Map<¦, u8> value {}; }", {"Satisfies"}, {"one", "global", "if"})
+        compiled = run(compiler, "--emit", "mir", "--literal-code", apply(good, chosen["Satisfies"]))
+        check(compiled.returncode == 0, compiled.stderr.decode())
+        for tail in ("return 0;", "u8 second = 1;", "}"):
+            for prefix, label, selected in (("Map<", "Map", "K :="), ("Map<Satisfies, ", "Map", "V :="),
+                                            ("Option<Map<", "Map", "K :="), ("Map<>", "Map", "K :=")):
+                marked = prefix + "¦" if not prefix.endswith(">") else prefix[:-1] + "¦>"
+                code = f"i32 f() {{ {marked}\n{tail}\n}}"
+                order(code, [selected])
+                _, signature = editor.at(declarations + code, "textDocument/signatureHelp")
+                check(signature and label in signature["signatures"][0]["label"], f"{code}: {signature}")
+        for code in ("void f(Map<¦) {}", "Map<¦ f() {...}", "type Owner { Map<¦\n u8 member; }"):
+            order(code, ["K :="])
+        end_of_declaration = (
+            "type Last { public @ }",
+            "type Last { public: @ }",
+            "type Last<type T> { if (T == u8) { @ } }",
+            "type Last [ @ ]",
+            "type Last [ u8, @ ]",
+            "enum Last { B; @ }",
+            "trait Last { @ }",
+            "trait Last {} trait Last in u8 { @ }",
+            *(prefix + "@" + ending for prefix in ("", "public ", "export ") for ending in ("", "\n")),
+        )
+        with_string = declarations + "type String {}\ntrait Hash in String {}\n"
+
+        def map_arguments(code: str, active: int, *, trigger: str = "") -> None:
+            found = items(code, trigger, preamble=with_string)
+            labels = [item["label"] for item in found]
+            ordered = (["Satisfies", "String", "u8", "K :=", "Map", "Plain"] if active == 0
+                       else ["Map", "Plain", "Satisfies", "String", "u8", "V :="])
+            check([label for label in labels if label in ordered] == ordered, f"{code}: {labels}")
+            denied = {"one", "global", "generic", "if"} | ({"K :="} if active else set())
+            check(not denied.intersection(labels) and all(not label.startswith("__aoo_cursor") for label in labels), f"{code}: {labels}")
+            _, caret = mark(with_string + code)
+            parameter = found[labels.index("V :=" if active else "K :=")]
+            check(parameter["textEdit"]["range"] == {"start": caret, "end": caret}, repr(parameter))
+            if not trigger:
+                _, tip = editor.at(with_string + code, "textDocument/signatureHelp")
+                check(tip and tip["activeParameter"] == active and "Map<" in tip["signatures"][0]["label"], f"{code}: {tip}")
+
+        for wrapper in end_of_declaration:
+            for arguments in ("Map<¦", "Map<¦>", "Map<String, ¦"):
+                code = wrapper.replace("@", arguments)
+                active = int("String" in arguments)
+                map_arguments(code, active)
+                if not active:
+                    map_arguments(code, active, trigger="<")
+        map_arguments("type Last { Option<Map<¦ }", 0)
+        for code in ("type Alias = Map<¦", "enum Last { B(Map<¦) }", "void f(Map<¦) {}", "void f() { Map<¦ }"):
+            map_arguments(code, 0)
+        for code in ("bool f(usize size) => size < ¦;", "bool f(usize size) => size <¦;", "bool f(usize size) => size<¦;"):
+            check(items(code, "<") == [], code)
+            order(code, ["size"])
+
+        order("void f() { Map<¦; }", ["Satisfies", "u8", "K :="], trigger="<")
+        check(items("type Box<¦ T> {}", "<") == [], "generic parameter declaration triggered completion")
+        for code in ("void f() { Point p{¦}; }", "void f() { Point p = {¦}; }", "void f() { use({¦}); }",
+                     "void f() { Point p{¦", "void f() { Point p = {¦", "void f() { use({¦"):
+            for trigger in ("", "{"):
+                order(code, ["zebra", "alpha"], trigger=trigger, exact=True)
+        for code in ("void f() {¦}", "void f() { if true {¦} }", "type Owner {¦}",
+                     "void f(Season s) { match s {¦} }", "import library:{¦};"):
+            check(items(code, "{") == [], code)
+            check(bool(items(code)), code)
+
+        for code in ("Season f() => ¦;", "void f() { Ranked<¦> value {}; }", "void f() { Season:¦; }",
+                     "void f(Season season) { match season {¦} }"):
+            found = order(code, ["Spring", "Autumn", "Summer"])
+            check([item["label"] for item in found[:3]] == ["Spring", "Autumn", "Summer"], f"{code}: {found}")
+        order("void f(Point point) { point.¦; }", ["zebra", "alpha", "access"], exact=True)
+        order("void f<usize N>(usize near) { usize nearest = near; count<¦>(); }", ["nearest", "near", "N", "N :=", "Map", "Size"])
+        order("void f(u8 first) { u8 second = 1; take(¦); }", ["second", "first", "global", "one", "port :=", "Option", "generic", "nothing"])
+        order("void f(u8 first) { u8 second = 1; ¦; }", ["second", "first", "global", "one", "for", "for condition", "bool"])
+        order("void f(u8 first) { type LocalType = u8; ¦; }", ["first", "LocalType", "one"])
+        for expression in ("¦", "auto value = ¦;"):
+            order(f"void f<type T, usize N>(T p, u8 q) {{ u8 near = 1; {expression} }}", ["near", "q", "p", "N", "T"])
+        order("type Owner<type Outer, usize M> { void f<type Inner, usize N>(self, Inner p, u8 q)"
+              " { u8 near = 1; ¦ } }", ["near", "q", "p", "N", "Inner", "M", "Outer"])
+        order("void f<type Zed, type Alpha>(Zed p) { ¦ value = p; }", ["Alpha", "Zed", "Map"])
+        order("trait SliceMethod { u8 access(self); } trait SliceMethod in u8[] { u8 access(self) => 1; }"
+              " void f(u8[] values) { values.¦; }", ["access", "len", "ptr"], exact=True)
+        order("import library:Imported; type Owner<type T> { ¦ }", ["T", "Map", "Imported", "bool", "op", "public"])
+
+        icons = items("void f<usize N>(u8 parameter) { u8 local = 1; u8! mutable = 2; ¦; }")
+        kinds = {item["label"]: item["kind"] for item in icons}
+        check(all(kinds.get(name) == 6 for name in ("parameter", "local", "mutable", "global")), repr(kinds))
+        check(all(kinds.get(name) == 21 for name in ("N", "limit")), repr(kinds))
+        for code, name in (("void f() { auto closure = [u8 captured = 1] void() { cap¦; }; }", "captured"),
+                           ("void f(u8[2] array) { for auto element in array { ele¦; } }", "element"),
+                           ("enum E { Value(u8), Empty } void f(E e) { match e { Value(payload) { pay¦; } else {} } }", "payload")):
+            check(items(code)[0]["kind"] == 6, name)
+        available = order("void f() { ab¦; }", ["absent"], exact=True)[0]
+        check(available.get("labelDetails") == {"description": "library"} and "(library)" in available["detail"], repr(available))
+
+    with server(compiler, root, programs, capabilities=CAPABILITIES) as client:
+        _, found = Editor(client, path).completion("void f() { ab¦; }", {"absent"})
+        check("labelDetails" not in found["absent"], repr(found))
