@@ -75,7 +75,7 @@ The `else` branch is written either as a block, `else { statements }`, or as a s
 
 A single statement without braces, as a branch of an `if` or as the body of a loop, is in a scope of its own, as it would be in a block. It can't be a declaration, which includes a destructuring and a type or trait alias, because the declared name could never be used: the scope ends right after it. So `if (ready) u8 x = 1;` is a compile error.
 
-An `if` that stands alone as a statement is a statement `if`. Every other `if` is a value `if`, whose result is used, for example, as an initializer, an argument, an operand or a function's expression body, like a value match ([`match`](#match)). A value `if` must have an `else` branch, and each of its branches produces a value:
+An `if` that stands alone as a statement is a statement `if`. An `if` directly after the `=` of a type alias selects a type and follows its own rules ([Selecting the type of an alias](types.md#selecting-the-type-of-an-alias)). Every other `if` is a value `if`, whose result is used, for example, as an initializer, an argument, an operand or a function's expression body, like a value match ([`match`](#match)). A value `if` must have an `else` branch, and each of its branches produces a value:
 
 1. A branch without braces is an expression, and its value is the result, as in `if (a > b) a else b`. `return`, `break` and `continue` are statements, so they can't be such a branch; write `else { return; }` instead.
 2. A branch with braces is a block that produces its value with `break value;` ([`break` and `continue`](#break-and-continue)). Every path through it must produce a value or leave the `if`.
@@ -183,7 +183,7 @@ In generic code, a variant handle `v` can be written as the pattern `(v)` or `(v
 
 An arm body is either a block `{ ... }` or `=> expression;`, which is a block containing only that expression. An arm body is a scope of its own that can access all the local variables in the scope of the `match` ([Blocks](#blocks)).
 
-A `match` that stands alone as an expression statement, like `match expr { ... };`, is a statement match. Every other `match` is a value match, whose result is used, for example, as an initializer, an argument, or a function's expression body. The two kinds differ only in how an arm produces a value:
+A `match` that stands alone as an expression statement, like `match expr { ... };`, is a statement match. A `match` directly after the `=` of a type alias selects a type and follows its own rules ([Selecting the type of an alias](types.md#selecting-the-type-of-an-alias)). Every other `match` is a value match, whose result is used, for example, as an initializer, an argument, or a function's expression body. The two kinds differ only in how an arm produces a value:
 
 1. In a value match, an arm produces its value with `break value;`, and `=> expression;` is short for `{ break expression; }`. Every path through an arm must produce a value or leave the `match`. The type of the match and the conversions of the arm values follow the same rules as for the branches of a value `if` ([`if`](#if)).
 2. In a statement match, arms don't produce values. An arm ends at the end of its block, and the value of `=> expression;` is discarded.

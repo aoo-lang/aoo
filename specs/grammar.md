@@ -183,10 +183,15 @@ FieldDecl       = Type FieldName ( "," FieldName )* ";"
 FieldName       = IDENT ( "=" Expr )? ;
 DupDecl         = "dup" "=" ( "auto" | "void" ) DeclCondition? ";" ;
 Destructor      = "~" · "self" ( · "!" )? Block ;
-TypeAlias       = "type" IDENT ComptimeParams? "=" Type ";" ;
+TypeAlias       = "type" IDENT ComptimeParams? "=" ( Type | TypeSelection ) ";" ;
+TypeSelection   = "if" "(" Expr ")" SelectedType "else" SelectedType
+                | "match" Expr "{" TypeArm* "}" ;
+TypeArm         = ( Pattern ( "|" Pattern )* | "else" ) "=>" SelectedType ";" ;
+SelectedType    = Type | TypeSelection
+                | HASH_IDENT · "(" List(Argument)? ")" ;  (* only #error *)
 ```
 
-See [Compound types](types.md#compound-types), [Visibility](types.md#visibility), [`dup`](ownership.md#dup), [Destructors](ownership.md#destructors) and [Type aliases](types.md#type-aliases).
+See [Compound types](types.md#compound-types), [Visibility](types.md#visibility), [`dup`](ownership.md#dup), [Destructors](ownership.md#destructors), [Type aliases](types.md#type-aliases) and [Selecting the type of an alias](types.md#selecting-the-type-of-an-alias).
 
 ### Enums
 

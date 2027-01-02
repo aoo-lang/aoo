@@ -81,7 +81,7 @@ Deduction matches the declared type of a runtime parameter against the type of i
 4. The return type or a parameter type of a closure type or a function type, as in `[]U(T) f` ([Callable types](types.md#callable-types)). The argument must have a closure type or a function type of its own, such as a lambda or a function declaration used as a value. The yield type or the return type of an iterator type, as `Y` in `Y~>void`, is deduced the same way ([Iterator types](types.md#iterator-types)).
 5. A comptime parameter pack in the element type of a value pack ([Packs in the element type](#packs-in-the-element-type)), as `Ts` in `Ts... args` and in `Maybe<Ts>... args`. The type of each argument that the value pack receives ([Distributing arguments](#distributing-arguments)) is matched against the element type, and each match gives the pack its next element. So two arguments of types `Maybe<u8>` and `Maybe<u16>` for `Maybe<Ts>... args` make `Ts` the pack `u8, u16`.
 
-A comptime parameter isn't deduced from any other position, such as inside `type(expr)` or a reflection item. A `trait` parameter is never deduced.
+A comptime parameter isn't deduced from any other position, such as inside `type(expr)` or a reflection item, or through an alias that selects its type depending on the parameter ([Selecting the type of an alias](types.md#selecting-the-type-of-an-alias)). A `trait` parameter is never deduced.
 
 Matching doesn't apply implicit conversions, because an argument is never converted implicitly ([Implicit conversions](expressions.md#implicit-conversions)). The type attributes are matched exactly:
 

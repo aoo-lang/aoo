@@ -1,0 +1,99 @@
+type Bits<usize N> = if (N > 32) u64 else if (N > 16) u32 else if (N > 8) u16 else u8; // OK
+
+type Word<usize Align> = match Align {
+    1 => u8; // OK
+    2 => u16; // OK
+    4 => u32; // OK
+    8 => u64; // OK
+    else => #error("Invalid alignment: ", Align); // Error for `Word<3>`: `Invalid alignment: 3`.
+};
+
+type Pair<type A, type B> {
+    public A first;
+    public B second;
+}
+
+type Triple<type A, type B> {
+    public A first;
+    public B second;
+    public B third;
+}
+
+enum Limit { Some(usize), None }
+enum Shape { Dot, Box }
+
+type Pick<bool First, type T, type U> = if (First) T else U; // OK: `T` and `U` don't need a common type.
+type Buffer<Limit L> = match L { Some(n) => u8[n]; None => u8[]; }; // OK: The payload is compile-time known.
+type Both<usize N> = if (N == 0) void else match N { 1 => u8; 2..=4 => u8[N]; else => Bits<N>*; }; // OK
+type Address = if (usize:type:size == 8) u64 else u32; // OK: A selection doesn't need a comptime parameter.
+type Group = if (usize:type:size >= 1) Pair else Triple; // OK: It can select a parametric type.
+
+void selected() {
+    bool smallest = Bits<8> == u8; // OK: `true`.
+    bool small = Bits<9> == u16; // OK: `true`.
+    bool same = Bits<9> == Bits<16>; // OK: `true`. An alias isn't a new type.
+    bool largest = Bits<33> == u64; // OK: `true`.
+    bool word = Word<4> == u32; // OK: `true`.
+    usize invalid = Word<3>:type:size;
+    bool text = Pick<true, u8[], bool> == u8[]; // OK: `true`.
+    bool flag = Pick<false, u8[], bool> == bool; // OK: `true`.
+    bool buffer = Buffer<Some(4)> == u8[4]; // OK: `true`.
+    bool slice = Buffer<None> == u8[]; // OK: `true`.
+    bool pointer = Both<12> == u16*; // OK: `true`.
+    bool group = Group<u8, u16> == Pair<u8, u16>; // OK: `true`.
+}
+
+type BitSet<usize Size, usize Align := 8> {
+    Word<Align>[(Size + Align * 8 - 1) / (Align * 8)] words; // OK
+}
+
+void sizes() {
+    bool bytes = BitSet<670, 1>:type:size == 84; // OK: `true`.
+    bool words = BitSet<670>:type:size == 88; // OK: `true`.
+}
+
+type Discarded<usize N> = if (N > 8) Missing else u8; // OK: `Missing` is only reported for an instantiation that selects it.
+type Reported<usize N> = if (N > 8) Missing else u8; // Error for `Reported<9>`: `Missing` isn't declared.
+
+void branches() {
+    bool discarded = Discarded<8> == u8; // OK: `true`.
+    usize reported = Reported<9>:type:size;
+}
+
+type Partial<Shape S> = match S { Dot => u8; }; // Error: The `match` doesn't cover `Box`.
+
+usize! count = 1;
+
+type Runtime = if (count > 1) u8 else u16; // Error: The condition isn't compile-time known.
+
+void store<usize N>(Bits<N> value) {}
+
+void deduction(u16 value) {
+    store<9>(value); // OK
+    store(value); // Error: `N` can't be deduced from `Bits<N>`.
+}
+
+trait Named { u8 id(self); }
+trait Named in Bits<12> { // OK: Implements `Named` for `u16`.
+    u8 id(self) => 1;
+}
+trait Named in Bits<usize N> { // Error: `N` can't be deduced from `Bits<N>`.
+    u8 id(self) => 2;
+}
+
+type Nested<usize N> = if (N == 0) u8 else Nested<N - 1>*; // Error: `Nested` is defined with itself.
+
+void local<usize N>() {
+    type Item = if (N > 8) u16 else u8; // OK: A local alias can use the enclosing parameter.
+    Item item = 1; // OK
+}
+
+void locals() {
+    local<8>(); // OK
+    local<9>(); // OK
+}
+
+type WithoutElse<usize N> = if (N > 8) u16; // Error: The `if` needs an `else`.
+type WithBraces<usize N> = if (N > 8) { u16 } else { u8 }; // Error: The branches are written without braces.
+type InLargerType<usize N> = (if (N > 8) u16 else u8)[4]; // Error: Only the alias itself can select. Write `Bits<N>[4]`.
+trait Selected<usize N> = if (N > 8) Named else u8; // Error: A trait alias can't select its trait.

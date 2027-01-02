@@ -161,7 +161,7 @@ A top-level declaration can't expose a type or a trait that is less visible than
 
 1. The parameter types and the return type of a function, including the yield type of a generator function.
 2. The type of a global variable or a parametric constant.
-3. The type or the traits that an alias stands for.
+3. The type or the traits that an alias stands for, including every type that it can select ([Selecting the type of an alias](types.md#selecting-the-type-of-an-alias)).
 4. The public fields, the public member functions and the operator functions of a type or an enum, and the payloads of an enum ([Visibility](types.md#visibility)).
 5. The public field requirements and member functions and the operator functions of a trait.
 6. The requirements and the default types of the comptime parameters of any of these ([Comptime parameters](compile-time.md#comptime-parameters)).

@@ -129,7 +129,7 @@ The expression has the type `^`, so it can be written where a value of any type 
 2. In a branch or an arm that a compile-time `if` or `match` discards, it does nothing ([Compile-time `if`](compile-time.md#compile-time-if), [Compile-time `match`](compile-time.md#compile-time-match)).
 3. Everywhere else, it's always reported, even if the code around it would never run.
 
-It can also be written at the top level of a file, followed by `;`, which is useful in a branch of a top-level `if` ([Top-level `if`](program.md#top-level-if)).
+It can also be written at the top level of a file, followed by `;`, which is useful in a branch of a top-level `if` ([Top-level `if`](program.md#top-level-if)), and in place of a type that an alias selects ([Selecting the type of an alias](types.md#selecting-the-type-of-an-alias)).
 
 ```aoo
 u64 hashOf<type T>(T value) {

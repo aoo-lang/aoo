@@ -148,7 +148,7 @@ void compare<type T>() {
 
 ## Type aliases
 
-A type alias is declared with the syntax `type AliasName = ExistingType;`, where `ExistingType` is a type expression or the name of a parametric type, as in `type Both = Tuple;`. An alias of a parametric type is used with its comptime arguments like the type itself, as in `Both<u8, u16>`.
+A type alias is declared with the syntax `type AliasName = ExistingType;`, where `ExistingType` is a type expression or the name of a parametric type, as in `type Both = Tuple;`, or selects one of several types ([Selecting the type of an alias](#selecting-the-type-of-an-alias)). An alias of a parametric type is used with its comptime arguments like the type itself, as in `Both<u8, u16>`.
 
 An alias is not a new type. It's another name for the original type, so they can be used in place of each other without any conversion ([Type identity](#type-identity)).
 
@@ -159,6 +159,35 @@ An alias can give some of the arguments of a parametric type and leave the other
 A type alias can be declared at the top level of a file or as a statement in a block, such as a function body. A top-level alias is visible in its file, and with `public` or `export` it can also be used outside it, like the other top-level declarations ([Visibility of top-level declarations](program.md#visibility-of-top-level-declarations)). An alias can't stand for a type that is written with the alias itself, directly or through other aliases, because replacing it would never end. So `type A = B*;` together with `type B = A*;` is a compile error that reports the cycle, even though a pointer has a known size. A recursive structure is declared with a named type instead, as in `type Node { Link next; }` with `type Link = Node*?;`. The same goes for trait aliases ([Trait aliases](traits.md#trait-aliases)).
 
 An alias declared in a block is visible from the end of its declaration statement to the end of that block, like a local variable. Its original type can use the comptime parameters of the enclosing declarations, like a local parametric constant ([Parametric constants](compile-time.md#parametric-constants)). An alias can't be declared in the body of a type or a trait.
+
+### Selecting the type of an alias
+
+The type of an alias can be selected at compile time with an `if` or a `match`, which is written directly after the `=`:
+
+```aoo
+type Bits<usize N> = if (N > 32) u64 else if (N > 16) u32 else if (N > 8) u16 else u8;
+
+type Word<usize Align> = match Align {
+    1 => u8;
+    2 => u16;
+    4 => u32;
+    8 => u64;
+    else => #error("Invalid alignment: ", Align); // Error for `Word<3>`. It does nothing for `Word<4>`.
+};
+
+type BitSet<usize Size, usize Align := 8> {
+    Word<Align>[(Size + Align * 8 - 1) / (Align * 8)] words;
+}
+```
+
+The alias stands for the selected type, as if that type were written directly after the `=`. So `Bits<9>` and `Bits<16>` are both `u16`, and `Bits<9> == Bits<16>` is `true`. The following rules apply:
+
+1. The `if` is written with parentheses around its condition and with an `else`. The condition must be a compile-time known condition, and the matched expression of the `match` must be compile-time known ([Compile-time known expressions](compile-time.md#compile-time-known-expressions)). They can use the comptime parameters of the alias and, in a block, those of the enclosing declarations. A declaration can't be the condition.
+2. Each branch, and each arm after its `=>`, is written without braces. It's anything that can be written after the `=` of an alias, including another `if` or `match`, or a call of [`#error`](compiler-identifiers.md#error), which makes the compilation fail if it's selected.
+3. Only the selected branch or arm is checked, like in any other `if` or `match` that is resolved at compile time ([Compile-time `if`](compile-time.md#compile-time-if), [Compile-time `match`](compile-time.md#compile-time-match)). The branches don't need a common type. The patterns of a `match` are checked as usual, so they must be exhaustive, and the selected arm can use the payload that its pattern binds, as in `Some(n) => u8[n];`.
+4. Neither form can be written anywhere else that a type can, such as in a larger type or as the type of a field, so an `if` or a `match` anywhere else always begins a statement or a value. The alias is used there instead, as in `Word<Align>[4]`. A trait alias can't select its trait this way.
+5. Nothing is deduced through a selection that depends on a comptime parameter which isn't known yet ([Comptime argument deduction](compile-time.md#comptime-argument-deduction)). For `void store<usize N>(Bits<N> value)`, a `u16` could come from any `N` from 9 to 16, so `N` must be given in the call, as in `store<9>(value)`.
+6. An alias still can't be defined with itself, even in a branch that wouldn't be selected, so `type Nested<usize N> = if (N == 0) u8 else Nested<N - 1>*;` is a compile error.
 
 ## NoReturn type
 
