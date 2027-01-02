@@ -166,6 +166,7 @@ namespace AOO::Boot {
             "-triple",
             target,
             "-fsyntax-only",
+            "-fparse-all-comments",
             "-fno-builtin",
             "-Wno-deprecated-non-prototype",
             "-fms-extensions",

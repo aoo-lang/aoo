@@ -15,6 +15,7 @@
 #include <llvm/ADT/STLFunctionalExtras.h>
 #include <clang/AST/PrettyPrinter.h>
 #include <clang/AST/RawCommentList.h>
+#include <clang/Lex/Lexer.h>
 
 #include "boot/SourceInputs.hpp"
 #include "boot/cHeaders.hpp"
@@ -458,14 +459,86 @@ namespace AOO::Boot {
                 policy.SuppressDeclAttributes = fn != nullptr;
                 llvm::raw_string_ostream output(display.prototype);
                 declaration->print(output, policy);
-                auto& context = declaration->getASTContext();
-                if (const auto* comment = context.getRawCommentForAnyRedecl(declaration))
-                    display.documentation = comment->getFormattedText(context.getSourceManager(), context.getDiagnostics());
+                display.documentation = headerDocumentation(*declaration);
                 if (!fn) continue;
                 display.variadic = fn->isVariadic();
                 auto& parameters = display.parameters.emplace();
                 for (const auto* parameter : fn->parameters()) parameters.push_back(parameter->getNameAsString());
             }
+        }
+
+        static inline std::string headerDocumentation(const clang::Decl& declaration) {
+            auto& context = declaration.getASTContext();
+            const auto& sources = context.getSourceManager();
+            const clang::Decl* owner = nullptr;
+            const auto* attached = context.getRawCommentForAnyRedecl(&declaration, &owner);
+            const auto format = [&](const clang::RawComment& comment) {
+                return comment.getFormattedText(sources, context.getDiagnostics());
+            };
+            if (attached && attached->isDocumentation()) {
+                if (!attached->isMerged()) return format(*attached);
+                // With ParseAllComments, a merged range may contain ordinary
+                // lines. Keep the explicitly marked documentation together.
+                const auto raw = attached->getRawText(sources);
+                std::optional<clang::SourceRange> formal;
+                bool contiguous = false;
+                for (auto text = raw.ltrim(); !text.empty();) {
+                    const auto offset = static_cast<int>(text.data() - raw.data());
+                    const bool line = text.starts_with("//");
+                    const auto end = line ? text.find_first_of("\r\n") : text.find("*/");
+                    const auto length = end == text.npos ? text.size() : end + (line ? 0 : 2);
+                    if (!length) break;
+                    const auto start = attached->getBeginLoc().getLocWithOffset(offset);
+                    const auto finish = start.getLocWithOffset(static_cast<int>(length));
+                    const clang::RawComment piece(sources, {start, finish}, context.getLangOpts().CommentOpts, false);
+                    if (piece.isDocumentation()) {
+                        if (contiguous) formal->setEnd(finish);
+                        else formal = clang::SourceRange(start, finish);
+                        contiguous = true;
+                    } else {
+                        if (formal && attached->isTrailingComment()) break;
+                        contiguous = false;
+                    }
+                    text = text.drop_front(length).ltrim();
+                }
+                if (formal) return format(clang::RawComment(sources, *formal, context.getLangOpts().CommentOpts, true));
+            }
+
+            // Clang does not attach ordinary trailing comments to function declarations.
+            const auto end = clang::Lexer::getLocForEndOfToken(sources.getExpansionLoc(declaration.getEndLoc()), 0, sources,
+                context.getLangOpts());
+            if (end.isValid()) {
+                const auto [file, offset] = sources.getDecomposedLoc(end);
+                if (const auto* comments = context.Comments.getCommentsInFile(file)) {
+                    const auto after = comments->lower_bound(offset);
+                    if (after != comments->end() && (after->second->isOrdinary() || after->second->isMerged()) &&
+                        sources.getLineNumber(file, offset) == sources.getLineNumber(file, after->first)) {
+                        const auto gap = sources.getBufferData(file).substr(offset, after->first - offset).trim();
+                        if (gap.empty() || gap == ";" || gap == ",") attached = after->second;
+                    }
+                }
+            }
+            if (!attached) return {};
+            const auto begin = sources.getExpansionLoc((owner ? *owner : declaration).getBeginLoc());
+            const auto commentEnd = attached->getEndLoc();
+            const auto commentBegin = attached->getBeginLoc();
+            const bool leading = begin.isValid() && commentEnd.isValid() && sources.getFileID(begin) == sources.getFileID(commentEnd)
+                && sources.getSpellingLineNumber(commentEnd) + 1 == sources.getSpellingLineNumber(begin);
+            const bool trailing = end.isValid() && commentBegin.isValid() && sources.getFileID(end) == sources.getFileID(commentBegin)
+                && sources.getSpellingLineNumber(end) == sources.getSpellingLineNumber(commentBegin)
+                && sources.isBeforeInTranslationUnit(end, commentBegin);
+            if (!leading && !trailing) return {};
+            const auto formatted = format(*attached);
+            std::string result;
+            for (llvm::StringRef rest(formatted); !rest.empty();) {
+                const auto [line, next] = rest.split('\n');
+                if (line.empty() || line.find_first_not_of("-=*/ \t\r") != llvm::StringRef::npos) {
+                    if (!result.empty()) result += '\n';
+                    result += line;
+                }
+                rest = next;
+            }
+            return llvm::StringRef(result).trim().str();
         }
 
         inline void reportTranslationConflicts() {

@@ -67,6 +67,35 @@ i32 main() {
             check(changed == source.replace("'" + old, "'renamed"), changed)
 
 
+def ordinary_header_comments(compiler: Path, root: Path) -> None:
+    header, path = root / "library.h", root / "app.aoo"
+    header.write_text("""// License text
+
+int ignored(void);
+int trailing(void); // Same-line description.
+// ------------------
+// Adjacent description.
+int leading(void);
+
+// ==================
+int separator(void);
+
+/** Formal documentation. */
+int formal(void);
+""", encoding="utf-8")
+    source = ('import "C":{ignored, trailing, leading, separator, formal};\n'
+              'i32 result() => ignored() + trailing() + leading() + separator() + formal();')
+    path.write_text(source, encoding="utf-8")
+    with server(compiler, root, [{"name": "comments", "arguments": [path.name, header.name, "--no-std"]}]) as client:
+        client.open(path, source)
+        check(not client.diagnostics(path), "unexpected C import diagnostics")
+        for name, expected in (("ignored", ""), ("trailing", "Same-line description."),
+                               ("leading", "Adjacent description."), ("separator", ""), ("formal", "Formal documentation.")):
+            reply = client.request("textDocument/hover", **at(path, source, name, source.index("i32 result")))
+            lines = reply["contents"]["value"].strip().split("\n\n")
+            check(lines[2:] == ([expected] if expected else []), repr(reply))
+
+
 def rename_std_and_builtins(compiler: Path, root: Path) -> None:
     path = root / "main.aoo"
     fields = ("value", "key", "name", "index", "ptr", "tag")
