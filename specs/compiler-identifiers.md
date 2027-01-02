@@ -156,7 +156,7 @@ void store<type T>(T value) {
 
 ## `#target`
 
-The compiler module `#target` describes the platform that the program is compiled for. Its values are compile-time known, and each has an enum type of `#target`:
+The compiler module `#target` describes the platform that the program is compiled for. Its values are compile-time known prvalues, like literals ([Places and prvalues](expressions.md#places-and-prvalues)), and each has an enum type of `#target`:
 
 | Value | Type | Variants |
 |---|---|---|
