@@ -165,22 +165,10 @@ namespace AOO::LSP {
                 duplicates(id);
                 const auto wrapper = conversionWrappers[i];
                 if (casts[i].empty() || (wrapper && casts[wrapper->index] == casts[i])) continue;
-                if (const auto* unwrap = std::get_if<Frontend::UnwrapExpr>(&expression)) {
-                    const auto& value = checked(id);
-                    const auto& operand = checked(unwrap->operand);
-                    const auto& table = types(unwrap->operand).table;
-                    // Unwrapping is only allowed at a declaration or assignment
-                    // boundary. Removing pointee mutability commutes with it.
-                    if (table[operand.type].form == Frontend::TypeForm::Nullable && value.conversions.size() == 1
-                        && value.conversions.front().kind == "removeMutability" && !casts[i].ends_with('?')) {
-                        const auto input = ast.exprs[unwrap->operand.index].source;
-                        hint(input.end, " as " + casts[i] + "?", input);
-                    }
-                    continue;
-                }
                 const bool parens = std::holds_alternative<Frontend::BinaryExpr>(expression) || std::holds_alternative<Frontend::ComparisonExpr>(expression)
                     || std::holds_alternative<Frontend::TraitQueryExpr>(expression) || std::holds_alternative<Frontend::RangeExpr>(expression)
-                    || std::holds_alternative<Frontend::IterationExpr>(expression) || std::holds_alternative<Frontend::AssignmentExpr>(expression);
+                    || std::holds_alternative<Frontend::IterationExpr>(expression) || std::holds_alternative<Frontend::AssignmentExpr>(expression)
+                    || std::holds_alternative<Frontend::UnwrapExpr>(expression);
                 if (parens) hint(at.begin, "(", at);
                 hint(at.end, (parens ? ") as " : " as ") + casts[i], at);
             }

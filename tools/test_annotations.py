@@ -40,13 +40,6 @@ DEFERRED: dict[str, dict[int, set[int]]] = {
     "lexical/string_and_character_literals.aoo": {16: {43, 44, 45, 46, 69, 70, 75}},
     "reflection/reflection_handles.aoo": {16: {225}},
     "reflection/reflection_items.aoo": {16: {41, 43, 50, 51, 54}},
-    # Unwrapping with `else` isn't an ordinary expression yet.
-    "compile-time/expansion_statements.aoo": {16: {76}},
-    "statements/unwrapping_in_expressions.aoo": {16: {
-        31, 32, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 48, 49, 54, 55, 59, 62, 67, 68, 69, 70, 71, 72, 76, 77, 81,
-        82, 83, 85, 89, 90, 95, 96, 97, 98, 103, 108, 109, 110, 114, 115, 118,
-    }},
-    "statements/unwrapping_with_else.aoo": {16: {189}},
     # A modifier of another compiler isn't ignored yet if nothing follows it, and a compiler identifier
     # in place of a type or a modifier isn't reported as such.
     "compiler-identifiers/forms_and_positions.aoo": {16: {58, 59, 60, 61, 62, 63, 64, 65, 68, 69, 70, 71, 74}},
@@ -240,7 +233,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "statements/break_and_continue.aoo": {"parse.": {36}, "resolve.": {19, 43, 52}},
     "statements/blocks.aoo": {"parse.": {27}},
     "statements/destructuring.aoo": {"parse.": {35, 59, 60}, "resolve.": {33}, "own.": {20, 27, 32, 44, 48, 53}},
-    "statements/if.aoo": {"parse.": {11, 34, 55, 62, 129, 130, 131, 132}, "own.": {122}},
+    "statements/if.aoo": {"parse.": {11, 34, 55, 62, 129, 130, 131}, "parse.unwrap-declaration-head": {132}, "own.": {122}},
     "statements/loops.aoo": {
         "type.discarded-place": {422, 423},
         "parse.": {18, 30, 42, 46, 60, 64, 82, 194, 295, 326, 350, 351, 354, 365, 366, 371, 409},
@@ -248,7 +241,10 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     },
     "statements/match.aoo": {"parse.": {114, 121, 329}, "parse.match-only-else": {381, 384}, "resolve.": {185, 189}, "own.": {125, 132, 136, 160, 213, 220, 225, 231, 254, 263, 276, 284}},
     "statements/return.aoo": {"own.": {26, 30}},
-    "statements/unwrapping_with_else.aoo": {"parse.": {147, 149, 152, 193, 195, 198}, "parse.unwrap-initializer": {239}, "parse.match-only-else": {227, 253}, "type.unwrap-block-value": {251, 272, 276}, "type.variant-payload": {151}, "own.": {171}},
+    "statements/unwrapping_in_expressions.aoo": {
+        "parse.unwrap-operator": {48}, "parse.unbraced-unwrap": {89}, "parse.unwrap-head": {103}, "own.use-void": {110},
+    },
+    "statements/unwrapping_with_else.aoo": {"parse.": {147, 149, 152}, "parse.unbraced-unwrap": {193, 195, 198}, "parse.unwrap-initializer": {239}, "parse.match-only-else": {227, 253}, "type.unwrap-block-value": {251, 272, 276}, "type.variant-payload": {151}, "own.": {171}},
     "traits/field_requirements-1.aoo": {"parse.": {126}, "type.trait-field": {72, 88, 94, 100, 106, 122, 146, 156, 171}},
     "traits/trait_pointers.aoo": {"own.immutable": {24, 108}, "own.indirect-move": {112, 238, 239}, "type.trait-pointer-member": {122, 123, 124, 125, 126, 145, 147}},
     "traits/field_requirements-2.aoo": {"type.private-field": {12}},

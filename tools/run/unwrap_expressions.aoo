@@ -1,0 +1,102 @@
+import std:iterator:Step;
+
+i32! destroyed = 0, ran = 0;
+
+type Item {
+    public i32 id;
+    i32 op+(self, i32 n) { ran += 4; return self.id + n; }
+    ~self { destroyed = destroyed * 10 + self.id; }
+}
+
+type Record { public Item first, second; public i32 value, last; }
+enum Maybe<type T> { Value(T), else: Missing }
+
+Item item(i32 id) => {id};
+Maybe<i32> lookup(bool found, i32 n) => if (found) Value(n) else Missing;
+Maybe<Item> open(i32 id) => Value(item(id));
+i32 later() { ran++; return 0; }
+void consume(~Item first, ~Item second, i32 value, i32 last) { ran += 2; }
+i32 view(Item value) => value.id;
+T same<type T>(~T value) => value;
+
+i32 argument(bool writtenMatch) {
+    if writtenMatch {
+        consume(item(1), item(2), match lookup(false, 0) { Value(n) => n; Missing { return 7; } }, later());
+    } else consume(item(1), item(2), lookup(false, 0) else return 7, later());
+    return 0;
+}
+
+i32 fields() {
+    Record value = {first = item(1), second = item(2), value = lookup(false, 0) else return 7, last = later()};
+    return value.last;
+}
+
+i32 captures() {
+    auto fn = [Item a = item(1), Item b = item(2), i32 c = lookup(false, 0) else return 7, i32 d = later()] i32 () => a.id + b.id + c + d;
+    return fn();
+}
+
+i32 operand() => item(2) + (lookup(false, 0) else return 7);
+
+i32 condition() {
+    if (view(open(3) else return 7) == 3) return destroyed;
+    return 0;
+}
+
+i32 loops() {
+    i32! total = 0;
+    for (i32! i = lookup(false, 9) else 1; (lookup(true, i) else 9) < 4; i = lookup(false, 0) else i + 1) {
+        total += i;
+    }
+    return total;
+}
+
+i32~>i32 stream() {
+    consume(item(1), item(2), lookup(false, 0) else {
+        Item local = item(3);
+        yield 7;
+        break local.id;
+    }, later());
+    return 9;
+}
+
+i32 packs(i32... values) {
+    ...(lookup(values != 0, values) else return 7);
+    return 0;
+}
+
+i32 lambdaBranches(bool c, bool d) {
+    auto simple = if (c) [] i32 () => 1 else [] i32 () => 2;
+    auto chain = if (c) [] i32 () => 1 else if (d) [] i32 () => 2 else [] i32 () => 3;
+    auto capture = if (c) [i32 saved = lookup(false, 0) else 4] i32 () => saved else [i32 saved = 5] i32 () => saved;
+    return simple() * 100 + chain() * 10 + capture();
+}
+
+i32 main() {
+    if (argument(true) != 7 || destroyed != 21 || ran != 0) return 1;
+    destroyed = 0;
+    if (argument(false) != 7 || destroyed != 21 || ran != 0) return 2;
+    destroyed = 0;
+    if (fields() != 7 || destroyed != 21 || ran != 0) return 3;
+    destroyed = 0;
+    if (captures() != 7 || destroyed != 21 || ran != 0) return 4;
+    destroyed = 0;
+    if (operand() != 7 || destroyed != 2 || ran != 0) return 5;
+    destroyed = 0;
+    if (condition() != 3 || destroyed != 3) return 6;
+    if (loops() != 6) return 7;
+    destroyed = 0;
+    {
+        auto it = stream();
+        if ((it() else 0) != 7 || destroyed != 0 || ran != 0) return 8;
+    }
+    if (destroyed != 321 || ran != 0) return 9;
+    destroyed = 0;
+    auto it = stream();
+    if ((it() else 0) != 7) return 10;
+    i32 returned = it() else match { Step:Returned(n) => n; };
+    if (returned != 9 || destroyed != 321 || ran != 3) return 11;
+    if (same(lookup(false, 0) else 42) != 42 || packs(1, 0, 2) != 7 || packs(1, 2) != 0) return 12;
+    if (lambdaBranches(true, false) != 114 || lambdaBranches(false, true) != 225 || lambdaBranches(false, false) != 235) return 13;
+    return 42;
+}

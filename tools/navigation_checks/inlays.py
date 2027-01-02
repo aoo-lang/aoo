@@ -93,6 +93,12 @@ u8* unwrap(A p, u8*? ptr) {
     u8* fromElse = ptr else return nonnull;
     return {|dup |}fromElse;
 }
+enum NumberResult { Value(u32), else: Missing }
+u64 widenUnwrap(~NumberResult value, u16 fallback) => {|(|}value else fallback{| as u32|}{|) as u64|};
+void acceptNumber(u32 n) {}
+void unwrapArgument(~NumberResult value, u16 fallback) {
+    acceptNumber(value else fallback{| as u32|});
+}
 u8* literalCast(u8!* q) => q as u8*;
 u8[4] arrayCopy(u8[4] a) => {|dup |}a;
 usize..usize rangeCopy(usize..usize a) => {|dup |}a;

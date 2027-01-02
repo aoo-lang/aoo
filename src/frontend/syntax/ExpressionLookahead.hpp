@@ -13,6 +13,7 @@ namespace AOO::Frontend::detail {
     enum struct ExpressionPrecedence {
         None,
         Assignment,
+        Unwrap,
         If,
         Iteration,
         Range,
@@ -100,11 +101,14 @@ namespace AOO::Frontend::detail {
         using Precedence = ExpressionPrecedence;
         using enum ExpressionPrecedence;
 
+        enum struct UnwrapPosition { Ordinary, Unbraced, Head, DeclarationHead, ValueIfBranch };
+
         struct Context {
             bool beforeBlock = false;
             bool comptime = false;
             bool beforeDeclarationBody = false;
             bool beforeLoopIn = false;
+            UnwrapPosition unwrapPosition = UnwrapPosition::Ordinary;
         };
 
         mutable std::vector<std::optional<std::size_t>> groupEnds;

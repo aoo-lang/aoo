@@ -39,16 +39,17 @@ namespace AOO::Frontend::detail {
 
         inline void ifHead(bool parenthesized, bool inLoop = false) {
             const auto start = mark();
+            const auto position = parenthesized ? UnwrapPosition::Ordinary : UnwrapPosition::Head;
             if (beginsDeclaration()) {
                 typeExpression();
                 declarationName();
                 expect("=");
-                if (inLoop) loopCondition(!parenthesized);
-                else expression(!parenthesized);
+                if (inLoop) loopCondition(!parenthesized, true);
+                else expression(!parenthesized, UnwrapPosition::DeclarationHead);
                 finish(start, CSTKind::UnwrapHead);
                 return;
             }
-            expression(!parenthesized);
+            expression(!parenthesized, position);
             finish(start, CSTKind::IfHead);
         }
 
@@ -324,7 +325,7 @@ namespace AOO::Frontend::detail {
             if (cExport) error("parse.c-export-context", "Only a top-level function can be exported to C.");
             switch (context) {
                 case DeclContext::Top:
-                    if (declaratorList_afterName(name, true, true, completeComptimeParameters)) expect(";");
+                    if (declaratorList_afterName(name, true, completeComptimeParameters)) expect(";");
                     finish(start, CSTKind::VariableDecl);
                     break;
                 case DeclContext::Type:
@@ -689,14 +690,12 @@ namespace AOO::Frontend::detail {
             finish(start, CSTKind::OperatorDecl);
         }
 
-        inline void declarator_afterName(bool allowUnwrap, bool beforeBlock = false) {
+        inline void declarator_afterName(bool beforeBlock, UnwrapPosition position) {
             if (eat("=")) {
-                const auto start = mark();
-                ifLevel(beforeBlock);
-                if (allowUnwrap && at("else")) unwrap(start);
+                unwrapLevel({.beforeBlock = beforeBlock, .unwrapPosition = position});
             }
             else if (eat(":=")) {
-                expression(beforeBlock);
+                expression(beforeBlock, position);
             }
             else if (at("[") || (!beforeBlock && at("{"))) {
                 initializer();
@@ -707,15 +706,16 @@ namespace AOO::Frontend::detail {
             }
         }
 
-        inline bool declaratorList_afterName(Mark start, bool allowUnwrap, bool topLevel = false, bool completeComptimeParameters = true, bool beforeBlock = false) {
+        inline bool declaratorList_afterName(Mark start, bool topLevel, bool completeComptimeParameters,
+            bool beforeBlock = false, UnwrapPosition position = UnwrapPosition::Ordinary) {
             for (;;) {
                 bool complete = completeComptimeParameters;
                 if (!completeComptimeParameters) {
                     skipDeepItem(currentRange().begin, RecoveryEnd::Declarator);
                 } else if (topLevel) {
-                    complete = recoverDeepTail(RecoveryEnd::Declarator, [&] { declarator_afterName(allowUnwrap); });
+                    complete = recoverDeepTail(RecoveryEnd::Declarator, [&] { declarator_afterName(false, UnwrapPosition::Ordinary); });
                 } else {
-                    declarator_afterName(allowUnwrap, beforeBlock);
+                    declarator_afterName(beforeBlock, position);
                 }
                 finish(start, CSTKind::Declarator);
                 if (!eat(",")) return complete || at(";");
@@ -725,13 +725,13 @@ namespace AOO::Frontend::detail {
             }
         }
 
-        inline void variableDecl(bool allowUnwrap, bool semicolon = true, bool beforeBlock = false) {
+        inline void variableDecl(UnwrapPosition position, bool semicolon = true, bool beforeBlock = false) {
             const auto start = mark();
             typeExpression();
             const auto name = mark();
             declarationName();
             if (at("<") && adjacent()) comptimeParameters();
-            declaratorList_afterName(name, allowUnwrap, false, true, beforeBlock);
+            declaratorList_afterName(name, false, true, beforeBlock, position);
             if (semicolon) expect(";");
             finish(start, CSTKind::VariableDecl);
         }
@@ -763,7 +763,7 @@ namespace AOO::Frontend::detail {
             finish(start, CSTKind::AliasedBinding);
         }
 
-        inline void destructuring() {
+        inline void destructuring(UnwrapPosition position) {
             const auto start = mark();
             expect("auto");
             if (at("!") && adjacent()) bump();
@@ -789,45 +789,9 @@ namespace AOO::Frontend::detail {
             }
             expect(close);
             expect("=");
-            expression();
+            expression(false, position);
             expect(";");
             finish(start, CSTKind::Destructuring);
-        }
-
-        inline void unwrap(std::size_t start) {
-            auto nesting = nest(start);
-            expect("else");
-            const auto handler = mark();
-            if (at("match") && text(1) == "{") {
-                bump();
-                matchBody();
-            }
-            else if (eat("return")) {
-                if (!eat("auto") && !at(";") && !at(",") && !at("}")) ifLevel();
-            }
-            else if (eat("break")) {
-                if (kind() == TokenKind::Label) bump();
-                if (!at(";") && !at(",") && !at("}")) ifLevel();
-            }
-            else if (eat("continue")) {
-                if (kind() == TokenKind::Label) bump();
-            }
-            else if (at("{")) {
-                if (kind(1) == TokenKind::Identifier && (text(2) == "=" || text(2) == "," || text(2) == "}")) {
-                    const auto fields = lookAhead([&] {
-                        const auto count = diagnosticCount();
-                        initializer();
-                        return diagnosticCount() == count;
-                    });
-                    if (fields) error("parse.unwrap-initializer", "After `else`, `{` starts a block.", "To use a field initializer as the fallback, write its type name before `{`.");
-                }
-                block();
-            }
-            else {
-                ifLevel();
-            }
-            finish(handler, CSTKind::UnwrapHandler);
-            nesting.finish(CSTKind::UnwrapExpression);
         }
 
         inline void blockContents() {
@@ -846,8 +810,9 @@ namespace AOO::Frontend::detail {
             expect("}");
         }
 
-        inline void statement(bool allowUnwrap = true) {
-            if (allowUnwrap) ignoredModifiers();
+        inline void statement(bool braced = true) {
+            if (braced) ignoredModifiers();
+            const auto position = braced ? UnwrapPosition::Ordinary : UnwrapPosition::Unbraced;
             const auto start = mark();
             if (kind() == TokenKind::Label && text(1) == ":" && text(2) != "match") {
                 bump();
@@ -868,7 +833,7 @@ namespace AOO::Frontend::detail {
                 forStatement(start);
             }
             else if (at("return") || at("yield") || at("break") || at("continue")) {
-                jumpStatement(start);
+                jumpStatement(start, position);
             }
             else if (at("type") && text(1) != "(") {
                 typeDecl(true);
@@ -880,43 +845,23 @@ namespace AOO::Frontend::detail {
                 return;
             }
             else if (beginsDestructuring()) {
-                destructuring();
+                destructuring(position);
             }
             else if (beginsDeclaration()) {
-                variableDecl(allowUnwrap);
+                variableDecl(position);
             }
             else {
-                statementExpression(allowUnwrap);
+                expression(false, position);
                 expect(";");
                 finish(start, CSTKind::ExprStmt);
             }
         }
 
-        inline void statementExpression(bool allowUnwrap) {
-            if (!allowUnwrap) {
-                expression();
-                return;
-            }
-            const auto start = mark();
-            ifLevel();
-            if (assignmentOperator(text())) {
-                auto nesting = nest(start);
-                bump();
-                const auto right = mark();
-                ifLevel();
-                if (at("else")) unwrap(right);
-                nesting.finish(CSTKind::AssignmentExpression);
-            }
-            else if (at("else")) {
-                unwrap(start);
-            }
-        }
-
-        inline void jumpStatement(std::size_t start) {
+        inline void jumpStatement(std::size_t start, UnwrapPosition position) {
             const auto keyword = text();
             bump();
             if ((keyword == "break" || keyword == "continue") && kind() == TokenKind::Label) bump();
-            if (keyword != "continue" && !at(";") && !at("}") && !at("else") && !eof()) expression();
+            if (keyword != "continue" && !at(";") && !at("}") && !at("else") && !eof()) expression(false, position);
             expect(";");
             if (keyword == "return") finish(start, CSTKind::ReturnStmt);
             else if (keyword == "yield") finish(start, CSTKind::YieldStmt);
@@ -969,7 +914,7 @@ namespace AOO::Frontend::detail {
         inline void forInitializer(bool beforeBlock, bool recoverCallSpacing = false) {
             if (at(";")) return;
             withForCallSpacing(recoverCallSpacing, [&] {
-                if (beginsDeclaration()) variableDecl(false, false, beforeBlock);
+                if (beginsDeclaration()) variableDecl(beforeBlock ? UnwrapPosition::Head : UnwrapPosition::Ordinary, false, beforeBlock);
                 else loopCondition(beforeBlock);
             });
         }
@@ -1071,7 +1016,7 @@ namespace AOO::Frontend::detail {
                     finish(invalid, CSTKind::Error);
                 } else withForCallSpacing(cStyle, [&] { loopCondition(beforeBlock); });
                 expect(";");
-                if (!(parenthesized ? at(")") : at("{"))) expression(beforeBlock);
+                if (!(parenthesized ? at(")") : at("{"))) expression(beforeBlock, beforeBlock ? UnwrapPosition::Head : UnwrapPosition::Ordinary);
                 finish(head, CSTKind::CStyleForHead);
             } else {
                 const bool typed = packBinding || beginsForBinding();

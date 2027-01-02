@@ -7,24 +7,33 @@ namespace AOO::Frontend::detail {
     struct ExpressionParser : ExpressionLookahead {
         using ExpressionLookahead::ExpressionLookahead;
 
-        inline void expression(bool beforeBlock = false) {
-            value(parseExpression(Assignment, {beforeBlock}));
+        inline void expression(bool beforeBlock = false, UnwrapPosition position = UnwrapPosition::Ordinary) {
+            value(parseExpression(Assignment, {.beforeBlock = beforeBlock, .unwrapPosition = position}));
         }
 
-        inline void ifLevel(bool beforeBlock = false, bool beforeDeclarationBody = false) {
-            value(parseExpression(If, {.beforeBlock = beforeBlock, .beforeDeclarationBody = beforeDeclarationBody}));
+        inline void unwrapLevel(Context context = {}) {
+            value(parseExpression(Unwrap, context));
+        }
+
+        inline void valueIfBranch(bool beforeBlock, bool beforeDeclarationBody = false) {
+            value(parseExpression(If, {.beforeBlock = beforeBlock, .beforeDeclarationBody = beforeDeclarationBody,
+                .unwrapPosition = UnwrapPosition::ValueIfBranch}));
         }
 
         inline void inLevel(bool beforeBlock = false) {
+            const auto start = mark();
             value(parseExpression(Iteration, {beforeBlock}));
+            if (at("else")) unwrap(start, {.beforeBlock = beforeBlock, .unwrapPosition = UnwrapPosition::Head});
         }
 
         inline void pattern() {
             parseRange({true}, BitXor, false);
         }
 
-        inline bool loopCondition(bool beforeBlock) {
-            const auto shape = parseExpression(Assignment, {.beforeBlock = beforeBlock, .beforeLoopIn = true});
+        inline bool loopCondition(bool beforeBlock, bool declarationHead = false) {
+            const auto shape = parseExpression(Assignment, {.beforeBlock = beforeBlock, .beforeLoopIn = true,
+                .unwrapPosition = declarationHead ? UnwrapPosition::DeclarationHead
+                    : beforeBlock ? UnwrapPosition::Head : UnwrapPosition::Ordinary});
             value(shape);
             return shape.boundedRange;
         }
@@ -58,7 +67,7 @@ namespace AOO::Frontend::detail {
                 const auto count = diagnosticCount();
                 auto end = position();
                 const bool typeOnly = lookAhead([&] {
-                    const auto parsed = parseExpression(If, context);
+                    const auto parsed = parseExpression(Unwrap, context);
                     end = position();
                     return parsed.canBeType && parsed.typeOnly && diagnosticCount() == count;
                 });
@@ -67,7 +76,7 @@ namespace AOO::Frontend::detail {
                     return;
                 }
             }
-            parseExpression(If, context);
+            parseExpression(Unwrap, context);
         }
 
         inline void traitArguments() {
@@ -245,13 +254,8 @@ namespace AOO::Frontend::detail {
                 if (eat("(")) {
                     if (fields && at(".") && text(1) == "(") initializerItem(true);
                     else {
-                        const auto pattern = parseExpression(statement ? Assignment : If, {});
+                        const auto pattern = parseExpression(statement || context.comptime ? Assignment : Unwrap, {});
                         if (!context.comptime) value(pattern);
-                        if (at("else") && text(1) != ":") {
-                            error("parse.pack-expansion-handler", "An expansion pattern cannot have an `else` handler.");
-                            bump();
-                            recoverExpansionItem(context);
-                        }
                     }
                     expect(")");
                 } else {
@@ -306,7 +310,7 @@ namespace AOO::Frontend::detail {
             if (eat("(")) {
                 const ExpansionPattern mode(expansionDepth);
                 if (trait) traitTerms(true);
-                else parseExpression(If, {});
+                else unwrapLevel();
                 expect(")");
             } else {
                 error("parse.fold-pattern", "A fold needs parentheses. For a unary pattern, write `...(op pack)`.");
@@ -630,10 +634,18 @@ namespace AOO::Frontend::detail {
 
         inline Shape parseExpression(Precedence minimum, Context context) {
             const auto start = mark();
+            if (minimum <= Unwrap) {
+                const auto left = parseExpression(If, context);
+                if (context.unwrapPosition != UnwrapPosition::ValueIfBranch && !left.missing && at("else") && text(1) != ":") {
+                    value(left);
+                    unwrap(start, context);
+                    return {};
+                }
+                return minimum == Assignment ? continueExpression(start, left, minimum, context) : left;
+            }
             if (minimum <= If && (at("if") || labelTarget() == "if")) {
                 parseValueIf(context);
-                if (minimum > Assignment) return {};
-                return continueExpression(start, {}, minimum, context);
+                return {};
             }
             if (minimum <= Iteration && at("in")) {
                 {
@@ -642,14 +654,9 @@ namespace AOO::Frontend::detail {
                     value(parseExpression(Iteration, context));
                     nesting.finish(CSTKind::IterationExpression);
                 }
-                if (minimum > Assignment) return {};
-                return continueExpression(start, {}, minimum, context);
+                return {};
             }
-            if (minimum <= Range) {
-                auto range = parseRange(context, LogicalOr, false);
-                if (minimum > Assignment) return range;
-                return continueExpression(start, range, minimum, context);
-            }
+            if (minimum <= Range) return parseRange(context, LogicalOr, false);
             auto left = prefix(context);
             if (at("~>") && left.canBeType) {
                 auto nesting = nest(start);
@@ -660,6 +667,68 @@ namespace AOO::Frontend::detail {
                 if (at("~>")) error("parse.chained-type", "Group iterator types before combining them.");
             }
             return continueExpression(start, left, minimum, context);
+        }
+
+        inline void unwrap(Mark start, Context context) {
+            auto nesting = nest(start);
+            const bool head = context.unwrapPosition == UnwrapPosition::Head || context.unwrapPosition == UnwrapPosition::DeclarationHead;
+            if (context.unwrapPosition == UnwrapPosition::Unbraced) {
+                error("parse.unbraced-unwrap", "An unwrapping expression in this body needs brackets.",
+                    "Wrap the statement in `{ ... }` or put the unwrapping expression in parentheses.");
+            } else if (context.unwrapPosition == UnwrapPosition::Head) {
+                error("parse.unwrap-head", "An unwrapping expression in this head needs parentheses.",
+                    "Write the unwrapped value in parentheses, because `{` after `else` begins a handler.");
+            } else if (context.unwrapPosition == UnwrapPosition::DeclarationHead) {
+                error("parse.unwrap-declaration-head", "A declaration head cannot have an `else` handler in its initializer.",
+                    "Write the failure path as the statement's `else` branch.");
+            }
+            context.unwrapPosition = UnwrapPosition::Ordinary;
+            const auto end = [&] {
+                return boundary() || at(":") || (context.beforeBlock && at("{")) || (context.comptime && hasGreater());
+            };
+            expect("else");
+            const auto handler = mark();
+            bool delimited = false;
+            if (at("match") && text(1) == "{") {
+                bump();
+                derived().matchBody();
+                delimited = true;
+            } else if (eat("return")) {
+                if (!eat("auto") && !end()) unwrapLevel(context);
+            } else if (eat("break")) {
+                if (kind() == TokenKind::Label) bump();
+                if (!end()) unwrapLevel(context);
+            } else if (eat("continue")) {
+                if (kind() == TokenKind::Label) bump();
+            } else if (at("{")) {
+                const auto after = head && context.beforeBlock ? afterGroup(0) : 0;
+                if (head && context.beforeBlock && (!after || !oneOf(text(after), {"{", ";", ","}))) {
+                    // Recover with the only available block as the statement body.
+                    missing("handler");
+                } else if (kind(1) == TokenKind::Identifier && oneOf(text(2), {"=", ",", "}"}) && lookAhead([&] {
+                    const auto count = diagnosticCount();
+                    initializer();
+                    return diagnosticCount() == count;
+                })) {
+                    error("parse.unwrap-initializer", "After `else`, `{` starts a block.", "To use a field initializer as the fallback, write its type name before `{`.");
+                    initializer();
+                } else {
+                    derived().block();
+                    delimited = true;
+                }
+            } else unwrapLevel(context);
+            finish(handler, CSTKind::UnwrapHandler);
+            nesting.finish(CSTKind::UnwrapExpression);
+
+            if (delimited && precedence(text()) != None && !(context.comptime && hasGreater())) {
+                error("parse.unwrap-operator", "A block or match handler ends the unwrapping expression.",
+                    "Put the unwrapping expression in parentheses before applying an operator.");
+                if (precedence(text()) == Range) {
+                    const auto bad = mark();
+                    value(parseExpression(If, context));
+                    finish(bad, CSTKind::Error);
+                } else continueExpression(start, {}, Assignment, context);
+            }
         }
 
         inline Shape continueExpression(Mark start, Shape left, Precedence minimum, Context context) {
@@ -708,7 +777,7 @@ namespace AOO::Frontend::detail {
                     left = {};
                     continue;
                 }
-                const auto right = parseExpression(level == Assignment ? If : static_cast<Precedence>(std::to_underlying(level) + 1), context);
+                const auto right = parseExpression(level == Assignment ? Unwrap : static_cast<Precedence>(std::to_underlying(level) + 1), context);
                 const bool missing = left.missing || right.missing;
                 if (op == "in" || level == Equality) {
                     nesting.finish(op == "in" ? CSTKind::TraitQueryExpression : CSTKind::ComparisonExpression);
@@ -927,7 +996,7 @@ namespace AOO::Frontend::detail {
             }
             if (at("[") || (at("{") && !context.beforeBlock)) {
                 if (at("[") && lambdaOrClosure(context)) {
-                    return parseLambdaOrClosure();
+                    return parseLambdaOrClosure(context);
                 }
                 initializer();
                 return {};
@@ -936,7 +1005,7 @@ namespace AOO::Frontend::detail {
                 auto nesting = nest(start);
                 label();
                 expect("match");
-                expression(true);
+                expression(true, UnwrapPosition::Head);
                 derived().matchBody();
                 nesting.finish(CSTKind::MatchExpression);
                 return {};
@@ -964,14 +1033,14 @@ namespace AOO::Frontend::detail {
             if (parenthesized) {
                 expect(")");
                 if (at("{")) derived().block();
-                else ifLevel(context.beforeBlock);
+                else valueIfBranch(context.beforeBlock);
             } else {
                 derived().block();
             }
             if (expect("else")) {
                 if (at("{")) derived().block();
                 // Only the final branch can run into a positional declaration body.
-                else ifLevel(context.beforeBlock, context.beforeDeclarationBody);
+                else valueIfBranch(context.beforeBlock, context.beforeDeclarationBody);
             }
             nesting.finish(CSTKind::IfExpression);
         }
@@ -988,7 +1057,7 @@ namespace AOO::Frontend::detail {
             return !(context.comptime && hasGreater());
         }
 
-        inline Shape parseLambdaOrClosure() {
+        inline Shape parseLambdaOrClosure(Context context) {
             const auto saved = checkpoint();
             const auto prior = diagnosticCount();
             try {
@@ -1006,7 +1075,7 @@ namespace AOO::Frontend::detail {
             finish(captures, CSTKind::CaptureList);
             parseType({}, TypeCall::None);
             derived().parameters();
-            if (eat("=>")) expression();
+            if (eat("=>")) expression(context.beforeBlock, context.unwrapPosition);
             else if (at("{")) derived().block();
             else required("lambda body", "Expected a block or expression body for the lambda.");
             nesting.finish(CSTKind::LambdaExpression);
@@ -1022,7 +1091,7 @@ namespace AOO::Frontend::detail {
                 typeExpression();
                 derived().declarationName();
                 expect("=");
-                ifLevel();
+                unwrapLevel();
             }
             finish(start, CSTKind::Capture);
         }
@@ -1051,7 +1120,7 @@ namespace AOO::Frontend::detail {
                             return listExpansion(argument, {}, !named);
                         }
                         Shape shape{};
-                        if (!eat("auto")) shape = parseExpression(If, {});
+                        if (!eat("auto")) shape = parseExpression(Unwrap, {});
                         oldExpansion();
                         canBeType = canBeType && !named && shape.canBeType;
                         typeOnly = typeOnly || (!message && shape.typeOnly);
@@ -1060,7 +1129,7 @@ namespace AOO::Frontend::detail {
                             const auto next = mark();
                             bump();
                             if (at("...") && !foldStart()) return listExpansion(next, {}, false);
-                            if (!eat("auto")) parseExpression(If, {});
+                            if (!eat("auto")) unwrapLevel();
                             finish(next, CSTKind::Argument);
                         }
                     },
@@ -1135,7 +1204,7 @@ namespace AOO::Frontend::detail {
             if (at("...") && text(1) == "=") {
                 bump();
                 bump();
-                ifLevel();
+                unwrapLevel();
                 finish(start, CSTKind::Spread);
             } else if (at("...") && !foldStart()) {
                 if (named && kind(1) != TokenKind::Label && text(1) != "(")
@@ -1148,16 +1217,16 @@ namespace AOO::Frontend::detail {
                     expression();
                     expect(")");
                     finish(field, CSTKind::FieldDesignator);
-                    if (expect("=")) ifLevel();
+                    if (expect("=")) unwrapLevel();
                 } else {
                     name();
-                    if (eat("=")) ifLevel();
+                    if (eat("=")) unwrapLevel();
                 }
                 finish(start, CSTKind::FieldInitializer);
             } else {
-                if (!eat("auto")) ifLevel();
+                if (!eat("auto")) unwrapLevel();
                 if (eat(";")) {
-                    ifLevel();
+                    unwrapLevel();
                     finish(start, CSTKind::RepeatInitializer);
                 } else {
                     oldExpansion();

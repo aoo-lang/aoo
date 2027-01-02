@@ -49,7 +49,10 @@ void show() {}"""
 def destructors(compiler: Path, root: Path) -> None:
     path = root / "destructors.aoo"
     code = ("type M { i32 x; ~self { auto v = self.x; } }\n"
-            "type N { i32 y; ~self! { self.y = 0; } }")
+            "type N { i32 y; ~self! { self.y = 0; } }\n"
+            "enum Result { Value(u32), else: Missing }\n"
+            "void take(~M value, u32 result) {}\n"
+            "void unwrap(~M first, ~Result input) { take(~first, input else return); }\n")
     with server(compiler, root, capabilities=MARKDOWN) as client:
         client.open(path, code)
         issues = client.diagnostics(path)
@@ -58,6 +61,16 @@ def destructors(compiler: Path, root: Path) -> None:
             exact(client, path, code, snippet, "self", "(local) ~M self")
         for snippet in ("~self!", "self.y"):
             exact(client, path, code, snippet, "self", "(local) ~N! self")
+        at = code.index("else return") + len("else ")
+        reply = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(code, at))
+        check(reply and "// Destruction" in hover_sections_text(reply) and "M" in hover_sections_text(reply), repr(reply))
+        lookup = code.index("input else")
+        check(definition(client, path.as_uri(), code, lookup) == {
+            "uri": path.as_uri(), "range": span(code, code.index("input)"), "input"),
+        }, "The unwrapped argument lost its declaration")
+        position = point(code, lookup)
+        tokens = token_map(client, path.as_uri(), code)
+        check(tokens[(position["line"], position["character"])] == Token("input", "aooConstant", False), repr(tokens))
 
 
 def end_operator(compiler: Path, root: Path) -> None:

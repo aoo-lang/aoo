@@ -31,6 +31,7 @@ namespace AOO::LSP {
         const bool signatures;
         bool compiler = false, valid = true, path = false, detachedPath = false, cImport = false;
         bool labelColon = false, statementBoundary = false, nextSameLine = false, declarationHead = false;
+        bool completingUnwrap = false;
         std::string suffix;
 
         inline CursorText(const Document& document, std::size_t offset, bool signatures, bool recoverAngles) :
@@ -218,8 +219,31 @@ namespace AOO::LSP {
         inline std::string replacement() const {
             auto text = std::string(original.bytes());
             if (afterAngles) text.insert(afterAngles->first, afterAngles->second);
-            text.replace(begin, end - begin, marker + suffix);
+            text.replace(begin, end - begin, (completingUnwrap ? "else " : "") + marker + suffix);
             return text;
+        }
+
+        inline bool canInsertUnwrap() const {
+            using K = Frontend::CSTKind;
+            if (previous.empty() || previous == "else" || previous == "." || previous == "->" || following == "else"
+                || previous == ";" || previous == "{" || previous == "(" || previous == "[" || previous == "," || labelColon
+                || compiler || path || detachedPath || cImport
+                || recoveredAngle || afterAngles || !std::string_view("else").starts_with(prefix)
+                || !(following.empty() || following == ";" || following == "," || following == ")"
+                    || following == "]" || following == "}" || following == "{")) return false;
+            auto text = std::string(original.bytes());
+            text.replace(begin, end - begin, "else " + marker);
+            const Frontend::SourceFile probe(0, {}, std::move(text));
+            const auto parsed = Frontend::parse(probe, Frontend::lex(probe));
+            const auto invalidPosition = [&](const Frontend::Diagnostic& diagnostic) { return diagnostic.range.begin == begin; };
+            if (std::ranges::any_of(parsed.diagnostics, invalidPosition)
+                || std::ranges::any_of(parsed.guardedDiagnostics, [&](const auto& entry) { return invalidPosition(entry.diagnostic); })) return false;
+            return std::ranges::any_of(parsed.nodes, [&](const auto& node) {
+                return node.kind == K::UnwrapExpression && std::ranges::any_of(node.children, [&](auto child) {
+                    const auto& leaf = parsed.nodes[child].leaf;
+                    return leaf && leaf->range.begin == begin;
+                });
+            });
         }
 
         inline bool missingDeclarator() const {
@@ -1151,7 +1175,7 @@ namespace AOO::LSP {
         enum class ScopePosition { Top, Type, Enum, Trait, Implementation, Body };
         struct CompletionContext {
             ScopePosition scope = ScopePosition::Top;
-            bool statement = false, loop = false, valueBreak = false, generator = false, otherwise = false;
+            bool statement = false, loop = false, valueBreak = false, generator = false, otherwise = false, unwrapHandler = false;
             const Frontend::ComptimeParameterList* parameters = nullptr;
         };
 
@@ -1217,7 +1241,7 @@ namespace AOO::LSP {
                 context.generator |= iterates(value.types->table, value.type());
             }
             context.statement = cursor.statementBoundary && context.statement;
-            std::set<std::size_t> discarded, unwrapSites;
+            std::set<std::size_t> discarded;
             for (const auto& statement : ast.stmts) {
                 if (statement.source.begin < inner) continue;
                 if (statement.source.begin == cursor.begin && !std::holds_alternative<Frontend::ExpressionBodyStmt>(statement.syntax))
@@ -1225,17 +1249,12 @@ namespace AOO::LSP {
                 if (const auto* loop = std::get_if<Frontend::ForStmt>(&statement.syntax))
                     context.loop |= containsCursor(ast.stmts[loop->body.index].source);
                 if (const auto* branch = std::get_if<Frontend::IfStmt>(&statement.syntax)) {
-                    if (!branch->otherwise) context.otherwise |= ast.stmts[branch->thenBranch.index].source.end == cursor.previousEnd;
+                    if (!branch->otherwise && (cursor.previous == ";" || cursor.previous == "}"))
+                        context.otherwise |= ast.stmts[branch->thenBranch.index].source.end == cursor.previousEnd;
                     if (branch->label) context.valueBreak |= containsCursor(statement.source);
                 }
-                if (const auto* expr = std::get_if<Frontend::ExpressionStmt>(&statement.syntax)) {
+                if (const auto* expr = std::get_if<Frontend::ExpressionStmt>(&statement.syntax))
                     discarded.insert(expr->expression.index);
-                    const auto* assignment = std::get_if<Frontend::AssignmentExpr>(&ast.exprs[expr->expression.index].syntax);
-                    unwrapSites.insert(assignment ? assignment->right.index : expr->expression.index);
-                }
-                if (const auto* local = std::get_if<Frontend::DeclarationStmt>(&statement.syntax))
-                    if (const auto* vars = std::get_if<Frontend::VariableDecl>(&ast.decls[local->declaration.index].syntax))
-                        for (const auto& variable : vars->declarators) unwrapSites.insert(variable.initializer.index);
             }
             for (std::size_t i = 0; i < ast.exprs.size(); ++i) {
                 const auto& node = ast.exprs[i];
@@ -1246,21 +1265,34 @@ namespace AOO::LSP {
                 }
                 if (const auto* match = std::get_if<Frontend::MatchExpr>(&node.syntax))
                     context.valueBreak |= containsCursor(match->body.at.source) && (match->label || !discarded.contains(i));
-                if (const auto* unwrap = std::get_if<Frontend::UnwrapExpr>(&node.syntax); unwrap && unwrap->handler.block)
-                    context.valueBreak |= containsCursor(ast.stmts[unwrap->handler.block->index].source);
-                if (node.source.end != cursor.previousEnd || !unwrapSites.contains(i)) continue;
-                const auto record = fact(Frontend::ExprID{i});
-                const auto type = record.types->table.valueType(record.type());
-                context.otherwise |= record.types->table[type].form == Frontend::TypeForm::Nullable;
-                if (const auto* table = members(record.types->table, type); table && table->enumeration)
-                    context.otherwise |= std::ranges::any_of(table->blocks, [&](const auto& block) {
+                if (const auto* unwrap = std::get_if<Frontend::UnwrapExpr>(&node.syntax)) {
+                    if (unwrap->handler.block) context.valueBreak |= containsCursor(ast.stmts[unwrap->handler.block->index].source);
+                    context.unwrapHandler |= cursor.previous == "else" && unwrap->handler.at.source.begin == cursor.begin;
+                }
+            }
+            return context;
+        }
+
+        inline void completeUnwrap() {
+            const auto handler = cursor.begin + std::string_view("else ").size();
+            for (const auto& node : ast.exprs) {
+                const auto* unwrap = std::get_if<Frontend::UnwrapExpr>(&node.syntax);
+                if (!unwrap || unwrap->handler.at.source.begin != handler) continue;
+                const auto operand = fact(unwrap->operand);
+                const auto& types = operand.types->table;
+                const auto type = types.valueType(operand.type());
+                bool applicable = types[type].form == Frontend::TypeForm::Nullable;
+                if (const auto* table = members(types, type); table && table->enumeration) {
+                    applicable = std::ranges::any_of(table->blocks, [&](const auto& block) {
                         const auto& en = std::get<Frontend::EnumDecl>(astFor(block.file).decls[block.declaration.index].syntax);
                         return std::ranges::any_of(en.body.variants, [](const auto& variant) {
                             return std::holds_alternative<Frontend::FailureSection>(variant);
                         });
                     });
+                }
+                if (applicable) simple("else", 14);
+                return;
             }
-            return context;
         }
 
         inline void keywords(const CompletionContext& at) {
@@ -1292,6 +1324,9 @@ namespace AOO::LSP {
                 if (at.loop) add({"continue"});
                 if (at.loop || at.valueBreak) add({"break"});
                 if (at.generator) add({"yield"});
+            } else if (at.unwrapHandler) {
+                add({"return"});
+                if (at.loop) add({"break", "continue"});
             }
         }
 
@@ -1574,6 +1609,10 @@ namespace AOO::LSP {
                     for (const auto& binding : definitions->instances[id].declarations)
                         if (binding.site.file == ast.file) definitionBindings[binding.site.begin] = binding.type;
             }
+            if (cursor.completingUnwrap) {
+                completeUnwrap();
+                return emit();
+            }
             const auto call = callSite();
             const auto args = parameters(call);
             const auto state = progress(call, args);
@@ -1725,8 +1764,9 @@ namespace AOO::LSP {
         const bool signatures = kind == CursorQueryKind::Signature;
         const bool full = kind == CursorQueryKind::AllTypes;
         const bool inspect = full || kind == CursorQueryKind::TypesAtCursor;
-        const CursorText cursor(document, *at, signatures, recoverAngles && !inspect);
+        CursorText cursor(document, *at, signatures, recoverAngles && !inspect);
         if (!inspect && !cursor.valid) return signatures ? CursorResult{} : CursorResult{json::Object{{"isIncomplete", false}, {"items", json::Array{}}}};
+        if (kind == CursorQueryKind::Completion && trigger.empty()) cursor.completingUnwrap = cursor.canInsertUnwrap();
         auto documents = frozen.documents;
         auto& rewritten = documents.at(uri);
         if (!inspect) rewritten.text = std::make_shared<const std::string>(cursor.replacement());
@@ -1741,7 +1781,7 @@ namespace AOO::LSP {
                 const auto* open = path ? inputs.openURI(*path, identities) : &uri;
                 if (open) uris.emplace(source.id(), *open);
                 if ((open && *open == uri) || (document.identity && path && document.identity->sameFile(identities.get(*path)))) {
-                    query = Boot::AnalysisSession::Cursor{source.id(), inspect ? *at : cursor.begin,
+                    query = Boot::AnalysisSession::Cursor{source.id(), inspect ? *at : cursor.begin + (cursor.completingUnwrap ? std::string_view("else ").size() : 0),
                         cursor.cImport ? std::optional<std::string_view>{cursor.prefix} : std::nullopt, !inspect};
                     uris.insert_or_assign(source.id(), uri);
                 }

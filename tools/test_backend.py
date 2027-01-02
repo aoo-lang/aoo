@@ -37,7 +37,7 @@ EXITS = {
     "generic": 42, "evaluation": 21, "nullable": 42, "equality": 42, "empty_slice": 0, "mutable_view": 42,
     "propagation": 42, "destruction": 42, "transfers": 42, "ownership_views": 42, "partial_contract": 42, "dup_modes": 42,
     "c_keyword_types": 42, "operator_resolution": 42, "comparison_operators": 42, "reachability": 42,
-    "comptime_values": 42, "parametric_members": 42, "unwrap_blocks": 42,
+    "comptime_values": 42, "parametric_members": 42, "unwrap_blocks": 42, "unwrap_expressions": 42,
     "static_initializers": 42, "aggregate_parameters": 42, "parametric_constants": 42, "dependent_array_lengths": 42,
     "comptime_conditions": 42, "callable_defaults": 42, "lambda_comptime": 42, "call_results": 42,
     "trait_methods": 42, "trait_path_calls": 42, "trait_forwarding": 42, "trait_generic": 42, "trait_dispatch": 42, "trait_slices": 42, "end_operator": 42, "std_reflection": 42,
@@ -2171,6 +2171,51 @@ void f<type A, Holder<A> T>(A a, T holder) {
         check(result.returncode == 1 and actual == expected and "  In `f<" not in result.stderr.decode(), result.stderr.decode())
 
 
+def unwrap_match_equivalence(compiler: Path, cwd: Path) -> int:
+    source = (CASES / "unwrap_expressions.aoo").read_text(encoding="utf8")
+    variants = (
+        ("lookup(false, 0) else return 7", "lookup(false, 0)", "{ return 7; }"),
+        ("open(3) else return 7", "open(3)", "{ return 7; }"),
+        ("lookup(false, 9) else 1", "lookup(false, 9)", "=> 1;"),
+        ("lookup(true, i) else 9", "lookup(true, i)", "=> 9i32;"),
+        ("lookup(false, 0) else i + 1", "lookup(false, 0)", "=> i + 1;"),
+        ("lookup(false, 0) else 42", "lookup(false, 0)", "=> 42i32;"),
+        ("lookup(false, 0) else {\n        Item local = item(3);\n        yield 7;\n        break local.id;\n    }",
+         "lookup(false, 0)", "{ Item local = item(3); yield 7; break local.id; }"),
+    )
+    for written, operand, failure in variants:
+        check(written in source, written)
+        source = source.replace(written, f"match {operand} {{ Value(result) => result; Missing {failure} }}")
+    pack = "lookup(values != 0, values) else return 7"
+    check(pack in source, pack)
+    source = source.replace(pack, "match lookup(values != 0, values) { Value(n) {} Missing { return 7; } }")
+    companion = cwd / "match_equivalent.aoo"
+    companion.write_text(source, encoding="utf8", newline="\n")
+    image = cwd / "match_equivalent.exe"
+    for flags in ((), ("-O2",)):
+        compile_ok(compiler, cwd, companion, *flags, "-o", image)
+        result = invoke(image, cwd=cwd)
+        check(result.returncode == 42 and not result.stdout and not result.stderr, repr(result))
+
+    borrow = ("type Item { ~self {} } enum Maybe { Hit(Item), else: Missing } "
+              "void both(Maybe view, Item value) {} void use(~Maybe name) { both(name, EXPR); }")
+    constants = "enum Maybe { Hit(i32), else: Missing } Maybe lookup(i32 key) => if (key == 1) Hit(key) else Missing; "
+    rejected = (
+        (borrow, "name else return", "match ~name { Hit(item) => item; Missing { return; } }", "own.access-overlap"),
+        (constants + "i32 global = EXPR;", "lookup(1) else 3",
+         "match lookup(1) { Hit(item) => item; Missing => 3i32; }", "type.global-initializer"),
+        (constants + "i32 f(i32 value := EXPR) => value; i32 use() => f();", "lookup(1) else 3",
+         "match lookup(1) { Hit(item) => item; Missing => 3i32; }", "type.default-constant"),
+    )
+    for template, unwrap, match, code in rejected:
+        for expression in (unwrap, match):
+            result = compile_command(compiler, "--no-std", "--emit", "mir", "--literal-code",
+                                     template.replace("EXPR", expression), cwd=cwd)
+            errors = [row[7] for row, _ in diagnostic_messages(result) if row[6] == "error"]
+            check(result.returncode == 1 and errors == [code], result.stderr.decode())
+    return 2
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -2178,7 +2223,7 @@ def main() -> int:
     options = parser.parse_args(namespace=RunnerOptions())
     compiler = options.executable.resolve()
     optimized = ("floating", "destruction", "transfers", "completeness_access", "completeness_flow", "completeness_consuming",
-                 "completeness_nullable", "abandoned_arguments", "operator_resolution", "comparison_operators", "comptime_values", "parametric_members", "unwrap_blocks",
+                 "completeness_nullable", "abandoned_arguments", "operator_resolution", "comparison_operators", "comptime_values", "parametric_members", "unwrap_blocks", "unwrap_expressions",
                  "static_initializers", "aggregate_parameters", "parametric_constants", "dependent_array_lengths", "comptime_conditions",
                  "lambda_comptime", "call_results", "callable_defaults", "trait_methods", "trait_path_calls", "trait_forwarding", "trait_generic",
                  "trait_dispatch", "trait_slices", "end_operator", "std_reflection", "trait_self", "trait_query_order", "trait_private",
@@ -2237,6 +2282,7 @@ def main() -> int:
         yield isolated(shorthand_conversions, compiler)
         yield isolated(branch_conversions, compiler)
         yield isolated(unreachable_break_runs, compiler)
+        yield isolated(unwrap_match_equivalence, compiler)
         yield isolated(spec_rule_diagnostics, compiler)
         yield isolated(second_round_spec_diagnostics, compiler)
         yield isolated(third_round_spec_diagnostics, compiler)

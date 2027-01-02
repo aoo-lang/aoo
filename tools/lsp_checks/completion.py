@@ -735,6 +735,23 @@ void use(Point point) {}
             check((labels if exact else [label for label in labels if label in expected]) == expected, f"{code}: {labels}")
             return found
 
+        unwrap = """enum Color { Red, Blue }
+enum Lookup { Found(Color), else: Missing }
+Lookup lookup() => Missing;
+void show<type T>(T value) {}
+"""
+        for code, required, absent in (
+            ("void f() { show(lookup() ¦); }", {"else"}, {"return"}),
+            ("Color f() => lookup() ¦;", {"else"}, {"return"}),
+            ("void f() { show(lookup() else ¦); }", {"return", "match", "Red"}, {"break", "continue"}),
+            ("void f() { for { show(lookup() else ¦); } }", {"return", "match", "break", "continue", "Red"}, set()),
+            ("void f(bool c) { if (c) show(lookup() ¦); }", {"else"}, {"return"}),
+            ("void f(bool c) { if (c) return lookup() ¦; }", set(), {"else"}),
+            ("void f() { if lookup() ¦ {} }", set(), {"else"}),
+        ):
+            labels = {item["label"] for item in items(code, preamble=unwrap)}
+            check(required <= labels and not absent & labels, (code, sorted(labels)))
+
         fields = "type R { " + " ".join(f"public u8 {word}Field;" for word in keywords if word != "yield") + " }\n"
         for word in keywords:
             code = f"void f(R r) {{ r.{word}¦; }}"

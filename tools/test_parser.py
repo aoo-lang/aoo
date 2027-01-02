@@ -225,6 +225,127 @@ def check_precedence(executable: Path) -> None:
         check(source.encode()[slice(*leaf.span)] == operator, f"incorrect grouping for {operator!r}")
 
 
+def check_unwrap_expressions(executable: Path) -> None:
+    positions = (
+        "u8 global = VALUE;",
+        "u8 f() => VALUE;",
+        "u8 f() { return VALUE; }",
+        "void f() { target = VALUE; }",
+        "void f() { auto [x, y] = VALUE; }",
+        "void f() { show(VALUE, 1); }",
+        "void f() { show(slot := VALUE; 1); }",
+        "void f() { show<N := VALUE>(); }",
+        "void f() { show(f\"{VALUE}\"); }",
+        "u8 f() => table[VALUE];",
+        "u8 f() => 1 + (VALUE);",
+        "Record f() => {value = VALUE};",
+        "Record f() => {.(field) = VALUE};",
+        "Record f() => {...=VALUE};",
+        "u8[2] f() => [VALUE, 1];",
+        "u8[2] f() => [VALUE; 2];",
+        "void f() { auto n = [u8 saved = VALUE] u8() => saved; }",
+        "void f() { auto n = [] u8() => VALUE; }",
+        "void f() { u8 x = match y { 0 => VALUE; else => 0; }; }",
+        "void f(u8... items) { ...(VALUE); }",
+        "void f(u8... items) { show(...(VALUE)); }",
+        "u8 f(u8... items) => ...+(VALUE);",
+        "void f() { if (VALUE) {} }",
+        "void f() { if ready(VALUE) {} }",
+        "void f() { match (VALUE) { 0 => 1; else {} }; }",
+        "void f() { for (VALUE) {} }",
+        "void f() { for (u8! i = VALUE; ready(i); i++) {} }",
+        "void f() { for (; VALUE; ) {} }",
+        "void f() { for (; ready(); VALUE) {} }",
+    )
+    for position in positions:
+        source = position.replace("VALUE", "lookup() else 0")
+        tree, codes, _ = literal(executable, source)
+        check(not codes and sum(node.kind == "UnwrapExpression" for node in tree.nodes) == 1, (source, codes))
+
+    for bracket in ("show(VALUE, 1);", "show(VALUE);", "array[VALUE];", "Record {field = VALUE};", "VALUE;"):
+        for handler in ("return", "return auto", "return 3", "break", "break 'loop", "continue", "{ break 3; }", "match { Missing => 3; }"):
+            source = "void f() { 'loop: for { " + bracket.replace("VALUE", "lookup() else " + handler) + " } }"
+            _, codes, _ = literal(executable, source)
+            check(not codes, (source, codes))
+
+    for value, operand, handler in (
+        ("lookup() else lookup() else 0", "CallExpression", "UnwrapExpression"),
+        ("if (c) lookup() else lookup() else 0", "IfExpression", "LiteralExpression"),
+        ("lookup() + 1 else 0", "BinaryExpression", "LiteralExpression"),
+    ):
+        tree, codes, _ = literal(executable, "u8 f() => " + value + ";")
+        check(not codes, (value, codes))
+        outer = max(i for i, node in enumerate(tree.nodes) if node.kind == "UnwrapExpression")
+        child_of_kind(tree, outer, operand)
+        child_of_kind(tree, child_of_kind(tree, outer, "UnwrapHandler"), handler)
+
+    def else_owners(source: str, expected: tuple[tuple[str, str], ...]) -> None:
+        tree, codes, _ = literal(executable, source)
+        check(not codes, (source, codes))
+        starts: list[int | None] = []
+        owners = []
+        for node in tree.nodes:
+            start = node.leaf.span[0] if node.leaf else node.missing
+            starts.append(starts[node.children[0]] if node.children else start)
+            for child in node.children:
+                leaf = tree.nodes[child].leaf
+                if leaf and source[slice(*leaf.span)] == "else":
+                    owners.append((leaf.span[0], node.kind, starts[-1]))
+        actual = [(kind, start) for _, kind, start in sorted(owners)]
+        check(actual == [(kind, source.index(start)) for kind, start in expected], (source, actual, expected))
+
+    first = ("IfExpression", "if (c)")
+    second = ("IfExpression", "if (d)")
+    unwrap = ("UnwrapExpression", "lookup(1)")
+    conditional = "if (c) [] u8 () => 1 else [] u8 () => 2"
+    for value, owners in (
+        (conditional, (first,)),
+        ("if (c) [] u8 () => 1 else if (d) [] u8 () => 2 else [] u8 () => 3", (first, second)),
+        ("if (c) [] u8 (bool d) => if (d) 1 else 2 else [] u8 (bool d) => 3", (second, first)),
+        ("if (c) [] F () => [] u8 () => 1 else [] F () => [] u8 () => 2", (first,)),
+        ("if (c) [] u8 () => (lookup(1) else 0) else [] u8 () => 2", (unwrap, first)),
+        ("if (c) [u8 b = lookup(1) else 0] u8 () => b else [u8 b = 1] u8 () => b", (unwrap, first)),
+        ("if (c) a else [] u8 () => lookup(1) else 0", (first, ("UnwrapExpression", "if (c)"))),
+        ("[] u8 (u8 x) => lookup(x) else 0", (("UnwrapExpression", "lookup(x)"),)),
+        ("if (c) ([] u8 () => lookup(1) else 0) else other", (unwrap, first)),
+        ("if (c) make([] u8 () => lookup(1) else 0) else other", (unwrap, first)),
+        ("if (c) Holder { callback = [] u8 () => lookup(1) else 0 } else other", (unwrap, first)),
+        ("if (c) { break [] u8 () => lookup(1) else 0; } else other", (unwrap, first)),
+        ("if (c) [] u8 () { return lookup(1) else 0; } else other", (unwrap, first)),
+        ("if (c) [] u8 () => 1 else [] u8 () => (lookup(1) else 0)", (first, unwrap)),
+    ):
+        else_owners("void f() { auto g = " + value + "; }", owners)
+
+    for position in (
+        "void f() { g = VALUE; }",
+        "void f() { apply(VALUE); }",
+        "F f() { return VALUE; }",
+        "F f() => VALUE;",
+        "void f() { if (outer) g = VALUE; }",
+    ):
+        else_owners(position.replace("VALUE", conditional), (first,))
+
+    source = "type F = []u8(); F f(bool c, F a) => if (c) a else [] u8 () => 2 else 0;"
+    result = run(executable, "--emit", "types", "--literal-code", source)
+    check(result.returncode == 1 and [issue[-1] for issue in diagnostics(result)] == ["type.unwrap"], result.stderr.decode())
+
+    for source, token, code in (
+        ("u8 f() { if (c) return lookup() else 0; return 1; }", "else", "parse.unbraced-unwrap"),
+        ("void f() { for (c) use() else break; }", "else", "parse.unbraced-unwrap"),
+        ("void f() { if ready() else false {} }", "else", "parse.unwrap-head"),
+        ("void f() { if ready() else { return; } }", "else", "parse.unwrap-head"),
+        ("void f() { if (outer) g = " + conditional + " else 0; }", "else 0", "parse.unbraced-unwrap"),
+        ("void f() { match lookup() else return { 0 => 1; else {} }; }", "else", "parse.unwrap-head"),
+        ("void f() { if (auto x = lookup() else return) {} }", "else", "parse.unwrap-declaration-head"),
+        ("u8 f() => lookup() else { break 0; } + 1;", "+", "parse.unwrap-operator"),
+        ("Record f() => lookup() else {field = 1};", "{", "parse.unwrap-initializer"),
+        ('void f() { println(lookup() else "x"; }', ";", "parse.expected-token"),
+    ):
+        result = run(executable, "--emit", "cst", "--literal-code", source)
+        found = [(column, issue) for _, _, column, _, _, issue in diagnostics(result)]
+        check(found == [(source.index(token) + 1, code)], (source, result.stderr.decode()))
+
+
 def check_nested_type_groups(executable: Path) -> None:
     positions = (
         "type Alias = TYPE;",
@@ -817,6 +938,7 @@ def main() -> int:
     checks = CheckRunner(options.jobs)
     tasks = [
         task(check_precedence, executable),
+        task(check_unwrap_expressions, executable),
         task(check_nested_type_groups, executable),
         task(check_arrow_after_arguments, executable),
         task(check_cli, executable),
