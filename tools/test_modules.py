@@ -316,14 +316,34 @@ import sample:b;
     expect(executable, ["--literal-code", "module sample; export std:io:{print as say, eprint as void, *};"], shipped_std=True)
     expect(executable, ["--literal-code", "module sample; export std:io:print as one; export module:one as two;"],
            shipped_std=True)
+    for source in (
+        "import std:io:{println}; void use() { println(); }",
+        "import std:io:{println,}; void use() { println(); }",
+        'import std:io:{*}; void use() { print("hi"); println(); }',
+        "import std:{io:{println}}; void use() { println(); }",
+        "import module std:{io}; void use() { io:println(); }",
+    ):
+        result = run(executable, "--emit", "mir", "--literal-code", source, shipped_std=True)
+        check(result.returncode == 0 and not result.stderr, (source, result.stderr.decode()))
+    header = Path(__file__).parent / "fixtures/c-interop.h"
+    result = run(executable, header, "--emit", "mir", "--literal-code", 'import "C":{strlen}; void use() { strlen(c"text"); }')
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
+    single = write(root, "single.aoo", "module single; public u8 item() => 1; export module:{item}; export std:io:{print};")
+    result = run(executable, single, "--emit", "mir", "--literal-code",
+                 'import single:{item, print}; u8 use() { print("hi"); return item(); }', shipped_std=True)
+    check(result.returncode == 0 and not result.stderr, result.stderr.decode())
     for source, code in (
-        ("import std:io:{*};", "parse.import-list-size"),
-        ("export module:{item};", "parse.import-list-size"),
+        ("import std:io:{};", "parse.import-list-size"),
+        ('import "C":{*};', "parse.c-wildcard"),
+        ("export module:{*};", "resolve.wildcard-group"),
         ("export module:{item as renamed, *};", "resolve.wildcard-group"),
         ("import std:io:{print as say, print as void, *};", "resolve.wildcard-duplicate"),
         ("import std:io:print as void;", "resolve.void-alias"),
+        ("import std:io:{print as void};", "resolve.void-alias"),
         ("export std:io:print as print;", "resolve.reexport-same-name"),
         ("import std:{io:print as say, *};", "resolve.wildcard-branch"),
+        ("import std:io:{print, *};", "resolve.wildcard-branch"),
+        ("import std:io:{*, print as say};", "resolve.wildcard-group"),
         ("import std:io:{print as say, *, readLine as get};", "resolve.wildcard-group"),
         ("import std:io:{missing as void, *};", "resolve.missing-export"),
     ):

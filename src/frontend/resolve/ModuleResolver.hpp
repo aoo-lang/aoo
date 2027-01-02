@@ -271,8 +271,8 @@ namespace AOO::Frontend {
                     for (const auto& child : group->branches) branch(id, use, child, path);
                     return;
                 }
-                if (star == group->branches.begin() || std::next(star) != group->branches.end() || use.ownExport || use.cImport) {
-                    error(group->at.source, "resolve.wildcard-group", "A wildcard must follow named items and be the last branch of a module import list.");
+                if (std::next(star) != group->branches.end() || use.ownExport || use.cImport) {
+                    error(group->at.source, "resolve.wildcard-group", "A wildcard in braces must be last and must import or re-export from a named module.");
                     return;
                 }
                 std::set<Symbol, SymbolOrder> excluded;

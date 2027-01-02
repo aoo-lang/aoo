@@ -56,8 +56,8 @@ def rename_project(compiler: Path, root: Path) -> None:
     lib, first, second = (root / name for name in ("lib.aoo", "first.aoo", "second.aoo"))
     sources = {
         lib: "module lib;\nexport i32 answer(i32 value) => value;\n/// Uses [`answer`].\nexport i32 documented() => answer(value := 5);",
-        first: "import lib:answer;\ni32 main() => answer(value := 1);",
-        second: "import lib:answer as read;\ni32 main() => read(value := 2);",
+        first: "import lib:{answer};\ni32 main() => answer(value := 1);",
+        second: "import lib:{answer as read};\ni32 main() => read(value := 2);",
     }
     for path, source in sources.items():
         path.write_text(source, "utf-8")

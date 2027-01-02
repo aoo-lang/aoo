@@ -5,7 +5,8 @@ import re
 from pathlib import Path
 
 from lsp_checks.client import Client, Message, server
-from test_frontend import check, run
+from navigation_checks.support import definition, hover, span
+from test_frontend import ROOT, check, run
 
 CAPABILITIES: Message = {"textDocument": {
     "completion": {"completionItem": {"snippetSupport": True}},
@@ -192,6 +193,32 @@ u8 choose(u8 left, u8 right) => left + right;
         _, items = editor.completion(declared + "void _f() { cho¦; }", {"choose"}, {"for iteration"})
         check(items["choose"]["textEdit"]["newText"] == "choose()" and items["choose"].get("insertTextFormat") != 2,
               repr(items["choose"]))
+
+
+def single_import_group(compiler: Path, root: Path) -> None:
+    path = root / "imports.aoo"
+    path.write_text("i32 main() => 0;", encoding="utf-8")
+    with server(compiler, root, [{"name": "imports", "arguments": [path.name]}], capabilities=CAPABILITIES) as client:
+        editor = Editor(client, path)
+        source, items = editor.completion('import std:io:{print};\nvoid use() { print("hi"); printl¦(); }', {"println"})
+        edited = apply(source, items["println"])
+        check(edited.splitlines()[0] == "import std:io:{print, println};", edited)
+        _, items = editor.completion("import std:io:{*};\nvoid use() { printl¦(); }", {"println"})
+        check(not items["println"].get("additionalTextEdits"), repr(items["println"]))
+        editor.completion("import std:io:{¦};", {"print", "println"})
+
+        source = "import std:io:{println};\nvoid use() { println(); }"
+        version = editor.version + 1
+        client.edit(path, version, source)
+        issues = client.diagnostics(path, version)
+        check(not issues, repr(issues))
+        imported = source.index("println")
+        hover(client, path.as_uri(), source, imported, "println", "import void std:io:println")
+        target = definition(client, path.as_uri(), source, imported)
+        output = ROOT / "std/io/print.aoo"
+        code = output.read_text("utf-8")
+        declared = code.index("println<", code.index("export void println"))
+        check(target == {"uri": output.as_uri(), "range": span(code, declared, "println")}, repr(target))
 
 
 def signature_help(compiler: Path, root: Path) -> None:

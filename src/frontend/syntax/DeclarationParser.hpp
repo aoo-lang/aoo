@@ -354,7 +354,7 @@ namespace AOO::Frontend::detail {
                     if (!eat(",")) break;
                     advanceOnFailure(before);
                 }
-                if (count < 2) error("parse.import-list-size", "An import list must contain at least two items.");
+                if (count == 0) error("parse.import-list-size", "An import list must contain at least one item.");
                 expect("}");
                 nesting.finish(CSTKind::ImportList);
                 return;

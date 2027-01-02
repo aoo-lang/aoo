@@ -14,7 +14,7 @@ import module std:io; // OK
 
 import path:{item1 as alias1, item2, module1:{item3 as alias3, item4, module2:*, module3:*}};
 
-import path:{error}; // Error: Only one item found in `{error}`. Remove the curly braces.
+import path:{item1}; // OK: The same as `import path:item1;`.
 
 import path:{path1, path2}:{item1, item2}; // Error: Curly braces are not allowed in the path part of an import statement.
 
@@ -39,3 +39,5 @@ import module geo:flat:area; // Error: `area` isn't a module. Use `import geo:fl
 import geo:{module flat, Point}; // Error: `module` is only written directly after `import`.
 import geo:*:Point; // Error: Curly braces and `*` can only end an import path.
 import module geo:* as shapes; // Error: `*` can't have an alias.
+import geo:flat:{*}; // OK: The same as `import geo:flat:*;`.
+import geo:flat:{}; // Error: The braces must hold at least one item.

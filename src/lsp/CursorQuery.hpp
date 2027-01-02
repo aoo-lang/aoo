@@ -1138,6 +1138,12 @@ namespace AOO::LSP {
             const auto merge = [&](this const auto& merge, const Frontend::ImportBranch& branch, const std::string& base) -> std::optional<Edit> {
                 if (const auto* group = std::get_if<Frontend::ImportGroup>(&branch.syntax)) {
                     if (base == path && group->errors.empty()) {
+                        if (group->branches.size() == 1) {
+                            if (const auto* leaf = std::get_if<Frontend::ImportName>(&group->branches.front().syntax)) {
+                                const auto at = cursor.originalOffset(leaf->at.source.end);
+                                return Edit{at, at, ", " + std::string(name)};
+                            }
+                        }
                         const auto at = cursor.originalOffset(group->at.source.begin) + 1;
                         return Edit{at, at, std::string(name) + (group->branches.empty() ? "" : ", ")};
                     }

@@ -485,6 +485,15 @@ i32 main() => value as i32;
         errors = [issue["code"] for issue in client.diagnostics(path, 8) if issue["severity"] == 1]
         check(errors == ["parse.hole"], repr(errors))
 
+        body = "i32 main() => 0;"
+        for version, branch in enumerate(("unused", "*"), start=9):
+            source = f"import lib:{{{branch}}};\n{body}"
+            client.edit(path, version, source)
+            issues = client.diagnostics(path, version)
+            check([issue["code"] for issue in issues] == ["unused.import"], repr(issues))
+            preferred, = [fix for fix in actions(client, path, issues[0]) if fix["isPreferred"]]
+            check(apply(source, preferred, path) == body, repr(preferred))
+
 
 def generic_trait_fixes(compiler: Path, root: Path) -> None:
     path = root / "trait-fixes.aoo"

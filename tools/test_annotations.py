@@ -200,7 +200,7 @@ FAMILIES: dict[str, dict[str, set[int]]] = {
     "program/exports.aoo": {"parse.": {10, 26, 37}, "resolve.": {32}},
     "program/global_variables.aoo": {"parse.": {42, 43, 44}, "own.": {48, 51, 52, 53}},
     "program/holes.aoo": {"parse.": {29, 30, 31, 32}},
-    "program/imports.aoo": {"parse.": {7, 17, 19, 39, 40, 41}, "resolve.": {9, 11, 21, 23, 29, 32, 38}},
+    "program/imports.aoo": {"parse.": {7, 19, 39, 40, 41, 43}, "resolve.": {9, 11, 21, 23, 29, 32, 38}},
     "program/modules-1.aoo": {"parse.": {3, 5, 7}},
     "program/modules-2.aoo": {"parse.": {3}},
     "program/paths-1.aoo": {"resolve.": {22, 26}},

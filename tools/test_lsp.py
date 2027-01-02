@@ -13,7 +13,8 @@ from test_frontend import RunnerOptions, check
 
 from lsp_checks.client import Message, server
 from lsp_checks.completion import (
-    completion, completion_contexts, completion_reflection_and_types, cursor_lifecycle, signature_help, standard_completion_conditions,
+    completion, completion_contexts, completion_reflection_and_types, cursor_lifecycle, signature_help, single_import_group,
+    standard_completion_conditions,
 )
 from navigation_checks.support import Token, definition, hover_text, point, span, token_map
 from lsp_checks.diagnostics import (
@@ -383,6 +384,7 @@ def main() -> None:
     tasks = [
         isolated(subcommand, compiler),
         isolated(completion, compiler),
+        isolated(single_import_group, compiler),
         isolated(completion_contexts, compiler),
         isolated(completion_reflection_and_types, compiler),
         isolated(standard_completion_conditions, compiler),
