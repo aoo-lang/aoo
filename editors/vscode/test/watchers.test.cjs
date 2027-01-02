@@ -33,10 +33,12 @@ async function activate() {
             isTrusted: true,
             getConfiguration: () => ({ get: (_, defaultValue) => defaultValue }),
             onDidGrantWorkspaceTrust: disposable,
+            onDidChangeTextDocument: disposable,
+            onDidCloseTextDocument: disposable,
             onDidChangeWorkspaceFolders: disposable,
             onDidChangeConfiguration: disposable,
             createFileSystemWatcher(...flags) {
-                const watcher = { onDidCreate: disposable, onDidDelete: disposable, ...disposable() };
+                const watcher = { onDidCreate: disposable, onDidDelete: disposable, onDidChange: disposable, ...disposable() };
                 watches.push({ flags, watcher });
                 return watcher;
             }
@@ -65,6 +67,7 @@ async function activate() {
         if (name === "./languageServer") return { AooLanguageClient };
         if (name === "vscode-languageclient/node") return { State, FoldingRangeRequest };
         if (name === "./run") return {};
+        if (name === "./memoryLayout") return { MemoryLayoutPanel: class { refresh() {} } };
         return require(name);
     } };
     runInNewContext(outputText, runtime);

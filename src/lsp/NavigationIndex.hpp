@@ -888,7 +888,7 @@ namespace AOO::LSP {
                 }
                 else if (typeWord || role == K::ArrayType) {
                     result.hovers.try_emplace(site.begin, Navigation::Hover{site, word, role == K::ArrayType ?
-                        "The array length is inferred from context." : hover.builtinTypeDocumentation(word)});
+                        "The array length is inferred from context." : hover.builtinTypeWithLayout(word)});
                 }
             }
             // The parser splits nested >> and the two halves of op<<type T>.

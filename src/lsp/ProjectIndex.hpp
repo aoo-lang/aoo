@@ -45,6 +45,7 @@ namespace AOO::LSP {
         std::map<ProjectSpan, ProjectSpan> traitAliases;
         std::map<std::string, std::vector<ProjectSymbol>, std::less<>> outlines;
         std::vector<ProjectSpan> typeDefinitions;
+        json::Value memoryLayout = nullptr;
         std::vector<std::pair<ProjectSpan, std::string>> errors;
         std::map<std::string, ProjectSpan, std::less<>> broken;
 

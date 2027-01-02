@@ -35,9 +35,9 @@ namespace AOO::Frontend {
     }
     [[nodiscard]] inline ProgramTypes checkTypes(const NameIndex& index, const std::map<FileID, FileNames>& names, const Interner& interner,
         std::size_t depth = InstantiationLimits::defaultDepth, GenericDefinitions* definitions = nullptr,
-        llvm::function_ref<void()> checkpoint = {}, bool editorActions = false, const CursorBody* cursor = nullptr
+        llvm::function_ref<void()> checkpoint = {}, bool editorActions = false, const CursorBody* cursor = nullptr, bool memoryLayouts = false
     ) {
-        return TypeChecker(index, names, interner, depth, checkpoint).check(definitions, editorActions, cursor);
+        return TypeChecker(index, names, interner, depth, checkpoint).check(definitions, editorActions, cursor, memoryLayouts);
     }
     [[nodiscard]] inline MIR::Program lowerMIR(
         const NameIndex& index,

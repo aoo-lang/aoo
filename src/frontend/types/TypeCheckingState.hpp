@@ -264,6 +264,7 @@ namespace AOO::Frontend {
         bool recordingDefinitionBranches = false;
         bool recordingAliasApplications = false;
         bool recordEditorActions = false;
+        bool recordMemoryLayouts = false;
         std::size_t currentID = 0;
         std::map<Site, GenericFunction> generics, typeParameters;
         std::set<Site> visitedParameterLists;
@@ -973,6 +974,10 @@ namespace AOO::Frontend {
                 else if (current->callSite != current->source || activeTypeAliases.empty()) return;
             }
             result.files.at(name.range.file).aliasApplications[name.range.begin].emplace(value, instance);
+            if (recordMemoryLayouts && concreteType(value))
+                if (const auto* declaration = identity(&name))
+                    if (const auto* alias = std::get_if<AliasDecl>(&syntaxOf(*declaration)); alias && alias->name)
+                        result.layoutTypes[alias->name->at.source].insert(value);
         }
 
         inline bool genericDeclaration(ID id) const {

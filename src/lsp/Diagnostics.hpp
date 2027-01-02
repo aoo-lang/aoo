@@ -272,7 +272,7 @@ namespace AOO::LSP {
                 check();
                 if (!snapshot->empty()) publish(stage, std::move(snapshot));
             };
-            session.analyze(Boot::Stage::MIR, false, true, phase, ready, check, program.id == 0, &openFiles);
+            session.analyze(Boot::Stage::MIR, false, true, phase, ready, check, program.id == 0, &openFiles, nullptr, true);
             phase("editor diagnostics");
             result.inputs.add(session, identities);
             Boot::PathIndex<bool> runInputs;

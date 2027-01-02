@@ -81,9 +81,10 @@ namespace AOO::Frontend {
         }
 
         inline ProgramTypes check(GenericDefinitions* definitions = nullptr, bool editorActions = false,
-            const CursorBody* cursor = nullptr) try {
+            const CursorBody* cursor = nullptr, bool memoryLayouts = false) try {
             cursorBody = cursor;
             recordEditorActions = editorActions;
+            recordMemoryLayouts = memoryLayouts;
             recordingAliasApplications = definitions != nullptr;
             auto displayNames = std::make_shared<ConstantDisplayNames>();
             for (const auto& [site, members] : index.members) {
@@ -446,6 +447,21 @@ namespace AOO::Frontend {
             }
             for (const auto& [type, members] : instantiatedMembers)
                 result.expandedFields.emplace(type, members.fields);
+            if (recordMemoryLayouts) for (std::size_t i = 0; i < result.table.size(); ++i) {
+                const ID id{i};
+                const auto& shape = result.table[id];
+                if (shape.form != TypeForm::Nominal || !shape.declaration || !concreteType(id)) continue;
+                const auto ref = declarationOf(id);
+                const auto found = index.graph.blocks.find({ref.file, ref.declaration.index});
+                if (found == index.graph.blocks.end()) continue;
+                for (const auto block : found->second) {
+                    const auto& syntax = syntaxOf(block);
+                    const auto* record = std::get_if<TypeDecl>(&syntax);
+                    const auto* enumeration = std::get_if<EnumDecl>(&syntax);
+                    if (record && record->name) result.layoutTypes[record->name->at.source].insert(id);
+                    if (enumeration && enumeration->name) result.layoutTypes[enumeration->name->at.source].insert(id);
+                }
+            }
             finishRequiredChecks();
             completeReflectionFacts();
             if (cursorBody) {

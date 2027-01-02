@@ -429,8 +429,7 @@ namespace AOO::Frontend {
                     checker().checkEnum(ref, std::get<EnumDecl>(ast(ref.file).decls[ref.declaration.index].syntax), id);
                 const auto found = result.enums.find(id);
                 if (found == result.enums.end()) return {};
-                shape.tag = found->second.tag;
-                for (const auto& [site, payload] : found->second.payloadTypes) shape.elements.push_back(payload);
+                return Frontend::layoutMembers(found->second);
             }
             else for (auto field : members->fields)
                 shape.elements.push_back(concreteField(id, field, fieldBinding(field).at.source));

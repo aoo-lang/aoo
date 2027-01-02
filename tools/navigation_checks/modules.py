@@ -191,4 +191,5 @@ void sample<type T>() { free(malloc(1)); }
                 ("as Offset", "Offset", "(alias = Index) type Offset = u32", "typedef unsigned long Index"),
                 ("as Shade", "Shade", "(alias = Dark) (global) i32 Shade", "Dark"),
             ):
-                exact(client, path, code, snippet, word, translated, prototype="(C) " + original)
+                exact(client, path, code, snippet, word, translated, prototype="(C) " + original,
+                      layout=(4, 4) if word == "Offset" else None)

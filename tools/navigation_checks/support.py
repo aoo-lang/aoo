@@ -110,10 +110,13 @@ MARKDOWN: Message = {"textDocument": {"hover": {"contentFormat": ["plaintext", "
 
 def exact(client: Client, path: Path, code: str, snippet: str, word: str, declaration: str | tuple[str, str],
           documentation: str = "", *, plaintext: bool = False, prototype: str = "", expression: str = "",
-          within: int | None = None, caret: int = 0) -> None:
+          within: int | None = None, caret: int = 0, layout: tuple[int, int] | None = None) -> None:
     offset = code.index(snippet) + (snippet.index(word) if within is None else within)
     answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(code, offset + caret))
     signature, details = (declaration, "") if isinstance(declaration, str) else declaration
+    if layout is not None:
+        size, align = (f"{count} {'byte' if count == 1 else 'bytes'}" for count in layout)
+        documentation = "\n\n".join(filter(None, (documentation, f"Size: {size}. Alignment: {align}.")))
     fence = chr(96) * 3
     blocks = [(value, language) for value, language in
               ((expression, "aoo"), (signature, "aoo"), (prototype, "c"), (details, "aoo"), (documentation, ""))

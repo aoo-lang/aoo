@@ -37,8 +37,8 @@ def generic_reexport_hover(compiler: Path, root: Path) -> None:
         exported = f"Exported as `Published` in {library}:4.\n\nExported as `Another` in {library}:5."
         exact(client, library, files[library], "type Item", "Item", "public type Item<type T>", exported)
         exact(client, relay, files[relay], "types:Published", "Published", "public type Item<type T>", exported)
-        exact(client, app, files[app], "Item<u8>", "Item", "import type base:types:Item<type T>", exported)
-        exact(client, app, files[app], "Local<i32>", "Local", "(alias = base:types:Item) type Local<type T>", exported)
+        exact(client, app, files[app], "Item<u8>", "Item", "import type base:types:Item<type T>", exported, layout=(0, 1))
+        exact(client, app, files[app], "Local<i32>", "Local", "(alias = base:types:Item) type Local<type T>", exported, layout=(0, 1))
         check(definition(client, app.as_uri(), files[app], files[app].index("Local<i32>")) ==
               {"uri": library.as_uri(), "range": span(files[library], files[library].index("Item"), "Item")},
               "aliased re-export lost the original definition")
@@ -128,8 +128,9 @@ def sticky_hover_bindings(compiler: Path, root: Path) -> None:
         for name, snippets in (("Arr", ("as Arr", "Arr<u8>")), ("Buffer", ("as Buffer", "Buffer<u8>"))):
             for snippet in snippets:
                 expected = f"(alias = std:container:Array) type {name}<type T>"
-                exact(client, client_file, imported, snippet, name, expected, array_docs, plaintext=True)
-        exact(client, client_file, imported, "Array same", "Array", "type Array", plaintext=True)
+                exact(client, client_file, imported, snippet, name, expected, array_docs, plaintext=True,
+                      layout=(24, 8) if "<u8>" in snippet else None)
+        exact(client, client_file, imported, "Array same", "Array", "type Array", plaintext=True, layout=(0, 1))
         for snippet in ("as io2", "io2:println"):
             exact(client, client_file, imported, snippet, "io2", "(alias = std:io) module io2", io_docs, plaintext=True)
         exact(client, memory, memory_text, "free as", "free", "import void free(~void*? _Block)", plaintext=True, prototype="(C) void free(void *_Block)")

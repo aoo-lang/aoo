@@ -143,6 +143,12 @@
                 "enablement": "isWorkspaceTrusted && editorLangId == aoo"
             },
             {
+                "command": "aoo.showMemoryLayout",
+                "title": "Show Memory Layout",
+                "category": "AOO",
+                "enablement": "isWorkspaceTrusted && editorLangId == aoo"
+            },
+            {
                 "command": "aoo.showLanguageServerLog",
                 "title": "Show Language Server Log",
                 "category": "AOO"
@@ -164,7 +170,15 @@
             ],
             "commandPalette": [
                 { "command": "aoo.run", "when": "editorLangId == aoo" },
-                { "command": "aoo.selectProgram", "when": "editorLangId == aoo" }
+                { "command": "aoo.selectProgram", "when": "editorLangId == aoo" },
+                { "command": "aoo.showMemoryLayout", "when": "editorLangId == aoo" }
+            ],
+            "editor/context": [
+                {
+                    "command": "aoo.showMemoryLayout",
+                    "when": "isWorkspaceTrusted && editorLangId == aoo",
+                    "group": "navigation@50"
+                }
             ]
         }
     },

@@ -12,6 +12,7 @@ namespace AOO::Frontend {
         std::uint64_t size = 0;
         unsigned alignment = 1;
         std::vector<std::uint64_t> offsets{};
+        std::uint64_t payloadSize = 0;
     };
 
     // Object layout for x86_64-windows-msvc, independent of LLVM's type system.
@@ -19,6 +20,12 @@ namespace AOO::Frontend {
         std::optional<SemanticTypeID> tag;
         std::vector<SemanticTypeID> elements;
     };
+
+    inline LayoutMembers layoutMembers(const TypedEnum& enumeration) {
+        LayoutMembers shape{enumeration.tag, {}};
+        for (const auto& [site, payload] : enumeration.payloadTypes) shape.elements.push_back(payload);
+        return shape;
+    }
 
     struct TargetLayouts {
         struct SizeLimit : std::runtime_error {
@@ -101,6 +108,7 @@ namespace AOO::Frontend {
                                 payload.alignment = std::max(payload.alignment, p.alignment);
                             }
                         append(r, payload);
+                        r.payloadSize = payload.size;
                     }
                     else
                         for (const auto field : record->elements) append(r, get(field));

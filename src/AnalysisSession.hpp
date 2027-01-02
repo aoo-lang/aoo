@@ -135,7 +135,7 @@ namespace AOO::Boot {
 
         inline void analyze(Stage last, bool localAST = false, bool editorHints = false, llvm::function_ref<void(const char*)> phase = {},
             llvm::function_ref<void(Stage)> ready = {}, llvm::function_ref<void()> checkpoint = {}, bool singleEditorFile = false,
-            const std::set<Frontend::FileID>* openFiles = nullptr, const Cursor* cursor = nullptr) {
+            const std::set<Frontend::FileID>* openFiles = nullptr, const Cursor* cursor = nullptr, bool memoryLayouts = false) {
             promoteWarnings = !editorHints && options.warnings.asErrors;
             const bool checkUnused = !cursor && last >= Stage::Types && std::ranges::any_of(Frontend::warningCodes, [&](const auto& warning) {
                 return warning.code.starts_with("unused.") && options.warnings.enabled(warning.code);
@@ -234,7 +234,7 @@ namespace AOO::Boot {
                         }
                     }
                     types = Frontend::checkTypes(*index, resolved, names, options.instantiationDepth, definitions, checkpoint,
-                        editorHints && !cursor, cursor ? &body : nullptr);
+                        editorHints && !cursor, cursor ? &body : nullptr, memoryLayouts);
                     for (auto& [file, result] : resolved) {
                         if (checkpoint) checkpoint();
                         std::erase_if(result.diagnostics, [&](const Frontend::Diagnostic& d) { return types.discarded(d.range); });

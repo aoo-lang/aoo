@@ -1206,6 +1206,7 @@ namespace AOO::Frontend {
         std::map<std::tuple<FileID, std::size_t, SemanticTypeID>, std::size_t> operatorInstances;
         std::map<std::tuple<SemanticTypeID, FileID, std::size_t, std::size_t, std::optional<std::size_t>>, SemanticTypeID> fieldTypes;
         std::map<SemanticTypeID, std::vector<DeclarationRef>> expandedFields;
+        std::map<SourceRange, std::set<SemanticTypeID>> layoutTypes;
         std::map<std::pair<FileID, ExpansionPath>, TypedExpansion> fileExpansions;
 
         inline const std::vector<DeclarationRef>& fieldsOf(SemanticTypeID owner, const std::vector<DeclarationRef>& fields) const {

@@ -24,6 +24,7 @@ from lsp_checks.diagnostics import (
 from lsp_checks.fixes import named_argument_fixes, label_separator_fixes, formatted_brace_fixes, redundant_dup_fixes
 from lsp_checks.headers import c_headers, cached_header_dependencies, shared_header_cache, header_case, crt_header_configuration
 from lsp_checks.limits import type_depth, instantiation_limits, nesting_recovery
+from lsp_checks.memory_layout import memory_layout, same_spelled_layout_instances, unavailable_layouts
 from lsp_checks.project_queries import (
     header_references_and_docs, project_lifecycle, project_symbols_and_jumps, rename_modules_and_traits, rename_project, rename_refusals_and_folders,
     rename_spellings, rename_uncertain,
@@ -439,6 +440,9 @@ def main() -> None:
         isolated(rename_reexported_names, compiler),
         isolated(rename_labels, compiler),
         isolated(ordinary_header_comments, compiler),
+        isolated(memory_layout, compiler),
+        isolated(unavailable_layouts, compiler),
+        isolated(same_spelled_layout_instances, compiler),
         isolated(project_symbols_and_jumps, compiler),
         isolated(header_references_and_docs, compiler),
         isolated(symbol_highlights, compiler),

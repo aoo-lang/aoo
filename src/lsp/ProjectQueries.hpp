@@ -19,7 +19,7 @@ namespace AOO::LSP {
     inline bool projectMethod(llvm::StringRef method) {
         return method == "textDocument/prepareRename" || method == "textDocument/rename"
             || method == "textDocument/typeDefinition" || method == "textDocument/implementation"
-            || method == "textDocument/documentSymbol" || method == "workspace/symbol";
+            || method == "textDocument/documentSymbol" || method == "workspace/symbol" || method == "aoo/memoryLayout";
     }
 
     inline ProjectIndex analyzeProject(const Program& program, const WorkspaceInputs& frozen,
@@ -39,7 +39,28 @@ namespace AOO::LSP {
             });
         const bool symbols = request.method == "workspace/symbol" || request.method == "textDocument/documentSymbol";
         const auto stage = symbols ? Boot::Stage::Names : request.method == "textDocument/rename" ? Boot::Stage::MIR : Boot::Stage::Types;
-        session.analyze(stage, false, true, {}, {}, check, program.id == 0);
+        session.analyze(stage, false, true, {}, {}, check, program.id == 0, nullptr, nullptr, request.method == "aoo/memoryLayout");
+        if (request.method == "aoo/memoryLayout") {
+            ProjectIndex index;
+            index.memoryLayout = json::Object{{"status", "unavailable"}, {"message", "The current program could not be analyzed."}};
+            if (!session.index || session.types.stopped) return index;
+            const auto file = std::ranges::find_if(opened, [&](const auto& item) { return item.second == uri; });
+            if (file == opened.end()) return index;
+            const auto& source = session.sources.file(file->first);
+            if (const auto offset = byteOffset(source, request.params.getObject("position"))) {
+                MemoryLayouts layouts(session);
+                const auto selection = layouts.select(Declarations{session}, file->first, *offset);
+                if (selection.subject.empty()) {
+                    const auto syntax = std::ranges::find_if(session.syntax, [&](const auto& item) { return item.source.id() == file->first; });
+                    if (syntax != session.syntax.end() && std::ranges::any_of(syntax->parsed.diagnostics, [&](const auto& issue) {
+                        return issue.severity == Frontend::DiagnosticSeverity::Error
+                            && source.lineIndex(issue.range.begin) == source.lineIndex(*offset);
+                    })) return index;
+                }
+                index.memoryLayout = layouts.query(selection, request.params, options.target);
+            }
+            return index;
+        }
         if (!session.index || session.types.stopped) return {};
         SourceLocations locations{workspace, session, uri, identities, std::move(opened)};
         const auto bits = llvm::Triple(program.options.target).getArchPointerBitWidth();
@@ -332,6 +353,7 @@ namespace AOO::LSP {
         if (request.programs.empty()) return {json::Array{}};
         std::vector<ProjectIndex> programs;
         for (const auto& program : request.programs) programs.push_back(run(*program, frozen));
+        if (method == "aoo/memoryLayout") return {std::move(programs.front().memoryLayout)};
         const auto& first = programs.front();
         if (method == "textDocument/documentSymbol") {
             json::Array result;

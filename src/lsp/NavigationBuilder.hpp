@@ -911,6 +911,10 @@ namespace AOO::LSP {
                     if (alias && alias->name == at) hover.aliasUses.try_emplace(at.begin, std::move(*alias));
                 }
                 if (operatorPrefix) addItem(*operatorPrefix, *entry);
+                if (MemoryLayouts::typeName(entry->kind))
+                    if (const auto* written = std::get_if<Frontend::TypeID>(&use.node))
+                        if (const auto* ids = hover.layouts.at(ast.types[written->index].source); ids && ids->size() == 1)
+                            type = *ids->begin();
                 if (type == Frontend::TypeTable::deferred && entry->name.file == ast.file) type = bindings[entry->name.begin];
                 const auto* expr = std::get_if<Frontend::ExprID>(&use.node);
                 std::optional<Frontend::SourceRange> hoverAt;
@@ -940,7 +944,7 @@ namespace AOO::LSP {
             }
             else if (target.status == Frontend::NameStatus::Builtin && target.kind == "type") {
                 auto spelling = declarations.text(at);
-                auto documentation = hover.builtinTypeDocumentation(spelling);
+                auto documentation = hover.builtinTypeWithLayout(spelling);
                 builtin(at, Kind::Type, std::move(spelling), std::move(documentation));
             }
             else if (target.kind == "compiler") builtin(at, Kind::Macro, declarations.text(at));

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MemoryLayouts.hpp"
+
 #include <algorithm>
 #include <map>
 #include <optional>
@@ -39,6 +41,7 @@ namespace AOO::LSP {
         SourceLocations& locations;
         Navigation& result;
         const unsigned pointerBits;
+        mutable MemoryLayouts layouts{session};
 
         struct Fact {
             ID type;
@@ -84,6 +87,19 @@ namespace AOO::LSP {
             for (const auto& [spelling, description] : descriptions)
                 if (name == spelling) return std::string(description);
             return {};
+        }
+
+        inline std::string builtinTypeWithLayout(std::string_view name) const {
+            auto docs = builtinTypeDocumentation(name);
+            if (!session.types.layoutTypes.empty())
+                if (const auto id = layouts.primitive(name)) {
+                    const MemoryLayouts::IDs types{*id};
+                    if (const auto summary = layouts.summary(&types); !summary.empty()) {
+                        if (!docs.empty()) docs += "\n\n";
+                        docs += summary;
+                    }
+                }
+            return docs;
         }
 
         inline std::string modulePrefix(Frontend::FileID file) const {
@@ -738,6 +754,15 @@ namespace AOO::LSP {
             if (!entry.exportDetails.empty()) {
                 if (!docs.empty()) docs += "\n\n";
                 docs += entry.exportDetails;
+            }
+            if (!session.types.layoutTypes.empty() && MemoryLayouts::typeName(entry.kind) &&
+                (!entry.comptime || type > Frontend::TypeTable::inferred)) {
+                const MemoryLayouts::IDs selected{type};
+                const auto* ids = type > Frontend::TypeTable::inferred ? &selected : layouts.declared(entry, true);
+                if (const auto summary = layouts.summary(ids); !summary.empty()) {
+                    if (!docs.empty()) docs += "\n\n";
+                    docs += summary;
+                }
             }
             return {at, std::move(code), std::move(docs), std::move(prototype), std::move(details)};
         }

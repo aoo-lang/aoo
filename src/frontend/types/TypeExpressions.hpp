@@ -310,8 +310,10 @@ namespace AOO::Frontend {
                 cached.emplace(std::move(key), resolvedType);
                 return resolvedType;
             };
-            if (activeExpansion(at)) return resolve(lexical.expandedSyntaxTypes, patternSite(file, id.index));
-            return resolve(lexical.syntaxTypes, Site{file, id.index});
+            const auto value = activeExpansion(at) ? resolve(lexical.expandedSyntaxTypes, patternSite(file, id.index))
+                : resolve(lexical.syntaxTypes, Site{file, id.index});
+            if (recordMemoryLayouts && concreteType(value)) result.layoutTypes[at].insert(value);
+            return value;
         }
 
         inline ID readType(FileID file, TypeID id) {

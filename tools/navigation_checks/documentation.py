@@ -35,7 +35,7 @@ def documentation(compiler: Path, root: Path) -> None:
                    "```aoo\nauto square = Polygon {sides = 4};\n```\n\n"
                    "This text is another paragraph of the documentation of `Polygon`.")
         for snippet in ("Polygon { // OK: The text", "Polygon { // OK: The documentation"):
-            exact(client, path, code, snippet, "Polygon", "export type Polygon", polygon)
+            exact(client, path, code, snippet, "Polygon", "export type Polygon", polygon, layout=(40, 8))
         for name in ("x", "y"):
             exact(client, path, code, name + " = 0", name, f"(field) f64 Polygon:{name} = 0", "The position of the center.")
         exact(client, path, code, "area(self)", "area", "f64 Polygon:area(self)",
@@ -44,7 +44,7 @@ def documentation(compiler: Path, root: Path) -> None:
         exact(client, path, code, "show(self)", "show", "void Polygon:show(self)")
         exact(client, path, code, "tag = 0", "tag", "(field) u64 Polygon:tag = 0")
         exact(client, path, code, "~self", "self", "(local) ~Polygon self", "Destroys the shape.")
-        exact(client, path, code, "enum Axis", "Axis", "enum Axis", "See `Missing:name`.")
+        exact(client, path, code, "enum Axis", "Axis", "enum Axis", "See `Missing:name`.", layout=(1, 1))
         exact(client, path, code, "Horizontal,", "Horizontal", "(variant) Axis:Horizontal", "The horizontal axis.")
         client.close(path)
         path = root / "comments.aoo"
@@ -69,7 +69,7 @@ def documentation(compiler: Path, root: Path) -> None:
         issues = client.diagnostics(path, 2)
         check([item["code"] for item in issues] == ["doc.unattached"], repr(issues))
         exact(client, path, code, "type Value", "Value", "type Value",
-              "A value.\n\n```aoo\nauto v = 1i32;\n// [`ExampleOnly`]\n```")
+              "A value.\n\n```aoo\nauto v = 1i32;\n// [`ExampleOnly`]\n```", layout=(4, 4))
         exact(client, path, code, "read(Value", "read", "void read(Value v)",
               f"See [`Alias:x`]({path.as_uri()}#L5), [`v:x`]({path.as_uri()}#L5) and [`v`]({path.as_uri()}#L8).")
         exact(client, path, code, "trait Reader in", "trait", "trait Reader in Value", "Implementation.")
@@ -168,7 +168,7 @@ def documentation_program(compiler: Path, root: Path) -> None:
             exact(client, path, files[path], "module geo", "geo", "module geo", "First module.\n\nSecond module.")
         exact(client, app, files[app], "as g", "g", "(alias = geo) module g", "First module.\n\nSecond module.")
         exact(client, app, files[app], "Point p", "Point", "import type geo:Point",
-              f"First block. See [`Point:x`]({a.as_uri()}#L4).\n\nSecond block.")
+              f"First block. See [`Point:x`]({a.as_uri()}#L4).\n\nSecond block.", layout=(4, 4))
         exact(client, app, files[app], "use()", "use", "void use()",
               f"[`g:Point:x`]({a.as_uri()}#L4) [`build`]({a.as_uri()}#L6) [`api:create`]({a.as_uri()}#L6)")
         exact(client, app, files[app], "Point p", "p", "(local) Point p")
@@ -213,6 +213,7 @@ void broken() { missing; }"""
         client.open(path, code)
         issues = client.diagnostics(path)
         check(any(item["code"] == "type.unknown-name" for item in issues), repr(issues))
+        layouts = {"Size": (8, 8), "Vec2": (4, 4), "Shape": (8, 4)}
         for snippet, word, signature in (
             ("module geo", "geo", "module geo"), ("type Size", "Size", "type Size = u64"),
             ("u64 limit", "limit", "export (global) u64 limit"), ("Vec2 a", "Vec2", "type Vec2"),
@@ -233,7 +234,7 @@ void broken() { missing; }"""
             ("=> w;", "w", ("(view) auto! w", "auto = i32")), ("=> k;", "k", ("(local) auto k", "auto = i32")),
             ("=> p;", "p", ("(local) auto p", "auto = i32")),
         ):
-            exact(client, path, code, snippet, word, signature)
+            exact(client, path, code, snippet, word, signature, layout=layouts.get(word))
         exact(client, path, code, "i32 count", "count", "(field) i32 Read:count", "A required field.")
 
 

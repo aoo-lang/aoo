@@ -1,0 +1,119 @@
+:root {
+    color-scheme: light dark;
+    --cell-padding: 0.75rem;
+    --border: var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent)));
+}
+
+body {
+    margin: 0;
+    color: var(--vscode-editor-foreground);
+    background: var(--vscode-editor-background);
+    font-family: var(--vscode-font-family);
+    font-size: var(--vscode-font-size);
+}
+
+main {
+    padding: 1.5rem clamp(0.75rem, 4vw, 2rem);
+}
+
+h1 {
+    margin: 0;
+    font-size: 1.5rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.target {
+    margin: 0.35rem 0 0;
+    color: var(--vscode-descriptionForeground);
+}
+
+.summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.2rem 2rem;
+    margin: 1.25rem 0;
+    padding: 0.85rem 0;
+    border-block: 1px solid var(--border);
+}
+
+dt,
+small {
+    color: var(--vscode-descriptionForeground);
+}
+
+dd {
+    margin: 0.3rem 0 0;
+    font-size: 1.05rem;
+    font-weight: 600;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: start;
+}
+
+td,
+th {
+    padding: 0.55rem var(--cell-padding);
+    text-align: start;
+    vertical-align: top;
+    border-block-end: 1px solid var(--border);
+    overflow-wrap: anywhere;
+}
+
+th {
+    font-weight: 600;
+    background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+
+.number,
+.type,
+.target {
+    font-family: var(--vscode-editor-font-family, monospace);
+}
+
+.number {
+    font-variant-numeric: tabular-nums;
+}
+
+.padding {
+    background: color-mix(in srgb, var(--vscode-editorWarning-foreground) 13%, var(--vscode-editor-background));
+}
+
+.notice {
+    margin-block: 1rem;
+}
+
+.instance {
+    display: flex;
+    align-items: baseline;
+    gap: 0.65rem;
+    margin-block-start: 1rem;
+}
+
+small {
+    display: block;
+    margin-block-start: 0.25rem;
+}
+
+button,
+select {
+    color: var(--vscode-input-foreground);
+    background: var(--vscode-input-background);
+    border: 1px solid var(--vscode-input-border, var(--border));
+    font: inherit;
+    padding: 0.2rem 0.45rem;
+}
+
+button {
+    text-align: start;
+    cursor: pointer;
+}
+
+button:focus-visible,
+select:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: 2px;
+}

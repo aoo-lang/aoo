@@ -106,6 +106,7 @@ void concrete(i32 x) {
         client.open(library, source)
         for version, suffix in enumerate(("", one, two, one + two, two + one, ""), 1):
             code = base + suffix
+            applied = (1, 1) if suffix == one else (4, 4) if suffix == two else None
             if version == 1:
                 client.open(app, code)
             else:
@@ -114,12 +115,13 @@ void concrete(i32 x) {
             exact(client, library, source, "type Bag = Store", "Bag",
                   ("export type Bag = Store", "type Store<type E, usize N := 1>"), docs)
             exact(client, library, source, "visible(Bag", "Bag",
-                  ("export type Bag = Store", "Bag<u8> = Store<u8, 1usize>"), docs)
+                  ("export type Bag = Store", "Bag<u8> = Store<u8, 1usize>"), docs, layout=(1, 1))
             exact(client, app, code, "Bag as Bin", "Bin", (imported, "type shapes:Store<type E, usize N := 1>"), docs)
             exact(client, app, code, "Wrap<L>", "Wrap",
-                  ("import type shapes:Wrap<type W> = Bag<W>", "Wrap<L> = shapes:Store<L, 1usize>"))
+                  ("import type shapes:Wrap<type W> = Bag<W>", "Wrap<L> = shapes:Store<L, 1usize>"), layout=applied)
             for snippet in ("Bin<U> a", "Bin<U> b", "Bin<U>:make"):
-                exact(client, app, code, snippet, "Bin", (imported, "Bin<U> = shapes:Store<U, 1usize>"), docs)
+                exact(client, app, code, snippet, "Bin", (imported, "Bin<U> = shapes:Store<U, 1usize>"), docs,
+                      layout=applied if ":" not in snippet else None)
             exact(client, app, code, "Bin<U> b", "b", ("(local) Bin<U> b", "Bin<U> = shapes:Store<U, 1usize>"))
             exact(client, app, code, "b.get()", "b", ("(local) Bin<U> b", "Bin<U> = shapes:Store<U, 1usize>"))
             for name in ("Bin", "Wrap", "Local", "Again"):
@@ -131,13 +133,14 @@ void concrete(i32 x) {
                       ("E Store<E, N>:get(self)", "E = U\nN = 1\nBin<U> = shapes:Store<U, 1usize>"), "Returns the value.")
             exact(client, app, code, "pair.last()", "last",
                   ("B Tuple<A, B>:last(self)", "A = U\nB = U\nMatch<U> = shapes:Tuple<U, U>"))
-            exact(client, app, code, "Byte sample", "Byte", "type Byte = u8")
+            exact(client, app, code, "Byte sample", "Byte", "type Byte = u8", layout=(1, 1))
             exact(client, app, code, "Byte sample", "sample", ("(local) Byte sample", "Byte = u8"))
             exact(client, app, code, "Bin<i32>:make", "make",
                   ("Store<E, N> Store<E, N>:make(E x)", "E = i32\nN = 1\nBin<i32> = shapes:Store<i32, 1usize>"), "Creates a store.")
-            exact(client, app, code, "Bytes<auto>", "Bytes", ("import type shapes:Bytes<usize N := 2> = u8[N]", "Bytes<auto> = u8[2]"))
+            exact(client, app, code, "Bytes<auto>", "Bytes",
+                  ("import type shapes:Bytes<usize N := 2> = u8[N]", "Bytes<auto> = u8[2]"), layout=(2, 1))
             exact(client, app, code, "Again<\n", "Again",
-                  ("import type shapes:Again = Wrap", "Again<\n        U\n    > = shapes:Store<U, 1usize>"))
+                  ("import type shapes:Again = Wrap", "Again<\n        U\n    > = shapes:Store<U, 1usize>"), layout=applied)
             for snippet, word in (("Dynamic<N> data", "Dynamic"), ("Dynamic<N> input", "Dynamic"),
                                   ("Dynamic<N> input", "input"), ("Dynamic<N> returns", "Dynamic"),
                                   ("More<N> copy", "More"), ("More<N> buffer", "More"), ("More<N> buffer", "buffer"),

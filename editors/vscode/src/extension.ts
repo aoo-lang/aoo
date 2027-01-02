@@ -4,6 +4,7 @@ import * as vscode from "vscode";
 import { FoldingRangeRequest, State } from "vscode-languageclient/node";
 
 import { AooLanguageClient, type LogLevel } from "./languageServer";
+import { MemoryLayoutPanel } from "./memoryLayout";
 
 import { runProgram, type ProgramInfo, type RunInfo } from "./run";
 
@@ -53,6 +54,7 @@ export function activate(context: vscode.ExtensionContext) {
     // VS Code can report only the parent event for directory operations.
     const structure = vscode.workspace.createFileSystemWatcher("**", false, true, false);
     const output = vscode.window.createOutputChannel("AOO");
+    const memoryLayout = new MemoryLayoutPanel(context.extensionUri, () => client);
     let revision = 0;
 
     async function refresh() {
@@ -103,6 +105,7 @@ export function activate(context: vscode.ExtensionContext) {
                 if (event.newState !== State.Running) status.hide();
                 else void server.start().then(() => {
                     if (client !== server || server.state !== State.Running) return;
+                    memoryLayout.refresh();
                     // Running precedes provider registration. Once ready, invalidate
                     // sticky scroll's initial indentation model for all visible editors.
                     for (const { document } of vscode.window.visibleTextEditors) {
@@ -144,7 +147,12 @@ export function activate(context: vscode.ExtensionContext) {
     }
 
     context.subscriptions.push(
-        contents, structure, output, status,
+        contents, structure, output, status, memoryLayout,
+        contents.onDidChange(() => memoryLayout.refresh()),
+        structure.onDidCreate(() => memoryLayout.refresh()),
+        structure.onDidDelete(() => memoryLayout.refresh()),
+        vscode.workspace.onDidChangeTextDocument(event => memoryLayout.change(event)),
+        vscode.workspace.onDidCloseTextDocument(() => memoryLayout.refresh()),
         vscode.workspace.onDidGrantWorkspaceTrust(start),
         vscode.workspace.onDidChangeWorkspaceFolders(start),
         vscode.workspace.onDidChangeConfiguration(event => {
@@ -159,7 +167,10 @@ export function activate(context: vscode.ExtensionContext) {
                 void server.start().then(async () => {
                     if (client !== server) return;
                     await server.sendNotification("workspace/didChangeConfiguration", { settings: configuration });
-                    if (programsChanged) await refresh();
+                    if (programsChanged) {
+                        memoryLayout.refresh();
+                        await refresh();
+                    }
                 }).catch(error => {
                     if (client === server) output.appendLine(String(error));
                 });
@@ -182,6 +193,11 @@ export function activate(context: vscode.ExtensionContext) {
         }),
         structure.onDidCreate(refreshActiveFile),
         structure.onDidDelete(refreshActiveFile),
+        command("aoo.showMemoryLayout", (_server, doc) => {
+            const editor = vscode.window.activeTextEditor;
+            if (editor?.document === doc) memoryLayout.show(doc, editor.selection.active);
+            return Promise.resolve();
+        }),
         command("aoo.selectProgram", async (server, doc) => {
             const uri = doc.uri.toString();
             const info = await server.sendRequest<ProgramInfo>("aoo/programs", { uri });
@@ -197,6 +213,7 @@ export function activate(context: vscode.ExtensionContext) {
             );
             if (!choice || choice.label === info.selected) return;
             await server.sendRequest("aoo/selectProgram", { uri, name: choice.label });
+            memoryLayout.refresh();
             await refresh();
         }),
         command("aoo.run", async (server, doc) => {

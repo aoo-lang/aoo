@@ -1,0 +1,55 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "AOO memory layout response",
+    "description": "The response to aoo/memoryLayout. Byte counts are decimal strings to preserve the target's full object size in JavaScript.",
+    "type": ["object", "null"],
+    "properties": {
+        "status": { "enum": ["ready", "choose", "unavailable", "missing"] },
+        "subject": { "type": "string" },
+        "name": { "type": "string" },
+        "target": { "type": "string" },
+        "instances": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "instance": { "type": "string" },
+        "message": { "type": "string" },
+        "size": { "$ref": "#/$defs/bytes" },
+        "alignment": { "type": "integer", "minimum": 1 },
+        "padding": { "$ref": "#/$defs/bytes" },
+        "rows": { "type": "array", "items": { "$ref": "#/$defs/row" } }
+    },
+    "required": ["status"],
+    "additionalProperties": false,
+    "allOf": [
+        {
+            "if": { "properties": { "status": { "const": "ready" } } },
+            "then": { "required": ["subject", "name", "target", "instances", "instance", "size", "alignment", "padding", "rows"] }
+        },
+        {
+            "if": { "properties": { "status": { "const": "choose" } } },
+            "then": { "required": ["subject", "name", "target", "instances"] }
+        },
+        {
+            "if": { "properties": { "status": { "enum": ["unavailable", "missing"] } } },
+            "then": { "required": ["message"] }
+        }
+    ],
+    "$defs": {
+        "bytes": { "type": "string", "pattern": "^(0|[1-9][0-9]*)$" },
+        "row": {
+            "type": "object",
+            "properties": {
+                "key": { "type": "string" },
+                "name": { "type": "string" },
+                "type": { "type": "string" },
+                "offset": { "$ref": "#/$defs/bytes", "description": "Offset relative to the outermost type." },
+                "size": { "$ref": "#/$defs/bytes" },
+                "kind": { "enum": ["part", "padding", "variant"] },
+                "depth": { "type": "integer", "minimum": 0 },
+                "note": { "type": "string" },
+                "expandable": { "type": "boolean" },
+                "expanded": { "type": "boolean" }
+            },
+            "required": ["key", "name", "type", "offset", "size", "kind", "depth", "note", "expandable", "expanded"],
+            "additionalProperties": false
+        }
+    }
+}

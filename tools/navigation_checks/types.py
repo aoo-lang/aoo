@@ -204,6 +204,8 @@ def builtin_types(compiler: Path, root: Path) -> None:
         "bool": "A 1-byte Boolean type with the values `true` and `false`.",
         "void": "A 0-byte type with no values.",
     }
+    sizes = {**{f"{prefix}{width}": width // 8 for prefix in ("u", "i") for width, _ in unsigned},
+             "usize": 8, "isize": 8, "f32": 4, "f64": 8, "bool": 1, "void": 0}
     code = "\n".join(f"type Alias_{name} = {name};" for name in descriptions) + """
 type Cell<type T> { public T value; }
 type UIntCell = Cell<u32>;
@@ -229,14 +231,16 @@ void unresolved() { auto unknown = missing; }
             issues = client.diagnostics(path)
             check({item["code"] for item in issues} == {"type.unknown-name"}, repr(issues))
             for name, docs in descriptions.items():
-                exact(client, path, code, f"= {name};", name, name, docs, plaintext=plaintext)
+                exact(client, path, code, f"= {name};", name, name, docs, plaintext=plaintext,
+                      layout=(sizes[name], max(1, sizes[name])))
             for snippet, name in (("Cell<u32>", "u32"), ("Cell<void>", "void"), ("u32:type:size", "u32"),
                                   ("u32 ==", "u32"), ("== u32", "u32")):
-                exact(client, path, code, snippet, name, name, descriptions[name], plaintext=plaintext)
+                exact(client, path, code, snippet, name, name, descriptions[name], plaintext=plaintext,
+                      layout=(sizes[name], max(1, sizes[name])))
             for snippet in ("^ halt", "[]^()"):
                 exact(client, path, code, snippet, "^", "^",
                       "The ear of a manul that has gone into hiding and will not come back. A function with this return type never returns.",
-                      plaintext=plaintext)
+                      plaintext=plaintext, layout=(0, 1))
             for snippet, word, signature, docs in (
                 ("auto answer", "auto", "auto = Alias_u32", ""),
                 ("auto unknown", "auto", "auto", "The type is inferred from context."),
@@ -284,14 +288,14 @@ void sample(~i64 fe, i64 size) {
         styles: dict[tuple[int, int], set[str]] = {}
         marked = token_map(client, path.as_uri(), code, styles)
 
-        def role(snippet: str, word: str, kind: str, signature: str, docs: str = "") -> None:
+        def role(snippet: str, word: str, kind: str, signature: str, docs: str = "", *, layout: tuple[int, int] | None = None) -> None:
             pos = point(code, code.index(snippet) + snippet.index(word))
             site = pos["line"], pos["character"]
             check(site in marked and marked[site].kind == kind, f"{snippet}: {marked.get(site)}")
-            exact(client, path, code, snippet, word, signature, docs)
+            exact(client, path, code, snippet, word, signature, docs, layout=layout)
 
         role("dup = void", "void", "aooLiteral", "dup = void", "Disables duplication of this type.")
-        role("T == void", "void", "type", "void", "A 0-byte type with no values.")
+        role("T == void", "void", "type", "void", "A 0-byte type with no values.", layout=(0, 1))
         for snippet in ("i32*? p = void", "p == void"):
             role(snippet, "void", "aooLiteral", "(literal) i32*? = void",
                  "The null value of a nullable pointer. It points to no object.")

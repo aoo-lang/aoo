@@ -1,0 +1,91 @@
+import std:{container:Array, io:println, text:String};
+import module std:json;
+
+type Part { public u8 flag; public u64 value; }
+type Packet { public u8 head; public Part detail; public u16 tail; }
+type Tuple<type... Ts> [ public Ts... items; ]
+type Packed = Tuple<u8, u64, u16>;
+type Unused<type T> { T item; }
+type Single<type T> { T item; }
+type Only = Single<u32>;
+type Several<type T> { T item; }
+type Small = Several<u8>;
+type Large = Several<u64>;
+enum Reply as u8 { Empty = 1, Data(Part) = 5 }
+enum Overlay as void { Byte(u8), Wide(u64) }
+trait Reader { u64 read(self); }
+type Slice = u8[];
+type Callback = u64();
+type Object = Reader*;
+type Captures = [u8, u64]u64();
+type Stream = u64~>void;
+type Batch = Packet[2];
+type Zero = u64[0];
+type ClosedRange = u32..=u32;
+type Buffer = Array<u64>;
+type Value = json:Json;
+
+type Source {
+    public u64 value;
+    trait Reader { u64 read(self) => self.value; }
+}
+
+u64~>void numbers() {
+    yield 42;
+}
+
+void measure<type T>(u8[] name) => println(name, " ", T:type:size, " ", T:type:align);
+
+void fields<type T>(u8[] name) {
+    for (auto field in T:type:fields) println(name, " ", field:index, " ", field:offset, " ", field:Type:type:size);
+}
+
+i32 main() {
+    measure<Packet>("Packet"); fields<Packet>("Packet.fields");
+    measure<Part>("Part"); fields<Part>("Part.fields");
+    measure<Packed>("Packed"); fields<Packed>("Packed.fields");
+    measure<Reply>("Reply");
+    measure<Overlay>("Overlay");
+    measure<Slice>("Slice");
+    measure<Callback>("Callback");
+    measure<Object>("Object");
+    measure<Captures>("Captures");
+    measure<Stream>("Stream");
+    measure<Batch>("Batch");
+    measure<Zero>("Zero");
+    measure<ClosedRange>("ClosedRange"); fields<ClosedRange>("ClosedRange.fields");
+    measure<String>("String"); fields<String>("String.fields");
+    measure<Buffer>("Buffer"); fields<Buffer>("Buffer.fields");
+    measure<Value>("Value");
+
+    Packet packet = {head = 1, detail = {flag = 2, value = 3}, tail = 4};
+    usize base = &packet as usize;
+    println("Packet.addresses ", (&packet.head as usize) - base, " ", (&packet.detail.value as usize) - base,
+        " ", (&packet.tail as usize) - base);
+    Batch records = [{head = 0, detail = {flag = 0, value = 0}, tail = 0}, {head = 1, detail = {flag = 1, value = 1}, tail = 1}];
+    println("Batch.stride ", (&records[1] as usize) - (&records[0] as usize));
+    Reply reply = Data({flag = 7, value = 42});
+    auto raw = &reply as void* as u8*;
+    if (raw[0] != 5 || raw[8] != 7 || *((raw + 16) as void* as u64*) != 42) return 1;
+    Overlay overlay = Wide(0x3132);
+    if (*(&overlay as void* as u64*) != 0x3132) return 2;
+    u8[3] bytes = [1, 2, 3];
+    Slice view = bytes[..];
+    auto sliceWords = &view as void* as usize*;
+    if (sliceWords[0] != (view.ptr() as usize) || sliceWords[1] != 3) return 3;
+    u8 flag = 17;
+    u64 count = 99;
+    Captures closure = [flag, count] u64 () => (flag as u64) + count;
+    auto closureBytes = &closure as void* as u8*;
+    if (closureBytes[8] != 17 || *((closureBytes + 16) as void* as u64*) != 99) return 4;
+    Callback callback = ([] u64 () => 42) as Callback;
+    auto functionWords = &callback as void* as usize*;
+    if (functionWords[0] == 0 || functionWords[1] != 0 || callback() != 42) return 5;
+    Source object = {value = 42};
+    Object reader = &object as Object;
+    auto traitWords = &reader as void* as usize*;
+    if (traitWords[0] != (&object as usize) || traitWords[1] == 0 || reader->read() != 42) return 6;
+    Stream sequence = numbers();
+    if (*(&sequence as void* as usize*) == 0) return 7;
+    return 0;
+}
