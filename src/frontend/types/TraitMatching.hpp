@@ -1155,7 +1155,9 @@ namespace AOO::Frontend {
             frame.trait = trait;
             auto* caller = std::exchange(current, &frame);
             auto scope = std::exchange(local, {});
-            const auto id = type(field.file, std::get<FieldRequirementDecl>(syntaxOf(field)).type);
+            const auto written = std::get<FieldRequirementDecl>(syntaxOf(field)).type;
+            const auto id = type(field.file, written);
+            checker().checkVoidStorage(field.file, written, id, "field");
             current = caller;
             local = std::move(scope);
             return id;

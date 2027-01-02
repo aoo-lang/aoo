@@ -19,13 +19,22 @@ Result<u8, Owned> increment(~Result<u8, Owned> input) {
 }
 
 u8 answer() => 42;
+
+bool present(Option<void> option) => match option {
+    Some => true;
+    None => false;
+};
+
+bool succeeded<type E>(Result<void, E> result) => match result {
+    Ok => true;
+    Err(_error) => false;
+};
+
 i32 checkValues() {
     Option<void> nothing = Option<void>:Some;
-    if void read = nothing {}
-    else return 1;
+    if (!present(nothing)) return 1;
     Result<void, u8> done = Result<void, u8>:Ok;
-    if void read = done {}
-    else return 2;
+    if (!succeeded(done)) return 2;
     Result<u8, void> failed = Result<u8, void>:Err;
     if u8 value = failed { if (value == 0) return 3; return 4; }
     Option<u8> absent = Option<u8>:None;
@@ -91,12 +100,10 @@ i32 checkCloning() {
     };
     Result<void, void> ok = Result<void, void>:Ok;
     Result<void, void> okCopy = Clone:clone(ok);
-    if void payload = okCopy {}
-    else return 66;
-    Option<void> present = Option<void>:Some;
-    Option<void> presentCopy = Clone:clone(present);
-    if void payload = presentCopy {}
-    else return 67;
+    if (!succeeded(okCopy)) return 66;
+    Option<void> option = Option<void>:Some;
+    Option<void> presentCopy = Clone:clone(option);
+    if (!present(presentCopy)) return 67;
 
     Pair<void, String>! pair = {second = String:new("pair")};
     Pair<void, String> pairCopy = Clone:clone(pair);

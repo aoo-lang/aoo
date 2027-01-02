@@ -114,10 +114,14 @@ i32 aggregateClone() {
     String copiedError = match ~errorCopy { Ok(number) { return 8; } Err(text) => text; };
     if (originalError != "problem" || copiedError != "problem" || &originalError[0] == &copiedError[0]) return 9;
 
-    if void payload = Clone:clone(Option<void>:Some) {}
-    else return 10;
-    if void payload = Clone:clone(Result<void, void>:Ok) {}
-    else return 11;
+    match Clone:clone(Option<void>:Some) {
+        Some {}
+        None { return 10; }
+    };
+    match Clone:clone(Result<void, void>:Ok) {
+        Ok {}
+        Err { return 11; }
+    };
     return 0;
 }
 

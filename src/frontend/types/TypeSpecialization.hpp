@@ -66,6 +66,7 @@ namespace AOO::Frontend {
                 const auto parameter = param.receiver ? receiverType : runtimeParameterType(file, param);
                 if (param.receiver && parameter == deferred) return deferred;
                 if (param.type && requireWrittenCallableType(file, *param.type, parameter, false) == error) return error;
+                if (param.type) checker().checkVoidStorage(file, *param.type, parameter, "parameter");
                 if (result.table.inferredArray(parameter)) return fail(param.at.source, "type.array-length", "A runtime parameter needs a fixed array length.");
                 if (!param.receiver && valueTypeAt(parameter, param.at.source) == error) return error;
                 const bool mut = writtenType && param.type ? callableMutableType(file, *param.type) : mutableParameter(file, param);
@@ -518,6 +519,151 @@ namespace AOO::Frontend {
                 if (found != local.applicationPatterns.end()) return found->second;
             }
             return bindingPattern(entry, actual);
+        }
+
+        inline bool voidType(ID type) const {
+            return result.table[result.table.valueType(type)].name == "void";
+        }
+
+        struct StorageDependencies {
+            std::set<Site> aliases;
+            std::set<SourceRange> ranges;
+            std::vector<SourceRange> fixedParameters;
+        };
+
+        inline bool storageAliasDependsOn(
+            DeclarationRef ref, const AliasDecl& alias, FileID file, const ComptimeArgumentList* arguments, StorageDependencies& state
+        ) {
+            const auto fixed = alias.parameters && arguments && std::ranges::none_of(arguments->items, [&](const auto& item) {
+                const auto* argument = std::get_if<ComptimeArgument>(&item);
+                return !argument || (argument->value && storageDependsOn(file, *argument->value, state));
+            });
+            const Site site{ref.file, ref.declaration.index};
+            if (!state.aliases.insert(site).second) return true;
+            const auto outerParameters = state.fixedParameters.size();
+            if (fixed) {
+                for (const auto& param : alias.parameters->items)
+                    if (param.name) state.fixedParameters.push_back(param.name->at.source);
+                if (std::ranges::any_of(alias.parameters->items, [&](const auto& param) {
+                    return std::ranges::any_of(param.defaults, [&](auto value) { return storageDependsOn(ref.file, value, state); });
+                })) state.fixedParameters.resize(outerParameters);
+            }
+            const auto dependent = storageDependsOn(ref.file, alias.target, state);
+            state.fixedParameters.resize(outerParameters);
+            state.aliases.erase(site);
+            return dependent;
+        }
+
+        inline bool storageRangeDependsOn(SourceRange at, StorageDependencies& state) {
+            if (!state.ranges.insert(at).second) return true;
+            const auto& uses = typedUses.at(at.file);
+            auto use = std::ranges::lower_bound(uses, at.begin, {}, [](const NameUse* name) { return name->range.begin; });
+            const auto dependent = std::ranges::any_of(std::ranges::subrange(use, uses.end())
+                | std::views::take_while([&](const NameUse* name) { return name->range.begin < at.end; }), [&](const NameUse* name) {
+                const auto binding = *name->target.binding;
+                if (std::ranges::any_of(state.fixedParameters, [&](SourceRange fixed) { return fixed == binding; })) return false;
+                if (name->target.kind == "comptime-parameter" || name->target.kind == "pack") return true;
+                const auto& handles = names.at(binding.file).reflectionBindings;
+                if (const auto handle = handles.find(binding.begin); handle != handles.end())
+                    return storageRangeDependsOn(handle->second.pack, state);
+                if (const auto* ref = identity(name)) {
+                    const auto* alias = std::get_if<AliasDecl>(&syntaxOf(*ref));
+                    if (alias && !alias->trait && !alias->parameters)
+                        return storageAliasDependsOn(*ref, *alias, at.file, nullptr, state);
+                }
+                const auto pattern = bindingPattern(name, inferred);
+                if (pattern != inferred && pattern != error && !concreteType(pattern)) return true;
+                const auto environment = this->environment(binding);
+                const Site site{binding.file, binding.begin};
+                const auto& sources = environment.bindings->storageBindingSources;
+                if (const auto source = sources.find(site); source != sources.end())
+                    return storageDependsOn(binding.file, source->second, state);
+                // Other local bindings can get their types from a pattern or
+                // capture. An instantiation alone does not prove independence.
+                const auto* instance = environment.instance;
+                return instance && environment.bindings->bindings.contains(site)
+                    && (!instance->arguments.empty() || (instance->owner && !result.table[*instance->owner].parts.empty())
+                        || (instance->trait && !result.table[*instance->trait].parts.empty()));
+            });
+            state.ranges.erase(at);
+            return dependent;
+        }
+
+        inline bool storageDependsOn(FileID file, TypeOrExpr written, StorageDependencies& state) {
+            if (const auto* id = std::get_if<TypeID>(&written)) {
+                const auto& syntax = ast(file).types[id->index].syntax;
+                if (const auto* group = std::get_if<GroupType>(&syntax)) return storageDependsOn(file, group->type, state);
+                if (const auto* qualifier = std::get_if<QualifierType>(&syntax);
+                    qualifier && interner.text(qualifier->qualifier) == "!")
+                    return storageDependsOn(file, qualifier->type, state);
+                if (const auto* of = std::get_if<TypeOf>(&syntax)) {
+                    const auto pattern = expressionPattern(file, of->expression);
+                    if (pattern.index > inferred.index && !concreteType(pattern)) return true;
+                }
+            } else {
+                const auto expr = ungroup(file, std::get<ExprID>(written));
+                const auto& syntax = ast(file).exprs[expr.index].syntax;
+                if (const auto* operand = std::get_if<TypeOperandExpr>(&syntax)) return storageDependsOn(file, operand->type, state);
+                if (const auto* postfix = std::get_if<PostfixExpr>(&syntax); postfix && interner.text(postfix->operation) == "!")
+                    return storageDependsOn(file, postfix->operand, state);
+                written = expr;
+            }
+            if (const auto* ref = identity(operandName(file, written))) {
+                const auto* alias = std::get_if<AliasDecl>(&syntaxOf(*ref));
+                if (alias && !alias->trait) return storageAliasDependsOn(*ref, *alias, file, checker().typeArguments(file, written), state);
+            }
+            return storageRangeDependsOn(operandRange(file, written), state);
+        }
+
+        // Concrete void alone is not proof: a use of an enclosing parameter can
+        // become void in just this instance, including through a reflection handle.
+        inline bool storageDependsOn(FileID file, TypeOrExpr written) {
+            StorageDependencies state;
+            return storageDependsOn(file, written, state);
+        }
+
+        inline void reportVoidStorage(SourceRange at, std::string_view role, bool iteration = false, std::string_view help = {}) {
+            const auto code = iteration ? "type.iteration-type" : "type.void-storage";
+            if (std::ranges::any_of(result.diagnostics, [&](const Diagnostic& item) {
+                return item.code == code && item.range == at;
+            })) return;
+            if (iteration) fail(at, code, "A loop binding cannot be declared with the type void.");
+            else fail(at, code, "This type is always `void`, so the " + std::string(role) + " would hold nothing.", std::string(help));
+        }
+
+        inline bool checkVoidStorage(
+            FileID file, TypeOrExpr written, ID actual, std::string_view role, bool iteration = false, std::string_view help = {}
+        ) {
+            if (!voidType(actual) || index.cImports.translatedFiles.contains(file) || storageDependsOn(file, written))
+                return false;
+            reportVoidStorage(operandRange(file, written), role, iteration, help);
+            return true;
+        }
+
+        inline std::string_view aliasedVoidStorage(ID type, bool arrays = true) const {
+            std::set<ID> checked;
+            const auto visit = [&](this const auto& visit, ID part) -> std::string_view {
+                const auto& shape = result.table[part];
+                switch (shape.form) {
+                    case TypeForm::Function: case TypeForm::Closure:
+                        if (std::ranges::any_of(shape.parts | std::views::drop(1), [&](ID parameter) { return voidType(parameter); }))
+                            return "parameter";
+                        break;
+                    case TypeForm::Array:
+                        if (arrays && voidType(shape.parts.front())) return "array element";
+                        break;
+                    case TypeForm::Mutable: case TypeForm::Pointer: case TypeForm::Nullable: case TypeForm::Slice:
+                    case TypeForm::Iterator:
+                    case TypeForm::Nominal: case TypeForm::Trait:
+                        break;
+                    default: return {};
+                }
+                if (!checked.insert(part).second) return {};
+                for (auto child : shape.parts) if (const auto role = visit(child); !role.empty()) return role;
+                for (auto capture : shape.captures) if (const auto role = visit(capture); !role.empty()) return role;
+                return {};
+            };
+            return visit(type);
         }
 
         // Keep the arguments written on an implementation. Specializing its

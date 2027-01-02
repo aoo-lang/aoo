@@ -239,6 +239,7 @@ namespace AOO::Frontend {
                 auto symbolic = result.table[pattern];
                 for (const auto& capture : lambda.captures.items) {
                     auto declared = capture.type ? type(file, *capture.type) : inferred;
+                    if (capture.type) checker().checkVoidStorage(file, *capture.type, declared, "capture");
                     auto value = deferred;
                     const bool deduced = result.table.valueType(declared) == inferred;
                     auto original = capture.type ? writtenPattern(file, *capture.type, declared) : inferred;
@@ -259,6 +260,8 @@ namespace AOO::Frontend {
                     shape.captures.push_back(binding.type);
                     symbolic.captures.push_back(binding.pattern);
                     bind(capture.name, binding);
+                    if (!deduced && capture.type) rememberStorageBinding(capture.name, *capture.type);
+                    else if (capture.initializer) rememberStorageBinding(capture.name, *capture.initializer);
                 }
                 callable = result.table.intern(std::move(shape));
                 pattern = result.table.intern(std::move(symbolic));
@@ -272,6 +275,7 @@ namespace AOO::Frontend {
                 const auto& param = lambda.parameters.items[i];
                 const Expected parameter{parts[i + 1], patterns[i + 1]};
                 bind(param.name, bindingType(parameter, mutableParameter(file, param)));
+                if (param.type) rememberStorageBinding(param.name, *param.type);
                 for (auto value : param.defaults) checkDefault(file, value, parameter);
             }
             const auto saved = std::exchange(wrapping, false);

@@ -232,6 +232,7 @@ namespace AOO::Frontend {
             std::set<Key> active;
             std::set<Key> initialized;
             std::map<Site, ID> bindingPatterns;
+            std::map<Site, TypeOrExpr> storageBindingSources;
             std::map<std::tuple<FileID, std::size_t, ExpansionPath>, ID> expressionPatterns, applicationPatterns;
             std::set<std::tuple<FileID, std::size_t, ExpansionPath>> variantOnlyExpressions;
             std::set<Site> variantOnlyBindings;
@@ -359,6 +360,12 @@ namespace AOO::Frontend {
         }
 
         inline Scope& scope(SourceRange at) { return *environment(at).bindings; }
+
+        inline void rememberStorageBinding(const std::optional<SpelledName>& name, TypeOrExpr source) {
+            if (!current || !name) return;
+            const auto at = name->at.source;
+            scope(at).storageBindingSources.insert_or_assign(Site{at.file, at.begin}, source);
+        }
 
         inline void rememberBindingConstant(SourceRange at, ID value) {
             auto* frame = environment(at).instance;

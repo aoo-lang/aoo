@@ -70,6 +70,9 @@ from type_checks.value_if_blocks import (
     check_nested_break_values, check_selected_compiler_errors, check_value_if_blocks, check_value_if_diagnostics,
 )
 from type_checks.void_mutable_views import check_void_mutable_views
+from type_checks.void_declarations import (
+    dependent_void_declarations, void_conditional_unwrap, void_unwrap_runtime, written_void_declarations,
+)
 from type_checks.reflection import check_reflection_errors, check_reflection_records
 from type_checks.rules import (
     type_cases,
@@ -155,6 +158,10 @@ def main() -> None:
         task(check_value_if_diagnostics, executable),
         task(check_nested_break_values, executable),
         task(check_void_mutable_views, executable),
+        task(written_void_declarations, executable),
+        task(dependent_void_declarations, executable),
+        task(void_conditional_unwrap, executable),
+        isolated(void_unwrap_runtime, executable),
         task(check_field_packs, executable),
         *type_cases(executable),
         task(check_type_depth, executable),

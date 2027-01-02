@@ -684,6 +684,14 @@ namespace AOO::Frontend {
                     return diagnostic.code == "type.unknown-name" && dependentShortNames.contains(at) && !reported.insert(at).second;
                 });
             }
+            std::set<SourceRange> invalidVoidStorage;
+            for (const auto& diagnostic : result.diagnostics)
+                if (diagnostic.code == "type.void-storage" || diagnostic.code == "type.iteration-type")
+                    invalidVoidStorage.insert(diagnostic.originalRange.value_or(diagnostic.range));
+            if (!invalidVoidStorage.empty())
+                std::erase_if(result.diagnostics, [&](const Diagnostic& issue) {
+                    return issue.code == "type.redundant-void-mutability" && invalidVoidStorage.contains(issue.range);
+                });
             finishInstantiationPaths();
             return std::move(result);
         } catch (const InstantiationLimit& limit) {
@@ -1322,20 +1330,34 @@ namespace AOO::Frontend {
             const auto source = constantExpression(file, head.condition, fixedType(deferred));
             if (!head.type) { condition(file, head.condition, source); return; }
             const auto declared = type(file, *head.type);
+            checkVoidStorage(file, *head.type, declared, "variable", false,
+                "Use `match` to test whether the value represents success or failure.");
             const auto want = result.table.valueType(declared);
             if (result.table[source].name == "^") {
                 bind(head.name, bindingType(fixedType(want == inferred ? source : declared), writtenMutableType(file, *head.type)));
                 return;
             }
             std::vector<DeclarationRef> failures;
-            const auto success = successType(head.at.source, {source, expressionPattern(file, head.condition)}, failures);
-            if (result.table[success.type].name == "void" && want == inferred) {
+            auto pattern = expressionPattern(file, head.condition);
+            const auto operand = ungroup(file, head.condition);
+            if (source.index > inferred.index && readRecord(file, operand).builtin == "iterator-resume") {
+                const auto& call = std::get<CallExpr>(ast(file).exprs[operand.index].syntax);
+                const auto& iterator = result.table[expressionPattern(file, call.callee)];
+                if (iterator.form == TypeForm::Iterator) {
+                    auto step = result.table[source];
+                    step.parts = iterator.parts;
+                    pattern = result.table.intern(std::move(step));
+                }
+            }
+            const auto success = successType(head.at.source, {source, pattern}, failures);
+            if (voidType(success.type) && voidType(success.pattern) && want == inferred) {
                 fail(head.at.source, "type.unwrap-binding", "This success variant has no payload to bind.");
             }
             else if (!result.table.accepts(want, success.type, false)) fail(head.at.source, "type.unwrap-binding", "The success value does not match the declared binding type.");
             record(file, head.condition).unwrapBindingPayload = success.type;
             const auto binding = want == inferred ? success : Expected{declared, writtenPattern(file, *head.type, declared)};
             bind(head.name, bindingType(binding, writtenMutableType(file, *head.type)));
+            rememberStorageBinding(head.name, want == inferred ? TypeOrExpr{head.condition} : TypeOrExpr{*head.type});
         }
 
         inline ID checkIterator(FileID file, StmtID id, const IteratorFor& head) {
@@ -1750,9 +1772,11 @@ namespace AOO::Frontend {
                 }
                 if (elements.size() != 1) continue;
                 const auto binding = elements.front();
+                if (param.type) checkVoidStorage(file, *param.type, binding, "parameter");
                 if (param.type) requireType(file, *param.type, binding, RequiredOperation::Signature, binding == error);
                 const auto pattern = param.type ? writtenPattern(file, *param.type, binding) : selfPattern(binding);
                 bind(param.name, bindingType({binding, pattern}, mut));
+                if (param.type) rememberStorageBinding(param.name, *param.type);
                 for (auto value : param.defaults) checkParameterDefault(value, {binding, pattern});
             }
             if (fn.body) {

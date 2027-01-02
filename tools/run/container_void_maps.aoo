@@ -1,9 +1,9 @@
 import std:{Clone, Option, Pair, container:{Entry, Map, HashMap, SortedMap}, io:eprintln};
 
-bool present(~Option<void> option) {
-    if (void payload = option) return true;
-    return false;
-}
+bool present(~Option<void> option) => match option {
+    Some => true;
+    None => false;
+};
 
 i32 voidMap<Clone M>() {
     M! map = M:new();

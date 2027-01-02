@@ -1,5 +1,5 @@
 import module std:json;
-import std:{Result, Tuple, text:String, json:{FromJson, Json, JsonError, JsonReadOptions}};
+import std:{Result, Tuple, container:Map, text:String, json:{FromJson, Json, JsonError, JsonReadOptions}};
 import "C":{captureAllocations, captureReleases, startCountingCaptureAllocations};
 
 u32! history = 0;
@@ -55,6 +55,11 @@ public:
 
 type Fixed<type T> = T[2];
 
+bool fixedArray<type T>(u8[] text) {
+    Fixed<T> _array = json:parse<Fixed<T>>(text) else return false;
+    return true;
+}
+
 bool failed<type T>(~Result<T, JsonError> result, u8[] message) {
     match ~result {
         Ok(value) { return false; }
@@ -86,6 +91,8 @@ i32 main() {
     Tuple<void, u8> tuple = json:parse<Tuple<void, u8>>("[null,19]") else return 14;
     auto [void, second] = tuple;
     if (second != 19) return 15;
-    Fixed<void> array = json:parse<Fixed<void>>("[null,null]") else return 16;
+    if (!fixedArray<void>("[null,null]")) return 16;
+    Map<String, void> map = json:parse<Map<String, void>>("{\"a\":null}") else return 17;
+    if (map.len() != 1 || map.get("a") == void) return 18;
     return 42;
 }

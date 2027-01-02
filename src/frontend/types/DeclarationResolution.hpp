@@ -196,7 +196,16 @@ namespace AOO::Frontend {
                 if (const auto* expr = std::get_if<ExprID>(&name->node)) return syntax(*expr);
             }
             const auto* alias = std::get_if<AliasDecl>(&syntaxOf(*ref));
-            if (alias && !alias->trait) rememberAlias(*name, value);
+            if (alias && !alias->trait) {
+                rememberAlias(*name, value);
+                if (const auto role = checker().aliasedVoidStorage(value); !role.empty() && !index.cImports.translatedFiles.contains(file)) {
+                    std::optional<TypeOrExpr> operand;
+                    if (const auto* type = std::get_if<TypeID>(&name->node)) operand = *type;
+                    else if (const auto* expr = std::get_if<ExprID>(&name->node)) operand = *expr;
+                    if (operand && !checker().storageDependsOn(file, *operand))
+                        checker().reportVoidStorage(operandRange(file, *operand), role);
+                }
+            }
             return value;
         }
 
@@ -331,7 +340,10 @@ namespace AOO::Frontend {
             else if (!checker().requirements(params, values, args.at.source, owner, trait)) return error;
             recordComptimeDefaults(defaults, values);
             const auto target = aliasTarget(ref, alias, definition, values, args.at.source);
-            if (current && activeTypeAliases.empty() && target.index > inferred.index) {
+            // A nested alias that introduces void storage also needs its written
+            // argument pattern to tell specialization from an explicit void.
+            if (current && target.index > inferred.index && (activeTypeAliases.empty() || checker().voidType(target)
+                || !checker().aliasedVoidStorage(target, false).empty())) {
                 for (std::size_t i = 0; i < patterns.size(); ++i)
                     if (patterns[i] == deferred) patterns[i] = values[i];
                 if (patterns != values) {
@@ -572,6 +584,7 @@ namespace AOO::Frontend {
             else if (const auto* fields = std::get_if<FieldDecl>(&syntax)) {
                 const auto previous = std::exchange(readingPackPattern, fields->pack);
                 answer = valueTypeAt(checker().type(file, fields->type), ast(file).types[fields->type.index].source);
+                checker().checkVoidStorage(file, fields->type, answer, "field");
                 readingPackPattern = previous;
             }
             else if (const auto* vars = std::get_if<VariableDecl>(&syntax)) {
@@ -579,6 +592,7 @@ namespace AOO::Frontend {
                 if (!item.comptimeParameters) {
                     const bool mut = writtenMutableType(file, vars->type);
                     answer = bindingType(valueTypeAt(checker().type(file, vars->type), ast(file).types[vars->type.index].source), mut);
+                    checker().checkVoidStorage(file, vars->type, answer, "variable");
                     const auto value = result.table.valueType(answer);
                     if (value == inferred || result.table.inferredArray(value)) {
                         state.initialized.insert(key);

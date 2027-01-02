@@ -119,8 +119,11 @@ namespace AOO::Frontend {
             }
             // Payload types can refer to discriminants of this enum.
             for (const auto& entry : decl.body.variants)
-                if (const auto* item = std::get_if<Variant>(&entry); item && item->payload)
-                    layout.payloadTypes[{file, item->payload->index}] = specializeType(enumType, type(file, *item->payload), item->at.source);
+                if (const auto* item = std::get_if<Variant>(&entry); item && item->payload) {
+                    const auto written = type(file, *item->payload);
+                    checker().checkVoidStorage(file, *item->payload, written, "variant payload");
+                    layout.payloadTypes[{file, item->payload->index}] = specializeType(enumType, written, item->at.source);
+                }
             if (!untagged) return;
             for (auto member : members->destructors)
                 fail(ast(member.file).decls[member.declaration.index].source, "type.untagged-destructor", "An enum without a tag cannot declare a destructor.");
@@ -533,6 +536,14 @@ namespace AOO::Frontend {
                     for (auto child : enumeration->body.members) declaration(file, child, body);
                 }
             }
+            else if (body && std::holds_alternative<TraitDecl>(syntax)) {
+                if (const auto trait = traits.find({file, id.index}); trait != traits.end())
+                    for (auto field : trait->second.fields) {
+                        if (mentionsSelf(field)) continue;
+                        const auto written = std::get<FieldRequirementDecl>(syntaxOf(field)).type;
+                        checker().checkVoidStorage(field.file, written, type(field.file, written), "field");
+                    }
+            }
             else if (const auto* d = std::get_if<DestructorDecl>(&syntax); d && body && checksBody(ref)) {
                 auto owner = ownerType(file, id);
                 bind(d->receiver, bindingType({owner, ownerPattern(owner)}, d->mutableReceiver));
@@ -648,6 +659,7 @@ namespace AOO::Frontend {
                     const bool deduced = current && body && result.table.valueType(type(file, vars->type)) == inferred;
                     const auto pattern = deduced ? expressionPattern(file, item.initializer) : writtenPattern(file, vars->type, declaredType);
                     bind(item.name, bindingType({declaredType, pattern}, writtenMutableType(file, vars->type)));
+                    if (body) rememberStorageBinding(item.name, deduced ? TypeOrExpr{item.initializer} : TypeOrExpr{vars->type});
                     if (deduced && item.name && (!local.variantOnlyExpressions.empty() || !local.variantOnlyBindings.empty())) {
                         const auto at = item.name->at.source;
                         auto& variantOnly = scope(at).variantOnlyBindings;

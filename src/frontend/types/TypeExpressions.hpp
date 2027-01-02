@@ -253,7 +253,9 @@ namespace AOO::Frontend {
                     if (const auto index = packIndex(file, *array, pack)) return result.table[pack].parts[*index];
                     return error;
                 }
-                return arrayType(file, typeArgument(file, array->operand), array->index);
+                const auto element = typeArgument(file, array->operand);
+                checker().checkVoidStorage(file, array->operand, element, "array element");
+                return arrayType(file, element, array->index);
             }
             if (const auto* range = std::get_if<RangeExpr>(&node.syntax); range && range->first && range->last)
                 return rangeType(node.source, typeArgument(file, *range->first), typeArgument(file, *range->last), range->inclusive);
@@ -272,6 +274,7 @@ namespace AOO::Frontend {
                         return fail(arg.at.source, "type.callable-transfer-mutability", "A transfer parameter type cannot have a top-level !.");
                     shape.transfers.push_back(transfer);
                     const auto typed = requireWrittenCallableType(file, parameter, typeArgument(file, parameter), false);
+                    checker().checkVoidStorage(file, parameter, typed, "parameter");
                     if (typed.index <= inferred.index) return typed;
                     shape.parts.push_back(bindingType(typed, mut));
                     return typed;
@@ -401,6 +404,7 @@ namespace AOO::Frontend {
                     }
                 }
                 auto element = valueTypeAt(typeArgument(file, array->element), node.source);
+                checker().checkVoidStorage(file, array->element, element, "array element");
                 if (result.table[element].name == "^") return rejectWrittenNoreturnConstruct(node.source);
                 if (array->lengthParameter) {
                     if (!array->lengthParameter->name || element == error) return error;

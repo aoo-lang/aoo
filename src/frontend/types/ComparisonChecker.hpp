@@ -888,14 +888,16 @@ namespace AOO::Frontend {
                 bind(head.name, fixedType(error));
                 return;
             }
-            if (head.type && result.table[want].name == "void"
-                && !dependsOnParameter(ast(file).types[head.type->index].source)) {
-                badBinding("type.iteration-type", "A loop binding cannot be declared with the type void.");
+            if (head.type && checker().checkVoidStorage(file, *head.type, binding, "loop binding", true)) {
+                bind(head.name, fixedType(error));
                 return;
             }
             if (result.table[actual].name == "void" && result.table[pattern].name == "void") {
-                badBinding("type.iteration-type", "This iterator produces no value to bind. Use for void in iterable.");
-                return;
+                if (!checker().storageDependsOn(file, head.iterable)) {
+                    badBinding("type.iteration-type", "This iterator produces no value to bind. Use for void in iterable.");
+                    return;
+                }
+                pattern = deferred;
             }
             if (view && mut && result.table[element].form != TypeForm::Mutable
                 && !(result.table[actual].name == "void" && writtenMutable)) {
@@ -913,6 +915,7 @@ namespace AOO::Frontend {
                 pattern = writtenPattern(file, *head.type, binding);
             }
             bind(head.name, bindingType({inferredBinding ? actual : want, pattern}, mut));
+            checker().rememberStorageBinding(head.name, inferredBinding ? TypeOrExpr{head.iterable} : TypeOrExpr{*head.type});
         }
     };
 } // namespace AOO::Frontend

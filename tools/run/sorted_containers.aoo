@@ -14,6 +14,11 @@ u32[100]! dropped = [0; 100];
 u32! emptyDropped = 0;
 u32! comparisons = 0;
 
+bool present(Option<void> option) => match option {
+    Some => true;
+    None => false;
+};
+
 type Key {
     public u32 order, identity;
     ~self { dropped[self.identity]++; }
@@ -170,9 +175,7 @@ bool voidValues() {
     SortedMap<u32, void>! map = SortedMap<u32, void>:new();
     Option<void> inserted = map.insert(1, void);
     Option<void> replaced = map.insert(1, void);
-    if (void previous = inserted) return false;
-    if void previous = replaced {}
-    else return false;
+    if (present(inserted) || !present(replaced)) return false;
     if (map.len() != 1) return false;
     if (map.get(1) == void || map.getMut(1) == void || map.get(2) != void) return false;
     map.getOrInsert(2, void);
@@ -180,9 +183,7 @@ bool voidValues() {
     SortedMap<u32, void> copy = Clone:clone(map);
     Option<void> removed = map.remove(1);
     Option<void> missing = map.remove(1);
-    if void previous = removed {}
-    else return false;
-    if (void previous = missing) return false;
+    if (!present(removed) || present(missing)) return false;
     if (map.len() != 1 || copy.len() != 2) return false;
     usize! count = 0;
     for auto item in copy.intoEntries() {
