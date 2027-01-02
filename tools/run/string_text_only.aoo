@@ -29,5 +29,11 @@ i32 main() {
     String! source = String:new("TREE");
     String:toLowerCase(source!);
     if (source != "tree") return 13;
+    String! mixed = String:new("aBc xyz àb 中文 \x85\xA0\xFFz");
+    mixed.toUpperCase();
+    if (mixed != "ABC XYZ àB 中文 \x85\xA0\xFFZ") return 14;
+    String! empty = String:new("");
+    String:toUpperCase(empty!);
+    if (empty.len() != 0) return 15;
     return 42;
 }

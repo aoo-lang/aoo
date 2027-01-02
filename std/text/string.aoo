@@ -186,6 +186,13 @@ public:
         }
     }
 
+    /// Changes only ASCII lowercase letters to uppercase in place.
+    void toUpperCase(self!) {
+        for auto! byte in self.bytes! {
+            if (byte >= 'a' && byte <= 'z') byte -= 'a' - 'A';
+        }
+    }
+
     /// Hashes all bytes, including any embedded zeros, with the supplied seed.
     ///
     /// Equal bytes in a string, byte slice or byte array give the same hash.
