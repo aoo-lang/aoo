@@ -268,6 +268,16 @@ namespace AOO::Frontend {
         std::map<Site, GenericFunction> generics, typeParameters;
         std::set<Site> visitedParameterLists;
         std::map<ID, SourceRange> instantiationSites;
+        // A missing argument can be reached through a type whose syntax only occurs in a member.
+        std::map<ID, SourceRange> writtenTypeApplications;
+        std::map<ID, std::set<ID>> typeApplicationParents;
+        std::optional<ID> specializingType;
+        std::optional<SourceRange> evaluatingTypeSyntax;
+        struct MissingTypeApplication {
+            Site declaration;
+            std::set<ID> owners;
+        };
+        std::map<SourceRange, MissingTypeApplication> missingTypeApplications;
         struct InstantiationLimit {
             Diagnostic diagnostic;
         };
@@ -805,12 +815,62 @@ namespace AOO::Frontend {
             return id;
         }
 
+        inline std::optional<ID> typeApplicationParent(SourceRange at) const {
+            if (evaluatingTypeSyntax && at.file == evaluatingTypeSyntax->file
+                && evaluatingTypeSyntax->begin <= at.begin && at.end <= evaluatingTypeSyntax->end) return specializingType;
+            return {};
+        }
+
+        inline void recordTypeApplicationParent(ID type, ID parent) {
+            if (type != parent) typeApplicationParents[type].insert(parent);
+        }
+
+        inline void finishMissingTypeApplications() {
+            if (missingTypeApplications.empty()) return;
+            std::map<SourceRange, SourceRange> origins;
+            for (const auto& [site, missing] : missingTypeApplications) {
+                std::vector<ID> pending(missing.owners.begin(), missing.owners.end());
+                std::set<ID> visited;
+                std::optional<SourceRange> first;
+                bool recursive = false;
+                while (!pending.empty()) {
+                    const auto type = pending.back();
+                    pending.pop_back();
+                    if (!visited.insert(type).second) continue;
+                    recursive |= result.table[type].declaration == missing.declaration;
+                    if (const auto use = writtenTypeApplications.find(type); use != writtenTypeApplications.end())
+                        if (!first || use->second < *first) first = use->second;
+                    if (const auto parents = typeApplicationParents.find(type); parents != typeApplicationParents.end())
+                        pending.append_range(parents->second);
+                }
+                if (recursive && first) origins.emplace(site, *first);
+            }
+            // Keep dependent evaluation's failure cache and diagnostic slices intact until publication.
+            const auto missingArgument = [](const Diagnostic& issue) {
+                return issue.code == "type.deduction-missing" && issue.message == "Supply the missing compile-time argument.";
+            };
+            std::set<SourceRange> reported;
+            std::erase_if(result.diagnostics, [&](const Diagnostic& issue) {
+                return missingArgument(issue) && origins.contains(issue.range) && !reported.insert(issue.range).second;
+            });
+            for (auto& issue : result.diagnostics) {
+                if (!missingArgument(issue)) continue;
+                const auto origin = origins.find(issue.range);
+                if (origin == origins.end()) continue;
+                std::erase_if(issue.related, [](const DiagnosticRelated& note) { return note.message == "Instantiated here"; });
+                issue.related.push_back({origin->second, "Instantiated here"});
+            }
+        }
+
         // A pointer or slice ends the by-value layout walk, but its element
         // will still be visited by the type table sweep. Keep that ancestry
         // across visits, counting only new instances of the same declaration.
         inline ID instantiateComponent(SemanticType shape, const TypeExpansion& expansion) {
             auto& table = result.table;
-            if (const auto id = table.find(shape)) return *id;
+            if (const auto id = table.find(shape)) {
+                recordTypeApplicationParent(*id, expansion.owner);
+                return *id;
+            }
             const auto declaration = *shape.declaration;
             if (depthErrors.contains(declaration)) return error;
             std::size_t depth = 1;
@@ -829,6 +889,7 @@ namespace AOO::Frontend {
             }
             const auto id = internType(std::move(shape), expansion.site);
             typeParents.emplace(id, TypeParent{expansion.owner, depth});
+            recordTypeApplicationParent(id, expansion.owner);
             return id;
         }
 

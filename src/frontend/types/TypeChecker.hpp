@@ -463,6 +463,7 @@ namespace AOO::Frontend {
                     }
                     evaluation.checkDefinitions(definitions, {}, ignored, implementation);
                 }
+                finishMissingTypeApplications();
                 return std::move(result);
             }
             std::erase_if(result.diagnostics, [&](const Diagnostic& diagnostic) {
@@ -693,6 +694,7 @@ namespace AOO::Frontend {
                     return issue.code == "type.redundant-void-mutability" && invalidVoidStorage.contains(issue.range);
                 });
             finishInstantiationPaths();
+            finishMissingTypeApplications();
             return std::move(result);
         } catch (const InstantiationLimit& limit) {
             // Partially built instances cannot be lowered. Keep the source

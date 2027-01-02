@@ -491,6 +491,9 @@ namespace AOO::Frontend {
                         return site && *site == *use;
                     }));
                 })) {
+                    if (specializingType && bound.kind == Kind::Type && code == "type.deduction-missing")
+                        if (const auto missing = missingTypeApplications.find(range); missing != missingTypeApplications.end())
+                            missing->second.owners.insert(*specializingType);
                     explainFailure();
                     return error;
                 }
@@ -498,7 +501,12 @@ namespace AOO::Frontend {
             }
             auto [it, fresh] = evaluatedExpressions.try_emplace(key);
             if (!fresh) {
-                if (it->second) return *it->second;
+                if (it->second) {
+                    const auto type = *it->second;
+                    if (specializingType && bound.kind == Kind::Type && result.table[type].form == TypeForm::Nominal)
+                        recordTypeApplicationParent(type, *specializingType);
+                    return type;
+                }
                 if (bound.kind != Kind::Value || want != deferred)
                     return fail(at, "type.declaration-cycle", "This compile-time expression depends on itself.");
                 return fail(at, "type.array-length", "This array length depends on itself.");
@@ -515,6 +523,7 @@ namespace AOO::Frontend {
                     Scope scope;
                     bool wrapping;
                     std::optional<SourceRange> operatorRange;
+                    std::optional<SourceRange> typeSyntax;
 
                     ~Restore() {
                         checker.constantCallers.pop_back();
@@ -522,9 +531,11 @@ namespace AOO::Frontend {
                         checker.local = std::move(scope);
                         checker.wrapping = wrapping;
                         checker.operatorOperandRange = operatorRange;
+                        checker.evaluatingTypeSyntax = typeSyntax;
                     }
                 } restore{*this, std::exchange(current, &evaluation), std::exchange(local, {}),
-                    std::exchange(wrapping, false), std::exchange(operatorOperandRange, {})};
+                    std::exchange(wrapping, false), std::exchange(operatorOperandRange, {}),
+                    std::exchange(evaluatingTypeSyntax, bound.kind == Kind::Type ? std::optional{at} : std::nullopt)};
                 constantCallers.push_back({restore.caller, currentID, &restore.scope});
                 local.bindings = bound.bindings;
                 return inExpansion(ExpansionFrame{bound.expansion}, [&] {

@@ -241,8 +241,11 @@ namespace AOO::Frontend {
             if (auto issue = checker().explicitArguments(file, args, params, generic, shape.parts, supplied, defaults, {}, {}, nullptr, &patterns, {}, nullptr, true)) return *issue;
             for (std::size_t i = 0; i < shape.parts.size(); ++i) {
                 if (shape.parts[i] != deferred) continue;
-                if (params.items[i].defaults.empty() && !params.items[i].pack)
+                if (params.items[i].defaults.empty() && !params.items[i].pack) {
+                    if (const auto owner = typeApplicationParent(args.at.source))
+                        missingTypeApplications.try_emplace(args.at.source, MissingTypeApplication{key, {}}).first->second.owners.insert(*owner);
                     return fail(args.at.source, "type.deduction-missing", "Supply the missing compile-time argument.");
+                }
                 shape.parts[i] = defaultArgument(params, generic, shape.parts, i);
                 if (shape.parts[i].index <= inferred.index) return shape.parts[i];
             }
@@ -255,6 +258,13 @@ namespace AOO::Frontend {
                 local.applicationPatterns[patternSite(file, args.at.source.begin)] = result.table.intern(std::move(pattern));
             }
             instantiationSites.try_emplace(id, args.at.source);
+            if (concreteType(id)) {
+                if (const auto owner = typeApplicationParent(args.at.source)) recordTypeApplicationParent(id, *owner);
+                else {
+                    auto [use, inserted] = writtenTypeApplications.try_emplace(id, args.at.source);
+                    if (!inserted && args.at.source < use->second) use->second = args.at.source;
+                }
+            }
             if (collectingImplementations) {
                 pendingTypes.emplace_back(id, args.at.source);
                 return id;

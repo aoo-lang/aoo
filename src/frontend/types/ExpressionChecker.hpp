@@ -319,7 +319,7 @@ namespace AOO::Frontend {
             const auto root = checker().checkingTrial([&](Derived& trial) -> ID {
                 try {
                     trial.controls.push_back({ControlKind::Value, label, {id}, fixedType(deferred)});
-                    const auto value = trial.branchType(file, arm, fixedType(deferred), false);
+                    const auto value = trial.branchType(file, arm, fixedType(deferred), false).type;
                     if (value == error || std::ranges::any_of(trial.result.diagnostics, [](const Diagnostic& issue) {
                         return issue.severity == DiagnosticSeverity::Error;
                     })) return deferred;
@@ -715,7 +715,8 @@ namespace AOO::Frontend {
                 controls.push_back({ControlKind::Value, branch->label, {id}, targetType});
                 if (known) {
                     const auto chosen = *known ? branch->thenBranch : branch->otherwise;
-                    const auto actual = checkArm(chosen, *known ? branch->otherwise : branch->thenBranch);
+                    const auto arm = checkArm(chosen, *known ? branch->otherwise : branch->thenBranch);
+                    const auto actual = arm.reachesEnd ? arm.type : result.table.primitive("^");
                     if (const auto* expr = std::get_if<ExprID>(&chosen)) {
                         setConstant(file, id, knownValue(file, *expr, actual));
                         record(file, id).unevaluatedConstant = record(file, *expr).unevaluatedConstant;
@@ -734,21 +735,25 @@ namespace AOO::Frontend {
                     deferDependentDupQuery = previous;
                     return value;
                 };
-                const auto a = checkBranch(branch->thenBranch, branch->otherwise);
+                const auto [a, thenReachesEnd] = checkBranch(branch->thenBranch, branch->otherwise);
                 const auto saved = std::exchange(runtimeElseIf, Site{file, bodyRange(file, branch->otherwise).begin});
-                const auto b = checkBranch(branch->otherwise, branch->thenBranch);
+                const auto [b, elseReachesEnd] = checkBranch(branch->otherwise, branch->thenBranch);
                 runtimeElseIf = saved;
+                const auto reachesEnd = thenReachesEnd || elseReachesEnd;
+                const auto never = result.table.primitive("^");
                 if (collectSource && source != deferred && a != error && b != error) {
                     // The arms do not need a common concrete type at the
                     // definition. Carry their shared shape to enclosing uses.
                     const auto common = a == b || result.table[b].name == "^" ? a : result.table[a].name == "^" ? b : deferred;
-                    finishBranches(file, common);
+                    finishBranches(file, reachesEnd ? common : never);
                     local.expressionPatterns[patternSite(file, id.index)] = source;
+                    if (!reachesEnd) return never;
                     return common == deferred && result.table[branchSourceBase(source)].form == TypeForm::Nominal ? source : common;
                 }
                 const auto common = commonResult(node.source, a, b, expected);
-                finishBranches(file, common);
-                return common;
+                const auto actual = reachesEnd ? common : never;
+                finishBranches(file, actual);
+                return actual;
             }
             return deferred;
         }
@@ -780,7 +785,12 @@ namespace AOO::Frontend {
             controls.pop_back();
         }
 
-        inline ID branchType(FileID file, BodySyntax body, Expected expected, bool discarded, ExpressionUse context = ExpressionUse::Value) {
+        struct BranchResult {
+            ID type;
+            bool reachesEnd;
+        };
+
+        inline BranchResult branchType(FileID file, BodySyntax body, Expected expected, bool discarded, ExpressionUse context = ExpressionUse::Value) {
             const auto previousExits = std::exchange(controls.back().exits, false);
             const auto previousValue = std::exchange(controls.back().value, deferred);
             auto value = result.table.primitive("^");
@@ -797,10 +807,12 @@ namespace AOO::Frontend {
             const auto exits = controls.back().exits;
             const auto exitValue = std::exchange(controls.back().value, previousValue);
             controls.back().exits |= previousExits;
-            if (discarded) return result.table.primitive(normal || exits ? "void" : "^");
+            if (discarded) return {result.table.primitive(normal || exits ? "void" : "^"), normal || exits};
             if (normal && std::holds_alternative<StmtID>(body))
-                return fail(closing(bodyRange(file, body)), "type.branch-value", "A path through this block ends without a value.");
-            return exits ? commonResult(bodyRange(file, body), value, exitValue, expected.type) : value;
+                return {fail(closing(bodyRange(file, body)), "type.branch-value", "A path through this block ends without a value."), true};
+            // An unreachable exit can contribute a value without completing the branch.
+            if (exits || exitValue != deferred) value = commonResult(bodyRange(file, body), value, exitValue, expected.type);
+            return {value, normal || exits};
         }
 
         std::map<FileID, std::map<std::size_t, SourceRange>> patternInitializers;
@@ -1104,7 +1116,7 @@ namespace AOO::Frontend {
                     if (concreteType(candidate) && namedEmptyVariant(file, *expr, candidate))
                         armExpected = controls.back().expected = fixedType(candidate);
                 }
-                const auto value = branchType(file, arm.body, armExpected, discarded, selected ? context : ExpressionUse::Value);
+                const auto [value, reachesEnd] = branchType(file, arm.body, armExpected, discarded, selected ? context : ExpressionUse::Value);
                 if (selected) {
                     if (const auto* expr = std::get_if<ExprID>(&arm.body)) {
                         setConstant(file, id, knownValue(file, *expr, value));
@@ -1113,8 +1125,9 @@ namespace AOO::Frontend {
                     }
                     answer = value;
                 } else if (!discarded) answer = commonResult(arm.at.source, answer, value, expected.type);
-                normal |= result.table[value].name != "^";
+                normal |= reachesEnd;
             }
+            if (!normal) answer = result.table.primitive("^");
             finishBranches(file, discarded ? deferred : answer);
             if (selected && inferSource) finishSelectedBranchSource(file, id, declared);
             if (exhaustiveError) return error;

@@ -366,8 +366,13 @@ namespace AOO::Frontend {
             struct RestoreUse {
                 std::optional<SourceRange>& site;
                 std::optional<SourceRange> previous;
-                ~RestoreUse() { site = previous; }
-            } restore{dependentUse, std::exchange(dependentUse, use)};
+                std::optional<ID>& owner;
+                std::optional<ID> previousOwner;
+                ~RestoreUse() {
+                    site = previous;
+                    owner = previousOwner;
+                }
+            } restore{dependentUse, std::exchange(dependentUse, use), specializingType, std::exchange(specializingType, owner)};
             if (!site) return substitute(generic, pattern, shape.parts);
             const TypeExpansion expansion{owner, *site, field};
             return substitute(generic, pattern, shape.parts, &expansion);

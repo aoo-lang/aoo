@@ -13,6 +13,7 @@ from test_modules import write
 
 from type_checks.aliases import check_dependent_value_arguments, check_type_aliases
 from type_checks.calls import check_lambda_comptime, check_defaults, check_callable_values
+from type_checks.checker_leftovers import check_recursive_type_arguments, check_unreachable_break_values
 from type_checks.completeness import (
     check_callable_expansion_deduction, check_dependent_branch_inputs, check_generic_binding_conditions,
     check_generic_implementation_modules, check_generic_trait_fields, check_independent_definition_names,
@@ -157,6 +158,8 @@ def main() -> None:
         task(check_value_if_blocks, executable),
         task(check_value_if_diagnostics, executable),
         task(check_nested_break_values, executable),
+        task(check_unreachable_break_values, executable),
+        task(check_recursive_type_arguments, executable),
         task(check_void_mutable_views, executable),
         task(written_void_declarations, executable),
         task(dependent_void_declarations, executable),

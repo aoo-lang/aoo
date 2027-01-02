@@ -16,6 +16,7 @@ from check_runner import DISABLE_UNUSED, CheckRunner, add_jobs, isolated, task
 from stage_schema import Validator, is_array, is_object, records
 from test_frontend import RunnerOptions, check, diagnostic_messages
 from test_mir import functions as mir_functions
+from type_checks.checker_leftovers import UNREACHABLE_BREAK_PICK
 
 
 CASES = Path(__file__).resolve().parent / "run"
@@ -810,6 +811,21 @@ i32 main() {
         compile_ok(compiler, cwd, "--literal-code", code, "-o", image, *flags)
         program = invoke(image, cwd=cwd)
         check(program.returncode == 42 and not program.stdout and not program.stderr, repr(program))
+    return 2
+
+
+def unreachable_break_runs(compiler: Path, cwd: Path) -> int:
+    code = UNREACHABLE_BREAK_PICK + """
+i32 main() {
+    if (pick(true) != 1) return 1;
+    if (pick(false) != 49) return 2;
+    return 0;
+}"""
+    image = cwd / "unreachable-break.exe"
+    for flags in ((), ("-O2",)):
+        compile_ok(compiler, cwd, "--no-std", "--literal-code", code, "-o", image, *flags, unreachable=(4,))
+        result = invoke(image, cwd=cwd)
+        check(result.returncode == 0 and not result.stderr, f"{flags}: {result.returncode}: {result.stderr!r}")
     return 2
 
 
@@ -2220,6 +2236,7 @@ def main() -> int:
         yield isolated(foreign_modifier_runs, compiler)
         yield isolated(shorthand_conversions, compiler)
         yield isolated(branch_conversions, compiler)
+        yield isolated(unreachable_break_runs, compiler)
         yield isolated(spec_rule_diagnostics, compiler)
         yield isolated(second_round_spec_diagnostics, compiler)
         yield isolated(third_round_spec_diagnostics, compiler)
