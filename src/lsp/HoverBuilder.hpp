@@ -6,11 +6,13 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "Declarations.hpp"
+#include "TypeAliasArguments.hpp"
 
 namespace AOO::LSP {
     struct HoverDisplayLimits {
@@ -308,10 +310,110 @@ namespace AOO::LSP {
             return {};
         }
 
+        inline std::vector<std::pair<Frontend::SourceRange, ID>> implementationArguments(const Entry& entry, ID owner) const {
+            using namespace Frontend;
+            const auto file = entry.name.file;
+            const auto& ast = session.index->files.at(file)->ast;
+            const auto& table = session.types.table;
+            const auto target = ast.types[entry.implementationTarget->index].source;
+            std::size_t count = 0;
+            for (auto it = declarations.sites.lower_bound({file, target.begin}); it != declarations.sites.end()
+                && it->first.first == file && it->first.second < target.end; ++it) {
+                if (it->second.implementationParameter) ++count;
+            }
+            if (count == 0) return {};
+            std::vector<std::pair<SourceRange, ID>> bindings;
+            const auto bind = [&](const ComptimeParameter& parameter, ID value) {
+                if (parameter.name && complete(value)) bindings.emplace_back(parameter.name->at.source, value);
+            };
+            const auto walk = [&](this const auto& self, TypeOrExpr operand, ID value) -> void {
+                const auto& shape = table[value];
+                const ComptimeArgumentList* args = nullptr;
+                if (const auto* id = std::get_if<TypeID>(&operand)) {
+                    const auto& syntax = ast.types[id->index].syntax;
+                    if (const auto* param = std::get_if<ImplementationParameterType>(&syntax)) return bind(param->parameter, value);
+                    if (const auto* group = std::get_if<GroupType>(&syntax)) return self(group->type, value);
+                    if (const auto* qual = std::get_if<QualifierType>(&syntax)) {
+                        const auto op = session.names.text(qual->qualifier);
+                        if ((op == "*" && shape.form == TypeForm::Pointer) || (op == "!" && shape.form == TypeForm::Mutable)
+                            || (op == "?" && shape.form == TypeForm::Nullable)) self(qual->type, shape.parts.front());
+                        else if (op == "!" && shape.form == TypeForm::Primitive && shape.name == "void") self(qual->type, value);
+                        return;
+                    }
+                    if (const auto* slice = std::get_if<SliceType>(&syntax); slice && shape.form == TypeForm::Slice)
+                        return self(slice->element, shape.parts.front());
+                    if (const auto* array = std::get_if<ArrayType>(&syntax); array && shape.form == TypeForm::Array) {
+                        self(array->element, shape.parts.front());
+                        if (array->lengthParameter && shape.length) {
+                            if (const auto sizeType = table.find({TypeForm::Primitive, "usize"})) {
+                                SemanticType length{TypeForm::ValueArgument, {}, {*sizeType}};
+                                length.bits = shape.length;
+                                if (const auto id = table.find(length)) bind(*array->lengthParameter, *id);
+                            }
+                        }
+                        return;
+                    }
+                    if (const auto* iterator = std::get_if<IteratorType>(&syntax); iterator && shape.form == TypeForm::Iterator) {
+                        self(iterator->yielded, shape.parts[0]);
+                        self(iterator->returned, shape.parts[1]);
+                        return;
+                    }
+                    if (const auto* named = std::get_if<NamedType>(&syntax); named && named->arguments) args = &*named->arguments;
+                    if (const auto* path = std::get_if<PathType>(&syntax); path && path->segment.arguments) args = &*path->segment.arguments;
+                } else {
+                    const auto& syntax = ast.exprs[std::get<ExprID>(operand).index].syntax;
+                    if (const auto* wrapped = std::get_if<TypeOperandExpr>(&syntax)) return self(wrapped->type, value);
+                    if (const auto* group = std::get_if<GroupExpr>(&syntax)) return self(group->expression, value);
+                    if (const auto* named = std::get_if<NameExpr>(&syntax); named && named->arguments) args = &*named->arguments;
+                    if (const auto* path = std::get_if<PathExpr>(&syntax); path && path->segment.arguments) args = &*path->segment.arguments;
+                }
+                if (!args) return;
+                const auto* use = declarations.primary(file, operand);
+                const auto* ref = use && use->target.identity ? std::get_if<DeclarationRef>(&*use->target.identity) : nullptr;
+                const auto* named = ref ? declarations.find(*ref) : nullptr;
+                if (!named || !named->comptime || named->comptime->items.size() != args->items.size()) return;
+                std::span<const ID> parts = shape.parts;
+                std::optional<std::vector<ID>> alias;
+                if (named->typeAlias) {
+                    alias = typeAliasArguments(*ref, value, session.types);
+                    if (!alias) return;
+                    parts = *alias;
+                } else if (shape.declaration != Site{ref->file, ref->declaration.index}) return;
+                if (args->items.size() != parts.size()) return;
+                // Only use positional arguments with matching slots.
+                for (std::size_t i = 0; i < args->items.size(); ++i) {
+                    const bool pack = named->comptime->items[i].pack;
+                    if (const auto* param = std::get_if<ComptimeParameter>(&args->items[i])) {
+                        if (param->pack != pack) return;
+                    } else {
+                        const auto& arg = std::get<ComptimeArgument>(args->items[i]);
+                        if (arg.name || arg.expansion || arg.continuation || pack) return;
+                    }
+                }
+                for (std::size_t i = 0; i < args->items.size(); ++i) {
+                    if (const auto* param = std::get_if<ComptimeParameter>(&args->items[i])) bind(*param, parts[i]);
+                    else if (const auto& arg = std::get<ComptimeArgument>(args->items[i]); arg.value) self(*arg.value, parts[i]);
+                }
+            };
+            walk(*entry.implementationTarget, owner);
+            if (bindings.size() != count) return {};
+            return bindings;
+        }
+
         inline Arguments arguments(const Frontend::FunctionInstance& instance, const Entry* called = nullptr, const std::vector<Frontend::ValueSpelling>* spellings = nullptr,
             const HoverDisplayLimits* limits = nullptr, const std::set<std::string>* dependencies = nullptr) const {
             Arguments result;
             std::map<Frontend::SourceRange, std::size_t> displayedPackLengths;
+            auto appendArgument = [&](Frontend::SourceRange at, ID id, bool pack, const Frontend::ValueSpelling* source = nullptr,
+                bool implementationParameter = false) {
+                auto name = declarations.text(at);
+                if (!implementationParameter && dependencies && !dependencies->contains(name)) return;
+                auto value = limits ? conditionValue(id, *limits) : argumentSpelling(id, source);
+                const auto& argument = session.types.table[id];
+                if (pack && argument.form == Frontend::TypeForm::Pack && !value.empty() && !value.contains("..."))
+                    displayedPackLengths.emplace(at, argument.parts.size());
+                if (limits || !value.empty()) result.emplace_back(std::move(name), std::move(value));
+            };
             auto append = [&](const Entry* entry, const std::vector<ID>& args, const std::vector<Frontend::ValueSpelling>* sources = nullptr) {
                 if (!entry || !entry->comptime) return;
                 const auto& params = entry->comptime->items;
@@ -319,14 +421,8 @@ namespace AOO::LSP {
                 for (std::size_t i = 0; i < params.size(); ++i) {
                     if (!params[i].name) continue;
                     const auto slot = args.size() - params.size() + i;
-                    auto name = declarations.text(params[i].name->at.source);
-                    if (dependencies && !dependencies->contains(name)) continue;
-                    auto value = limits ? conditionValue(args[slot], *limits)
-                        : argumentSpelling(args[slot], sources && slot < sources->size() ? &(*sources)[slot] : nullptr);
-                    const auto& argument = session.types.table[args[slot]];
-                    if (params[i].pack && argument.form == Frontend::TypeForm::Pack && !value.empty() && !value.contains("..."))
-                        displayedPackLengths.emplace(params[i].name->at.source, argument.parts.size());
-                    if (limits || !value.empty()) result.emplace_back(std::move(name), std::move(value));
+                    appendArgument(params[i].name->at.source, args[slot], params[i].pack,
+                        sources && slot < sources->size() ? &(*sources)[slot] : nullptr);
                 }
             };
             const auto* implementation = declarations.find(Frontend::DeclarationRef{instance.source.file, instance.declaration});
@@ -338,6 +434,9 @@ namespace AOO::LSP {
                 if (owner.declaration) {
                     auto [file, decl] = *owner.declaration;
                     append(declarations.find(Frontend::DeclarationRef{file, Frontend::DeclID{decl}}), owner.parts);
+                } else if (!traitCall && implementation && implementation->implementationTarget) {
+                    for (const auto& [at, id] : implementationArguments(*implementation, *ownerID))
+                        appendArgument(at, id, session.types.table[id].form == Frontend::TypeForm::Pack, nullptr, true);
                 }
             }
             append(entry, instance.arguments, spellings);
@@ -419,12 +518,27 @@ namespace AOO::LSP {
                 const Frontend::FunctionInstance* instance;
                 std::vector<std::string> lines;
                 std::string condition;
+
+                inline bool block() const {
+                    return lines.size() > 1 || std::ranges::any_of(lines, [](const auto& line) { return line.contains('\n'); });
+                }
             };
             std::vector<Case> cases;
             std::map<const Frontend::FunctionInstance*, std::size_t> index;
             auto append = [](std::string& text, const std::string& line, std::string_view separator = "\n") {
                 if (!text.empty()) text += separator;
                 text += line;
+            };
+            auto render = [&](const Case& item) {
+                const auto when = item.condition.empty() ? std::string{} : "if (" + item.condition + ")";
+                const bool block = item.block();
+                std::string group = block ? when : "";
+                for (const auto& line : item.lines) append(group, block || when.empty() ? line : line + " " + when);
+                return group;
+            };
+            auto fits = [&](std::size_t groups, std::string_view display) {
+                return limits.fits(groups, static_cast<std::size_t>(std::ranges::count(display, '\n') + (common.empty() ? 1 : 2)),
+                    characters(display) + (common.empty() ? 0 : 2));
             };
             for (const auto& [name, rows] : results.groups) {
                 std::set<std::string> staticLines;
@@ -448,6 +562,7 @@ namespace AOO::LSP {
                     append(item.condition, name + " = " + value, ", ");
                     if (item.condition.size() > 4 * limits.instanceCharacters) { item.condition.clear(); break; }
                 }
+                if (!item.condition.empty() && !fits(1, render(item))) item.condition.clear();
             };
             std::map<std::string, std::size_t> occurrences;
             for (auto& item : cases) {
@@ -461,7 +576,13 @@ namespace AOO::LSP {
                 occurrences.clear();
                 for (const auto& item : cases) ++occurrences[item.condition];
             }
-            std::ranges::sort(cases, {}, &Case::condition);
+            for (auto& item : cases)
+                if (occurrences.at(item.condition) > 1) item.condition.clear();
+            std::ranges::stable_sort(cases, {}, [](const Case& item) {
+                return std::pair{item.condition.empty(), std::string_view(item.condition)};
+            });
+            std::set<std::vector<std::string>> unconditioned;
+            std::erase_if(cases, [&](const Case& item) { return item.condition.empty() && !unconditioned.insert(item.lines).second; });
             for (const auto& [line, condition] : results.writtenCases)
                 cases.push_back({nullptr, {line}, condition});
             std::string conditional;
@@ -469,21 +590,16 @@ namespace AOO::LSP {
             const auto count = cases.size();
             auto omitted = [&](std::size_t n) { return "... and " + std::to_string(n) + " more"; };
             for (const auto& item : cases) {
-                if (item.condition.empty() || (item.instance && occurrences.at(item.condition) != 1) || shown == limits.instanceGroups) continue;
-                const auto when = "if (" + item.condition + ")";
-                const bool block = item.lines.size() > 1 || std::ranges::any_of(item.lines, [](const auto& line) { return line.contains('\n'); });
-                std::string group = block ? when : "";
-                for (const auto& line : item.lines) append(group, block ? line : line + " " + when);
+                if (shown == limits.instanceGroups) break;
                 auto proposed = conditional;
-                append(proposed, group, block ? "\n\n" : "\n");
+                append(proposed, render(item), item.block() ? "\n\n" : "\n");
                 auto measured = proposed;
                 if (shown + 1 < count) append(measured, omitted(count - shown - 1));
-                if (!limits.fits(shown + 1, static_cast<std::size_t>(std::ranges::count(measured, '\n') + (common.empty() ? 1 : 2)),
-                    characters(measured) + (common.empty() ? 0 : 2))) continue;
+                if (!fits(shown + 1, measured)) continue;
                 conditional = std::move(proposed);
                 ++shown;
             }
-            if (shown < count) append(conditional, omitted(count - shown));
+            if (shown > 0 && shown < count) append(conditional, omitted(count - shown));
             if (!conditional.empty()) append(common, conditional, "\n\n");
             return common;
         }

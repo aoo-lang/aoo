@@ -643,7 +643,7 @@ def instance_hover_budget(compiler: Path, root: Path) -> None:
 
     # The middle byte really influences the result, but both compact edge
     # previews collide. An ambiguous condition cannot label either result.
-    branch = 'void probe<u8[auto] Key>() { auto chosen = if (Key[32] == 65) 0u8 else 0u16; }\n'
+    branch = 'void probe<u8[auto] Key>() { auto chosen = if (Key[48] == 65) 0u8 else 0u16; }\n'
     pair = [f'void call{i}() {{ probe<"{"茅" * 16}{value}{"位" * 16}">(); }}\n' for i, value in enumerate(("A", "B"))]
     with server(compiler, root, stdio=True) as client:
         client.open(path, branch)
@@ -654,12 +654,20 @@ def instance_hover_budget(compiler: Path, root: Path) -> None:
         check(not [issue for issue in client.diagnostics(path, 2) if issue["severity"] == 1], code)
         answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(code, code.index("auto chosen")))
         assert answer
-        check(hover_sections_text(answer) == "... and 2 more", repr(answer))
+        check(sorted(hover_sections_text(answer).splitlines()) == ["auto = u16", "auto = u8"], repr(answer))
 
-        tail = branch.replace("Key[32]", "Key[64]")
-        code = tail + "".join(f'void tail{i}() {{ probe<"{tags}{value}">(); }}\n' for i, value in enumerate(("A", "B")))
+        # The two keys match different branches, but the displayed type is the same.
+        code = branch.replace("0u16", "1u8") + "".join(pair)
         client.edit(path, 3, code)
         check(not [issue for issue in client.diagnostics(path, 3) if issue["severity"] == 1], code)
+        answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(code, code.index("auto chosen")))
+        assert answer
+        check(hover_sections_text(answer) == "auto = u8", repr(answer))
+
+        tail = branch.replace("Key[48]", "Key[64]")
+        code = tail + "".join(f'void tail{i}() {{ probe<"{tags}{value}">(); }}\n' for i, value in enumerate(("A", "B")))
+        client.edit(path, 4, code)
+        check(not [issue for issue in client.diagnostics(path, 4) if issue["severity"] == 1], code)
         answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(code, code.index("auto chosen")))
         assert answer
         display = hover_sections_text(answer)
@@ -671,17 +679,17 @@ def instance_hover_budget(compiler: Path, root: Path) -> None:
 
         names = [f"FillerParameterThatCannotBeProvedIrrelevant{i}" for i in range(24)]
         params = ", ".join(f"usize {name}" for name in names)
-        oversized = branch.replace("u8[auto] Key", "u8[auto] Key, " + params)
+        oversized = tail.replace("u8[auto] Key", "u8[auto] Key, " + params)
         code = oversized + f'void invoke() {{ probe<"{tags}A", ' + ", ".join("0" for _ in names) + ">(); }\n"
-        client.edit(path, 4, code)
-        check(not [issue for issue in client.diagnostics(path, 4) if issue["severity"] == 1], code)
+        client.edit(path, 5, code)
+        check(not [issue for issue in client.diagnostics(path, 5) if issue["severity"] == 1], code)
         answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(code, code.index("auto chosen")))
         assert answer
-        check(hover_sections_text(answer) == "... and 1 more", repr(answer))
+        check(hover_sections_text(answer) == "auto = u8", repr(answer))
 
         equal = "void same<type T, usize N>(T x) { auto sum = x + x; }\nvoid invoke() { same<u8, 1>(1); same<u8, 2>(1); }\n"
-        client.edit(path, 5, equal)
-        check(not [issue for issue in client.diagnostics(path, 5) if issue["severity"] == 1], equal)
+        client.edit(path, 6, equal)
+        check(not [issue for issue in client.diagnostics(path, 6) if issue["severity"] == 1], equal)
         answer = client.request("textDocument/hover", textDocument={"uri": path.as_uri()}, position=point(equal, equal.index("auto sum")))
         assert answer
         check(hover_sections_text(answer).splitlines() == [f"auto = u8 if (T = u8, N = {n})" for n in (1, 2)], repr(answer))

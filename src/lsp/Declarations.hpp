@@ -51,6 +51,7 @@ namespace AOO::LSP {
             std::optional<Frontend::TypeID> variantPayload;
             std::string nativeDocumentation;
             std::optional<Frontend::TypeID> receiverType;
+            std::optional<Frontend::TypeID> implementationTarget;
         };
 
         struct ImportBinding {
@@ -430,7 +431,10 @@ namespace AOO::LSP {
                                     + " in " + std::string(source.path()) + ":" + std::to_string(source.lineIndex(at.begin) + 1) + ".";
                             }
                         }
-                        if (found != owners.end()) entry->owner = found->second.parameters;
+                        if (found != owners.end()) {
+                            entry->owner = found->second.parameters;
+                            entry->implementationTarget = receiverType;
+                        }
                     }
                     declarations[{ast.file, i, slot}] = entry;
                     return entry;

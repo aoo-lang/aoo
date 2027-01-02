@@ -53,8 +53,10 @@ from navigation_checks.generics import (
 )
 from navigation_checks.implementation_parameters import (
     implementation_target_parameters,
+    implementation_instance_hovers,
     implicit_trait_self,
     standard_implementation_parameters,
+    standard_implementation_instance_hover,
 )
 from navigation_checks.inlays import (
     inlay_hints,
@@ -176,6 +178,8 @@ def main() -> None:
         isolated(implementation_target_parameters, compiler),
         isolated(implicit_trait_self, compiler),
         isolated(standard_implementation_parameters, compiler),
+        isolated(implementation_instance_hovers, compiler),
+        isolated(standard_implementation_instance_hover, compiler),
         isolated(grouped_call_hovers, compiler),
         isolated(trait_path_calls, compiler),
         isolated(boundaries, compiler),

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "AnalysisSession.hpp"
+#include "TypeAliasArguments.hpp"
 
 namespace AOO::LSP {
     struct HintTypeNames {
@@ -213,53 +214,14 @@ namespace AOO::LSP {
             return found == file->second.declarations.end() ? std::nullopt : std::optional{found->type};
         }
 
-        inline static const Frontend::TypeAliasPattern* pattern(Site site, const Frontend::ProgramTypes& types,
-                                                               const Frontend::FunctionInstance* instance) {
-            if (instance && instance->source.file == site.first) {
-                const auto found = instance->typeAliasPatterns.find(site.second);
-                if (found != instance->typeAliasPatterns.end()) return &found->second;
-            }
-            const auto file = types.files.find(site.first);
-            if (file == types.files.end()) return nullptr;
-            const auto found = file->second.typeAliasPatterns.find(site.second);
-            return found == file->second.typeAliasPatterns.end() ? nullptr : &found->second;
-        }
-
-        inline static bool match(ID written, ID actual, const Frontend::TypeTable& table,
-                                 const std::vector<ID>& parameters, std::vector<ID>& arguments) {
-            if (const auto param = std::ranges::find(parameters, written); param != parameters.end()) {
-                auto& argument = arguments[param - parameters.begin()];
-                if (argument == Frontend::TypeTable::deferred) argument = actual;
-                return actual == argument;
-            }
-            const auto& a = table[written];
-            const auto& b = table[actual];
-            if (a.form != b.form || a.declaration != b.declaration || a.parts.size() != b.parts.size()
-                || a.captures.size() != b.captures.size()) return false;
-            if (written != actual) {
-                auto left = a, right = b;
-                left.parts.clear(); right.parts.clear();
-                left.captures.clear(); right.captures.clear();
-                if (left != right) return false;
-            }
-            for (std::size_t i = 0; i < a.parts.size(); ++i)
-                if (!match(a.parts[i], b.parts[i], table, parameters, arguments)) return false;
-            for (std::size_t i = 0; i < a.captures.size(); ++i)
-                if (!match(a.captures[i], b.captures[i], table, parameters, arguments)) return false;
-            return true;
-        }
-
         inline void considerAlias(Site site, ID type, const Frontend::ProgramTypes& types, const Path& path,
                                   const Frontend::FunctionInstance* instance, Choices& choices) const {
             const auto& alias = std::get<Frontend::AliasDecl>(syntax(site));
             if (!alias.name) return;
             if (alias.parameters) {
-                if (const auto* form = pattern(site, types, instance)) {
-                    std::vector<ID> arguments(form->parameters.size(), Frontend::TypeTable::deferred);
-                    if (match(form->target, type, types.table, form->parameters, arguments)
-                        && std::ranges::all_of(arguments, [&](ID arg) { return arg.index > Frontend::TypeTable::inferred.index && arg != type; }))
-                        choices.applications.push_back({path, std::move(arguments)});
-                }
+                if (auto arguments = typeAliasArguments({site.first, Frontend::DeclID{site.second}}, type, types, instance);
+                    arguments && std::ranges::find(*arguments, type) == arguments->end())
+                    choices.applications.push_back({path, std::move(*arguments)});
                 return;
             }
             const auto actual = boundAlias(types, alias.name->at.source, instance);
